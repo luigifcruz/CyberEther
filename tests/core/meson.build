@@ -168,6 +168,7 @@ if jst_is_linux and not jst_is_static and cfg_lst.get('JETSTREAM_LOADER_GLFW_AVA
         ['render/wayland_pointer.cc', wayland_pointer_server_protocol] + wayland_pointer_protocols,
         dependencies: dep_lst + [libjetstream_dep, catch2_dep, wayland_client, dependency('wayland-server', version: '>=1.20')],
         include_directories: inc_lst,
+        override_options: test_override_options,
     )
     core_test_targets += [wayland_pointer_tests]
     test('core-wayland-pointer', wayland_pointer_tests,
@@ -179,6 +180,7 @@ if jst_is_windows and cfg_lst.get('JETSTREAM_LOADER_GLFW_AVAILABLE', false)
         ['render/windows_titlebar.cc', '../../src/viewport/glfw/tools/windows_titlebar.cc'],
         dependencies: dep_lst + [catch2_dep],
         include_directories: inc_lst,
+        override_options: test_override_options,
     )
     core_test_targets += [windows_titlebar_tests]
     test('core-windows-titlebar', windows_titlebar_tests,
@@ -191,6 +193,7 @@ if jst_is_windows and not jst_is_static and cfg_lst.get('JETSTREAM_LOADER_GLFW_A
          '../../src/viewport/glfw/tools/glfw_input.cc', '../../src/viewport/tools/touch_gesture.cc'],
         dependencies: dep_lst + [libjetstream_dep, catch2_dep],
         include_directories: inc_lst,
+        override_options: test_override_options,
     )
     core_test_targets += [windows_pointer_tests]
     test('core-windows-pointer', windows_pointer_tests,
@@ -201,6 +204,7 @@ if cfg_lst.get('JETSTREAM_PLATFORM_CRASH_AVAILABLE', false)
         'jetstream-crash-test-module',
         'platform/crash_module.cc',
         install: false,
+        override_options: test_override_options,
     )
     crash_dependencies = core_test_dependencies
     if jst_is_windows
@@ -214,6 +218,7 @@ if cfg_lst.get('JETSTREAM_PLATFORM_CRASH_AVAILABLE', false)
         dependencies: crash_dependencies,
         include_directories: core_test_includes,
         cpp_args: ['-DJETSTREAM_TEST_CRASH_MODULE="' + crash_module.full_path().replace('\\', '/') + '"'],
+        override_options: test_override_options,
     )
     core_test_targets += [crash_module, crash_tests]
     test('core-crash', crash_tests,
@@ -225,6 +230,7 @@ if jst_is_macos and cfg_lst.get('JETSTREAM_LOADER_GLFW_AVAILABLE', false)
         'render/cocoa_titlebar.mm',
         dependencies: dep_lst + [catch2_dep],
         include_directories: inc_lst + [core_test_includes],
+        override_options: test_override_options,
     )
     core_test_targets += [cocoa_titlebar_tests]
     test('core-cocoa-titlebar', cocoa_titlebar_tests,
@@ -235,6 +241,7 @@ if jst_is_macos and cfg_lst.get('JETSTREAM_LOADER_GLFW_AVAILABLE', false)
         dependencies: dep_lst + [catch2_dep],
         link_with: libjetstream,
         include_directories: inc_lst + [core_test_includes],
+        override_options: test_override_options,
     )
     core_test_targets += [cocoa_pointer_tests]
     test('core-cocoa-pointer', cocoa_pointer_tests,
@@ -290,6 +297,7 @@ if not jst_is_static and not jst_is_browser
                 '-DJETSTREAM_TEST_PLUGIN_BLOCK="' + fixture[1] + '"',
             ],
             install: false,
+            override_options: test_override_options,
         )
         plugin_fixture_args += [
             '-DJETSTREAM_TEST_' + define + '="' + plugin_fixture.full_path().replace('\\', '/') + '"',
@@ -323,6 +331,7 @@ foreach domain, sources : core_test_domains
         link_depends: browser_exe_link_depends,
         build_by_default: test_build_by_default,
         cpp_args: domain_args,
+        override_options: test_override_options,
     )
     core_test_targets += [domain_tests]
     # Sakura's 1,500+ cases exceed a single test's watchdog on slower runners.
@@ -357,6 +366,7 @@ if not jst_is_windows
         dependencies: libjetstream_dep,
         gnu_symbol_visibility: 'hidden',
         build_by_default: test_build_by_default,
+        override_options: test_override_options,
     )
     mail_tests = executable(
         'jetstream-core-mail-tests',
@@ -367,6 +377,7 @@ if not jst_is_windows
         link_args: test_link_args,
         link_depends: browser_exe_link_depends,
         build_by_default: test_build_by_default,
+        override_options: test_override_options,
     )
     core_test_targets += [mail_hidden_producer, mail_tests]
     if jst_is_browser
@@ -389,6 +400,7 @@ if not jst_is_ios and not jst_is_android and not jst_is_windows
         link_args: test_link_args,
         link_depends: browser_exe_link_depends,
         build_by_default: test_build_by_default,
+        override_options: test_override_options,
     )
     core_test_targets += [core_integration_tests]
     if jst_is_browser

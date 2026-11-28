@@ -5,6 +5,7 @@ sdr_hardware_test = executable(
     link_args: test_link_args,
     link_depends: browser_exe_link_depends,
     build_by_default: false,
+    override_options: test_override_options,
 )
 
 if jst_is_browser

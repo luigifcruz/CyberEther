@@ -7,6 +7,7 @@ else
 endif
 
 test_build_by_default = not jst_is_browser
+test_override_options = ['optimization=0']
 
 subdir('hardware')
 
