@@ -51,10 +51,21 @@ class CudaBackend final : public CudaBufferBackend, public Backend {
                 JST_ERROR("[MEMORY:BUFFER:CUDA] Allocation size {} is too large.", bytes);
                 return Result::ERROR;
             }
-            JST_CUDA_CHECK(cudaMallocManaged(&buffer, allocBytes), [&] {
-                JST_ERROR("[MEMORY:BUFFER:CUDA] Failed to allocate managed memory: {}.", err);
-            });
-            allocationKind = AllocationKind::Managed;
+            if (state->hasUnifiedMemory()) {
+                JST_CUDA_CHECK(cudaMallocManaged(&buffer, allocBytes), [&] {
+                    JST_ERROR("[MEMORY:BUFFER:CUDA] Failed to allocate managed memory: {}.", err);
+                });
+                allocationKind = AllocationKind::Managed;
+            } else {
+                // On a discrete GPU, managed memory migrates pages over PCIe every
+                // frame. Mapped pinned host memory lets the CPU write at full speed
+                // and kernels read it in place.
+                JST_CUDA_CHECK(cudaHostAlloc(&buffer, allocBytes,
+                                             cudaHostAllocMapped | cudaHostAllocPortable), [&] {
+                    JST_ERROR("[MEMORY:BUFFER:CUDA] Failed to allocate pinned host memory: {}.", err);
+                });
+                allocationKind = AllocationKind::Pinned;
+            }
             hostAccessibleFlag = true;
             locationState = Location::Unified;
 #if !defined(JST_OS_WINDOWS)
@@ -340,7 +351,8 @@ class CudaBackend final : public CudaBufferBackend, public Backend {
     bool deviceNative() const override {
         return allocationKind == AllocationKind::Device ||
                allocationKind == AllocationKind::VirtualMemory ||
-               allocationKind == AllocationKind::Managed;
+               allocationKind == AllocationKind::Managed ||
+               allocationKind == AllocationKind::Pinned;
     }
 
     bool exportableDeviceMemory() const override {
@@ -384,6 +396,9 @@ class CudaBackend final : public CudaBufferBackend, public Backend {
                 case AllocationKind::Device:
                     cudaFree(buffer);
                     break;
+                case AllocationKind::Pinned:
+                    cudaFreeHost(buffer);
+                    break;
                 default:
                     break;
             }
@@ -407,6 +422,7 @@ class CudaBackend final : public CudaBufferBackend, public Backend {
         None,
         Device,
         Managed,
+        Pinned,
         VirtualMemory,
         ImportedHost,
         ImportedVulkan,
