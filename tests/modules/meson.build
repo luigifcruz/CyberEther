@@ -6,6 +6,7 @@ if catch2_dep.found() and module_test_lst.length() > 0
         'main.cc',
         dependencies: module_test_dependencies,
         include_directories: include_directories('../support'),
+        override_options: test_override_options,
     )
     module_test_targets = []
 
@@ -35,6 +36,7 @@ if catch2_dep.found() and module_test_lst.length() > 0
             link_args: test_link_args,
             link_depends: browser_exe_link_depends,
             build_by_default: test_build_by_default,
+            override_options: test_override_options,
         )
         module_test_targets += [test_target]
 

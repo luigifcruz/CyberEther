@@ -12,6 +12,7 @@ foreach domain, sources : agent_test_domains
         ['../support/catch_main.cc'] + sources,
         dependencies: [libjetstream_dep, catch2_dep],
         include_directories: include_directories('../support'),
+        override_options: test_override_options,
     )
     agent_test_targets += [agent_tests]
     test('agent-' + domain, agent_tests, suite: 'agent', is_parallel: false, timeout: 60)

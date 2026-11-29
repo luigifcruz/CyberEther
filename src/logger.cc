@@ -272,3 +272,47 @@ jst::fmt::text_style JST_LOG_STYLE(const jst::fmt::text_style& ts) {
     }
     return jst::fmt::text_style();
 }
+
+void Jetstream::Logging::Write(Level level, jst::fmt::string_view format, jst::fmt::format_args args) {
+    std::lock_guard<std::mutex> lock(_JST_LOG_MUTEX());
+    jst::fmt::string_view label;
+    jst::fmt::text_style style;
+    using jst::fmt::color;
+    using jst::fmt::fg;
+
+    switch (level) {
+        case Level::Trace:
+            label = "[TRACE] ";
+            break;
+        case Level::Debug:
+            label = "[DEBUG] ";
+            style = fg(color::orange);
+            break;
+        case Level::Info:
+            label = "[INFO]  ";
+            style = fg(color::aqua);
+            break;
+        case Level::Warn:
+            label = "[WARN]  ";
+            style = fg(color::yellow);
+            JST_LOG_LAST_WARNING() = jst::fmt::vformat(format, args);
+            break;
+        case Level::Error:
+            label = "[ERROR] ";
+            style = fg(color::red);
+            JST_LOG_LAST_ERROR() = jst::fmt::vformat(format, args);
+            break;
+        case Level::Fatal:
+            label = "[FATAL] ";
+            style = fg(color::fuchsia);
+            JST_LOG_LAST_FATAL() = jst::fmt::vformat(format, args);
+            break;
+    }
+
+    const auto bold = JST_LOG_STYLE(jst::fmt::emphasis::bold);
+    _JST_LOG_STREAM() << jst::fmt::format(bold, "JETSTREAM ")
+                      << jst::fmt::format(bold, "{}", label)
+                      << jst::fmt::format(bold, "| ")
+                      << jst::fmt::vformat(JST_LOG_STYLE(style), format, args)
+                      << std::endl;
+}
