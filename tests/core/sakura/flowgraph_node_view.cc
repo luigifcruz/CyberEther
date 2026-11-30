@@ -1689,7 +1689,7 @@ TEST_CASE("Busy nodes keep their metric and field components while the block is 
     CHECK(labels() == 1);
 }
 
-TEST_CASE("Clicking the error skull icon opens a diagnostic popup with a Report Problem button",
+TEST_CASE("Clicking the error skull icon reports the problem directly",
           "[core][sakura][flowgraph][node-view]") {
     ScaledFontWindow window(1.0f);
     FlowgraphNode node;
@@ -1726,7 +1726,7 @@ TEST_CASE("Clicking the error skull icon opens a diagnostic popup with a Report 
                 }
             };
             editor.update({
-                .id = "diagnostic-popup-test",
+                .id = "diagnostic-report-test",
                 .nodes = {std::move(spec)},
             });
             ++ctx.frame;
@@ -1762,45 +1762,21 @@ TEST_CASE("Clicking the error skull icon opens a diagnostic popup with a Report 
         return buttons;
     };
 
-    // Click skull to open, click skull again to toggle closed.
-    CHECK(visiblePopupButtons().empty());
+    CHECK(reported == 0);
     clickAt(skullCenter());
-    REQUIRE(visiblePopupButtons().size() == 1);
-
-    clickAt(skullCenter());
-    CHECK(visiblePopupButtons().empty());
-
-    // Click skull to open, click outside to dismiss.
-    clickAt(skullCenter());
-    REQUIRE(visiblePopupButtons().size() == 1);
-
-    clickAt({1200.0f, 1200.0f});
-    CHECK(visiblePopupButtons().empty());
-
-    // Long traceback keeps Report Problem button visible inside the bounded popup.
-    std::string longDiag;
-    for (U64 i = 0; i < 60; ++i) {
-        longDiag += "Traceback line " + std::to_string(i) + ": detailed error context\n";
-    }
-    config.block.diagnostic = longDiag;
-    pump();
-
-    clickAt(skullCenter());
-    auto buttons = visiblePopupButtons();
-    REQUIRE(buttons.size() == 1);
-    const Rect btnFrame = Peek::Frame(*buttons[0]);
-    CHECK(btnFrame.bottom() <= viewport.bottom());
-    clickAt({btnFrame.x + btnFrame.width * 0.5f, btnFrame.y + btnFrame.height * 0.5f});
-
     CHECK(reported == 1);
     CHECK(visiblePopupButtons().empty());
 
-    // Recovering from error dismisses an open popup.
     clickAt(skullCenter());
-    REQUIRE(visiblePopupButtons().size() == 1);
+    CHECK(reported == 2);
+    CHECK(visiblePopupButtons().empty());
+
+    clickAt({1200.0f, 1200.0f});
+    CHECK(reported == 2);
 
     config.block.state = Block::State::Created;
     config.block.diagnostic.clear();
     pump();
-    CHECK(visiblePopupButtons().empty());
+    clickAt(skullCenter());
+    CHECK(reported == 2);
 }

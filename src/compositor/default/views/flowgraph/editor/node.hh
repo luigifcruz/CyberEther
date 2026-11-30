@@ -65,34 +65,11 @@ struct FlowgraphDiagnosticTooltip {
     Sakura::Stack header;
     Sakura::Divider divider;
     Sakura::Text message;
+    Sakura::Divider hintDivider;
+    Sakura::Text hintIcon;
     Sakura::Text hint;
+    Sakura::Stack hintRow;
     Sakura::Stack content;
-};
-
-struct FlowgraphDiagnosticPopup {
-    static constexpr F32 WrapWidth = 420.0f;
-    static constexpr F32 MessageMaxHeight = 220.0f;
-    static constexpr F32 ButtonHeight = 30.0f;
-
-    void update(const std::string& id,
-                const std::string& message,
-                const std::string& colorKey,
-                Sakura::Callback<void()> onReport);
-    Sakura::NodeOverlay overlay();
-
- private:
-    Sakura::Callback<void()> onReport;
-    Sakura::Text headerIcon;
-    Sakura::Text headerLabel;
-    Sakura::Stack header;
-    Sakura::Divider divider;
-    Sakura::Text message;
-    Sakura::ScrollArea messageScroll;
-    Sakura::Spacer footerSpacer;
-    Sakura::PillButton reportButton;
-    Sakura::Stack footer;
-    Sakura::Stack content;
-    Sakura::Panel panel;
 };
 
 struct FlowgraphNode {
@@ -228,13 +205,11 @@ struct FlowgraphNode {
     std::vector<std::unique_ptr<Sakura::NodeSurface>> surfaces;
     std::vector<std::unique_ptr<FlowgraphPinTooltip>> pinTooltips;
     FlowgraphDiagnosticTooltip diagnosticTooltip;
-    FlowgraphDiagnosticPopup diagnosticPopup;
     std::vector<FlowgraphNodeMenu::DeviceOption> deviceOptions;
     FlowgraphNodeMenu menu;
     FlowgraphNodeInspector inspector;
     bool menuOpen = false;
     bool inspectorOpen = false;
-    bool diagnosticOpen = false;
     bool layoutChanged = false;
     std::optional<Layout> emittedLayout;
 };
