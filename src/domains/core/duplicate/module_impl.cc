@@ -51,6 +51,11 @@ Result DuplicateImpl::validate() {
         return Result::ERROR;
     }
 
+    if (!IsResidencyName(config.residency)) {
+        JST_ERROR("[DUPLICATE] Invalid memory residency: {}.", config.residency);
+        return Result::ERROR;
+    }
+
     const auto configuredTargetDevice = StringToDevice(config.outputDevice);
     const auto candidateTargetDevice = (configuredTargetDevice == DeviceType::None)
         ? device()
@@ -83,7 +88,7 @@ Result DuplicateImpl::create() {
     // Setup output buffer.
 
     Buffer::Config outputConfig{};
-    outputConfig.hostAccessible = hostAccessible;
+    outputConfig.residency = StringToResidency(residency);
     JST_CHECK(output.create(validatedTargetDevice,
                             input.dtype(),
                             input.shape(),

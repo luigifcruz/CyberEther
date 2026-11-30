@@ -15,7 +15,7 @@ struct DuplicateImpl : public Block::Impl, public DynamicConfig<Blocks::Duplicat
 };
 
 Result DuplicateImpl::configure() {
-    moduleConfig->hostAccessible = hostAccessible;
+    moduleConfig->residency = residency;
     moduleConfig->outputDevice = outputDevice;
 
     return Result::SUCCESS;
@@ -39,10 +39,14 @@ Result DuplicateImpl::define() {
                                     }}}));
 
     if (StringToDevice(config.outputDevice) != DeviceType::CPU) {
-        JST_CHECK(defineInterfaceConfig("hostAccessible",
-                                        "Host Accessible",
-                                        "When enabled, the output buffer can be accessed from the CPU.",
-                                        {{"type", "bool"}}));
+        JST_CHECK(defineInterfaceConfig("residency",
+                                        "Memory",
+                                        "Where the output buffer lives and whether the CPU can read it.",
+                                        {{"type", "dropdown"}, {"options", Parser::Sequence{
+                                            Parser::Map{{"label", "Device"}, {"value", "device"}},
+                                            Parser::Map{{"label", "Shared"}, {"value", "shared"}},
+                                            Parser::Map{{"label", "Host"}, {"value", "host"}},
+                                        }}}));
     }
 
     return Result::SUCCESS;

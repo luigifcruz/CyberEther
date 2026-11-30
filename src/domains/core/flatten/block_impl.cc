@@ -28,7 +28,7 @@ Result FlattenImpl::validate() {
 }
 
 Result FlattenImpl::configure() {
-    duplicateModuleConfig->hostAccessible = false;
+    duplicateModuleConfig->residency = "device";
     duplicateModuleConfig->outputDevice = GetDeviceName(device());
 
     return Result::SUCCESS;

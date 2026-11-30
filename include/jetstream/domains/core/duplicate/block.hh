@@ -7,11 +7,11 @@ namespace Jetstream::Blocks {
 
 struct Duplicate : public Block::Config {
     std::string outputDevice = "cpu";
-    bool hostAccessible = true;
+    std::string residency = "host";
 
     JST_BLOCK_TYPE(duplicate);
     JST_BLOCK_DOMAIN("Core");
-    JST_BLOCK_PARAMS(hostAccessible, outputDevice);
+    JST_BLOCK_PARAMS(residency, outputDevice);
     JST_BLOCK_DESCRIPTION(
         "Duplicate",
         "Copies and transfers signal data.",
@@ -40,8 +40,9 @@ struct Duplicate : public Block::Config {
         "|---|---|---|---|\n"
         "| **Output Device** | CPU | None, CPU, CUDA, Metal, Vulkan | Memory the output"
         " lives in. None keeps the device of the input. |\n"
-        "| **Host Accessible** | On | On, Off | Makes the output readable from the CPU."
-        " Hidden for CPU. |\n"
+        "| **Memory** | Host | Device, Shared, Host | Device prefers GPU memory, Shared"
+        " is also readable from the CPU, and Host lives in system memory for a CPU "
+        "input. Hidden for CPU. |\n"
         "\n"
         "## Recipes\n"
         "\n"
@@ -53,8 +54,8 @@ struct Duplicate : public Block::Config {
         "CPU memory | 8 batches x 8,192 samples in CUDA memory the CPU can read |\n"
         "| Bring results back | Defaults | 8,192 bins in CUDA memory | 8,192 bins in "
         "CPU memory |\n"
-        "| Copy on the same device | Output Device None | 8,192 samples in CUDA memory "
-        "| 8,192 samples in a new CUDA buffer |\n"
+        "| Copy on the same device | Output Device None, Memory Device | 8,192 samples "
+        "in CUDA memory | 8,192 samples in a new CUDA buffer |\n"
         "\n"
         "## Troubleshooting\n"
         "\n"
@@ -63,9 +64,9 @@ struct Duplicate : public Block::Config {
         "| The block reports that the output device has no buffer backend in this build"
         " | Output Device names a backend the build lacks, such as CUDA on macOS | Pick"
         " CPU, or None to stay on the input device. |\n"
-        "| The block reports that the output must be host accessible for a CPU input | "
-        "Host Accessible is off for a CUDA output, or a Vulkan output on a GPU with its"
-        " own memory | Turn on Host Accessible. |\n"
+        "| The block reports that the output needs Shared or Host memory for a CPU "
+        "input | Memory is Device for a CUDA output, or a Vulkan output on a GPU with "
+        "its own memory | Pick Shared or Host. |\n"
         "| The block reports that it cannot map a Metal output to a CUDA input | A CUDA"
         " input can only be copied to CPU, CUDA, or Vulkan | Pick CPU, CUDA, or None. |\n"
         "\n"
@@ -73,8 +74,8 @@ struct Duplicate : public Block::Config {
         "\n"
         "Each cycle copies the whole input in one transfer when it is contiguous, and "
         "element by element in order when it is strided. When the devices differ, the "
-        "copy writes straight into the output memory as the input device sees it, so "
-        "some outputs must be host accessible.\n"
+        "copy writes straight into the output, so a CPU input needs an output the CPU "
+        "can write.\n"
         "\n"
         "## See Also\n"
         "\n"

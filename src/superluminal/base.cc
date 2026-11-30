@@ -913,7 +913,7 @@ Result Superluminal::Impl::createGraph() {
             auto blob = GraphToYaml({
                 {jst::fmt::format("data_{}_{}_{}", GetDeviceName(config.preferredDevice), sourceDomain, hash),
                     {"duplicate", deviceNameStr, {std::string(dtypeName)}, {
-                        {{"hostAccessible", "true"},
+                        {{"residency", "host"},
                          {"outputDevice", GetDeviceName(config.preferredDevice)}}},
                         {{"buffer", jst::fmt::format("${{graph.{}.output.buffer}}", blockName)}}}},
             });

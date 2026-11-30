@@ -171,7 +171,7 @@ Result FrameCaptureVulkan::create(Generic* viewport, const DeviceType& outputDev
             };
 
             const Buffer::Config config = {
-                .hostAccessible = (pimpl->outputDevice == DeviceType::CPU),
+                .residency = (pimpl->outputDevice == DeviceType::CPU) ? Residency::Host : Residency::Device,
             };
             JST_CHECK(pimpl->stagingTensors[i].create(DeviceType::Vulkan, DataType::U8, extent, config));
 

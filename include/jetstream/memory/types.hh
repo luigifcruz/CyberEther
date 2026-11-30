@@ -272,6 +272,24 @@ inline std::ostream& operator<<(std::ostream& os, const Location& location) {
 }
 
 //
+// Residency
+//
+
+enum class Residency : uint8_t {
+    Device = 0,
+    Shared = 1,
+    Host   = 2,
+};
+
+JETSTREAM_API const char* GetResidencyName(const Residency& residency);
+JETSTREAM_API bool IsResidencyName(const std::string& residency);
+JETSTREAM_API Residency StringToResidency(const std::string& residency);
+
+inline std::ostream& operator<<(std::ostream& os, const Residency& residency) {
+    return os << GetResidencyName(residency);
+}
+
+//
 // Index Shape
 //
 
@@ -371,6 +389,7 @@ template<> struct DataTypeToType<DataType::CU64> { using type = CU64; };
 
 template <> struct jst::fmt::formatter<Jetstream::DeviceType> : ostream_formatter {};
 template <> struct jst::fmt::formatter<Jetstream::Location> : ostream_formatter {};
+template <> struct jst::fmt::formatter<Jetstream::Residency> : ostream_formatter {};
 template <> struct jst::fmt::formatter<Jetstream::DataType> : ostream_formatter {};
 
 #endif  // JETSTREAM_MEMORY_TYPES_HH
