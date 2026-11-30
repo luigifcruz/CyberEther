@@ -229,21 +229,6 @@ Result SoapySdrStream::queryCapabilities() {
 
     const std::size_t channels = api.getNumChannels(device, Abi::RX);
     caps.receiveChannels = api.lastStatus() == 0 && channels > 0 ? channels : 1;
-    if (caps.receiveChannels > 1) {
-        std::vector<std::size_t> indices(caps.receiveChannels);
-        for (U64 channel = 0; channel < caps.receiveChannels; ++channel) {
-            indices[channel] = channel;
-        }
-        const SoapyKwargs none;
-        const SoapyKwargsView view(none);
-        auto* probe = api.setupStream(device, Abi::RX, Abi::FormatCF32, indices.data(),
-                                      indices.size(), view.get());
-        if (probe) {
-            api.closeStream(device, probe);
-        } else {
-            caps.receiveChannels = 1;
-        }
-    }
 
     channelAntennaLists.assign(caps.receiveChannels, {});
     openedAntennas.assign(caps.receiveChannels, {});
@@ -458,6 +443,11 @@ Result SoapySdrStream::open() {
     const SoapyKwargsView view(arguments);
     stream = api.setupStream(device, Abi::RX, SoapyFormatName(requestedSettings.format),
                              channels.data(), channels.size(), view.get());
+    if (!stream && receiveChannels > 1) {
+        JST_ERROR("[SDR_SOAPY] Failed to set up {} receivers together on {}: {}",
+                  receiveChannels, deviceInfo.label, failure());
+        return Result::ERROR;
+    }
     if (!stream) {
         JST_ERROR("[SDR_SOAPY] Failed to set up the receive stream: {}", failure());
         return Result::ERROR;

@@ -148,6 +148,8 @@ struct FakeRadio {
     std::size_t streamChannels = 0;
     int startFlags = 0;
     F64 gainStep = 0.0;
+    F64 multiStreamRateCeiling = 0.0;
+    std::size_t widestStream = 0;
 };
 
 FakeRadio& Fake() {
@@ -267,6 +269,9 @@ Radio::SoapyApi FakeApi() {
     };
     api.setGain = [](Abi::Device*, int, std::size_t, double) { return 0; };
     api.setSampleRate = [](Abi::Device*, int, std::size_t, double value) {
+        if (Fake().multiStreamRateCeiling > 0.0 && Fake().widestStream > 1) {
+            value = std::min(value, Fake().multiStreamRateCeiling);
+        }
         Fake().sampleRate = value + Fake().rateOffset;
         return 0;
     };
@@ -290,6 +295,7 @@ Radio::SoapyApi FakeApi() {
         }
         Fake().streamFormat = format;
         Fake().streamChannels = count;
+        Fake().widestStream = std::max(Fake().widestStream, count);
         Fake().streamArguments.clear();
         for (std::size_t i = 0; arguments && i < arguments->size; ++i) {
             Fake().streamArguments += std::string(arguments->keys[i]) + "=" + arguments->vals[i];
@@ -704,12 +710,30 @@ TEST_CASE("SoapySDR stream sets the antenna of each receiver", "[devices][sdr][s
     CHECK(Fake().antennaSets == std::vector<std::string>{"0:A", "1:A"});
 }
 
-TEST_CASE("SoapySDR stream offers one receiver when the driver streams one at a time",
+TEST_CASE("SoapySDR stream rejects receivers the driver cannot stream together",
           "[devices][sdr][soapy]") {
     const FakeRuntime runtime({.channels = 2, .singleChannelStreams = true});
     std::unique_ptr<Radio::Stream> stream;
     REQUIRE(Radio::Stream::Open("driver=soapy,serial=1234", stream) == Result::SUCCESS);
-    CHECK(stream->capabilities().receiveChannels == 1);
+    CHECK(stream->capabilities().receiveChannels == 2);
+    CHECK(stream->start({
+        .frequency = 100.0e6,
+        .sampleRate = 1.0e6,
+        .automaticGain = false,
+        .receiveChannels = 2,
+        .channelGains = {30.0, 30.0},
+    }) == Result::ERROR);
+    CHECK(stream->start({.frequency = 100.0e6, .sampleRate = 1.0e6}) == Result::SUCCESS);
+    CHECK(Fake().streamChannels == 1);
+}
+
+TEST_CASE("SoapySDR stream keeps a one-receiver rate on a radio that remembers wider streams",
+          "[devices][sdr][soapy]") {
+    const FakeRuntime runtime({.channels = 2, .multiStreamRateCeiling = 16.0e6});
+    auto stream = StartStream({.frequency = 100.0e6, .sampleRate = 61.44e6});
+    CHECK(Fake().widestStream == 1);
+    CHECK(Fake().sampleRate == 61.44e6);
+    CHECK(stream->applied().sampleRate == 61.44e6);
 }
 
 TEST_CASE("SoapySDR stream starts several receivers at a hardware time when required",
