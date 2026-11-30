@@ -8,6 +8,7 @@ subdir('platform')
 subdir('agent')
 subdir('compositor')
 subdir('superluminal')
+subdir('samurai')
 subdir('runtime')
 
 if jst_is_browser

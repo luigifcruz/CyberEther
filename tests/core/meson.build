@@ -106,6 +106,9 @@ core_test_domains = {
         'runtime/native.cc',
         'runtime/python.cc',
     ],
+    'samurai': [
+        'samurai/compiler.cc',
+    ],
     'serialization': [
         'serialization/interface_format.cc',
         'serialization/conversions.cc',

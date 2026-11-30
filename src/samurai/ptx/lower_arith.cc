@@ -1,0 +1,244 @@
+#include "samurai/ptx/lower.hh"
+
+namespace Jetstream::detail::samurai::Ptx {
+
+bool LowerArith(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
+    auto& out = ctx.out();
+    const auto& ir = ctx.ir();
+
+    switch (in.op) {
+        case OpCode::ConstInt:
+            out << "    mov" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id) << ", ";
+            if (IsIRSigned(in.type)) {
+                out << static_cast<I64>(in.immU64);
+            } else {
+                out << in.immU64;
+            }
+            out << ";\n";
+            return true;
+
+        case OpCode::ConstFloat:
+            if (in.type == IRType::F32) {
+                out << "    mov.f32 " << ctx.reg(in.id) << ", "
+                    << PtxContext::HexF32(static_cast<F32>(in.immF64)) << ";\n";
+            } else {
+                out << "    mov.f64 " << ctx.reg(in.id) << ", "
+                    << PtxContext::HexF64(in.immF64) << ";\n";
+            }
+            return true;
+
+        case OpCode::ConstBool:
+            out << "    setp.ne.u32 " << ctx.reg(in.id) << ", " << (in.immU64 ? 1 : 0) << ", 0;\n";
+            return true;
+
+        case OpCode::BuiltIn: {
+            auto emitDim = [&](const char* regName) {
+                out << "    mov.u32 %tu0, " << regName << ";\n";
+                out << "    cvt.u64.u32 " << ctx.reg(in.id) << ", %tu0;\n";
+            };
+            auto emitGid = [&](const char* cta, const char* ntid, const char* tid) {
+                out << "    mov.u32 %tu0, " << cta << ";\n";
+                out << "    mov.u32 %tu1, " << ntid << ";\n";
+                out << "    mov.u32 %tu2, " << tid << ";\n";
+                out << "    cvt.u64.u32 %td0, %tu0;\n";
+                out << "    cvt.u64.u32 %td1, %tu1;\n";
+                out << "    cvt.u64.u32 %td2, %tu2;\n";
+                out << "    mad.lo.u64 " << ctx.reg(in.id) << ", %td0, %td1, %td2;\n";
+            };
+            switch (in.builtIn) {
+                case BuiltInKind::GidX:  emitGid("%ctaid.x", "%ntid.x", "%tid.x"); break;
+                case BuiltInKind::GidY:  emitGid("%ctaid.y", "%ntid.y", "%tid.y"); break;
+                case BuiltInKind::GidZ:  emitGid("%ctaid.z", "%ntid.z", "%tid.z"); break;
+                case BuiltInKind::LidX:  emitDim("%tid.x"); break;
+                case BuiltInKind::LidY:  emitDim("%tid.y"); break;
+                case BuiltInKind::LidZ:  emitDim("%tid.z"); break;
+                case BuiltInKind::WidX:  emitDim("%ctaid.x"); break;
+                case BuiltInKind::WidY:  emitDim("%ctaid.y"); break;
+                case BuiltInKind::WidZ:  emitDim("%ctaid.z"); break;
+                case BuiltInKind::WdimX: emitDim("%ntid.x"); break;
+                case BuiltInKind::WdimY: emitDim("%ntid.y"); break;
+                case BuiltInKind::WdimZ: emitDim("%ntid.z"); break;
+            }
+            return true;
+        }
+
+        case OpCode::ScalarParam:
+            out << "    mov" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
+                << ", %sp" << in.paramIndex << ";\n";
+            return true;
+
+        case OpCode::Add:
+            out << "    add" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
+                << ", " << ctx.reg(in.args[0]) << ", " << analysis.immOrReg(ctx, in.args[1]) << ";\n";
+            return true;
+
+        case OpCode::Sub:
+            out << "    sub" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
+                << ", " << analysis.immOrReg(ctx, in.args[0]) << ", " << analysis.immOrReg(ctx, in.args[1]) << ";\n";
+            return true;
+
+        case OpCode::Mul:
+            if (IsIRFloat(in.type)) {
+                out << "    mul" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
+                    << ", " << ctx.reg(in.args[0]) << ", " << ctx.reg(in.args[1]) << ";\n";
+            } else {
+                out << "    mul.lo" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
+                    << ", " << ctx.reg(in.args[0]) << ", " << analysis.immOrReg(ctx, in.args[1]) << ";\n";
+            }
+            return true;
+
+        case OpCode::Div:
+            if (IsIRFloat(in.type)) {
+                out << "    div.rn" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
+                    << ", " << ctx.reg(in.args[0]) << ", " << ctx.reg(in.args[1]) << ";\n";
+            } else {
+                out << "    div" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
+                    << ", " << ctx.reg(in.args[0]) << ", " << analysis.immOrReg(ctx, in.args[1]) << ";\n";
+            }
+            return true;
+
+        case OpCode::Mod:
+            out << "    rem" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
+                << ", " << ctx.reg(in.args[0]) << ", " << analysis.immOrReg(ctx, in.args[1]) << ";\n";
+            return true;
+
+        case OpCode::Neg:
+            out << "    neg" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
+                << ", " << ctx.reg(in.args[0]) << ";\n";
+            return true;
+
+        case OpCode::BitAnd:
+            out << "    and" << PtxContext::BitSuffix(in.type) << " " << ctx.reg(in.id)
+                << ", " << ctx.reg(in.args[0]) << ", " << analysis.immOrReg(ctx, in.args[1]) << ";\n";
+            return true;
+
+        case OpCode::BitOr:
+            out << "    or" << PtxContext::BitSuffix(in.type) << " " << ctx.reg(in.id)
+                << ", " << ctx.reg(in.args[0]) << ", " << analysis.immOrReg(ctx, in.args[1]) << ";\n";
+            return true;
+
+        case OpCode::BitXor:
+            out << "    xor" << PtxContext::BitSuffix(in.type) << " " << ctx.reg(in.id)
+                << ", " << ctx.reg(in.args[0]) << ", " << analysis.immOrReg(ctx, in.args[1]) << ";\n";
+            return true;
+
+        case OpCode::LogNot:
+            out << "    not.pred " << ctx.reg(in.id) << ", " << ctx.reg(in.args[0]) << ";\n";
+            return true;
+
+        case OpCode::LogAnd:
+            out << "    and.pred " << ctx.reg(in.id) << ", " << ctx.reg(in.args[0])
+                << ", " << ctx.reg(in.args[1]) << ";\n";
+            return true;
+
+        case OpCode::LogOr:
+            out << "    or.pred " << ctx.reg(in.id) << ", " << ctx.reg(in.args[0])
+                << ", " << ctx.reg(in.args[1]) << ";\n";
+            return true;
+
+        case OpCode::Shl: {
+            std::string amt = analysis.immOrReg(ctx, in.args[1]);
+            if (!analysis.isIntConst(in.args[1]) && IRTypeSize(ir.typeOf(in.args[1])) == 8) {
+                out << "    cvt.u32.u64 %tu0, " << amt << ";\n";
+                amt = "%tu0";
+            }
+            out << "    shl" << PtxContext::BitSuffix(in.type) << " " << ctx.reg(in.id)
+                << ", " << ctx.reg(in.args[0]) << ", " << amt << ";\n";
+            return true;
+        }
+
+        case OpCode::Shr: {
+            std::string amt = analysis.immOrReg(ctx, in.args[1]);
+            if (!analysis.isIntConst(in.args[1]) && IRTypeSize(ir.typeOf(in.args[1])) == 8) {
+                out << "    cvt.u32.u64 %tu0, " << amt << ";\n";
+                amt = "%tu0";
+            }
+            out << "    shr" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
+                << ", " << ctx.reg(in.args[0]) << ", " << amt << ";\n";
+            return true;
+        }
+
+        case OpCode::Eq:
+        case OpCode::Ne:
+        case OpCode::Lt:
+        case OpCode::Le:
+        case OpCode::Gt:
+        case OpCode::Ge: {
+            const IRType ot = ir.typeOf(in.args[0]);
+            const char* cmp = (in.op == OpCode::Eq) ? "eq" :
+                              (in.op == OpCode::Ne) ? "ne" :
+                              (in.op == OpCode::Lt) ? "lt" :
+                              (in.op == OpCode::Le) ? "le" :
+                              (in.op == OpCode::Gt) ? "gt" : "ge";
+            out << "    setp." << cmp << PtxContext::ArithSuffix(ot) << " " << ctx.reg(in.id)
+                << ", " << ctx.reg(in.args[0]) << ", " << analysis.immOrReg(ctx, in.args[1]) << ";\n";
+            return true;
+        }
+
+        case OpCode::Select:
+            out << "    selp" << PtxContext::BitSuffix(in.type) << " " << ctx.reg(in.id)
+                << ", " << analysis.immOrReg(ctx, in.args[1])
+                << ", " << analysis.immOrReg(ctx, in.args[2])
+                << ", " << ctx.reg(in.args[0]) << ";\n";
+            return true;
+
+        case OpCode::Cast: {
+            const IRType src = ir.typeOf(in.args[0]);
+            const IRType dst = in.type;
+            const std::string sfx = PtxContext::ArithSuffix(src);
+            const std::string dfx = PtxContext::ArithSuffix(dst);
+            if (sfx == dfx) {
+                if (dst == IRType::U8 && IRTypeSize(src) > 1) {
+                    out << "    and.b32 " << ctx.reg(in.id) << ", " << ctx.reg(in.args[0]) << ", 255;\n";
+                } else if (dst == IRType::U16 && IRTypeSize(src) > 2) {
+                    out << "    and.b32 " << ctx.reg(in.id) << ", " << ctx.reg(in.args[0]) << ", 65535;\n";
+                } else if (dst == IRType::I8 && IRTypeSize(src) > 1) {
+                    out << "    cvt.s32.s8 " << ctx.reg(in.id) << ", " << ctx.reg(in.args[0]) << ";\n";
+                } else if (dst == IRType::I16 && IRTypeSize(src) > 2) {
+                    out << "    cvt.s32.s16 " << ctx.reg(in.id) << ", " << ctx.reg(in.args[0]) << ";\n";
+                } else {
+                    out << "    mov" << dfx << " " << ctx.reg(in.id) << ", " << ctx.reg(in.args[0]) << ";\n";
+                }
+            } else {
+                std::string rnd;
+                if (IsIRFloat(dst) && !IsIRFloat(src)) rnd = ".rn";
+                else if (!IsIRFloat(dst) && IsIRFloat(src)) rnd = ".rzi";
+                else if (dst == IRType::F32 && src == IRType::F64) rnd = ".rn";
+                out << "    cvt" << rnd << dfx << sfx << " " << ctx.reg(in.id)
+                    << ", " << ctx.reg(in.args[0]) << ";\n";
+                if (dst == IRType::U8 && IRTypeSize(src) > 1) {
+                    out << "    and.b32 " << ctx.reg(in.id) << ", " << ctx.reg(in.id) << ", 255;\n";
+                } else if (dst == IRType::U16 && IRTypeSize(src) > 2) {
+                    out << "    and.b32 " << ctx.reg(in.id) << ", " << ctx.reg(in.id) << ", 65535;\n";
+                } else if (dst == IRType::I8 && IRTypeSize(src) > 1) {
+                    out << "    cvt.s32.s8 " << ctx.reg(in.id) << ", " << ctx.reg(in.id) << ";\n";
+                } else if (dst == IRType::I16 && IRTypeSize(src) > 2) {
+                    out << "    cvt.s32.s16 " << ctx.reg(in.id) << ", " << ctx.reg(in.id) << ";\n";
+                }
+            }
+            return true;
+        }
+
+        case OpCode::Bitcast:
+            out << "    mov" << PtxContext::BitSuffix(in.type) << " " << ctx.reg(in.id)
+                << ", " << ctx.reg(in.args[0]) << ";\n";
+            return true;
+
+        case OpCode::VecMake:
+            for (std::size_t l = 0; l < in.args.size(); ++l) {
+                out << "    mov" << ((in.type == IRType::F32x4 || in.type == IRType::F32x2) ? ".f32" : ".u32")
+                    << " %v" << in.id << "_" << l << ", " << ctx.reg(in.args[l]) << ";\n";
+            }
+            return true;
+
+        case OpCode::VecExtract:
+            out << "    mov" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
+                << ", %v" << in.args[0] << "_" << in.immU64 << ";\n";
+            return true;
+
+        default:
+            return false;
+    }
+}
+
+}  // namespace Jetstream::detail::samurai::Ptx

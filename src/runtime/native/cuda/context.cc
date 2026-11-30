@@ -154,6 +154,21 @@ Result NativeCudaRuntimeContext::createKernelFromPtx(const std::string& name,
     return Result::SUCCESS;
 }
 
+Result NativeCudaRuntimeContext::createKernelFromSamurai(const std::string& name,
+                                                         const std::string& source,
+                                                         const Samurai::SpecMap& specs) {
+    Samurai::Options options;
+    options.target = Samurai::Target::PTX;
+    options.arch = jst::fmt::format("sm_{}", Backend::State<DeviceType::CUDA>()->getComputeCapability());
+
+    Samurai::Artifact artifact;
+    JST_CHECK(Samurai::Compile(source, specs, options, artifact));
+
+    JST_TRACE("[RUNTIME_CONTEXT_NATIVE_CUDA] Generated Samurai PTX ({}):\n{}", name, artifact.ptx);
+
+    return createKernelFromPtx(name, artifact.ptx, artifact.kernelName);
+}
+
 Result NativeCudaRuntimeContext::scheduleKernel(const std::string& name,
                                                 const cudaStream_t& stream,
                                                 const Extent3D<U64>& grid,
