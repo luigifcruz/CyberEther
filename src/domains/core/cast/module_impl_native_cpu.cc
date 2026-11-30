@@ -197,6 +197,46 @@ Result CastImplNativeCpu::kernelConvert() {
         }
     };
 
+    // Fast path for float to signed integer on contiguous buffers, such as
+    // CF32 to CI16 for recording. A plain loop the compiler can vectorize.
+    // It gives the same values as convert(): NaN becomes 0, values are
+    // rounded to nearest even, then saturated.
+    if constexpr (std::is_same_v<InScalar, F32> &&
+                  std::is_integral_v<OutScalar> &&
+                  std::is_signed_v<OutScalar> &&
+                  sizeof(OutScalar) <= 2 &&
+                  IsComplex<In> == IsComplex<Out>) {
+        if (input.contiguous() && output.contiguous() && input.size() == output.size()) {
+            constexpr U64 kScalars = IsComplex<In> ? 2 : 1;
+            const U64 count = input.size() * kScalars;
+            const F32* src = reinterpret_cast<const F32*>(input.data());
+            OutScalar* dst = reinterpret_cast<OutScalar*>(output.data());
+
+            const F32 gain = static_cast<F32>(outputGain);
+            // Clamping before rounding keeps |v| small enough for the
+            // 1.5 * 2^23 rounding trick and gives the same saturated result.
+            const F32 high = gain;
+            const F32 low = -gain - 1.0f;
+            constexpr F32 kRound = 12582912.0f;
+            const I32 maxOut = static_cast<I32>(outputMax);
+            const I32 minOut = -maxOut - 1;
+
+            for (U64 i = 0; i < count; ++i) {
+                F32 v = src[i] * gain;
+                v = (v == v) ? v : 0.0f;
+                v = (v < low) ? low : v;
+                v = (v > high) ? high : v;
+                v = (v + kRound) - kRound;
+                I32 r = static_cast<I32>(v);
+                r = (r < minOut) ? minOut : r;
+                r = (r > maxOut) ? maxOut : r;
+                dst[i] = static_cast<OutScalar>(r);
+            }
+
+            return Result::SUCCESS;
+        }
+    }
+
     if constexpr (IsComplex<In>) {
         return AutomaticIterator<const In, Out>(
             [=](const auto& in, auto& out) {

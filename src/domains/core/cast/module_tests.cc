@@ -869,6 +869,45 @@ TEST_CASE("Cast Module - CF32 to CI8 rounds and clips", "[modules][cast][CI8][qu
     }
 }
 
+TEST_CASE("Cast Module - CF32 to CI16 rounds half to even and saturates",
+          "[modules][cast][CI16][quantize]") {
+    auto implementations = CastImplementations();
+    REQUIRE(!implementations.empty());
+
+    constexpr F32 kStep = 1.0f / 32768.0f;
+    constexpr F32 kInf = std::numeric_limits<F32>::infinity();
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+            TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
+
+            Modules::Cast config;
+            config.outputType = "CI16";
+            ctx.setConfig(config);
+
+            auto input = ctx.createTensor<CF32>({6});
+            input.at(0) = {0.5f * kStep, 1.5f * kStep};
+            input.at(1) = {2.5f * kStep, -1.5f * kStep};
+            input.at(2) = {-2.5f * kStep, 32766.5f * kStep};
+            input.at(3) = {1.0f, -1.0f};
+            input.at(4) = {kInf, -kInf};
+            input.at(5) = {std::numeric_limits<F32>::quiet_NaN(), -32768.6f * kStep};
+            ctx.setInput("buffer", input);
+
+            REQUIRE(ctx.run() == Result::SUCCESS);
+
+            auto& out = ctx.output("buffer");
+            REQUIRE(out.dtype() == DataType::CI16);
+            REQUIRE(out.at<CI16>(0) == CI16(0, 2));
+            REQUIRE(out.at<CI16>(1) == CI16(2, -2));
+            REQUIRE(out.at<CI16>(2) == CI16(-2, 32766));
+            REQUIRE(out.at<CI16>(3) == CI16(32767, -32768));
+            REQUIRE(out.at<CI16>(4) == CI16(32767, -32768));
+            REQUIRE(out.at<CI16>(5) == CI16(0, -32768));
+        }
+    }
+}
+
 TEST_CASE("Cast Module - CF32 to CI8 inverts CI8 to CF32", "[modules][cast][CI8][roundtrip]") {
     auto implementations = CastImplementations();
     REQUIRE(!implementations.empty());
