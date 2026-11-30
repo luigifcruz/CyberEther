@@ -142,12 +142,27 @@ void FlowgraphDiagnosticTooltip::update(const std::string& id,
         {.child = &this->message},
     };
     if (reportable) {
-        hint.update({
-            .str = "Click icon to report a problem.",
-            .tone = Sakura::Text::Tone::Secondary,
-            .scale = Sakura::Typography::Scale::Small,
+        hintDivider.update({.spacing = 0.0f});
+        hintIcon.update({
+            .str = ICON_LC_BUG,
+            .colorKey = colorKey,
         });
-        items.push_back({.child = &hint});
+        hint.update({
+            .str = "Click the skull to report this problem.",
+            .font = Sakura::Text::Font::Bold,
+            .colorKey = colorKey,
+            .wrapped = true,
+        });
+        hintRow.update({
+            .axis = Sakura::Stack::Axis::Horizontal,
+            .spacing = Sakura::Spacing::Medium,
+            .items = {
+                {.child = &hintIcon},
+                {.child = &hint, .shrink = 1.0f},
+            },
+        });
+        items.push_back({.child = &hintDivider});
+        items.push_back({.child = &hintRow});
     }
     content.update({
         .items = std::move(items),
@@ -163,88 +178,6 @@ Sakura::NodeOverlay FlowgraphDiagnosticTooltip::overlay() {
     return {
         .content = [this]() {
             return tooltip.show();
-        },
-    };
-}
-
-void FlowgraphDiagnosticPopup::update(const std::string& id,
-                                      const std::string& message,
-                                      const std::string& colorKey,
-                                      Sakura::Callback<void()> onReport) {
-    this->onReport = std::move(onReport);
-    headerIcon.update({
-        .str = ICON_LC_TRIANGLE_ALERT,
-        .colorKey = colorKey,
-    });
-    headerLabel.update({.str = "Diagnostic"});
-    header.update({
-        .axis = Sakura::Stack::Axis::Horizontal,
-        .spacing = Sakura::Spacing::Medium,
-        .items = {
-            {.child = &headerIcon},
-            {.child = &headerLabel},
-        },
-    });
-    divider.update({.spacing = 0.0f});
-    this->message.update({
-        .str = message,
-        .wrapped = true,
-    });
-    messageScroll.update({
-        .id = id + "DiagnosticPopup:scroll",
-        .content = &this->message,
-        .height = 0.0f,
-        .maxHeight = MessageMaxHeight,
-        .alwaysScrollbar = false,
-        .border = false,
-        .overlay = true,
-    });
-    footerSpacer.update({});
-    reportButton.update({
-        .icon = ICON_LC_BUG,
-        .label = "Report Problem",
-        .colorKey = "action_btn_text",
-        .backgroundColorKey = "action_btn",
-        .hoverColorKey = "action_btn_hovered",
-        .raised = true,
-        .height = ButtonHeight,
-        .onClick = [this]() {
-            if (this->onReport) {
-                this->onReport();
-            }
-        },
-    });
-    footer.update({
-        .axis = Sakura::Stack::Axis::Horizontal,
-        .spacing = Sakura::Spacing::Small,
-        .items = {
-            {.child = &footerSpacer, .grow = 1.0f},
-            {.child = &reportButton},
-        },
-    });
-    content.update({
-        .spacing = Sakura::Spacing::Medium,
-        .items = {
-            {.child = &header},
-            {.child = &divider},
-            {.child = &messageScroll, .shrink = 1.0f},
-            {.child = &footer},
-        },
-    });
-    const F32 popupWidth = WrapWidth - 2.0f * Sakura::Spacing::Medium;
-    panel.update({
-        .id = id + "DiagnosticPopup:panel",
-        .content = &content,
-        .size = {popupWidth, 0.0f},
-        .maxWidth = popupWidth,
-        .transparent = true,
-    });
-}
-
-Sakura::NodeOverlay FlowgraphDiagnosticPopup::overlay() {
-    return {
-        .content = [this]() -> Sakura::Component* {
-            return &panel;
         },
     };
 }
@@ -385,20 +318,9 @@ void FlowgraphNode::update(Config config) {
 
     const bool hasDiagnostic = !block.diagnostic.empty() && nodeState != NodeEditor::NodeState::Normal;
     const bool reportableError = isErrored && hasDiagnostic && static_cast<bool>(this->config.onReportProblem);
-    if (!reportableError) {
-        diagnosticOpen = false;
-    }
     const std::string diagnosticColor = nodeState == NodeEditor::NodeState::Error ? "node_outline_error"
                                                                                   : "node_outline_pending";
     diagnosticTooltip.update(this->config.id, block.diagnostic, diagnosticColor, reportableError);
-    if (diagnosticOpen) {
-        diagnosticPopup.update(this->config.id, block.diagnostic, diagnosticColor, [this]() {
-            diagnosticOpen = false;
-            if (this->config.onReportProblem) {
-                this->config.onReportProblem();
-            }
-        });
-    }
 
     nodeSpec = {
         .id = this->config.id,
@@ -408,12 +330,10 @@ void FlowgraphNode::update(Config config) {
         .state = nodeState,
         .diagnostic = hasDiagnostic ? block.diagnostic : std::string(),
         .diagnosticTooltip = hasDiagnostic ? diagnosticTooltip.overlay() : Sakura::NodeOverlay{},
-        .diagnosticPopup = diagnosticOpen ? diagnosticPopup.overlay() : Sakura::NodeOverlay{},
         .onDiagnosticClick = reportableError ? Sakura::Callback<void()>([this]() {
-            diagnosticOpen = !diagnosticOpen;
-        }) : Sakura::Callback<void()>(),
-        .onDiagnosticDismiss = diagnosticOpen ? Sakura::Callback<void()>([this]() {
-            diagnosticOpen = false;
+            if (this->config.onReportProblem) {
+                this->config.onReportProblem();
+            }
         }) : Sakura::Callback<void()>(),
         .collapsible = hasConfigFields,
         .collapsed = block.configCollapsed,
