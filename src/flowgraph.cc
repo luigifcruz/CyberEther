@@ -434,6 +434,36 @@ Result MigrateSoapyBlocks(Parser::Map& root) {
     return Result::SUCCESS;
 }
 
+Result MigrateDuplicateBlocks(Parser::Map& root) {
+    if (!root.contains("graph") || root.at("graph").type() != typeid(Parser::Sequence)) {
+        return Result::SUCCESS;
+    }
+    auto& graph = std::any_cast<Parser::Sequence&>(root.at("graph"));
+    for (auto& entry : graph) {
+        if (entry.type() != typeid(Parser::Map)) {
+            continue;
+        }
+        auto& block = std::any_cast<Parser::Map&>(entry);
+        if (Parser::Get<std::string>(block, "module") != "duplicate" || !block.contains("config") ||
+            block.at("config").type() != typeid(Parser::Map)) {
+            continue;
+        }
+        auto& config = std::any_cast<Parser::Map&>(block.at("config"));
+        if (!config.contains("hostAccessible")) {
+            continue;
+        }
+        bool hostAccessible = true;
+        if (Parser::Deserialize(config, "hostAccessible", hostAccessible) != Result::SUCCESS) {
+            hostAccessible = true;
+        }
+        if (!config.contains("residency")) {
+            config["residency"] = std::string(hostAccessible ? "host" : "device");
+        }
+        config.erase("hostAccessible");
+    }
+    return Result::SUCCESS;
+}
+
 }  // namespace
 
 Result FlowgraphDocument::encode(std::string& yaml) const {
@@ -1559,6 +1589,7 @@ Result Flowgraph::importFromBlob(const std::vector<char>& blob) {
 
     JST_CHECK(MigrateFlowgraphVersion100To200(root));
     JST_CHECK(MigrateSoapyBlocks(root));
+    JST_CHECK(MigrateDuplicateBlocks(root));
 
     FlowgraphDocument document;
     JST_CHECK(document.deserialize(root));

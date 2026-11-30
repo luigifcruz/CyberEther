@@ -79,6 +79,31 @@ std::string_view LocationName(const Location& loc) {
     return names.at(loc);
 }
 
+const char* GetResidencyName(const Residency& residency) {
+    switch (residency) {
+        case Residency::Device: return "device";
+        case Residency::Shared: return "shared";
+        case Residency::Host:   return "host";
+    }
+    return "device";
+}
+
+bool IsResidencyName(const std::string& residency) {
+    const auto normalized = NormalizeDeviceName(residency);
+    return normalized == "device" || normalized == "shared" || normalized == "host";
+}
+
+Residency StringToResidency(const std::string& residency) {
+    const auto normalized = NormalizeDeviceName(residency);
+    if (normalized == "shared") {
+        return Residency::Shared;
+    }
+    if (normalized == "host") {
+        return Residency::Host;
+    }
+    return Residency::Device;
+}
+
 std::size_t DataTypeSize(const DataType& type) {
     switch (type) {
         case DataType::F32:  return sizeof(F32);

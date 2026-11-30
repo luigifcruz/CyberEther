@@ -2,6 +2,8 @@
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
 
+#include <cstring>
+
 #include "jetstream/backend/base.hh"
 #include "jetstream/backend/devices/cuda/helpers.hh"
 #include "jetstream/logger.hh"
@@ -46,17 +48,25 @@ class CudaBackend final : public CudaBufferBackend, public Backend {
             return Result::ERROR;
         }
 
-        if (config.hostAccessible) {
+        if (config.residency != Residency::Device) {
             if (!CheckedPageAlignedSize(bytes, allocBytes)) {
                 JST_ERROR("[MEMORY:BUFFER:CUDA] Allocation size {} is too large.", bytes);
                 return Result::ERROR;
             }
-            JST_CUDA_CHECK(cudaMallocManaged(&buffer, allocBytes), [&] {
-                JST_ERROR("[MEMORY:BUFFER:CUDA] Failed to allocate managed memory: {}.", err);
-            });
-            allocationKind = AllocationKind::Managed;
-            hostAccessibleFlag = true;
-            locationState = Location::Unified;
+            if (config.residency == Residency::Host && !state->hasUnifiedMemory()) {
+                JST_CUDA_CHECK(cudaHostAlloc(&buffer, allocBytes,
+                                             cudaHostAllocMapped | cudaHostAllocPortable), [&] {
+                    JST_ERROR("[MEMORY:BUFFER:CUDA] Failed to allocate pinned host memory: {}.", err);
+                });
+                allocationKind = AllocationKind::Pinned;
+                locationState = Location::Host;
+            } else {
+                JST_CUDA_CHECK(cudaMallocManaged(&buffer, allocBytes), [&] {
+                    JST_ERROR("[MEMORY:BUFFER:CUDA] Failed to allocate managed memory: {}.", err);
+                });
+                allocationKind = AllocationKind::Managed;
+                locationState = Location::Unified;
+            }
 #if !defined(JST_OS_WINDOWS)
         } else if (state->canExportDeviceMemory()) {
             CUmemAllocationProp allocationProp = {};
@@ -102,7 +112,6 @@ class CudaBackend final : public CudaBufferBackend, public Backend {
 
             buffer = reinterpret_cast<void*>(devicePtr);
             allocationKind = AllocationKind::VirtualMemory;
-            hostAccessibleFlag = false;
             locationState = Location::Device;
 #endif
         } else {
@@ -114,13 +123,22 @@ class CudaBackend final : public CudaBufferBackend, public Backend {
                 JST_ERROR("[MEMORY:BUFFER:CUDA] Failed to allocate device memory: {}.", err);
             });
             allocationKind = AllocationKind::Device;
-            hostAccessibleFlag = false;
             locationState = Location::Device;
         }
 
-        JST_CUDA_CHECK(cudaMemset(buffer, 0, allocBytes), [&] {
-            JST_ERROR("[MEMORY:BUFFER:CUDA] Failed to clear memory: {}.", err);
-        });
+        if (allocationKind == AllocationKind::Pinned) {
+            std::memset(buffer, 0, allocBytes);
+        } else {
+            JST_CUDA_CHECK(cudaMemset(buffer, 0, allocBytes), [&] {
+                JST_ERROR("[MEMORY:BUFFER:CUDA] Failed to clear memory: {}.", err);
+            });
+        }
+
+        if (allocationKind == AllocationKind::Managed) {
+            JST_CUDA_CHECK(cudaDeviceSynchronize(), [&] {
+                JST_ERROR("[MEMORY:BUFFER:CUDA] Failed to synchronize after clearing memory: {}.", err);
+            });
+        }
 
         return Result::SUCCESS;
     }
@@ -198,7 +216,6 @@ class CudaBackend final : public CudaBufferBackend, public Backend {
             sizeBytes = source.size();
             borrowed = true;
             ownsMemory = false;
-            hostAccessibleFlag = true;
             locationState = source.location();
             externalDevice = DeviceType::CPU;
             allocationKind = AllocationKind::ImportedHost;
@@ -271,8 +288,7 @@ class CudaBackend final : public CudaBufferBackend, public Backend {
             sizeBytes = source.size();
             borrowed = true;
             ownsMemory = false;
-            hostAccessibleFlag = (source.location() == Location::Host || source.location() == Location::Unified);
-            locationState = source.location();
+            locationState = Location::Device;
             externalDevice = DeviceType::Vulkan;
             allocationKind = AllocationKind::ImportedVulkan;
             return Result::SUCCESS;
@@ -333,10 +349,6 @@ class CudaBackend final : public CudaBufferBackend, public Backend {
         return sizeBytes;
     }
 
-    bool hostAccessible() const override {
-        return hostAccessibleFlag;
-    }
-
     bool deviceNative() const override {
         return allocationKind == AllocationKind::Device ||
                allocationKind == AllocationKind::VirtualMemory ||
@@ -384,6 +396,9 @@ class CudaBackend final : public CudaBufferBackend, public Backend {
                 case AllocationKind::Device:
                     cudaFree(buffer);
                     break;
+                case AllocationKind::Pinned:
+                    cudaFreeHost(buffer);
+                    break;
                 default:
                     break;
             }
@@ -396,7 +411,6 @@ class CudaBackend final : public CudaBufferBackend, public Backend {
         allocBytes = 0;
         ownsMemory = true;
         borrowed = false;
-        hostAccessibleFlag = false;
         locationState = Location::None;
         externalDevice = DeviceType::None;
         allocationKind = AllocationKind::None;
@@ -407,6 +421,7 @@ class CudaBackend final : public CudaBufferBackend, public Backend {
         None,
         Device,
         Managed,
+        Pinned,
         VirtualMemory,
         ImportedHost,
         ImportedVulkan,
@@ -425,7 +440,6 @@ class CudaBackend final : public CudaBufferBackend, public Backend {
     U64 allocBytes = 0;
     bool ownsMemory = true;
     bool borrowed = false;
-    bool hostAccessibleFlag = false;
     bool hostRegistrationOwned = false;
     Location locationState = Location::None;
     DeviceType externalDevice = DeviceType::None;

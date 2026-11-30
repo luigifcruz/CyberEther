@@ -57,7 +57,7 @@ void expectDuplicateSuccess(const std::string& tag,
             TestContext ctx("duplicate", impl.device, impl.runtime, impl.provider);
 
             Modules::Duplicate config;
-            config.hostAccessible = true;
+            config.residency = "host";
             ctx.setConfig(config);
 
             auto input = ctx.createTensor<T>({values.size()});
@@ -137,7 +137,7 @@ TEST_CASE("Duplicate Module - Validation contract",
     SECTION("CPU input requires host-accessible CUDA output") {
         Modules::Duplicate config;
         config.outputDevice = "cuda";
-        config.hostAccessible = false;
+        config.residency = "device";
         RequireCpuDuplicateValidationError(config);
     }
 #endif
@@ -176,7 +176,7 @@ TEST_CASE("Duplicate Module - Validation contract",
         const auto outputId = module->outputs().at("buffer").tensor.id();
 
         Parser::Map candidate;
-        candidate["hostAccessible"] = false;
+        candidate["residency"] = std::string("device");
         candidate["outputDevice"] = std::string("vulkan");
 
         const auto result = module->reconfigure(candidate, true);
@@ -201,7 +201,7 @@ TEST_CASE("Duplicate Module - None accepts a non-host-accessible CPU output",
 
     Modules::Duplicate config;
     config.outputDevice = "NoNe";
-    config.hostAccessible = false;
+    config.residency = "device";
 
     REQUIRE(module->create("test", config, inputs) == Result::SUCCESS);
     REQUIRE(module->state() == Module::State::CREATED);
@@ -219,7 +219,7 @@ TEST_CASE("Duplicate Module - Rejected target preserves live output",
     const auto module = BuildCpuDuplicateModule();
     Modules::Duplicate config;
     config.outputDevice = "none";
-    config.hostAccessible = false;
+    config.residency = "device";
     REQUIRE(module->create("test", config, inputs) == Result::SUCCESS);
 
     Runtime runtime("test", DeviceType::CPU, RuntimeType::NATIVE);
@@ -232,7 +232,7 @@ TEST_CASE("Duplicate Module - Rejected target preserves live output",
 
     const auto outputId = module->outputs().at("buffer").tensor.id();
     Parser::Map rejected;
-    rejected["hostAccessible"] = true;
+    rejected["residency"] = std::string("host");
     rejected["outputDevice"] = std::string("webgpu");
     REQUIRE(module->reconfigure(rejected) == Result::ERROR);
     REQUIRE(module->state() == Module::State::CREATED);
@@ -240,7 +240,7 @@ TEST_CASE("Duplicate Module - Rejected target preserves live output",
 
     const auto& applied = static_cast<const Modules::Duplicate&>(module->config());
     REQUIRE(applied.outputDevice == config.outputDevice);
-    REQUIRE(applied.hostAccessible == config.hostAccessible);
+    REQUIRE(applied.residency == config.residency);
 
     input.at<F32>(0) = 3.0f;
     input.at<F32>(1) = 4.0f;
@@ -348,7 +348,7 @@ TEST_CASE("Duplicate Module - CUDA preserves non-contiguous views", "[modules][d
             REQUIRE_FALSE(view.contiguous());
 
             Modules::Duplicate config;
-            config.hostAccessible = true;
+            config.residency = "host";
 
             TensorMap inputs;
             inputs["buffer"].requested("test", "buffer");
@@ -413,7 +413,7 @@ TEST_CASE("Duplicate Module - CPU runtime can target CUDA output", "[modules][du
     input.at(3) = -4.0f;
 
     Modules::Duplicate config;
-    config.hostAccessible = true;
+    config.residency = "host";
     config.outputDevice = GetDeviceName(DeviceType::CUDA);
 
     TensorMap inputs;
@@ -470,7 +470,7 @@ TEST_CASE("Duplicate Module - CUDA runtime can target CPU output", "[modules][du
             Tensor deviceInput(impl.device, cpuInput);
 
             Modules::Duplicate config;
-            config.hostAccessible = true;
+            config.residency = "host";
             config.outputDevice = GetDeviceName(DeviceType::CPU);
 
             TensorMap inputs;

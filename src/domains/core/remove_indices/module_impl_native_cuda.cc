@@ -177,7 +177,7 @@ Result RemoveIndicesImplNativeCuda::create() {
 
 Result RemoveIndicesImplNativeCuda::computeInitialize() {
     Buffer::Config metadataConfig{};
-    metadataConfig.hostAccessible = true;
+    metadataConfig.residency = Residency::Shared;
     JST_CHECK(indicesTensor.create(device(), DataType::U64,
                                     {static_cast<U64>(keptIndices.size())}, metadataConfig));
     std::copy(keptIndices.begin(), keptIndices.end(), indicesTensor.data<U64>());

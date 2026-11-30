@@ -73,7 +73,7 @@ Result OnesTensorImpl::define() {
 
 Result OnesTensorImpl::create() {
     Buffer::Config outputConfig{};
-    outputConfig.hostAccessible = true;
+    outputConfig.residency = Residency::Shared;
 
     JST_CHECK(output.create(device(), validatedDataType, shape, outputConfig));
     JST_CHECK(fillOutput());

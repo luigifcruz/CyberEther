@@ -63,7 +63,7 @@ Result FrameCaptureMetal::create(Generic* viewport, const DeviceType& outputDevi
 
     for (U32 i = 0; i < Impl::MAX_FRAMES_IN_FLIGHT; i++) {
         const Shape extent = {state->extent.y, state->extent.x, 4};
-        const Buffer::Config config = {.hostAccessible = true};
+        const Buffer::Config config = {.residency = Residency::Host};
         JST_CHECK(state->stagingTensors[i].create(DeviceType::Metal, DataType::U8, extent, config));
         if (state->outputTensors[i].create(outputDevice, state->stagingTensors[i]) != Result::SUCCESS) {
             JST_ERROR("[CAPTURE] Staging tensor does not support requested output device.");

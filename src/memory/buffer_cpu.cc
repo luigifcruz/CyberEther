@@ -16,10 +16,6 @@
 #include "jetstream/backend/devices/vulkan/helpers.hh"
 #endif
 
-#ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-#include "jetstream/memory/devices/cuda/buffer.hh"
-#endif
-
 #ifdef JST_OS_WINDOWS
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -147,13 +143,7 @@ class CpuBackend final : public Backend {
         if (source.device() == DeviceType::CUDA) {
             JST_TRACE("[MEMORY:BUFFER:CPU] Mirroring CUDA buffer.");
 
-            const auto* cudaBackend = dynamic_cast<const CudaBufferBackend*>(&source);
-            if (!cudaBackend) {
-                JST_ERROR("[MEMORY:BUFFER:CPU] CUDA backend does not expose interop metadata.");
-                return Result::ERROR;
-            }
-
-            if (!cudaBackend->hostAccessible()) {
+            if ((source.location() & Location::Host) == Location::None) {
                 JST_ERROR("[MEMORY:BUFFER:CPU] CUDA buffer is not host accessible.");
                 return Result::ERROR;
             }

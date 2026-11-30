@@ -299,7 +299,7 @@ Result SignalViewImplNativeCuda::presentInitialize() {
 
 Buffer::Config SignalViewImplNativeCuda::renderStateBufferConfig() const {
     // TODO: Restore CUDA/Vulkan zero-copy after adding cross-API synchronization.
-    return {.hostAccessible = true};
+    return {.residency = Residency::Host};
 }
 
 Result SignalViewImplNativeCuda::presentCapture() {

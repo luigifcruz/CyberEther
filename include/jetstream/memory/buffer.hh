@@ -11,7 +11,7 @@ namespace Jetstream {
 class JETSTREAM_API Buffer {
  public:
     struct Config {
-        bool hostAccessible;
+        Residency residency;
     };
 
     Buffer();

@@ -1,6 +1,8 @@
 #include "buffer_backend.hh"
 
+#include <algorithm>
 #include <cstring>
+#include <vector>
 
 #include "jetstream/backend/base.hh"
 #include "jetstream/backend/devices/vulkan/base.hh"
@@ -22,6 +24,60 @@ namespace {
 #if !defined(JST_OS_WINDOWS)
 constexpr U32 kNvidiaVendorId = 0x10DE;
 #endif
+
+constexpr VkMemoryPropertyFlags kHostMemory = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                              VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+
+constexpr VkMemoryPropertyFlags kUnsupportedMemory = VK_MEMORY_PROPERTY_PROTECTED_BIT |
+                                                     VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD |
+                                                     VK_MEMORY_PROPERTY_DEVICE_UNCACHED_BIT_AMD;
+
+std::vector<U32> MemoryTypeCandidates(const VkPhysicalDeviceMemoryProperties& properties,
+                                      const VkMemoryRequirements& requirements,
+                                      const VkMemoryPropertyFlags& required,
+                                      const VkMemoryPropertyFlags& preferred,
+                                      const VkMemoryPropertyFlags& avoided) {
+    std::vector<std::pair<U32, U32>> ranked;
+    for (U32 i = 0; i < properties.memoryTypeCount; i++) {
+        const auto& type = properties.memoryTypes[i];
+        const auto flags = type.propertyFlags;
+        if (!(requirements.memoryTypeBits & (1 << i)) || (flags & required) != required) {
+            continue;
+        }
+        if (flags & kUnsupportedMemory) {
+            continue;
+        }
+        if (properties.memoryHeaps[type.heapIndex].size < requirements.size) {
+            continue;
+        }
+
+        U32 score = 0;
+        score += ((flags & avoided) == 0) ? 2 : 0;
+        score += ((flags & preferred) == preferred) ? 1 : 0;
+        ranked.push_back({score, i});
+    }
+
+    std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) {
+        return a.first > b.first;
+    });
+
+    std::vector<U32> candidates;
+    for (const auto& [score, index] : ranked) {
+        candidates.push_back(index);
+    }
+    return candidates;
+}
+
+Location MemoryTypeLocation(const VkMemoryPropertyFlags& flags) {
+    Location location = Location::None;
+    if ((flags & kHostMemory) == kHostMemory) {
+        location = location | Location::Host;
+    }
+    if (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) {
+        location = location | Location::Device;
+    }
+    return location;
+}
 
 class VulkanBackend final : public VulkanBufferBackend, public Backend {
  public:
@@ -102,44 +158,45 @@ class VulkanBackend final : public VulkanBufferBackend, public Backend {
         VkMemoryRequirements memoryRequirements;
         vkGetBufferMemoryRequirements(device, _buffer, &memoryRequirements);
 
-        VkMemoryPropertyFlags memoryProperties = 0;
-
+        VkPhysicalDeviceMemoryProperties memoryTypes;
+        vkGetPhysicalDeviceMemoryProperties(physicalDevice, &memoryTypes);
+        std::vector<U32> candidates;
         if (unified) {
-            memoryProperties |= VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-            memoryProperties |= VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
-            memoryProperties |= VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-            if (Jetstream::Backend::HasMemoryType(physicalDevice,
-                                                 memoryRequirements.memoryTypeBits,
-                                                 memoryProperties | VK_MEMORY_PROPERTY_HOST_CACHED_BIT)) {
-                memoryProperties |= VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
-            }
-            locationState = Location::Unified;
-            hostAccessible = true;
-            JST_TRACE("[MEMORY:BUFFER:VULKAN] Using unified memory (DL, HV, HC).");
-        } else if (config.hostAccessible) {
-            memoryProperties |= VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
-            memoryProperties |= VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-            if (Jetstream::Backend::HasMemoryType(physicalDevice,
-                                                 memoryRequirements.memoryTypeBits,
-                                                 memoryProperties | VK_MEMORY_PROPERTY_HOST_CACHED_BIT)) {
-                memoryProperties |= VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
-            }
-            locationState = Location::Host;
-            hostAccessible = true;
-            JST_TRACE("[MEMORY:BUFFER:VULKAN] Using host accessible memory (HV, HC).");
+            candidates = MemoryTypeCandidates(memoryTypes,
+                                              memoryRequirements,
+                                              VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | kHostMemory,
+                                              VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+                                              0);
+        } else if (config.residency == Residency::Device) {
+            candidates = MemoryTypeCandidates(memoryTypes,
+                                              memoryRequirements,
+                                              VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                              0,
+                                              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
         } else {
-            memoryProperties |= VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-            locationState = Location::Device;
-            hostAccessible = false;
-            JST_TRACE("[MEMORY:BUFFER:VULKAN] Using device local memory (DL).");
+            if (config.residency == Residency::Shared) {
+                candidates = MemoryTypeCandidates(memoryTypes,
+                                                  memoryRequirements,
+                                                  VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | kHostMemory,
+                                                  VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+                                                  0);
+            }
+            const auto hostCandidates = MemoryTypeCandidates(memoryTypes,
+                                                             memoryRequirements,
+                                                             kHostMemory,
+                                                             VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+                                                             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            candidates.insert(candidates.end(), hostCandidates.begin(), hostCandidates.end());
+        }
+
+        if (candidates.empty()) {
+            JST_ERROR("[MEMORY:BUFFER:VULKAN] No memory type for {} residency.", config.residency);
+            return Result::ERROR;
         }
 
         VkMemoryAllocateInfo memoryAllocateInfo = {};
         memoryAllocateInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
         memoryAllocateInfo.allocationSize = memoryRequirements.size;
-        memoryAllocateInfo.memoryTypeIndex = Jetstream::Backend::FindMemoryType(physicalDevice,
-                                                                     memoryRequirements.memoryTypeBits,
-                                                                     memoryProperties);
         memoryAllocateInfo.pNext = nullptr;
 
 #if !defined(JST_OS_WINDOWS)
@@ -152,9 +209,21 @@ class VulkanBackend final : public VulkanBufferBackend, public Backend {
         exported = canExport;
 #endif
 
-        JST_VK_CHECK(vkAllocateMemory(device, &memoryAllocateInfo, nullptr, &_memory), [&]{
+        VkResult allocation = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        for (const auto& typeIndex : candidates) {
+            memoryAllocateInfo.memoryTypeIndex = typeIndex;
+            allocation = vkAllocateMemory(device, &memoryAllocateInfo, nullptr, &_memory);
+            if (allocation == VK_SUCCESS) {
+                locationState = MemoryTypeLocation(memoryTypes.memoryTypes[typeIndex].propertyFlags);
+                break;
+            }
+        }
+
+        JST_VK_CHECK(allocation, [&]{
             JST_ERROR("[MEMORY:BUFFER:VULKAN] Failed to allocate buffer memory.");
         });
+
+        JST_TRACE("[MEMORY:BUFFER:VULKAN] Using {} memory for {} residency.", locationState, config.residency);
 
         JST_VK_CHECK(vkBindBufferMemory(device, _buffer, _memory, 0), [&]{
             JST_ERROR("[MEMORY:BUFFER:VULKAN] Failed to bind memory to the buffer.");
@@ -162,7 +231,7 @@ class VulkanBackend final : public VulkanBufferBackend, public Backend {
 
         // Map memory for CPU access if host accessible.
 
-        if (hostAccessible) {
+        if (hostAccessible()) {
             JST_VK_CHECK(vkMapMemory(device, _memory, 0, alignedSize, 0, &mappedPtr), [&] {
                 JST_ERROR("[MEMORY:BUFFER:VULKAN] Failed to map buffer memory.");
             });
@@ -265,16 +334,13 @@ class VulkanBackend final : public VulkanBufferBackend, public Backend {
                 memoryProperties |= VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
                 memoryProperties |= VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
                 memoryProperties |= VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-                hostAccessible = true;
                 locationState = Location::Unified;
             } else if (source.location() == Location::Host) {
                 memoryProperties |= VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
                 memoryProperties |= VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-                hostAccessible = true;
                 locationState = Location::Host;
             } else {
                 memoryProperties |= VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-                hostAccessible = false;
                 locationState = Location::Device;
             }
 
@@ -303,7 +369,7 @@ class VulkanBackend final : public VulkanBufferBackend, public Backend {
                 JST_ERROR("[MEMORY:BUFFER:VULKAN] Failed to bind imported memory.");
             });
 
-            if (hostAccessible) {
+            if (hostAccessible()) {
                 JST_VK_CHECK(vkMapMemory(device, _memory, 0, alignedSize, 0, &mappedPtr), [&] {
                     JST_ERROR("[MEMORY:BUFFER:VULKAN] Failed to map imported CUDA memory.");
                 });
@@ -334,17 +400,17 @@ class VulkanBackend final : public VulkanBufferBackend, public Backend {
     }
 
     void* rawHandle() override {
-        JST_ASSERT_THROW(hostAccessible, "[MEMORY:BUFFER:VULKAN] Buffer is not host accessible.");
+        JST_ASSERT_THROW(hostAccessible(), "[MEMORY:BUFFER:VULKAN] Buffer is not host accessible.");
         return mappedPtr;
     }
 
     const void* rawHandle() const override {
-        JST_ASSERT_THROW(hostAccessible, "[MEMORY:BUFFER:VULKAN] Buffer is not host accessible.");
+        JST_ASSERT_THROW(hostAccessible(), "[MEMORY:BUFFER:VULKAN] Buffer is not host accessible.");
         return mappedPtr;
     }
 
     const void* hostAddress() const override {
-        return hostAccessible ? mappedPtr : nullptr;
+        return hostAccessible() ? mappedPtr : nullptr;
     }
 
     bool isBorrowed() const override {
@@ -357,10 +423,6 @@ class VulkanBackend final : public VulkanBufferBackend, public Backend {
 
     U64 size() const override {
         return sizeBytes;
-    }
-
-    bool isHostAccessible() const {
-        return hostAccessible;
     }
 
     VkBuffer buffer() const override {
@@ -402,20 +464,22 @@ class VulkanBackend final : public VulkanBufferBackend, public Backend {
         sizeBytes = 0;
         ownsMemory = true;
         borrowed = false;
-        hostAccessible = false;
         locationState = Location::None;
         importedFromCuda = false;
         exported = false;
     }
 
  private:
+    bool hostAccessible() const {
+        return (locationState & Location::Host) != Location::None;
+    }
+
     VkBuffer _buffer = VK_NULL_HANDLE;
     VkDeviceMemory _memory = VK_NULL_HANDLE;
     void* mappedPtr = nullptr;
     U64 sizeBytes = 0;
     bool ownsMemory = true;
     bool borrowed = false;
-    bool hostAccessible = false;
     Location locationState = Location::None;
     bool importedFromCuda = false;
     bool exported = false;

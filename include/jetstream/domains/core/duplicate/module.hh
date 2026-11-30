@@ -7,10 +7,10 @@ namespace Jetstream::Modules {
 
 struct Duplicate : public Module::Config {
     std::string outputDevice = "cpu";
-    bool hostAccessible = true;
+    std::string residency = "host";
 
     JST_MODULE_TYPE(duplicate);
-    JST_MODULE_PARAMS(hostAccessible, outputDevice);
+    JST_MODULE_PARAMS(residency, outputDevice);
 };
 
 }  // namespace Jetstream::Modules

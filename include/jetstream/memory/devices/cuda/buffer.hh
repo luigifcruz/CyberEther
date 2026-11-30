@@ -9,7 +9,6 @@ class CudaBufferBackend {
  public:
     virtual ~CudaBufferBackend() = default;
 
-    virtual bool hostAccessible() const = 0;
     virtual bool deviceNative() const = 0;
     virtual bool exportableDeviceMemory() const = 0;
     virtual CUmemGenericAllocationHandle allocationHandle() const = 0;

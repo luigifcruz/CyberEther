@@ -104,7 +104,7 @@ Mappings are directional. Rows indicate where the storage lives natively, column
 | Native Storage | CPU View | CUDA View | Metal View | Vulkan View |
 |---|---|---|---|---|
 | **CPU** | Native | Yes (pinned pages) | Yes (shared wrap) | No |
-| **CUDA** | Conditional (unified only) | Native | No | Conditional (external memory) |
+| **CUDA** | Conditional (Shared or Host only) | Native | No | Conditional (external memory) |
 | **Metal** | Yes (always) | No | Native | No |
 | **Vulkan** | Conditional (host-visible only) | Yes (external memory) | No | Native |
 
@@ -112,10 +112,10 @@ How each conditional mapping behaves:
 
 - **From CPU to CUDA:** Pins the host pages with the CUDA driver. Requires page-aligned memory (framework allocations always qualify, while wrapped external pointers may not).
 - **From CPU to Metal:** Wraps the same page-aligned memory as a Metal shared-mode buffer.
-- **From CUDA to CPU:** Succeeds only when the CUDA tensor was allocated with `{.hostAccessible = true}` (managed memory). Standard device-only CUDA allocations have no CPU view.
-- **From CUDA to Vulkan:** Exports the buffer via an external memory handle. Requires a default device-local CUDA allocation (not `hostAccessible`) and driver support on both sides. Unavailable on Windows.
+- **From CUDA to CPU:** Succeeds only when the CUDA tensor was allocated with Shared or Host residency. Standard device-only CUDA allocations have no CPU view.
+- **From CUDA to Vulkan:** Exports the buffer via an external memory handle. Requires a CUDA allocation with the default Device residency and driver support on both sides. Unavailable on Windows.
 - **From Vulkan to CUDA:** Imports the Vulkan buffer via external memory, with the same driver requirements and Windows exclusion.
-- **From Vulkan to CPU:** Uses the mapped host pointer, requiring a host-visible buffer (true on unified-memory hardware and `hostAccessible` allocations, false for discrete device-local GPU buffers).
+- **From Vulkan to CPU:** Uses the mapped host pointer, so it works whenever the buffer's `location()` includes Host. That covers unified-memory hardware and Shared or Host allocations, and rules out device-local memory the CPU cannot map.
 - **From Metal to CPU:** Always available because Metal buffers allocate in shared mode.
 
 Because WebGPU is graphics-only and has no tensor buffer backend, the render layer feeds it through explicit uploads. Pairs marked No bridge by staging through a mutually mappable device (typically CPU) using `copyFrom()`.
@@ -146,13 +146,19 @@ Tensor compute(DeviceType::CUDA, surface);
 
 Always check `surface.hasDevice(DeviceType::CUDA)` first to handle platforms or drivers without external memory support gracefully.
 
-### Unified Memory Allocations
+### Memory Residency
 
-On unified-memory hardware, you can request CPU visibility up front during allocation:
+Every allocation takes a residency that says where its pages should live:
+
+- **Device** is the default. The buffer prefers GPU memory and makes no promise of a CPU view, though unified-memory hardware such as Apple Silicon gives it one.
+- **Shared** gives the CPU a view while the pages favor the GPU. Use it for data the CPU writes once or rarely and the GPU reads every frame, such as lookup tables.
+- **Host** keeps the pages in system memory, and the GPU reads them over the bus. Use it when the CPU touches the buffer every frame, such as samples streamed to the GPU or results read back.
+
+On a discrete CUDA GPU, Shared is managed memory and Host is mapped pinned memory. On integrated GPUs and Apple Silicon, Shared and Host both use the shared memory the hardware already has. The residency is a request, so check `tensor.buffer().location()` to see what was allocated and whether the CPU can reach it.
 
 ```cpp
-Tensor unified;
-JST_CHECK(unified.create(DeviceType::CUDA, DataType::CF32, {2048}, {.hostAccessible = true}));
+Tensor stream;
+JST_CHECK(stream.create(DeviceType::CUDA, DataType::CF32, {2048}, {.residency = Residency::Host}));
 ```
 
 ### Explicit Copies

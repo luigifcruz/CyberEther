@@ -29,7 +29,7 @@ Result SliceImpl::validate() {
 
 Result SliceImpl::configure() {
     sliceModuleConfig->slice = slice;
-    duplicateModuleConfig->hostAccessible = true;
+    duplicateModuleConfig->residency = "device";
     duplicateModuleConfig->outputDevice = GetDeviceName(device());
 
     return Result::SUCCESS;

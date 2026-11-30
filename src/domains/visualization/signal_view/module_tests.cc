@@ -3109,7 +3109,7 @@ TEST_CASE("Waterfall emits complete averaged rows across batches and runtime reb
             Tensor input;
             REQUIRE(input.create(implementation.device, DataType::F32,
                                   trailingBatch ? Shape{width, batches} : Shape{batches, width},
-                                  {.hostAccessible = true}) == Result::SUCCESS);
+                                  {.residency = Residency::Host}) == Result::SUCCESS);
             const Index sampleAxis = trailingBatch ? 0 : 1;
             const Index batchAxis = trailingBatch ? 1 : 0;
             REQUIRE(SetSignalAxes(input, {.sample = sampleAxis, .batch = batchAxis}) ==
@@ -3186,7 +3186,7 @@ TEST_CASE("Waterfall group averages retain finite extreme amplitudes",
         DYNAMIC_SECTION("Device: " << implementation.device) {
             Tensor input;
             REQUIRE(input.create(implementation.device, DataType::F32, {4, 2},
-                                  {.hostAccessible = true}) == Result::SUCCESS);
+                                  {.residency = Residency::Host}) == Result::SUCCESS);
             REQUIRE(SetSignalAxes(input, {.sample = Index{1}, .batch = Index{0}}) == Result::SUCCESS);
             const F32 large = std::numeric_limits<F32>::max();
             const F32 small = std::numeric_limits<F32>::min();
@@ -3227,7 +3227,7 @@ TEST_CASE("Signal View applies independent lineplot and waterfall averaging stre
             CAPTURE(lineplotAveraging, waterfallAveraging);
             Tensor input;
             REQUIRE(input.create(implementation.device, DataType::F32, {2},
-                                  {.hostAccessible = true}) == Result::SUCCESS);
+                                  {.residency = Residency::Host}) == Result::SUCCESS);
             REQUIRE(SetSignalAxes(input, {.sample = Index{0}}) == Result::SUCCESS);
             input.at<F32>(0) = 0.25f;
             input.at<F32>(1) = 0.75f;
@@ -3282,7 +3282,7 @@ TEST_CASE("Waterfall averaging edits preserve history and discard affected parti
         DYNAMIC_SECTION("Device: " << implementation.device) {
             Tensor input;
             REQUIRE(input.create(implementation.device, DataType::F32, {2},
-                                  {.hostAccessible = true}) == Result::SUCCESS);
+                                  {.residency = Residency::Host}) == Result::SUCCESS);
             REQUIRE(SetSignalAxes(input, {.sample = Index{0}}) == Result::SUCCESS);
             TensorMap inputs;
             inputs["signal"].tensor = input;
@@ -3459,7 +3459,7 @@ TEST_CASE("Amplitude and Range feed true log averages to both Signal View traces
             CAPTURE(trailingBatch, narrowRange);
             Tensor input;
             REQUIRE(input.create(impl.device, DataType::CF32, {2, 2},
-                                  {.hostAccessible = true}) == Result::SUCCESS);
+                                  {.residency = Residency::Host}) == Result::SUCCESS);
             REQUIRE(SetSignalAxes(input, {
                 .sample = trailingBatch ? Index{0} : Index{1},
                 .batch = trailingBatch ? Index{1} : Index{0},

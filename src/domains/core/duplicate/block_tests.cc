@@ -15,7 +15,7 @@ TEST_CASE_METHOD(FlowgraphFixture, "Duplicate block creates and exposes buffer",
     inputs["buffer"].requested("dup_src", "window");
 
     Blocks::Duplicate config;
-    config.hostAccessible = true;
+    config.residency = "host";
     REQUIRE(flowgraph->blockCreate("dup_block", config, inputs) == Result::SUCCESS);
     REQUIRE(viewBlock("dup_block").state == Block::State::Created);
     REQUIRE(viewBlock("dup_block").outputs.count("buffer") == 1);
@@ -60,7 +60,7 @@ TEST_CASE_METHOD(FlowgraphFixture,
     REQUIRE(block.interfaceOutputs.front().name == "buffer");
     REQUIRE(block.interfaceConfigs.size() == 2);
     REQUIRE(block.interfaceConfigs.at(0).name == "outputDevice");
-    REQUIRE(block.interfaceConfigs.at(1).name == "hostAccessible");
+    REQUIRE(block.interfaceConfigs.at(1).name == "residency");
     REQUIRE(block.outputs.empty());
     REQUIRE(block.diagnostic.find("[DUPLICATE]") != std::string::npos);
 }
@@ -79,7 +79,7 @@ TEST_CASE_METHOD(FlowgraphFixture,
     REQUIRE(flowgraph->compute() == Result::SUCCESS);
 
     Parser::Map update;
-    update["hostAccessible"] = false;
+    update["residency"] = std::string("device");
     update["outputDevice"] = std::string("webgpu");
     REQUIRE(flowgraph->blockReconfigure("dup_update", update) == Result::SUCCESS);
 
@@ -91,7 +91,7 @@ TEST_CASE_METHOD(FlowgraphFixture,
     Parser::Map saved;
     REQUIRE(flowgraph->blockConfig("dup_update", saved) == Result::SUCCESS);
     REQUIRE(std::any_cast<std::string>(saved.at("outputDevice")) == "webgpu");
-    REQUIRE_FALSE(std::any_cast<bool>(saved.at("hostAccessible")));
+    REQUIRE(std::any_cast<std::string>(saved.at("residency")) == "device");
 
     Parser::Map recovery;
     recovery["outputDevice"] = std::string("cpu");

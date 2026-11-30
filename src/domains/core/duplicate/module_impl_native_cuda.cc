@@ -95,7 +95,7 @@ Result DuplicateImplNativeCuda::computeInitialize() {
     }
 
     Buffer::Config metadataConfig{};
-    metadataConfig.hostAccessible = true;
+    metadataConfig.residency = Residency::Shared;
 
     const Shape metadataShape = {static_cast<U64>(input.rank())};
     JST_CHECK(shapeTensor.create(device(), DataType::U64, metadataShape, metadataConfig));

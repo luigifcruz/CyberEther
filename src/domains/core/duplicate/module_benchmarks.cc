@@ -7,7 +7,7 @@ namespace Jetstream::Modules {
 JST_BENCHMARKS("duplicate") {
     Duplicate config;
     config.outputDevice = "none";
-    config.hostAccessible = false;
+    config.residency = "device";
 
     return {
         {
