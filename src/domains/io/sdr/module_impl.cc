@@ -156,6 +156,8 @@ Result SdrImpl::create() {
 
     errored = false;
     streaming = false;
+    started = false;
+    startCounts.publish({});
     bufferFill.publish(0.0f);
     throughput.publish({0.0f, 0.0f});
     radioLoss.publish({});
@@ -357,6 +359,25 @@ Result SdrImpl::publishMetadata(const Radio::StreamBuffer::Metadata& metadata) {
 }
 
 Result SdrImpl::emitFrame() {
+    // The radio streams from create(), while the blocks after this one (GPU
+    // backends, file writers, the display) are still being set up, so the
+    // buffer can overflow before anyone reads it. If it did, start the output
+    // from fresh samples, which leaves the whole buffer as margin for the
+    // slower first frames of those blocks. What was overwritten before the
+    // first read is not reported as lost: nothing had been output yet.
+    if (!started) {
+        started = true;
+        const bool overflowed = stream.statistics().overwrittenSamples > 0;
+        if (overflowed) {
+            resetStream();
+        }
+        const auto start = stream.statistics();
+        startCounts.publish({.pushed = start.pushedSamples, .overwritten = start.overwrittenSamples});
+        if (overflowed) {
+            return Result::YIELD;
+        }
+    }
+
     Radio::StreamBuffer::Metadata metadata;
     const auto result = stream.pop(outputChannels, numberOfBatches * numberOfTimeSamples, metadata);
     if (result == Result::INCOMPLETE) {
@@ -389,7 +410,7 @@ Result SdrImpl::emitFrame() {
         publishedRadioLostSamples = radioLost;
     }
 
-    const U64 bufferLost = stats.overwrittenSamples;
+    const U64 bufferLost = stats.overwrittenSamples - startCounts.get().overwritten;
     if (publishedBufferLostSamples != bufferLost) {
         JST_CHECK(buffer.setAttribute(std::string(BufferLostSamplesAttribute), bufferLost));
         publishedBufferLostSamples = bufferLost;
@@ -524,9 +545,11 @@ F32 SdrImpl::getBufferFill() const {
 SdrImpl::LossSnapshot SdrImpl::getLoss() const {
     const auto stats = stream.statistics();
     const RadioLoss loss = radioLoss.get();
+    const StartCounts start = startCounts.get();
+    const U64 pushed = stats.pushedSamples - start.pushed;
     return {
-        .bufferLoss = stats.pushedSamples > 0
-            ? static_cast<F64>(stats.overwrittenSamples) / static_cast<F64>(stats.pushedSamples)
+        .bufferLoss = pushed > 0
+            ? static_cast<F64>(stats.overwrittenSamples - start.overwritten) / static_cast<F64>(pushed)
             : 0.0,
         .deviceGaps = loss.gaps,
         .deviceLostSamples = loss.lostSamples,
