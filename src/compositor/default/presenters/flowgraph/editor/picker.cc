@@ -1,98 +1,112 @@
 #include "picker.hh"
 
+#include <algorithm>
+#include <cctype>
+
 namespace Jetstream {
 
-std::vector<DeviceType> FlowgraphCatalogPresenter::buildDeviceList(const std::string& blockType,
-                                                                   const DeviceType& currentDevice) const {
-    std::vector<DeviceType> devices;
-    for (const auto& target : Registry::ListAvailableBlockTargets(blockType)) {
-        if (std::find(devices.begin(), devices.end(), target.device) ==
-            devices.end()) {
-            devices.push_back(target.device);
+namespace {
+
+bool IsPreferredTarget(const Registry::BlockTarget& lhs, const Registry::BlockTarget& rhs) {
+    const bool lhsNative = lhs.runtime == RuntimeType::NATIVE;
+    const bool rhsNative = rhs.runtime == RuntimeType::NATIVE;
+    if (lhsNative != rhsNative) {
+        return lhsNative;
+    }
+
+    const bool lhsGeneric = lhs.provider == "generic";
+    const bool rhsGeneric = rhs.provider == "generic";
+    if (lhsGeneric != rhsGeneric) {
+        return lhsGeneric;
+    }
+
+    if (lhs.runtime != rhs.runtime) {
+        return static_cast<U8>(lhs.runtime) < static_cast<U8>(rhs.runtime);
+    }
+
+    return lhs.provider < rhs.provider;
+}
+
+std::vector<Registry::BlockTarget> OrderTargetsByDevice(const std::vector<Registry::BlockTarget>& input) {
+    std::vector<DeviceType> deviceOrder;
+    for (const auto& target : input) {
+        if (std::find(deviceOrder.begin(), deviceOrder.end(), target.device) == deviceOrder.end()) {
+            deviceOrder.push_back(target.device);
         }
     }
 
-    if (currentDevice != DeviceType::None &&
-        std::find(devices.begin(), devices.end(), currentDevice) == devices.end()) {
-        devices.push_back(currentDevice);
+    std::vector<Registry::BlockTarget> ordered;
+    ordered.reserve(input.size());
+    for (const auto& device : deviceOrder) {
+        std::vector<Registry::BlockTarget> group;
+        for (const auto& target : input) {
+            if (target.device == device) {
+                group.push_back(target);
+            }
+        }
+        std::stable_sort(group.begin(), group.end(), IsPreferredTarget);
+        ordered.insert(ordered.end(), group.begin(), group.end());
     }
-
-    return devices;
+    return ordered;
 }
 
-std::optional<Registry::BlockTarget> FlowgraphCatalogPresenter::buildDeviceImplementation(const std::string& blockType,
-                                                                                          const DeviceType& device,
-                                                                                          const RuntimeType& preferredRuntime,
-                                                                                          const ProviderType& preferredProvider) const {
-    auto implementations = Registry::ListAvailableBlockTargets(blockType);
-    implementations.erase(
-        std::remove_if(implementations.begin(), implementations.end(), [&](const auto& entry) {
-            return entry.device != device;
-        }),
-        implementations.end());
-    if (implementations.empty()) {
-        return std::nullopt;
+std::string FormatProviderLabel(const ProviderType& provider) {
+    std::string formatted = provider;
+    if (!formatted.empty()) {
+        formatted[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(formatted[0])));
     }
-
-    const auto exactMatch = std::find_if(
-        implementations.begin(), implementations.end(), [&](const auto& entry) {
-            return entry.runtime == preferredRuntime &&
-                   entry.provider == preferredProvider;
-        });
-    if (exactMatch != implementations.end()) {
-        return *exactMatch;
-    }
-
-    const auto runtimeMatch = std::find_if(
-        implementations.begin(), implementations.end(), [&](const auto& entry) {
-            return entry.runtime == preferredRuntime;
-        });
-    if (runtimeMatch != implementations.end()) {
-        return *runtimeMatch;
-    }
-
-    const auto providerMatch = std::find_if(
-        implementations.begin(), implementations.end(), [&](const auto& entry) {
-            return entry.provider == preferredProvider;
-        });
-    if (providerMatch != implementations.end()) {
-        return *providerMatch;
-    }
-
-    return implementations.front();
+    return formatted;
 }
+
+}  // namespace
 
 std::vector<FlowgraphNode::DeviceOption> FlowgraphCatalogPresenter::buildDeviceOptions(const std::string& blockType,
                                                                                        const DeviceType& currentDevice,
                                                                                        const RuntimeType& currentRuntime,
                                                                                        const ProviderType& currentProvider) const {
+    auto targets = Registry::ListAvailableBlockTargets(blockType);
+
+    const bool hasCurrent = std::any_of(targets.begin(), targets.end(), [&](const auto& t) {
+        return t.device == currentDevice && t.runtime == currentRuntime && t.provider == currentProvider;
+    });
+    if (currentDevice != DeviceType::None && !hasCurrent) {
+        targets.push_back({
+            .device = currentDevice,
+            .runtime = currentRuntime,
+            .provider = currentProvider,
+        });
+    }
+
+    targets = OrderTargetsByDevice(targets);
+
     std::vector<FlowgraphNode::DeviceOption> options;
-    for (const auto& device : buildDeviceList(blockType, currentDevice)) {
-        if (device == currentDevice) {
-            options.push_back({
-                .label = GetDevicePrettyName(device),
-                .selected = true,
-                .device = currentDevice,
-                .runtime = currentRuntime,
-                .provider = currentProvider,
-            });
-            continue;
+    options.reserve(targets.size());
+    for (const auto& target : targets) {
+        const bool hasMultipleRuntimes = std::any_of(targets.begin(), targets.end(), [&](const auto& other) {
+            return other.device == target.device && other.runtime != target.runtime;
+        });
+        const bool hasMultipleProviders = std::any_of(targets.begin(), targets.end(), [&](const auto& other) {
+            return other.device == target.device && other.provider != target.provider;
+        });
+
+        std::string label = GetDevicePrettyName(target.device);
+        if (hasMultipleRuntimes) {
+            label += " / ";
+            label += GetRuntimePrettyName(target.runtime);
+        }
+        if (hasMultipleProviders && !target.provider.empty()) {
+            label += " (" + FormatProviderLabel(target.provider) + ")";
         }
 
-        const auto implementation = buildDeviceImplementation(blockType,
-                                                              device,
-                                                              currentRuntime,
-                                                              currentProvider);
-        if (!implementation.has_value()) {
-            continue;
-        }
-
+        const bool selected = target.device == currentDevice &&
+                              target.runtime == currentRuntime &&
+                              target.provider == currentProvider;
         options.push_back({
-            .label = GetDevicePrettyName(device),
-            .selected = false,
-            .device = implementation->device,
-            .runtime = implementation->runtime,
-            .provider = implementation->provider,
+            .label = std::move(label),
+            .selected = selected,
+            .device = target.device,
+            .runtime = target.runtime,
+            .provider = target.provider,
         });
     }
 
@@ -102,9 +116,10 @@ std::vector<FlowgraphNode::DeviceOption> FlowgraphCatalogPresenter::buildDeviceO
 std::vector<FlowgraphBlockPicker::BlockOption> FlowgraphCatalogPresenter::buildBlockCatalog() const {
     std::vector<FlowgraphBlockPicker::BlockOption> options;
     for (const auto& entry : Registry::ListAvailableBlocks("")) {
+        const auto ordered = OrderTargetsByDevice(Registry::ListAvailableBlockTargets(entry.type));
         std::vector<Registry::BlockTarget> targets;
 
-        for (const auto& target : Registry::ListAvailableBlockTargets(entry.type)) {
+        for (const auto& target : ordered) {
             const auto duplicate = std::find_if(
                 targets.begin(), targets.end(), [&](const auto& selected) {
                     return selected.device == target.device;
