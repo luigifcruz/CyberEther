@@ -57,9 +57,6 @@ class CudaBackend final : public CudaBufferBackend, public Backend {
                 });
                 allocationKind = AllocationKind::Managed;
             } else {
-                // On a discrete GPU, managed memory migrates pages over PCIe every
-                // frame. Mapped pinned host memory lets the CPU write at full speed
-                // and kernels read it in place.
                 JST_CUDA_CHECK(cudaHostAlloc(&buffer, allocBytes,
                                              cudaHostAllocMapped | cudaHostAllocPortable), [&] {
                     JST_ERROR("[MEMORY:BUFFER:CUDA] Failed to allocate pinned host memory: {}.", err);
@@ -351,8 +348,7 @@ class CudaBackend final : public CudaBufferBackend, public Backend {
     bool deviceNative() const override {
         return allocationKind == AllocationKind::Device ||
                allocationKind == AllocationKind::VirtualMemory ||
-               allocationKind == AllocationKind::Managed ||
-               allocationKind == AllocationKind::Pinned;
+               allocationKind == AllocationKind::Managed;
     }
 
     bool exportableDeviceMemory() const override {
