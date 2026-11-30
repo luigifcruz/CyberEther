@@ -869,6 +869,167 @@ TEST_CASE("Cast Module - CF32 to CI8 rounds and clips", "[modules][cast][CI8][qu
     }
 }
 
+TEST_CASE("Cast Module - CF32 to CI16 rounds half to even and saturates",
+          "[modules][cast][CI16][quantize]") {
+    auto implementations = CastImplementations();
+    REQUIRE(!implementations.empty());
+
+    constexpr F32 kStep = 1.0f / 32768.0f;
+    constexpr F32 kInf = std::numeric_limits<F32>::infinity();
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+            TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
+
+            Modules::Cast config;
+            config.outputType = "CI16";
+            ctx.setConfig(config);
+
+            auto input = ctx.createTensor<CF32>({6});
+            input.at(0) = {0.5f * kStep, 1.5f * kStep};
+            input.at(1) = {2.5f * kStep, -1.5f * kStep};
+            input.at(2) = {-2.5f * kStep, 32766.5f * kStep};
+            input.at(3) = {1.0f, -1.0f};
+            input.at(4) = {kInf, -kInf};
+            input.at(5) = {std::numeric_limits<F32>::quiet_NaN(), -32768.6f * kStep};
+            ctx.setInput("buffer", input);
+
+            REQUIRE(ctx.run() == Result::SUCCESS);
+
+            auto& out = ctx.output("buffer");
+            REQUIRE(out.dtype() == DataType::CI16);
+            REQUIRE(out.at<CI16>(0) == CI16(0, 2));
+            REQUIRE(out.at<CI16>(1) == CI16(2, -2));
+            REQUIRE(out.at<CI16>(2) == CI16(-2, 32766));
+            REQUIRE(out.at<CI16>(3) == CI16(32767, -32768));
+            REQUIRE(out.at<CI16>(4) == CI16(32767, -32768));
+            REQUIRE(out.at<CI16>(5) == CI16(0, -32768));
+        }
+    }
+}
+
+TEST_CASE("Cast Module - F64 and 32-bit quantization rounds half to even across SIMD and tail",
+          "[modules][cast][quantize]") {
+    auto implementations = CastImplementations();
+    REQUIRE(!implementations.empty());
+
+    constexpr F64 s16 = 1.0 / 32768.0;
+    constexpr F64 inf64 = std::numeric_limits<F64>::infinity();
+    constexpr F64 nan64 = std::numeric_limits<F64>::quiet_NaN();
+    const std::array<CF64, 10> cf64Cases = {{
+        {0.5 * s16, -0.5 * s16},
+        {std::nextafter(0.5 * s16, 0.0), std::nextafter(0.5 * s16, 1.0)},
+        {std::nextafter(-0.5 * s16, 0.0), std::nextafter(-0.5 * s16, -1.0)},
+        {1.5 * s16, -1.5 * s16}, {2.5 * s16, -2.5 * s16},
+        {32766.5 * s16, 32767.5 * s16}, {-32767.5 * s16, -32768.5 * s16},
+        {1.0, -1.0}, {inf64, -inf64}, {nan64, -0.0},
+    }};
+    const std::array<CU16, 10> cu16Cases = {{
+        CU16(32768, 32768), CU16(32768, 32769), CU16(32768, 32767),
+        CU16(32770, 32766), CU16(32770, 32766), CU16(65534, 65535),
+        CU16(0, 0), CU16(65535, 0), CU16(65535, 0), CU16(32768, 32768),
+    }};
+
+    constexpr F32 s32 = 1.0f / 2147483648.0f;
+    constexpr F32 inf32 = std::numeric_limits<F32>::infinity();
+    constexpr F32 nan32 = std::numeric_limits<F32>::quiet_NaN();
+    const std::array<CF32, 9> cf32Cases = {{
+        {0.5f * s32, -0.5f * s32},
+        {std::nextafter(0.5f * s32, 0.0f), std::nextafter(0.5f * s32, 1.0f)},
+        {std::nextafter(-0.5f * s32, 0.0f), std::nextafter(-0.5f * s32, -1.0f)},
+        {1.5f * s32, -1.5f * s32}, {2.5f * s32, -2.5f * s32},
+        {1.0f, -1.0f}, {inf32, -inf32}, {nan32, -0.0f}, {0.5f, -0.5f},
+    }};
+    const std::array<CI32, 9> ci32Cases = {{
+        CI32(0, 0), CI32(0, 1), CI32(0, -1), CI32(2, -2), CI32(2, -2),
+        CI32(2147483647, -2147483648), CI32(2147483647, -2147483648),
+        CI32(0, 0), CI32(1073741824, -1073741824),
+    }};
+
+    constexpr U64 kCount = 19;  // Exercises SIMD loop + scalar tail.
+    auto runCheck = []<typename In, typename Out>(const auto& impl, const char* outType,
+                                                  const auto& cases, const auto& expected) {
+        TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
+        Modules::Cast config;
+        config.outputType = outType;
+        ctx.setConfig(config);
+
+        auto input = ctx.createTensor<In>({kCount});
+        for (U64 i = 0; i < kCount; ++i) {
+            input.at(i) = cases[i % cases.size()];
+        }
+        ctx.setInput("buffer", input);
+        REQUIRE(ctx.run() == Result::SUCCESS);
+        for (U64 i = 0; i < kCount; ++i) {
+            REQUIRE(ctx.output("buffer").template at<Out>(i) == expected(i % cases.size()));
+        }
+    };
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+            runCheck.template operator()<CF64, CU16>(impl, "CU16", cf64Cases,
+                [&](U64 idx) { return cu16Cases[idx]; });
+            runCheck.template operator()<CF32, CI32>(impl, "CI32", cf32Cases,
+                [&](U64 idx) { return ci32Cases[idx]; });
+            runCheck.template operator()<CF32, CU32>(impl, "CU32", cf32Cases,
+                [&](U64 idx) {
+                    return CU32(static_cast<U32>(ci32Cases[idx].real()) ^ 0x80000000U,
+                                static_cast<U32>(ci32Cases[idx].imag()) ^ 0x80000000U);
+                });
+        }
+    }
+}
+
+TEST_CASE("Cast Module - Unsigned integer decode is bit-exact around midpoint",
+          "[modules][cast][decode]") {
+    auto implementations = CastImplementations();
+    REQUIRE(!implementations.empty());
+
+    constexpr U64 kCount = 19;  // Exercises SIMD loop + scalar tail.
+    auto checkDecode = []<typename In, typename Out>(const auto& impl, const char* outType,
+                                                     const auto& cases, const I64 half,
+                                                     const auto scale) {
+        TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
+        Modules::Cast config;
+        config.outputType = outType;
+        ctx.setConfig(config);
+
+        auto input = ctx.createTensor<In>({kCount});
+        for (U64 i = 0; i < kCount; ++i) {
+            input.at(i) = cases[i % cases.size()];
+        }
+        ctx.setInput("buffer", input);
+        REQUIRE(ctx.run() == Result::SUCCESS);
+        auto& out = ctx.output("buffer");
+        for (U64 i = 0; i < kCount; ++i) {
+            const auto& c = cases[i % cases.size()];
+            using S = decltype(scale);
+            const S expR = static_cast<S>(static_cast<I64>(c.real()) - half) / scale;
+            const S expI = static_cast<S>(static_cast<I64>(c.imag()) - half) / scale;
+            const auto got = out.template at<Out>(i);
+            REQUIRE(got.real() == expR);
+            REQUIRE(got.imag() == expI);
+            REQUIRE(std::signbit(got.real()) == std::signbit(expR));
+            REQUIRE(std::signbit(got.imag()) == std::signbit(expI));
+        }
+    };
+
+    const std::array<CU8, 4> cu8 = {{CU8(0, 1), CU8(127, 128), CU8(129, 255), CU8(128, 128)}};
+    const std::array<CU16, 4> cu16 = {{CU16(0, 1), CU16(32767, 32768), CU16(32769, 65535), CU16(32768, 32768)}};
+    const std::array<CU32, 4> cu32 = {{
+        CU32(0U, 1U), CU32(0x7FFFFFFFU, 0x80000000U),
+        CU32(0x80000001U, 0xFFFFFFFFU), CU32(0x80000000U, 0x80000000U),
+    }};
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+            checkDecode.template operator()<CU8, CF32>(impl, "CF32", cu8, 128, 128.0f);
+            checkDecode.template operator()<CU16, CF32>(impl, "CF32", cu16, 32768, 32768.0f);
+            checkDecode.template operator()<CU32, CF64>(impl, "CF64", cu32, 2147483648LL, 2147483648.0);
+        }
+    }
+}
+
 TEST_CASE("Cast Module - CF32 to CI8 inverts CI8 to CF32", "[modules][cast][CI8][roundtrip]") {
     auto implementations = CastImplementations();
     REQUIRE(!implementations.empty());

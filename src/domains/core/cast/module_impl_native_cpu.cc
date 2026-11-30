@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <limits>
 #include <type_traits>
@@ -139,25 +140,25 @@ Result CastImplNativeCpu::kernelConvert() {
     using Work = std::conditional_t<NeedsDoubleWork<InScalar> ||
                                     NeedsDoubleWork<OutScalar>, F64, F32>;
 
-    const U64 inputHalf = inputScale.integer ? U64{1} << (inputScale.bits - 1) : 0;
-    const U64 outputHalf = outputScale.integer ? U64{1} << (outputScale.bits - 1) : 0;
     const I64 outputMax = outputScale.integer ?
         std::numeric_limits<I64>::max() >> (64 - outputScale.bits) : 0;
     const I64 shift = static_cast<I64>(outputScale.bits) - static_cast<I64>(inputScale.bits);
     const OutScalar inputGain = static_cast<OutScalar>(1.0 / inputScale.fullScale);
     const Work outputGain = static_cast<Work>(outputScale.fullScale);
 
-    const auto decode = [=](const InScalar value) -> I64 {
+    const auto decode = [](const InScalar value) {
         if constexpr (std::is_unsigned_v<InScalar>) {
-            return static_cast<I64>(static_cast<U64>(value) - inputHalf);
+            constexpr InScalar signBit = InScalar{1} << (sizeof(InScalar) * 8 - 1);
+            return static_cast<std::make_signed_t<InScalar>>(value ^ signBit);
         } else {
-            return static_cast<I64>(value);
+            return value;
         }
     };
 
-    const auto encode = [=](const I64 value) -> OutScalar {
+    const auto encode = [](const auto value) -> OutScalar {
         if constexpr (std::is_unsigned_v<OutScalar>) {
-            return static_cast<OutScalar>(static_cast<U64>(value) + outputHalf);
+            constexpr OutScalar signBit = OutScalar{1} << (sizeof(OutScalar) * 8 - 1);
+            return static_cast<OutScalar>(static_cast<OutScalar>(value) ^ signBit);
         } else {
             return static_cast<OutScalar>(value);
         }
@@ -170,18 +171,40 @@ Result CastImplNativeCpu::kernelConvert() {
         } else if constexpr (std::is_floating_point_v<OutScalar>) {
             return static_cast<OutScalar>(decode(value)) * inputGain;
         } else if constexpr (std::is_floating_point_v<InScalar>) {
-            Work level = static_cast<Work>(value);
-            if (level != level) {
-                level = 0;
+            if constexpr (sizeof(OutScalar) <= 4) {
+                // Clamp before rounding so |v| stays within the exact 1.5 * 2^(p-1)
+                // ties-to-even window (assumes default FE_TONEAREST and strict IEEE
+                // Work-precision math; matches CUDA rintf/rint). Keep low/high as
+                // runtime loop invariants so GCC does not jump-thread and defeat SIMD.
+                const Work low = static_cast<Work>(-outputMax - 1);
+                const Work high = static_cast<Work>(outputMax);
+                Work v = static_cast<Work>(value) * outputGain;
+                v = (v == v) ? v : Work{0};
+                v = (v < low) ? low : v;
+                v = (v > high) ? high : v;
+#if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
+                constexpr Work kRound = std::is_same_v<Work, F32>
+                    ? Work{12582912.0f}
+                    : Work{6755399441055744.0};
+                v = (v + kRound) - kRound;
+#else
+                v = std::nearbyint(v);
+#endif
+                return encode(static_cast<I32>(v));
+            } else {
+                Work level = static_cast<Work>(value);
+                if (level != level) {
+                    level = 0;
+                }
+                const Work scaled = std::nearbyint(level * outputGain);
+                if (scaled >= outputGain) {
+                    return encode(outputMax);
+                }
+                if (scaled < -outputGain) {
+                    return encode(-outputMax - 1);
+                }
+                return encode(static_cast<I64>(scaled));
             }
-            const Work scaled = std::nearbyint(level * outputGain);
-            if (scaled >= outputGain) {
-                return encode(outputMax);
-            }
-            if (scaled < -outputGain) {
-                return encode(-outputMax - 1);
-            }
-            return encode(static_cast<I64>(scaled));
         } else {
             const I64 level = decode(value);
             if (shift >= 0) {
