@@ -1,12 +1,12 @@
 #include <catch2/catch_test_macros.hpp>
 
-#include "../../../src/viewport/glfw/tools/browser_wheel.hh"
+#include "viewport/tools/browser_wheel_classifier.hh"
 
 using namespace Jetstream;
 
 namespace {
 
-using Classifier = Viewport::BrowserWheel::Classifier;
+using Classifier = Viewport::BrowserWheelClassifier;
 
 Classifier::Sample Pixels(F64 time, F64 deltaY, F64 deltaX = 0.0) {
     return {.time = time, .pixels = true, .deltaX = deltaX, .deltaY = deltaY};
@@ -38,6 +38,20 @@ TEST_CASE("Browser wheels read whole notch-sized pixel deltas as a mouse wheel u
     CHECK(classifier.classify(Pixels(560.0, 100.0)));
     CHECK(classifier.classify(Pixels(650.0, 100.0)));
     CHECK_FALSE(classifier.classify(Pixels(760.0, 100.0)));
+}
+
+TEST_CASE("Browser wheels read horizontal notch-sized pixel deltas as a tilt wheel", "[core][render][browser_wheel]") {
+    Classifier classifier;
+    CHECK_FALSE(classifier.classify(Pixels(0.0, 0.0, 100.0)));
+    CHECK_FALSE(classifier.classify(Pixels(500.0, 0.0, -100.0)));
+    CHECK(classifier.classify(Pixels(1000.0, 0.0, 2.5)));
+}
+
+TEST_CASE("Browser wheels never continue a gesture from a timestamp that went backward",
+          "[core][render][browser_wheel]") {
+    Classifier classifier;
+    CHECK(classifier.classify(Pixels(1000.0, 2.5)));
+    CHECK_FALSE(classifier.classify(Pixels(950.0, 100.0)));
 }
 
 TEST_CASE("Browser wheels scale precise deltas into port units", "[core][render][browser_wheel]") {

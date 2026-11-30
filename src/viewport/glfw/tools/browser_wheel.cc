@@ -1,5 +1,7 @@
 #include "browser_wheel.hh"
 
+#include "../../tools/browser_wheel_classifier.hh"
+
 #include <emscripten/html5.h>
 #include <emscripten/proxying.h>
 #include <pthread.h>
@@ -9,7 +11,7 @@
 namespace Jetstream::Viewport {
 
 struct BrowserWheel::State {
-    Classifier classifier;
+    BrowserWheelClassifier classifier;
     bool pending = false;
     bool precise = false;
 
@@ -50,7 +52,7 @@ bool BrowserWheel::take(Extent2D<F32>& delta) {
     if (!std::exchange(state->pending, false) || !state->precise) {
         return false;
     }
-    delta = Classifier::Normalize(delta);
+    delta = BrowserWheelClassifier::Normalize(delta);
     return true;
 }
 

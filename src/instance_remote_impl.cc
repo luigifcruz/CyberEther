@@ -482,6 +482,7 @@ Result Instance::Remote::Impl::rollbackCreate() {
     while (!remoteInputStates.empty()) {
         resetInput(remoteInputStates.begin()->first);
     }
+    remoteWheels.clear();
     if (!appliedRemoteKeys.empty()) {
         synchronizeKeyboardState();
     }
@@ -958,14 +959,29 @@ void Instance::Remote::Impl::handleInput(const std::string& sessionId,
         double      dx = j.value("deltaX", 0.0);
         double      dy = j.value("deltaY", 0.0);
 
+        if (dx == 0.0 && dy == 0.0) {
+            return;
+        }
+
+        const bool precise = remoteWheels[sessionId].classify({
+            .time = j.value("ts", 0.0),
+            .pixels = deltaMode == 0,
+            .deltaX = dx,
+            .deltaY = dy,
+        });
+
         if (deltaMode == 0) { dx /= 100.0; dy /= 100.0; }
         else if (deltaMode == 2) { dx *= 3.0; dy *= 3.0; }
 
-        dx = -dx;
-        dy = -dy;
+        Render::InputQueue::Wheel wheel{.delta = {static_cast<F32>(-dx), static_cast<F32>(-dy)}};
+        if (precise) {
+            wheel.delta = Viewport::BrowserWheelClassifier::Normalize(wheel.delta);
+            wheel.precise = true;
+        }
 
-        pushInput(Render::InputQueue::Wheel{{static_cast<F32>(dx), static_cast<F32>(dy)}});
-        JST_TRACE("[REMOTE] Wheel: (dx='{}', dy='{}', mode='{}')", dx, dy, deltaMode);
+        pushInput(wheel);
+        JST_TRACE("[REMOTE] Wheel: (dx='{}', dy='{}', mode='{}', precise='{}')",
+                  wheel.delta.x, wheel.delta.y, deltaMode, precise);
         return;
     }
 
@@ -1066,6 +1082,7 @@ void Instance::Remote::Impl::enqueueInputReset(const std::string& sessionId) {
 }
 
 void Instance::Remote::Impl::resetInput(const std::string& sessionId) {
+    remoteWheels.erase(sessionId);
     const auto it = remoteInputStates.find(sessionId);
     if (it == remoteInputStates.end()) {
         return;
@@ -1147,6 +1164,11 @@ void Instance::Remote::Impl::handleControlMessage(const std::string& sessionId, 
     if (j["kind"] == "control") {
         handleControlRequest(sessionId, j);
         return;
+    }
+
+    if (j["kind"] == "wheel" && !j.contains("ts")) {
+        const auto epoch = std::chrono::system_clock::now().time_since_epoch();
+        j["ts"] = std::chrono::duration<F64, std::milli>(epoch).count();
     }
 
     try {
