@@ -130,7 +130,7 @@ Result DecimatorImpl::validate() {
 Result DecimatorImpl::configure() {
     arithmeticConfig->operation = "add";
     normalizeConfig->constant = 1.0f / static_cast<F32>(ratio);
-    duplicateConfig->hostAccessible = true;
+    duplicateConfig->hostAccessible = false;
     duplicateConfig->outputDevice = GetDeviceName(device());
 
     return Result::SUCCESS;

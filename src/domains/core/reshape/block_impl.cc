@@ -29,7 +29,7 @@ Result ReshapeImpl::validate() {
 
 Result ReshapeImpl::configure() {
     reshapeModuleConfig->shape = shape;
-    duplicateModuleConfig->hostAccessible = true;
+    duplicateModuleConfig->hostAccessible = false;
     duplicateModuleConfig->outputDevice = GetDeviceName(device());
 
     return Result::SUCCESS;

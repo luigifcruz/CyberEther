@@ -29,7 +29,7 @@ Result PermutationImpl::validate() {
 
 Result PermutationImpl::configure() {
     permutationModuleConfig->permutation = permutation;
-    duplicateModuleConfig->hostAccessible = true;
+    duplicateModuleConfig->hostAccessible = false;
     duplicateModuleConfig->outputDevice = GetDeviceName(device());
 
     return Result::SUCCESS;
