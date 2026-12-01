@@ -57,7 +57,7 @@ TEST_CASE("Signal axes module replaces roles without copying storage",
             const Tensor& output = module->outputs().at("buffer").tensor;
 
             REQUIRE(output.id() != input.id());
-            REQUIRE(output.data() == input.data());
+            REQUIRE(output.sharesStorage(input));
             REQUIRE(output.device() == input.device());
             REQUIRE(output.dtype() == input.dtype());
             REQUIRE(output.shape() == input.shape());
