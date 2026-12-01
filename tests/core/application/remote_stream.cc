@@ -487,6 +487,39 @@ TEST_CASE("Only the first remote consumer can control the interface",
     });
 }
 
+TEST_CASE("Remote trackpad wheels scroll precisely while mouse notches step",
+          "[core][application][remote][input]") {
+    InputContext input;
+    Stream stream;
+    stream.start();
+    auto& remote = stream.remote;
+    input.attach(remote);
+    REQUIRE(remote.createWebRtcSession("z-first", "first") == Result::SUCCESS);
+
+    const auto scroll = [](const InputView& state) {
+        const auto events = RenderTest::Only<MouseEvent>(state.events());
+        const auto it = std::find_if(events.begin(), events.end(), [](const MouseEvent& event) {
+            return event.type == MouseEventType::Scroll;
+        });
+        REQUIRE(it != events.end());
+        return *it;
+    };
+
+    SendInput(remote, "z-first", {{"kind", "wheel"}, {"deltaY", -100}, {"deltaMode", 0}});
+    input.frame(remote, [&](const InputView& state) {
+        const MouseEvent event = scroll(state);
+        CHECK_FALSE(event.precise);
+        CHECK(event.scroll.y == 1.0f);
+    });
+
+    SendInput(remote, "z-first", {{"kind", "wheel"}, {"deltaY", -3.5}, {"deltaMode", 0}});
+    input.frame(remote, [&](const InputView& state) {
+        const MouseEvent event = scroll(state);
+        CHECK(event.precise);
+        CHECK(std::abs(event.scroll.y - 0.35f) < 1e-5f);
+    });
+}
+
 TEST_CASE("Remote pointer coordinates follow the viewport framebuffer scale",
           "[core][application][remote][input]") {
     InputContext input;

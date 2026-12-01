@@ -3,6 +3,7 @@
 #include "instance_remote_audio.hh"
 #include "instance_remote_broker.hh"
 #include "instance_remote_encoder.hh"
+#include "viewport/tools/browser_wheel_classifier.hh"
 
 #include "jetstream/instance_remote.hh"
 #include "jetstream/viewport/capture.hh"
@@ -214,6 +215,7 @@ struct Instance::Remote::Impl {
     std::deque<std::string> inputSessionOrder;
     std::deque<QueuedInput> inputQueue;
     std::unordered_map<std::string, RemoteInputState> remoteInputStates;
+    std::unordered_map<std::string, Viewport::BrowserWheelClassifier> remoteWheels;
     std::unordered_set<KeyCode> appliedRemoteKeys;
 
     void enqueueInput(std::string sessionId, nlohmann::json payload);
