@@ -47,15 +47,14 @@ constexpr const char* kBluesteinMulName = "fft_bluestein_mul";
 constexpr const char* kCopyOneName = "fft_copy_one";
 
 // Bailey 4-Step Pass 1: column FFTs of size N1 + fused twiddle multiply.
-// Input layout: x[batch * M + n1 * N2 + n2]. Output layout: tmp[batch * M + k1 * N2 + n2].
-// Packs CPB columns per workgroup with cLocal in low bits for 100% coalesced global R/W.
 constexpr const char* kFourStepPass1Source = R"samurai(
 (kernel fft_fourstep_pass1
   (workgroup BLOCK_DIM 1 1)
-  (spec (N1 U64) (HALF1 U64) (LOG1 U64) (N2 U64) (M U64)
-        (CPB U64) (COL_BLOCKS U64) (BLOCK_DIM U64) (SMEM_ELEMS U64) (SIGN F64) (TWO_PI_OVER_M F64))
+  (spec (SRC_T Type) (IS_REAL_IN Bool) (N1 U64) (HALF1 U64) (LOG1 U64) (N2 U64) (M U64)
+        (CPB U64) (COL_BLOCKS U64) (BLOCK_DIM U64) (SMEM_STRIDE U64) (SMEM_ELEMS U64)
+        (SIGN F64) (TWO_PI_OVER_M F64))
   (params
-    (src       (Buf CF32))
+    (src       (Buf SRC_T))
     (dst       (MutBuf CF32))
     (srcOffset U64))
 
@@ -70,11 +69,17 @@ constexpr const char* kFourStepPass1Source = R"samurai(
         (n2       (+ (* colBlock CPB) (cast U64 cLocal)))
         (base     (* batch M))
         (inBase   (+ srcOffset base))
-        (sBase    (* cLocal (cast U32 N1))))
-    (set! (at buf0 (+ sBase tid))
-          (load src (+ inBase (* (cast U64 tid) N2) n2)))
-    (set! (at buf0 (+ sBase tid (cast U32 HALF1)))
-          (load src (+ inBase (* (+ (cast U64 tid) HALF1) N2) n2)))
+        (sBase    (* cLocal (cast U32 SMEM_STRIDE))))
+    (when-const (== IS_REAL_IN 0)
+      (set! (at buf0 (+ sBase tid))
+            (load src (+ inBase (* (cast U64 tid) N2) n2)))
+      (set! (at buf0 (+ sBase tid (cast U32 HALF1)))
+            (load src (+ inBase (* (+ (cast U64 tid) HALF1) N2) n2))))
+    (when-const (== IS_REAL_IN 1)
+      (set! (at buf0 (+ sBase tid))
+            (cf32 (load src (+ inBase (* (cast U64 tid) N2) n2)) 0.0f))
+      (set! (at buf0 (+ sBase tid (cast U32 HALF1)))
+            (cf32 (load src (+ inBase (* (+ (cast U64 tid) HALF1) N2) n2)) 0.0f)))
     (barrier)
 
     (unroll (s 0 LOG1)
@@ -82,28 +87,35 @@ constexpr const char* kFourStepPass1Source = R"samurai(
             (k     (& tid (- m 1u32)))
             (j     (>> tid (cast U32 s)))
             (dst0  (+ (<< j (+ (cast U32 s) 1u32)) k))
-            (dst1  (+ dst0 m))
-            (angle (/ (* (cast F32 SIGN) 3.141592653589793f (cast F32 k))
-                      (cast F32 m)))
-            (w     (cf32 (cos angle) (sin angle))))
-        (when-const (== (% s 2) 0)
+            (dst1  (+ dst0 m)))
+        (when-const (== s 0)
           (let ((a (at buf0 (+ sBase tid)))
-                (b (* (at buf0 (+ sBase tid (cast U32 HALF1))) w)))
+                (b (at buf0 (+ sBase tid (cast U32 HALF1)))))
             (set! (at buf1 (+ sBase dst0)) (+ a b))
             (set! (at buf1 (+ sBase dst1)) (- a b))))
-        (when-const (== (% s 2) 1)
-          (let ((a (at buf1 (+ sBase tid)))
-                (b (* (at buf1 (+ sBase tid (cast U32 HALF1))) w)))
-            (set! (at buf0 (+ sBase dst0)) (+ a b))
-            (set! (at buf0 (+ sBase dst1)) (- a b))))
+        (when-const (> s 0)
+          (let ((angle (/ (* (cast F32 SIGN) 3.141592653589793f (cast F32 k))
+                          (cast F32 m)))
+                (w     (cf32 (cos angle) (sin angle))))
+            (when-const (== (% s 2) 0)
+              (let ((a (at buf0 (+ sBase tid)))
+                    (b (* (at buf0 (+ sBase tid (cast U32 HALF1))) w)))
+                (set! (at buf1 (+ sBase dst0)) (+ a b))
+                (set! (at buf1 (+ sBase dst1)) (- a b))))
+            (when-const (== (% s 2) 1)
+              (let ((a (at buf1 (+ sBase tid)))
+                    (b (* (at buf1 (+ sBase tid (cast U32 HALF1))) w)))
+                (set! (at buf0 (+ sBase dst0)) (+ a b))
+                (set! (at buf0 (+ sBase dst1)) (- a b))))))
         (barrier)))
 
-    (let ((ang0 (* (cast F32 TWO_PI_OVER_M) (cast F32 (* (cast U64 tid) n2))))
-          (ang1 (* (cast F32 TWO_PI_OVER_M) (cast F32 (* (+ (cast U64 tid) HALF1) n2))))
-          (tw0  (cf32 (cos ang0) (sin ang0)))
-          (tw1  (cf32 (cos ang1) (sin ang1)))
-          (off0 (+ base (* (cast U64 tid) N2) n2))
-          (off1 (+ base (* (+ (cast U64 tid) HALF1) N2) n2)))
+    (let ((twStep (* (cast F32 TWO_PI_OVER_M) (cast F32 n2)))
+          (ang0   (* twStep (cast F32 tid)))
+          (ang1   (* twStep (cast F32 (+ tid (cast U32 HALF1)))))
+          (tw0    (cf32 (cos ang0) (sin ang0)))
+          (tw1    (cf32 (cos ang1) (sin ang1)))
+          (off0   (+ base (* (cast U64 tid) N2) n2))
+          (off1   (+ base (* (+ (cast U64 tid) HALF1) N2) n2)))
       (when-const (== (% LOG1 2) 0)
         (store dst off0 (* (at buf0 (+ sBase tid)) tw0))
         (store dst off1 (* (at buf0 (+ sBase tid (cast U32 HALF1))) tw1)))
@@ -112,16 +124,138 @@ constexpr const char* kFourStepPass1Source = R"samurai(
         (store dst off1 (* (at buf1 (+ sBase tid (cast U32 HALF1))) tw1))))))
 )samurai";
 
+// Bailey 4-Step Pass 1 (Radix-4): column FFTs of size N1 = 4^S + fused twiddle multiply.
+constexpr const char* kFourStepPass1Radix4Source = R"samurai(
+(kernel fft_fourstep_pass1_r4
+  (workgroup BLOCK_DIM 1 1)
+  (spec (SRC_T Type) (IS_REAL_IN Bool) (N1 U64) (Q1 U64) (STAGES1 U64) (N2 U64) (M U64)
+        (CPB U64) (COL_BLOCKS U64) (BLOCK_DIM U64) (SMEM_STRIDE U64) (SMEM_ELEMS U64)
+        (SIGN F64) (IS_FWD Bool) (TWO_PI_OVER_M F64))
+  (params
+    (src       (Buf SRC_T))
+    (dst       (MutBuf CF32))
+    (srcOffset U64))
+
+  (shared buf0 (Array CF32 SMEM_ELEMS))
+  (shared buf1 (Array CF32 SMEM_ELEMS))
+
+  (let ((lx       (cast U32 lid.x))
+        (cLocal   (% lx (cast U32 CPB)))
+        (tid      (/ lx (cast U32 CPB)))
+        (batch    (/ wid.x COL_BLOCKS))
+        (colBlock (% wid.x COL_BLOCKS))
+        (n2       (+ (* colBlock CPB) (cast U64 cLocal)))
+        (base     (* batch M))
+        (inBase   (+ srcOffset base))
+        (sBase    (* cLocal (cast U32 SMEM_STRIDE)))
+        (q1u      (cast U32 Q1)))
+    (when-const (== IS_REAL_IN 0)
+      (set! (at buf0 (+ sBase tid))
+            (load src (+ inBase (* (cast U64 tid) N2) n2)))
+      (set! (at buf0 (+ sBase tid q1u))
+            (load src (+ inBase (* (+ (cast U64 tid) Q1) N2) n2)))
+      (set! (at buf0 (+ sBase tid (* 2u32 q1u)))
+            (load src (+ inBase (* (+ (cast U64 tid) (* 2u64 Q1)) N2) n2)))
+      (set! (at buf0 (+ sBase tid (* 3u32 q1u)))
+            (load src (+ inBase (* (+ (cast U64 tid) (* 3u64 Q1)) N2) n2))))
+    (when-const (== IS_REAL_IN 1)
+      (set! (at buf0 (+ sBase tid))
+            (cf32 (load src (+ inBase (* (cast U64 tid) N2) n2)) 0.0f))
+      (set! (at buf0 (+ sBase tid q1u))
+            (cf32 (load src (+ inBase (* (+ (cast U64 tid) Q1) N2) n2)) 0.0f))
+      (set! (at buf0 (+ sBase tid (* 2u32 q1u)))
+            (cf32 (load src (+ inBase (* (+ (cast U64 tid) (* 2u64 Q1)) N2) n2)) 0.0f))
+      (set! (at buf0 (+ sBase tid (* 3u32 q1u)))
+            (cf32 (load src (+ inBase (* (+ (cast U64 tid) (* 3u64 Q1)) N2) n2)) 0.0f)))
+    (barrier)
+
+    (unroll (s 0 STAGES1)
+      (let ((sh    (* 2u32 (cast U32 s)))
+            (m     (<< 1u32 sh))
+            (k     (& tid (- m 1u32)))
+            (j     (>> tid sh))
+            (dst0  (+ (<< j (+ sh 2u32)) k))
+            (x0    (cf32 0.0f 0.0f))
+            (x1    (cf32 0.0f 0.0f))
+            (x2    (cf32 0.0f 0.0f))
+            (x3    (cf32 0.0f 0.0f)))
+        (when-const (== (% s 2) 0)
+          (set! x0 (at buf0 (+ sBase tid)))
+          (set! x1 (at buf0 (+ sBase tid q1u)))
+          (set! x2 (at buf0 (+ sBase tid (* 2u32 q1u))))
+          (set! x3 (at buf0 (+ sBase tid (* 3u32 q1u)))))
+        (when-const (== (% s 2) 1)
+          (set! x0 (at buf1 (+ sBase tid)))
+          (set! x1 (at buf1 (+ sBase tid q1u)))
+          (set! x2 (at buf1 (+ sBase tid (* 2u32 q1u))))
+          (set! x3 (at buf1 (+ sBase tid (* 3u32 q1u)))))
+        (when-const (> s 0)
+          (let ((ang (/ (* (cast F32 SIGN) 1.5707963267948966f (cast F32 k)) (cast F32 m)))
+                (w1  (cf32 (cos ang) (sin ang)))
+                (w2  (* w1 w1))
+                (w3  (* w2 w1)))
+            (set! x1 (* x1 w1))
+            (set! x2 (* x2 w2))
+            (set! x3 (* x3 w3))))
+        (let ((t0 (+ x0 x2))
+              (t1 (- x0 x2))
+              (t2 (+ x1 x3))
+              (t3 (- x1 x3))
+              (y0 (+ t0 t2))
+              (y2 (- t0 t2))
+              (y1 (cf32 0.0f 0.0f))
+              (y3 (cf32 0.0f 0.0f)))
+          (when-const (== IS_FWD 1)
+            (set! y1 (cf32 (+ t1.re t3.im) (- t1.im t3.re)))
+            (set! y3 (cf32 (- t1.re t3.im) (+ t1.im t3.re))))
+          (when-const (== IS_FWD 0)
+            (set! y1 (cf32 (- t1.re t3.im) (+ t1.im t3.re)))
+            (set! y3 (cf32 (+ t1.re t3.im) (- t1.im t3.re))))
+          (when-const (== (% s 2) 0)
+            (set! (at buf1 (+ sBase dst0)) y0)
+            (set! (at buf1 (+ sBase dst0 m)) y1)
+            (set! (at buf1 (+ sBase dst0 (* 2u32 m))) y2)
+            (set! (at buf1 (+ sBase dst0 (* 3u32 m))) y3))
+          (when-const (== (% s 2) 1)
+            (set! (at buf0 (+ sBase dst0)) y0)
+            (set! (at buf0 (+ sBase dst0 m)) y1)
+            (set! (at buf0 (+ sBase dst0 (* 2u32 m))) y2)
+            (set! (at buf0 (+ sBase dst0 (* 3u32 m))) y3)))
+        (barrier)))
+
+    (let ((twStep (* (cast F32 TWO_PI_OVER_M) (cast F32 n2)))
+          (ang0   (* twStep (cast F32 tid)))
+          (dAng   (* twStep (cast F32 Q1)))
+          (tw0    (cf32 (cos ang0) (sin ang0)))
+          (twS    (cf32 (cos dAng) (sin dAng)))
+          (tw1    (* tw0 twS))
+          (tw2    (* tw1 twS))
+          (tw3    (* tw2 twS))
+          (off0   (+ base (* (cast U64 tid) N2) n2))
+          (off1   (+ base (* (+ (cast U64 tid) Q1) N2) n2))
+          (off2   (+ base (* (+ (cast U64 tid) (* 2u64 Q1)) N2) n2))
+          (off3   (+ base (* (+ (cast U64 tid) (* 3u64 Q1)) N2) n2)))
+      (when-const (== (% STAGES1 2) 0)
+        (store dst off0 (* (at buf0 (+ sBase tid)) tw0))
+        (store dst off1 (* (at buf0 (+ sBase tid q1u)) tw1))
+        (store dst off2 (* (at buf0 (+ sBase tid (* 2u32 q1u))) tw2))
+        (store dst off3 (* (at buf0 (+ sBase tid (* 3u32 q1u))) tw3)))
+      (when-const (== (% STAGES1 2) 1)
+        (store dst off0 (* (at buf1 (+ sBase tid)) tw0))
+        (store dst off1 (* (at buf1 (+ sBase tid q1u)) tw1))
+        (store dst off2 (* (at buf1 (+ sBase tid (* 2u32 q1u))) tw2))
+        (store dst off3 (* (at buf1 (+ sBase tid (* 3u32 q1u))) tw3))))))
+)samurai";
+
 // Bailey 4-Step Pass 2: row FFTs of size N2 + transposed store.
-// Input layout: tmp[batch * M + k1 * N2 + n2]. Output layout: dst[batch * M + k2 * N1 + k1].
 constexpr const char* kFourStepPass2Source = R"samurai(
 (kernel fft_fourstep_pass2
   (workgroup BLOCK_DIM 1 1)
-  (spec (N1 U64) (N2 U64) (HALF2 U64) (LOG2 U64) (M U64)
-        (RPB U64) (ROW_BLOCKS U64) (BLOCK_DIM U64) (SMEM_ELEMS U64) (SIGN F64))
+  (spec (DST_T Type) (N1 U64) (N2 U64) (HALF2 U64) (LOG2 U64) (M U64) (OUT_AXIS_LEN U64) (OUT_MODE U64)
+        (RPB U64) (ROW_BLOCKS U64) (BLOCK_DIM U64) (SMEM_STRIDE U64) (SMEM_ELEMS U64) (SIGN F64))
   (params
     (src (Buf CF32))
-    (dst (MutBuf CF32)))
+    (dst (MutBuf DST_T)))
 
   (shared buf0 (Array CF32 SMEM_ELEMS))
   (shared buf1 (Array CF32 SMEM_ELEMS))
@@ -134,7 +268,7 @@ constexpr const char* kFourStepPass2Source = R"samurai(
         (k1       (+ (* rowBlock RPB) (cast U64 rLocal)))
         (base     (* batch M))
         (inRow    (+ base (* k1 N2)))
-        (sBase    (* rLocal (cast U32 N2))))
+        (sBase    (* rLocal (cast U32 SMEM_STRIDE))))
     (set! (at buf0 (+ sBase tid))
           (load src (+ inRow (cast U64 tid))))
     (set! (at buf0 (+ sBase tid (cast U32 HALF2)))
@@ -146,30 +280,175 @@ constexpr const char* kFourStepPass2Source = R"samurai(
             (k     (& tid (- m 1u32)))
             (j     (>> tid (cast U32 s)))
             (dst0  (+ (<< j (+ (cast U32 s) 1u32)) k))
-            (dst1  (+ dst0 m))
-            (angle (/ (* (cast F32 SIGN) 3.141592653589793f (cast F32 k))
-                      (cast F32 m)))
-            (w     (cf32 (cos angle) (sin angle))))
-        (when-const (== (% s 2) 0)
+            (dst1  (+ dst0 m)))
+        (when-const (== s 0)
           (let ((a (at buf0 (+ sBase tid)))
-                (b (* (at buf0 (+ sBase tid (cast U32 HALF2))) w)))
+                (b (at buf0 (+ sBase tid (cast U32 HALF2)))))
             (set! (at buf1 (+ sBase dst0)) (+ a b))
             (set! (at buf1 (+ sBase dst1)) (- a b))))
-        (when-const (== (% s 2) 1)
-          (let ((a (at buf1 (+ sBase tid)))
-                (b (* (at buf1 (+ sBase tid (cast U32 HALF2))) w)))
-            (set! (at buf0 (+ sBase dst0)) (+ a b))
-            (set! (at buf0 (+ sBase dst1)) (- a b))))
+        (when-const (> s 0)
+          (let ((angle (/ (* (cast F32 SIGN) 3.141592653589793f (cast F32 k))
+                          (cast F32 m)))
+                (w     (cf32 (cos angle) (sin angle))))
+            (when-const (== (% s 2) 0)
+              (let ((a (at buf0 (+ sBase tid)))
+                    (b (* (at buf0 (+ sBase tid (cast U32 HALF2))) w)))
+                (set! (at buf1 (+ sBase dst0)) (+ a b))
+                (set! (at buf1 (+ sBase dst1)) (- a b))))
+            (when-const (== (% s 2) 1)
+              (let ((a (at buf1 (+ sBase tid)))
+                    (b (* (at buf1 (+ sBase tid (cast U32 HALF2))) w)))
+                (set! (at buf0 (+ sBase dst0)) (+ a b))
+                (set! (at buf0 (+ sBase dst1)) (- a b))))))
         (barrier)))
 
-    (let ((off0 (+ base (* (cast U64 tid) N1) k1))
-          (off1 (+ base (* (+ (cast U64 tid) HALF2) N1) k1)))
+    (let ((outBase (* batch OUT_AXIS_LEN))
+          (outK0   (+ (* (cast U64 tid) N1) k1))
+          (outK1   (+ (* (+ (cast U64 tid) HALF2) N1) k1))
+          (halfM   (/ M 2u64))
+          (v0      (cf32 0.0f 0.0f))
+          (v1      (cf32 0.0f 0.0f)))
       (when-const (== (% LOG2 2) 0)
-        (store dst off0 (at buf0 (+ sBase tid)))
-        (store dst off1 (at buf0 (+ sBase tid (cast U32 HALF2)))))
+        (set! v0 (at buf0 (+ sBase tid)))
+        (set! v1 (at buf0 (+ sBase tid (cast U32 HALF2)))))
       (when-const (== (% LOG2 2) 1)
-        (store dst off0 (at buf1 (+ sBase tid)))
-        (store dst off1 (at buf1 (+ sBase tid (cast U32 HALF2))))))))
+        (set! v0 (at buf1 (+ sBase tid)))
+        (set! v1 (at buf1 (+ sBase tid (cast U32 HALF2)))))
+      (when-const (== OUT_MODE 0)
+        (store dst (+ outBase outK0) v0)
+        (store dst (+ outBase outK1) v1))
+      (when-const (== OUT_MODE 1)
+        (when (< outK0 OUT_AXIS_LEN)
+          (store dst (+ outBase outK0) v0))
+        (when (< outK1 OUT_AXIS_LEN)
+          (store dst (+ outBase outK1) v1)))
+      (when-const (== OUT_MODE 2)
+        (when (== outK0 0u64)
+          (store dst outBase v0.re))
+        (when (and (> outK0 0u64) (< outK0 halfM))
+          (store dst (+ outBase (- (* 2u64 outK0) 1u64)) v0.re)
+          (store dst (+ outBase (* 2u64 outK0)) v0.im))
+        (when (== outK0 halfM)
+          (store dst (+ outBase (- M 1u64)) v0.re))
+        (when (== outK1 0u64)
+          (store dst outBase v1.re))
+        (when (and (> outK1 0u64) (< outK1 halfM))
+          (store dst (+ outBase (- (* 2u64 outK1) 1u64)) v1.re)
+          (store dst (+ outBase (* 2u64 outK1)) v1.im))
+        (when (== outK1 halfM)
+          (store dst (+ outBase (- M 1u64)) v1.re))))))
+)samurai";
+
+// Bailey 4-Step Pass 2 (Radix-4): row FFTs of size N2 = 4^S + transposed store.
+constexpr const char* kFourStepPass2Radix4Source = R"samurai(
+(kernel fft_fourstep_pass2_r4
+  (workgroup BLOCK_DIM 1 1)
+  (spec (DST_T Type) (N1 U64) (N2 U64) (Q2 U64) (STAGES2 U64) (M U64) (OUT_AXIS_LEN U64) (OUT_MODE U64)
+        (RPB U64) (ROW_BLOCKS U64) (BLOCK_DIM U64) (SMEM_STRIDE U64) (SMEM_ELEMS U64)
+        (SIGN F64) (IS_FWD Bool))
+  (params
+    (src (Buf CF32))
+    (dst (MutBuf DST_T)))
+
+  (shared buf0 (Array CF32 SMEM_ELEMS))
+  (shared buf1 (Array CF32 SMEM_ELEMS))
+
+  (let ((lx       (cast U32 lid.x))
+        (tid      (% lx (cast U32 Q2)))
+        (rLocal   (/ lx (cast U32 Q2)))
+        (batch    (/ wid.x ROW_BLOCKS))
+        (rowBlock (% wid.x ROW_BLOCKS))
+        (k1       (+ (* rowBlock RPB) (cast U64 rLocal)))
+        (base     (* batch M))
+        (inRow    (+ base (* k1 N2)))
+        (sBase    (* rLocal (cast U32 SMEM_STRIDE)))
+        (q2u      (cast U32 Q2)))
+    (set! (at buf0 (+ sBase tid))
+          (load src (+ inRow (cast U64 tid))))
+    (set! (at buf0 (+ sBase tid q2u))
+          (load src (+ inRow (cast U64 tid) Q2)))
+    (set! (at buf0 (+ sBase tid (* 2u32 q2u)))
+          (load src (+ inRow (cast U64 tid) (* 2u64 Q2))))
+    (set! (at buf0 (+ sBase tid (* 3u32 q2u)))
+          (load src (+ inRow (cast U64 tid) (* 3u64 Q2))))
+    (barrier)
+
+    (unroll (s 0 STAGES2)
+      (let ((sh    (* 2u32 (cast U32 s)))
+            (m     (<< 1u32 sh))
+            (k     (& tid (- m 1u32)))
+            (j     (>> tid sh))
+            (dst0  (+ (<< j (+ sh 2u32)) k))
+            (x0    (cf32 0.0f 0.0f))
+            (x1    (cf32 0.0f 0.0f))
+            (x2    (cf32 0.0f 0.0f))
+            (x3    (cf32 0.0f 0.0f)))
+        (when-const (== (% s 2) 0)
+          (set! x0 (at buf0 (+ sBase tid)))
+          (set! x1 (at buf0 (+ sBase tid q2u)))
+          (set! x2 (at buf0 (+ sBase tid (* 2u32 q2u))))
+          (set! x3 (at buf0 (+ sBase tid (* 3u32 q2u)))))
+        (when-const (== (% s 2) 1)
+          (set! x0 (at buf1 (+ sBase tid)))
+          (set! x1 (at buf1 (+ sBase tid q2u)))
+          (set! x2 (at buf1 (+ sBase tid (* 2u32 q2u))))
+          (set! x3 (at buf1 (+ sBase tid (* 3u32 q2u)))))
+        (when-const (> s 0)
+          (let ((ang (/ (* (cast F32 SIGN) 1.5707963267948966f (cast F32 k)) (cast F32 m)))
+                (w1  (cf32 (cos ang) (sin ang)))
+                (w2  (* w1 w1))
+                (w3  (* w2 w1)))
+            (set! x1 (* x1 w1))
+            (set! x2 (* x2 w2))
+            (set! x3 (* x3 w3))))
+        (let ((t0 (+ x0 x2))
+              (t1 (- x0 x2))
+              (t2 (+ x1 x3))
+              (t3 (- x1 x3))
+              (y0 (+ t0 t2))
+              (y2 (- t0 t2))
+              (y1 (cf32 0.0f 0.0f))
+              (y3 (cf32 0.0f 0.0f)))
+          (when-const (== IS_FWD 1)
+            (set! y1 (cf32 (+ t1.re t3.im) (- t1.im t3.re)))
+            (set! y3 (cf32 (- t1.re t3.im) (+ t1.im t3.re))))
+          (when-const (== IS_FWD 0)
+            (set! y1 (cf32 (- t1.re t3.im) (+ t1.im t3.re)))
+            (set! y3 (cf32 (+ t1.re t3.im) (- t1.im t3.re))))
+          (when-const (== (% s 2) 0)
+            (set! (at buf1 (+ sBase dst0)) y0)
+            (set! (at buf1 (+ sBase dst0 m)) y1)
+            (set! (at buf1 (+ sBase dst0 (* 2u32 m))) y2)
+            (set! (at buf1 (+ sBase dst0 (* 3u32 m))) y3))
+          (when-const (== (% s 2) 1)
+            (set! (at buf0 (+ sBase dst0)) y0)
+            (set! (at buf0 (+ sBase dst0 m)) y1)
+            (set! (at buf0 (+ sBase dst0 (* 2u32 m))) y2)
+            (set! (at buf0 (+ sBase dst0 (* 3u32 m))) y3)))
+        (barrier)))
+
+    (let ((outBase (* batch OUT_AXIS_LEN))
+          (halfM   (/ M 2u64)))
+      (unroll (p 0 4)
+        (let ((outK (+ (* (+ (cast U64 tid) (* (cast U64 p) Q2)) N1) k1))
+              (v    (cf32 0.0f 0.0f)))
+          (when-const (== (% STAGES2 2) 0)
+            (set! v (at buf0 (+ sBase tid (* (cast U32 p) q2u)))))
+          (when-const (== (% STAGES2 2) 1)
+            (set! v (at buf1 (+ sBase tid (* (cast U32 p) q2u)))))
+          (when-const (== OUT_MODE 0)
+            (store dst (+ outBase outK) v))
+          (when-const (== OUT_MODE 1)
+            (when (< outK OUT_AXIS_LEN)
+              (store dst (+ outBase outK) v)))
+          (when-const (== OUT_MODE 2)
+            (when (== outK 0u64)
+              (store dst outBase v.re))
+            (when (and (> outK 0u64) (< outK halfM))
+              (store dst (+ outBase (- (* 2u64 outK) 1u64)) v.re)
+              (store dst (+ outBase (* 2u64 outK)) v.im))
+            (when (== outK halfM)
+              (store dst (+ outBase (- M 1u64)) v.re))))))))
 )samurai";
 
 // Global-memory Stockham radix-2 fallback for power-of-2 M > 4,194,304.
@@ -687,12 +966,15 @@ U64 NextPowerOfTwo(U64 n) {
     return std::bit_ceil(n);
 }
 
-U64 ChooseFourStepPacking(const U64 fftLen, const U64 otherDim) {
-    const U64 half = fftLen / 2;
+U64 ChooseFourStepPacking(const U64 fftLen, const U64 otherDim, const bool radix4) {
+    // Keep pack small enough to expose >= 64 workgroups across GB10's 20 SMs
+    // and keep shared memory <= 8 KiB/WG for high SM occupancy.
+    const U64 threadsPerFft = radix4 ? (fftLen / 4) : (fftLen / 2);
+    const U64 maxThreads = radix4 ? 128 : 128;
     U64 pack = 1;
     while ((pack * 2) <= otherDim &&
-           (pack * 2) * half <= kThreadsPerBlock &&
-           (pack * 2) * fftLen * 16 <= 32768) {
+           (pack * 2) * threadsPerFft <= maxThreads &&
+           (pack * 2) * (fftLen + 1) * 16 <= 16384) {
         pack *= 2;
     }
     return pack;
@@ -939,8 +1221,10 @@ Result FftImplNativeSamurai::create() {
             const U64 logN2 = logM - logN1;
             fourStepN1 = U64{1} << logN1;
             fourStepN2 = U64{1} << logN2;
-            fourStepCpb = ChooseFourStepPacking(fourStepN1, fourStepN2);
-            fourStepRpb = ChooseFourStepPacking(fourStepN2, fourStepN1);
+            const bool r4Pass1 = (logN1 >= 4) && (logN1 % 2 == 0);
+            const bool r4Pass2 = (logN2 >= 4) && (logN2 % 2 == 0);
+            fourStepCpb = ChooseFourStepPacking(fourStepN1, fourStepN2, r4Pass1);
+            fourStepRpb = ChooseFourStepPacking(fourStepN2, fourStepN1, r4Pass2);
         } else {
             pow2Strategy = Pow2Strategy::Global;
         }
@@ -958,14 +1242,19 @@ Result FftImplNativeSamurai::create() {
             const U64 logN2 = logM - logN1;
             fourStepN1 = U64{1} << logN1;
             fourStepN2 = U64{1} << logN2;
-            fourStepCpb = ChooseFourStepPacking(fourStepN1, fourStepN2);
-            fourStepRpb = ChooseFourStepPacking(fourStepN2, fourStepN1);
+            const bool r4Pass1 = (logN1 >= 4) && (logN1 % 2 == 0);
+            const bool r4Pass2 = (logN2 >= 4) && (logN2 % 2 == 0);
+            fourStepCpb = ChooseFourStepPacking(fourStepN1, fourStepN2, r4Pass1);
+            fourStepRpb = ChooseFourStepPacking(fourStepN2, fourStepN1, r4Pass2);
         } else {
             pow2Strategy = Pow2Strategy::Global;
         }
     }
 
-    useDirectPath = (transformType == TransformType::C2C) &&
+    useDirectPath = ((transformType == TransformType::C2C) ||
+                     ((transformType == TransformType::R2C ||
+                       (transformType == TransformType::R2R && forward)) &&
+                      pow2Strategy == Pow2Strategy::FourStep)) &&
                     !useBluestein &&
                     (pow2Strategy != Pow2Strategy::Global) &&
                     input.contiguous() &&
@@ -1012,34 +1301,93 @@ Result FftImplNativeSamurai::computeInitialize() {
             const char* k2 = isForward ? kFourStep2FwdName : kFourStep2InvName;
             const U64 log1 = static_cast<U64>(std::countr_zero(fourStepN1));
             const U64 log2 = static_cast<U64>(std::countr_zero(fourStepN2));
-            const Samurai::SpecMap s1 = {
-                {"N1", fourStepN1},
-                {"HALF1", fourStepN1 / 2},
-                {"LOG1", log1},
-                {"N2", fourStepN2},
-                {"M", fftLength},
-                {"CPB", fourStepCpb},
-                {"COL_BLOCKS", fourStepN2 / fourStepCpb},
-                {"BLOCK_DIM", fourStepCpb * (fourStepN1 / 2)},
-                {"SMEM_ELEMS", fourStepCpb * fourStepN1},
-                {"SIGN", sign},
-                {"TWO_PI_OVER_M", sign * 2.0 * std::numbers::pi / static_cast<F64>(fftLength)},
-            };
-            const Samurai::SpecMap s2 = {
-                {"N1", fourStepN1},
-                {"N2", fourStepN2},
-                {"HALF2", fourStepN2 / 2},
-                {"LOG2", log2},
-                {"M", fftLength},
-                {"RPB", fourStepRpb},
-                {"ROW_BLOCKS", fourStepN1 / fourStepRpb},
-                {"BLOCK_DIM", fourStepRpb * (fourStepN2 / 2)},
-                {"SMEM_ELEMS", fourStepRpb * fourStepN2},
-                {"SIGN", sign},
-            };
-            JST_CHECK(createKernel(k1, kFourStepPass1Source, s1));
+            const bool directRealIn = useDirectPath &&
+                (transformType == TransformType::R2C ||
+                 (transformType == TransformType::R2R && forward));
+            const U64 directOutMode = !useDirectPath ? 0 :
+                (transformType == TransformType::R2C ? 1 :
+                 (transformType == TransformType::R2R ? 2 : 0));
+            const bool r4Pass1 = (log1 >= 4) && (log1 % 2 == 0);
+            const bool r4Pass2 = (log2 >= 4) && (log2 % 2 == 0);
+            const U64 smemStride1 = (fourStepCpb > 1) ? (fourStepN1 + 1) : fourStepN1;
+            const U64 smemStride2 = (fourStepRpb > 1) ? (fourStepN2 + 1) : fourStepN2;
+            if (r4Pass1) {
+                const Samurai::SpecMap s1 = {
+                    {"SRC_T", directRealIn ? DataType::F32 : DataType::CF32},
+                    {"IS_REAL_IN", directRealIn},
+                    {"N1", fourStepN1},
+                    {"Q1", fourStepN1 / 4},
+                    {"STAGES1", log1 / 2},
+                    {"N2", fourStepN2},
+                    {"M", fftLength},
+                    {"CPB", fourStepCpb},
+                    {"COL_BLOCKS", fourStepN2 / fourStepCpb},
+                    {"BLOCK_DIM", fourStepCpb * (fourStepN1 / 4)},
+                    {"SMEM_STRIDE", smemStride1},
+                    {"SMEM_ELEMS", fourStepCpb * smemStride1},
+                    {"SIGN", sign},
+                    {"IS_FWD", isForward},
+                    {"TWO_PI_OVER_M", sign * 2.0 * std::numbers::pi / static_cast<F64>(fftLength)},
+                };
+                JST_CHECK(createKernel(k1, kFourStepPass1Radix4Source, s1));
+            } else {
+                const Samurai::SpecMap s1 = {
+                    {"SRC_T", directRealIn ? DataType::F32 : DataType::CF32},
+                    {"IS_REAL_IN", directRealIn},
+                    {"N1", fourStepN1},
+                    {"HALF1", fourStepN1 / 2},
+                    {"LOG1", log1},
+                    {"N2", fourStepN2},
+                    {"M", fftLength},
+                    {"CPB", fourStepCpb},
+                    {"COL_BLOCKS", fourStepN2 / fourStepCpb},
+                    {"BLOCK_DIM", fourStepCpb * (fourStepN1 / 2)},
+                    {"SMEM_STRIDE", smemStride1},
+                    {"SMEM_ELEMS", fourStepCpb * smemStride1},
+                    {"SIGN", sign},
+                    {"TWO_PI_OVER_M", sign * 2.0 * std::numbers::pi / static_cast<F64>(fftLength)},
+                };
+                JST_CHECK(createKernel(k1, kFourStepPass1Source, s1));
+            }
             if (isForward) { fourStep1FwdCreated = true; } else { fourStep1InvCreated = true; }
-            JST_CHECK(createKernel(k2, kFourStepPass2Source, s2));
+            if (r4Pass2) {
+                const Samurai::SpecMap s2 = {
+                    {"DST_T", (directOutMode == 2) ? DataType::F32 : DataType::CF32},
+                    {"N1", fourStepN1},
+                    {"N2", fourStepN2},
+                    {"Q2", fourStepN2 / 4},
+                    {"STAGES2", log2 / 2},
+                    {"M", fftLength},
+                    {"OUT_AXIS_LEN", directRealIn ? output.shape(resolvedAxis) : fftLength},
+                    {"OUT_MODE", directOutMode},
+                    {"RPB", fourStepRpb},
+                    {"ROW_BLOCKS", fourStepN1 / fourStepRpb},
+                    {"BLOCK_DIM", fourStepRpb * (fourStepN2 / 4)},
+                    {"SMEM_STRIDE", smemStride2},
+                    {"SMEM_ELEMS", fourStepRpb * smemStride2},
+                    {"SIGN", sign},
+                    {"IS_FWD", isForward},
+                };
+                JST_CHECK(createKernel(k2, kFourStepPass2Radix4Source, s2));
+            } else {
+                const Samurai::SpecMap s2 = {
+                    {"DST_T", (directOutMode == 2) ? DataType::F32 : DataType::CF32},
+                    {"N1", fourStepN1},
+                    {"N2", fourStepN2},
+                    {"HALF2", fourStepN2 / 2},
+                    {"LOG2", log2},
+                    {"M", fftLength},
+                    {"OUT_AXIS_LEN", directRealIn ? output.shape(resolvedAxis) : fftLength},
+                    {"OUT_MODE", directOutMode},
+                    {"RPB", fourStepRpb},
+                    {"ROW_BLOCKS", fourStepN1 / fourStepRpb},
+                    {"BLOCK_DIM", fourStepRpb * (fourStepN2 / 2)},
+                    {"SMEM_STRIDE", smemStride2},
+                    {"SMEM_ELEMS", fourStepRpb * smemStride2},
+                    {"SIGN", sign},
+                };
+                JST_CHECK(createKernel(k2, kFourStepPass2Source, s2));
+            }
             if (isForward) { fourStep2FwdCreated = true; } else { fourStep2InvCreated = true; }
             return Result::SUCCESS;
         }
