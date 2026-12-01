@@ -79,14 +79,15 @@ bool SoapyCatalog::Skipped(const SoapyKwargs& args) {
 }
 
 std::optional<SoapyCatalog::Entry> SoapyCatalog::Describe(const SoapyKwargs& args) {
-    if (Skipped(args)) {
+    if (Value(args, "driver") == "audio") {
         return std::nullopt;
     }
 
+    const auto driver = Value(args, "driver");
     const auto serial = Value(args, "serial");
     auto label = Value(args, "label");
     if (label.empty()) {
-        label = Value(args, "driver");
+        label = driver;
     }
     if (label.empty()) {
         label = "Device";
@@ -94,7 +95,14 @@ std::optional<SoapyCatalog::Entry> SoapyCatalog::Describe(const SoapyKwargs& arg
 
     Entry entry;
     entry.args = args;
-    entry.info.serial = Selectable(serial) ? serial : Identifier(args);
+    entry.info.secondary = Skipped(args);
+    if (entry.info.secondary) {
+        entry.info.serial = Selectable(driver) && Selectable(serial)
+            ? jst::fmt::format("{}:{}", driver, serial)
+            : Identifier(args);
+    } else {
+        entry.info.serial = Selectable(serial) ? serial : Identifier(args);
+    }
     entry.info.label = jst::fmt::format("{} (SoapySDR)", label);
     return entry;
 }

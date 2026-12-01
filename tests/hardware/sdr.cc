@@ -74,17 +74,19 @@ struct Results {
     }
 };
 
-void Ranges(const std::vector<Device::Range>& ranges, const std::string& name) {
+void Ranges(const std::vector<Device::Range>& ranges, const std::string& name,
+            const bool allowZeroMin = false) {
     Require(!ranges.empty(), jst::fmt::format("{} ranges are missing", name));
     for (const auto& range : ranges) {
         Require(std::isfinite(range.minimum) && std::isfinite(range.maximum) &&
-                range.minimum > 0.0 && range.minimum <= range.maximum,
+                (allowZeroMin ? range.minimum >= 0.0 : range.minimum > 0.0) &&
+                range.maximum > 0.0 && range.minimum <= range.maximum,
                 jst::fmt::format("{} range is invalid", name));
     }
 }
 
 void Capabilities(const Device::Capabilities& caps) {
-    Ranges(caps.frequencyRanges, "frequency");
+    Ranges(caps.frequencyRanges, "frequency", true);
     Ranges(caps.sampleRateRanges, "sample rate");
     Require(Device::Range::Contains(caps.sampleRateRanges, caps.sweepSampleRate),
             "default sweep rate is outside the advertised ranges");
@@ -98,7 +100,7 @@ void GainRange(const std::optional<Device::Range>& range) {
 }
 
 Device::Range FrequencyBand(const Device::Capabilities& caps) {
-    Ranges(caps.frequencyRanges, "frequency");
+    Ranges(caps.frequencyRanges, "frequency", true);
     return *std::max_element(caps.frequencyRanges.begin(), caps.frequencyRanges.end(),
                             [](const auto& a, const auto& b) {
         return a.maximum - a.minimum < b.maximum - b.minimum;
@@ -359,7 +361,7 @@ void Controls(const Device::Info& info) {
     const auto band = FrequencyBand(caps);
     settings.frequency = std::round(band.minimum + (band.maximum - band.minimum) * 0.6);
     change("frequency update", GenExpect::Advance);
-    if (info.driver != "limesdr" || band.minimum >= 30.0e6) {
+    if (band.minimum > 0.0 && (info.driver != "limesdr" || band.minimum >= 30.0e6)) {
         settings.frequency = band.minimum;
         change("band minimum endpoint tune", GenExpect::Advance);
     }
@@ -1036,17 +1038,40 @@ void ModuleLifecycle(const Device::Info& info) {
 
 }
 
-int main() {
+int main(const int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
     JST_LOG_SET_DEBUG_LEVEL(2);
     JST_LOG_COLOR(false);
+    bool soapyOnly = false;
+    bool allDrivers = false;
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--soapy") {
+            soapyOnly = true;
+        } else if (arg == "--all-drivers") {
+            allDrivers = true;
+        } else {
+            jst::fmt::print("Unknown argument '{}'. Supported flags: --soapy, --all-drivers\n",
+                            arg);
+            return 2;
+        }
+    }
+    if (soapyOnly) {
+        std::vector<Device::Driver> filtered;
+        for (const auto& driver : Device::Drivers()) {
+            if (driver.name == "soapy") {
+                filtered.push_back(driver);
+            }
+        }
+        Device::Override(std::move(filtered));
+    }
     jst::fmt::print("SDR hardware checks: +/-30% throughput, per-rate gap limits, <=1% combined loss, "
                     "full-buffer IQ checks, strict live/restart generation invariants.\n"
                     "Loss counters and applied readbacks have driver-specific coverage; this is not "
                     "an independent RF freshness or lossless-FFT proof.\n");
     Results results;
     std::vector<Device::Info> devices;
-    results.run("discovery", [&] { devices = Device::List(true); });
+    results.run("discovery", [&] { devices = Device::List(true, soapyOnly || allDrivers); });
     results.run("discovery edge cases", [&] { DiscoveryEdgeCases(devices); });
     for (const auto& driver : Device::Drivers()) {
         if (std::none_of(devices.begin(), devices.end(), [&](const auto& info) {

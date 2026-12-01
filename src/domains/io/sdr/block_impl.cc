@@ -31,11 +31,13 @@ struct SdrImpl : public Block::Impl, public DynamicConfig<Blocks::Sdr> {
  protected:
     bool antennasDefined = false;
     bool bandwidthDefined = false;
+    bool lastShowAllDrivers = false;
     std::shared_ptr<Modules::Sdr> moduleConfig = std::make_shared<Modules::Sdr>();
     Modules::SdrImpl* moduleImpl = nullptr;
 
  private:
     const Modules::SdrImpl* createdModule(const Blocks::Sdr& config);
+    Parser::Map deviceFormat(const Blocks::Sdr& config);
     Parser::Map channelsFormat(const Blocks::Sdr& config);
     Parser::Map manualGainFormat(const Blocks::Sdr& config);
     Parser::Map antennaFormat(const Blocks::Sdr& config);
@@ -101,22 +103,16 @@ Result SdrImpl::define() {
                                     "The output buffer containing samples from the radio. "
                                     "Channels above 1 add a leading channel axis."));
 
-    Parser::Sequence deviceOptions{Parser::Map{{"label", "None"}, {"value", ""}}};
-    bool selectionListed = config.deviceString.empty();
-    for (const auto& [label, device] : Radio::Device::Label(Radio::Device::List())) {
-        const auto value = device.selector();
-        selectionListed = selectionListed || value == config.deviceString;
-        deviceOptions.emplace_back(Parser::Map{{"label", label}, {"value", value}});
-    }
-    if (!selectionListed) {
-        deviceOptions.emplace_back(Parser::Map{{"label", "Configured device"},
-                                               {"value", config.deviceString}});
-    }
-
     JST_CHECK(defineInterfaceConfig("deviceString",
                                     "Device",
                                     "Select a radio to receive samples. Choose None to disconnect.",
-                                    {{"type", "dropdown"}, {"options", std::move(deviceOptions)}}));
+                                    deviceFormat(config)));
+
+    JST_CHECK(defineInterfaceConfig("showAllDrivers",
+                                    "Show All Drivers",
+                                    "Also list radios through installed drivers such as SoapySDR "
+                                    "when a built-in driver is available.",
+                                    {{"type", "bool"}, {"advanced", true}}));
 
     const auto selection = Radio::Device::Selection::Parse(config.deviceString);
     const bool soapy = selection && selection->driver == "soapy";
@@ -297,6 +293,10 @@ Result SdrImpl::create() {
 }
 
 Result SdrImpl::reconfigure() {
+    if (showAllDrivers != lastShowAllDrivers) {
+        JST_CHECK(updateInterfaceConfigFormat("deviceString", deviceFormat(*this)));
+    }
+
     if (const auto* sdr = createdModule(*this); sdr && sdr->getGainRange()) {
         manualGain = sdr->manualGain;
         moduleConfig->manualGain = manualGain;
@@ -316,6 +316,24 @@ const Modules::SdrImpl* SdrImpl::createdModule(const Blocks::Sdr& config) {
     }
     const auto* sdr = module->getImpl<Modules::SdrImpl>();
     return sdr && sdr->deviceString == config.deviceString ? sdr : nullptr;
+}
+
+Parser::Map SdrImpl::deviceFormat(const Blocks::Sdr& config) {
+    lastShowAllDrivers = config.showAllDrivers;
+
+    Parser::Sequence deviceOptions{Parser::Map{{"label", "None"}, {"value", ""}}};
+    bool selectionListed = config.deviceString.empty();
+    for (const auto& [label, device] :
+         Radio::Device::Label(Radio::Device::List(false, config.showAllDrivers))) {
+        const auto value = device.selector();
+        selectionListed = selectionListed || value == config.deviceString;
+        deviceOptions.emplace_back(Parser::Map{{"label", label}, {"value", value}});
+    }
+    if (!selectionListed) {
+        deviceOptions.emplace_back(Parser::Map{{"label", "Configured device"},
+                                               {"value", config.deviceString}});
+    }
+    return {{"type", "dropdown"}, {"options", std::move(deviceOptions)}};
 }
 
 Parser::Map SdrImpl::channelsFormat(const Blocks::Sdr& config) {
