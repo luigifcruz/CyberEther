@@ -89,19 +89,21 @@ Result DuplicateImpl::create() {
 
     Buffer::Config outputConfig{};
     outputConfig.residency = StringToResidency(residency);
-    JST_CHECK(output.create(validatedTargetDevice,
-                            input.dtype(),
-                            input.shape(),
-                            outputConfig));
-    JST_CHECK(output.propagateAttributes(input));
+    Tensor newOutput;
+    JST_CHECK(newOutput.create(validatedTargetDevice,
+                               input.dtype(),
+                               input.shape(),
+                               outputConfig));
+    JST_CHECK(newOutput.propagateAttributes(input));
 
     // Setup staging buffer.
 
+    Tensor newStaging;
     try {
-        if (output.device() == input.device()) {
-            staging = output;
+        if (newOutput.device() == input.device()) {
+            newStaging = newOutput;
         } else {
-            JST_CHECK(staging.create(input.device(), output));
+            JST_CHECK(newStaging.create(input.device(), newOutput));
         }
     } catch (const std::exception& e) {
         JST_ERROR("[DUPLICATE] Failed to construct staging buffer: {}.", e.what());
@@ -109,6 +111,9 @@ Result DuplicateImpl::create() {
     } catch (const Result result) {
         return result;
     }
+
+    output = std::move(newOutput);
+    staging = std::move(newStaging);
 
     outputs()["buffer"].produced(name(), "buffer", output);
     return Result::SUCCESS;

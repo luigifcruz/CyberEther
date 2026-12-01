@@ -146,8 +146,6 @@ Result DuplicateImplNativeSamurai::create() {
         return Result::SUCCESS;
     }
 
-    staging = Tensor{};
-    output = Tensor{};
     return DuplicateImpl::create();
 }
 
