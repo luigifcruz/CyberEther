@@ -160,9 +160,13 @@ void RequireStreaming(const Modules::RationalResampler& config, const U64 sample
 
 TEST_CASE("Rational Resampler - CPU registration", "[modules][rational_resampler]") {
     const auto implementations = Registry::ListAvailableModules("rational_resampler");
-    REQUIRE(implementations.size() == 1);
-    REQUIRE(implementations.front().device == DeviceType::CPU);
-    REQUIRE(implementations.front().runtime == RuntimeType::NATIVE);
+    REQUIRE(!implementations.empty());
+    const auto cpuIt = std::find_if(implementations.begin(), implementations.end(),
+                                    [](const auto& impl) {
+                                        return impl.device == DeviceType::CPU &&
+                                               impl.runtime == RuntimeType::NATIVE;
+                                    });
+    REQUIRE(cpuIt != implementations.end());
 }
 
 TEST_CASE("Rational Resampler - Default filter preserves gain and suppresses aliases and images",

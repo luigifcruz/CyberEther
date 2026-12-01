@@ -1,6 +1,8 @@
 #ifndef JETSTREAM_DOMAINS_DSP_RRC_FILTER_MODULE_IMPL_HH
 #define JETSTREAM_DOMAINS_DSP_RRC_FILTER_MODULE_IMPL_HH
 
+#include <vector>
+
 #include <jetstream/domains/dsp/rrc_filter/module.hh>
 #include <jetstream/detail/module_impl.hh>
 #include <jetstream/memory/axis.hh>
@@ -20,6 +22,7 @@ struct RrcFilterImpl : public Module::Impl,
     Tensor output;
     Tensor coeffs;
     Tensor history;
+    std::vector<F32> hostCoeffs;
 
     SignalAxes validatedSignalAxes;
     U64 validatedLaneCount = 0;

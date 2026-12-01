@@ -1,0 +1,406 @@
+#include <jetstream/constants.hh>
+#include <jetstream/module_context.hh>
+#include <jetstream/registry.hh>
+#include <jetstream/runtime_context_samurai.hh>
+#include <jetstream/scheduler_context.hh>
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <random>
+
+#include "module_impl.hh"
+
+namespace Jetstream::Modules {
+
+namespace {
+
+constexpr U64 kThreadsPerBlock = 256;
+constexpr U64 kMaxGridSizeX = std::numeric_limits<I32>::max();
+constexpr const char* kKernelName = "signal_generator_samurai";
+
+// Waveform codes:
+// 0 = sine, 1 = cosine, 2 = square, 3 = sawtooth, 4 = triangle, 5 = noise, 6 = dc, 7 = chirp.
+constexpr const char* kKernelSource = R"samurai(
+(kernel signal_generator_samurai
+  (workgroup 256 1 1)
+  (spec (N U64) (WAVE U64) (IS_COMPLEX Bool) (T Type))
+  (params
+    (out             (MutBuf T))
+    (amplitude       F32)
+    (dcOffset        F32)
+    (phaseCycles0    F32)
+    (freqHi          F32)
+    (freqLo          F32)
+    (noiseScale      F32)
+    (noiseClampInf   U32)
+    (seed            U32)
+    (chirpTime0      F32)
+    (dt              F32)
+    (chirpDur        F32)
+    (chirpF0         F32)
+    (chirpRate       F32)
+    (cyclesPerPeriod F32)
+    (baseCycles      F32)
+    (freqBlockHi     F32)
+    (freqBlockLo     F32))
+  (let ((idx gid.x))
+    (when (< idx N)
+      (when-const (== WAVE 6)
+        (let ((v (+ amplitude dcOffset)))
+          (when-const (== IS_COMPLEX 0) (store out idx v))
+          (when-const (== IS_COMPLEX 1) (store out idx (cf32 v 0.0f)))))
+      (when-const (< WAVE 5)
+        (let ((idxLo (cast F32 (& idx 65535u64)))
+              (idxHi (cast F32 (>> idx 16u64)))
+              (bHi (* idxHi freqBlockHi))
+              (bLo (* idxHi freqBlockLo))
+              (bHiR (rint bHi))
+              (bHiF (select (> bHiR bHi) (- bHiR 1.0f) bHiR))
+              (hi (* idxLo freqHi))
+              (lo (* idxLo freqLo))
+              (hiR (rint hi))
+              (hiF (select (> hiR hi) (- hiR 1.0f) hiR))
+              (raw (+ phaseCycles0 (- bHi bHiF) bLo (- hi hiF) lo))
+              (rawR (rint raw))
+              (rawF (select (> rawR raw) (- rawR 1.0f) rawR))
+              (cyc (- raw rawF))
+              (ang (* 6.283185307179586f cyc)))
+          (when-const (== WAVE 0)
+            (when-const (== IS_COMPLEX 0)
+              (store out idx (+ (* amplitude (sin ang)) dcOffset)))
+            (when-const (== IS_COMPLEX 1)
+              (store out idx (cf32 (+ (* amplitude (sin ang)) dcOffset)
+                                   (* (- amplitude) (cos ang))))))
+          (when-const (== WAVE 1)
+            (when-const (== IS_COMPLEX 0)
+              (store out idx (+ (* amplitude (cos ang)) dcOffset)))
+            (when-const (== IS_COMPLEX 1)
+              (store out idx (cf32 (+ (* amplitude (cos ang)) dcOffset)
+                                   (* amplitude (sin ang))))))
+          (when-const (== WAVE 2)
+            (let ((sq (select (< cyc 0.5f) 1.0f -1.0f))
+                  (v (+ (* amplitude sq) dcOffset)))
+              (when-const (== IS_COMPLEX 0) (store out idx v))
+              (when-const (== IS_COMPLEX 1) (store out idx (cf32 v 0.0f)))))
+          (when-const (== WAVE 3)
+            (let ((v (+ (* amplitude (- (* 2.0f cyc) 1.0f)) dcOffset)))
+              (when-const (== IS_COMPLEX 0) (store out idx v))
+              (when-const (== IS_COMPLEX 1) (store out idx (cf32 v 0.0f)))))
+          (when-const (== WAVE 4)
+            (let ((tri (select (< cyc 0.5f) (- (* 4.0f cyc) 1.0f) (- 3.0f (* 4.0f cyc))))
+                  (v (+ (* amplitude tri) dcOffset)))
+              (when-const (== IS_COMPLEX 0) (store out idx v))
+              (when-const (== IS_COMPLEX 1) (store out idx (cf32 v 0.0f)))))))
+      (when-const (== WAVE 7)
+        (let ((idxLo (cast F32 (& idx 65535u64)))
+              (idxHi (cast F32 (>> idx 16u64)))
+              (fi (+ (* idxHi 65536.0f) idxLo))
+              (elapsed (* fi dt))
+              (totalT (+ chirpTime0 elapsed))
+              (pRatio (/ totalT chirpDur))
+              (pR (rint pRatio))
+              (periods (select (> pR pRatio) (- pR 1.0f) pR))
+              (remT (- totalT (* periods chirpDur)))
+              (bHi (* idxHi freqBlockHi))
+              (bLo (* idxHi freqBlockLo))
+              (bHiR (rint bHi))
+              (bHiF (select (> bHiR bHi) (- bHiR 1.0f) bHiR))
+              (linHi (* idxLo freqHi))
+              (linLo (* idxLo freqLo))
+              (linHiR (rint linHi))
+              (linHiF (select (> linHiR linHi) (- linHiR 1.0f) linHiR))
+              (quadCyc (* 0.5f (* chirpRate (* elapsed elapsed))))
+              (quadR (rint quadCyc))
+              (quadF (select (> quadR quadCyc) (- quadR 1.0f) quadR))
+              (rawNoWrap (+ phaseCycles0 (- bHi bHiF) bLo (- linHi linHiF) linLo (- quadCyc quadF)))
+              (segCyc (* (+ chirpF0 (* 0.5f (* chirpRate remT))) remT))
+              (segR (rint segCyc))
+              (segF (select (> segR segCyc) (- segR 1.0f) segR))
+              (rawWrap (+ baseCycles (* (- periods 1.0f) cyclesPerPeriod) (- segCyc segF)))
+              (raw (select (< periods 1.0f) rawNoWrap rawWrap))
+              (rawR (rint raw))
+              (rawF (select (> rawR raw) (- rawR 1.0f) rawR))
+              (cyc (- raw rawF))
+              (ang (* 6.283185307179586f cyc)))
+          (when-const (== IS_COMPLEX 0)
+            (store out idx (+ (* amplitude (cos ang)) dcOffset)))
+          (when-const (== IS_COMPLEX 1)
+            (store out idx (cf32 (+ (* amplitude (cos ang)) dcOffset)
+                                 (* amplitude (sin ang)))))))
+      (when-const (== WAVE 5)
+        (let ((maxF 3.402823466e+38f)
+              (st0 (^ (+ (* (cast U32 idx) 747796405u32) 2891336453u32) seed))
+              (st1 (+ (* st0 747796405u32) 2891336453u32))
+              (w1 (* (^ (>> st1 (+ (>> st1 28u32) 4u32)) st1) 277803737u32))
+              (r1 (^ (>> w1 22u32) w1))
+              (st2 (+ (* st1 747796405u32) 2891336453u32))
+              (w2 (* (^ (>> st2 (+ (>> st2 28u32) 4u32)) st2) 277803737u32))
+              (r2 (^ (>> w2 22u32) w2))
+              (u1 (min 0.99999994f (* (+ (cast F32 r1) 0.5f) 2.3283064365386963e-10f)))
+              (u2 (* (cast F32 r2) 2.3283064365386963e-10f))
+              ((m e) (frexp u1))
+              (low (< m 0.70710678f))
+              (mn (select low (* m 2.0f) m))
+              (en (select low (- (cast F32 e) 1.0f) (cast F32 e)))
+              (t (/ (- mn 1.0f) (+ mn 1.0f)))
+              (t2 (* t t))
+              (lnM (* (* 2.0f t)
+                      (+ 1.0f (* t2 (+ 0.33333334f (* t2 (+ 0.2f (* t2 0.14285715f))))))))
+              (lnU1 (+ (* en 0.6931471805599453f) lnM))
+              (mag (sqrt (max 0.0f (* -2.0f lnU1))))
+              (ang (* 6.283185307179586f u2))
+              (gI (* mag (cos ang)))
+              (gQ (* mag (sin ang))))
+          (when-const (== IS_COMPLEX 0)
+            (let ((v dcOffset))
+              (if (== noiseClampInf 1u32)
+                (set! v (select (> gI 0.0f) maxF (select (< gI 0.0f) (- maxF) dcOffset)))
+                (let ((scaled (* noiseScale gI))
+                      (sum (+ scaled dcOffset)))
+                  (set! v (min maxF (max (- maxF) sum)))))
+              (store out idx v)))
+          (when-const (== IS_COMPLEX 1)
+            (let ((vI dcOffset)
+                  (vQ 0.0f))
+              (if (== noiseClampInf 1u32)
+                (begin-clamp)
+                (begin-normal))
+              (store out idx (cf32 vI vQ)))))))))
+)samurai";
+
+struct SignalGenScalars {
+    F32 amplitude;
+    F32 dcOffset;
+    F32 phaseCycles0;
+    F32 freqHi;
+    F32 freqLo;
+    F32 noiseScale;
+    U32 noiseClampInf;
+    U32 seed;
+    F32 chirpTime0;
+    F32 dt;
+    F32 chirpDur;
+    F32 chirpF0;
+    F32 chirpRate;
+    F32 cyclesPerPeriod;
+    F32 baseCycles;
+    F32 freqBlockHi;
+    F32 freqBlockLo;
+};
+
+F64 WrapPhase(const F64 value, const F64 period) {
+    const F64 wrapped = std::fmod(value, period);
+    return wrapped < 0.0 ? wrapped + period : wrapped;
+}
+
+U64 WaveformCode(const std::string& type) {
+    if (type == "sine") return 0;
+    if (type == "cosine") return 1;
+    if (type == "square") return 2;
+    if (type == "sawtooth") return 3;
+    if (type == "triangle") return 4;
+    if (type == "noise") return 5;
+    if (type == "dc") return 6;
+    return 7;
+}
+
+}  // namespace
+
+struct SignalGeneratorImplNativeSamurai : public SignalGeneratorImpl,
+                                          public SamuraiRuntimeContext,
+                                          public Scheduler::Context {
+ public:
+    Result validate() final;
+    Result create() final;
+    Result reconfigure() final;
+    Result computeInitialize() override;
+    Result computeSubmit(void* submitContext) override;
+    Result computeDeinitialize() override;
+
+ private:
+    bool kernelCreated = false;
+    F64 oscillatorPhase = 0.0;
+    F64 chirpTime = 0.0;
+    U32 noiseSeed = 1u;
+    Samurai::SpecMap specs;
+};
+
+Result SignalGeneratorImplNativeSamurai::validate() {
+    JST_CHECK(SignalGeneratorImpl::validate());
+
+    const U64 elementCount = candidate()->bufferSize;
+    const U64 blockCount = elementCount / kThreadsPerBlock +
+                           (elementCount % kThreadsPerBlock != 0);
+    if (blockCount > kMaxGridSizeX) {
+        JST_ERROR("[MODULE_SIGNAL_GENERATOR_SAMURAI] Buffer size exceeds device grid limit.");
+        return Result::ERROR;
+    }
+
+    return Result::SUCCESS;
+}
+
+Result SignalGeneratorImplNativeSamurai::create() {
+    JST_CHECK(SignalGeneratorImpl::create());
+
+    oscillatorPhase = WrapPhase(phase, 2.0 * JST_PI);
+    chirpTime = 0.0;
+    noiseSeed = std::random_device{}();
+    if (noiseSeed == 0u) {
+        noiseSeed = 1u;
+    }
+
+    specs = {
+        {"N", bufferSize},
+        {"WAVE", WaveformCode(signalType)},
+        {"IS_COMPLEX", signal.dtype() == DataType::CF32},
+        {"T", signal.dtype()},
+    };
+    return Result::SUCCESS;
+}
+
+Result SignalGeneratorImplNativeSamurai::reconfigure() {
+    const auto& config = *candidate();
+    const bool phaseBased = signalType == "sine" ||
+                            signalType == "cosine" ||
+                            signalType == "square" ||
+                            signalType == "triangle" ||
+                            signalType == "sawtooth" ||
+                            signalType == "chirp";
+    const F64 phaseDelta = phaseBased ?
+        WrapPhase(config.phase, 2.0 * JST_PI) -
+        WrapPhase(phase, 2.0 * JST_PI) : 0.0;
+    const F64 chirpFraction = signalType == "chirp" ?
+        chirpTime / chirpDuration : 0.0;
+
+    JST_CHECK(SignalGeneratorImpl::reconfigure());
+
+    if (phaseBased) {
+        oscillatorPhase = WrapPhase(oscillatorPhase + phaseDelta, 2.0 * JST_PI);
+    }
+    if (signalType == "chirp") {
+        chirpTime = chirpFraction * chirpDuration;
+    }
+    return Result::SUCCESS;
+}
+
+Result SignalGeneratorImplNativeSamurai::computeInitialize() {
+    std::string src = kKernelSource;
+    const std::string clampStmt =
+        "(let ()"
+        "  (set! vI (select (> gI 0.0f) maxF (select (< gI 0.0f) (- maxF) dcOffset)))"
+        "  (set! vQ (select (> gQ 0.0f) maxF (select (< gQ 0.0f) (- maxF) 0.0f))))";
+    const std::string normalStmt =
+        "(let ()"
+        "  (set! vI (min maxF (max (- maxF) (+ (* noiseScale gI) dcOffset))))"
+        "  (set! vQ (min maxF (max (- maxF) (* noiseScale gQ)))))";
+    src.replace(src.find("(begin-clamp)"), 13, clampStmt);
+    src.replace(src.find("(begin-normal)"), 14, normalStmt);
+
+    JST_CHECK(createKernel(kKernelName, src, specs));
+    kernelCreated = true;
+    return Result::SUCCESS;
+}
+
+Result SignalGeneratorImplNativeSamurai::computeSubmit(void* submitContext) {
+    if (bufferSize == 0) {
+        return Result::SUCCESS;
+    }
+
+    const F64 rawNoiseScale = noiseVariance > 0.0
+        ? amplitude * std::sqrt(noiseVariance)
+        : 0.0;
+    constexpr F64 maxF32 = static_cast<F64>(std::numeric_limits<F32>::max());
+    const bool clampInf = rawNoiseScale > maxF32;
+
+    const F64 dtVal = 1.0 / sampleRate;
+    const F64 chirpRateVal = signalType == "chirp"
+        ? (chirpEndFreq - chirpStartFreq) / chirpDuration
+        : 0.0;
+    const F64 cycPerPeriod = signalType == "chirp"
+        ? 0.5 * (chirpStartFreq + chirpEndFreq) * chirpDuration
+        : 0.0;
+    const F64 initChirpCyc = signalType == "chirp"
+        ? (chirpStartFreq + 0.5 * chirpRateVal * chirpTime) * chirpTime
+        : 0.0;
+    const F64 cycPerPeriodFrac = cycPerPeriod - std::floor(cycPerPeriod);
+    const F64 afterWrapRaw = oscillatorPhase / (2.0 * JST_PI) + (cycPerPeriod - initChirpCyc);
+    const F64 afterWrapFrac = afterWrapRaw - std::floor(afterWrapRaw);
+
+    const F64 activeRatio = signalType == "chirp"
+        ? (chirpStartFreq + chirpRateVal * chirpTime) / sampleRate
+        : (frequency / sampleRate);
+    // Quantize hi to 8 fractional bits so 16-bit idxLo/idxHi * hi is exact in F32.
+    const F32 freqHi = static_cast<F32>(std::floor(activeRatio * 256.0) / 256.0);
+    const F32 freqLo = static_cast<F32>(activeRatio - static_cast<F64>(freqHi));
+    const F64 blockRatioRaw = activeRatio * 65536.0;
+    const F64 blockRatioFrac = blockRatioRaw - std::floor(blockRatioRaw);
+    const F32 freqBlockHi = static_cast<F32>(std::floor(blockRatioFrac * 256.0) / 256.0);
+    const F32 freqBlockLo = static_cast<F32>(blockRatioFrac - static_cast<F64>(freqBlockHi));
+
+    noiseSeed = noiseSeed * 1664525u + 1013904223u;
+
+    const SignalGenScalars scalars{
+        static_cast<F32>(amplitude),
+        static_cast<F32>(dcOffset),
+        static_cast<F32>(oscillatorPhase / (2.0 * JST_PI)),
+        freqHi,
+        freqLo,
+        clampInf ? 0.0f : static_cast<F32>(rawNoiseScale),
+        clampInf ? 1u : 0u,
+        noiseSeed,
+        static_cast<F32>(chirpTime),
+        static_cast<F32>(dtVal),
+        static_cast<F32>(chirpDuration),
+        static_cast<F32>(chirpStartFreq),
+        static_cast<F32>(chirpRateVal),
+        static_cast<F32>(cycPerPeriodFrac),
+        static_cast<F32>(afterWrapFrac),
+        freqBlockHi,
+        freqBlockLo,
+    };
+
+    const Extent3D<U64> grid = {
+        (bufferSize + kThreadsPerBlock - 1) / kThreadsPerBlock,
+        1,
+        1,
+    };
+    JST_CHECK(scheduleKernel(kKernelName, submitContext, grid, {&signal},
+                             &scalars, sizeof(scalars)));
+
+    // Advance host phase/chirp state in F64 for exact continuity across buffers.
+    const U64 wave = WaveformCode(signalType);
+    if (wave < 5) {
+        const F64 totalCycles = (frequency * static_cast<F64>(bufferSize)) / sampleRate;
+        const F64 fracCycles = totalCycles - std::floor(totalCycles);
+        oscillatorPhase = WrapPhase(oscillatorPhase + 2.0 * JST_PI * fracCycles, 2.0 * JST_PI);
+    } else if (wave == 7) {
+        const F64 totalT = chirpTime + static_cast<F64>(bufferSize) * dtVal;
+        const F64 periods = std::floor(totalT / chirpDuration);
+        const F64 remT = totalT - periods * chirpDuration;
+        const F64 endCyc = (chirpStartFreq + 0.5 * chirpRateVal * remT) * remT;
+        const F64 deltaCyc = periods * cycPerPeriod + endCyc - initChirpCyc;
+        const F64 fracCyc = deltaCyc - std::floor(deltaCyc);
+        oscillatorPhase = WrapPhase(oscillatorPhase + 2.0 * JST_PI * fracCyc, 2.0 * JST_PI);
+        chirpTime = remT;
+    }
+
+    return Result::SUCCESS;
+}
+
+Result SignalGeneratorImplNativeSamurai::computeDeinitialize() {
+    if (kernelCreated) {
+        JST_CHECK(destroyKernel(kKernelName));
+    }
+    kernelCreated = false;
+    return Result::SUCCESS;
+}
+
+#ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
+JST_REGISTER_MODULE(SignalGeneratorImplNativeSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+#endif
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+JST_REGISTER_MODULE(SignalGeneratorImplNativeSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+#endif
+
+}  // namespace Jetstream::Modules

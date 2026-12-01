@@ -92,13 +92,17 @@ Result RrcFilterImpl::create() {
     JST_CHECK(SetSignalAxes(output, signalAxes));
 
     // Allocate coefficient buffer (always F32).
-    JST_CHECK(coeffs.create(input.device(), DataType::F32, {taps}));
+    const Residency coeffResidency =
+        input.device() == DeviceType::Vulkan ? Residency::Shared : Residency::Device;
+    JST_CHECK(coeffs.create(input.device(), DataType::F32, {taps}, {.residency = coeffResidency}));
 
     // Allocate history buffer matching input dtype.
     JST_CHECK(history.create(input.device(), input.dtype(), {laneCount, taps - 1}));
 
-    // Zero the history buffer.
-    std::memset(history.data(), 0, history.size() * history.elementSize());
+    // Zero the history buffer on CPU; GPU implementations track first-run state in-kernel.
+    if (input.device() == DeviceType::CPU) {
+        std::memset(history.data(), 0, history.size() * history.elementSize());
+    }
 
     // Generate initial RRC coefficients.
     JST_CHECK(generateCoefficients());
@@ -131,7 +135,14 @@ Result RrcFilterImpl::generateCoefficients() {
     const F64 beta = static_cast<F64>(rollOff);
     const F64 normFactor = std::sqrt(1.0 / samplesPerSymbol);
 
-    F32* coeffPtr = coeffs.data<F32>();
+    F32* coeffData = nullptr;
+    if (coeffs.device() == DeviceType::CPU) {
+        hostCoeffs.clear();
+        coeffData = coeffs.data<F32>();
+    } else {
+        hostCoeffs.resize(taps);
+        coeffData = hostCoeffs.data();
+    }
 
     for (U64 i = 0; i < taps; ++i) {
         const F64 t = (static_cast<F64>(i) - static_cast<F64>(taps - 1) / 2.0) / samplesPerSymbol;
@@ -158,7 +169,7 @@ Result RrcFilterImpl::generateCoefficients() {
                        (piT * denom);
         }
 
-        coeffPtr[i] = static_cast<F32>(rrcValue);
+        coeffData[i] = static_cast<F32>(rrcValue);
     }
 
     return Result::SUCCESS;
