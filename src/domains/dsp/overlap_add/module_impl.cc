@@ -130,8 +130,10 @@ Result OverlapAddImpl::create() {
                                      inputBuffer.dtype(),
                                      validatedPreviousOverlapShape));
 
-    // Zero the previous overlap.
-    std::memset(previousOverlap.data(), 0, previousOverlap.sizeBytes());
+    // Zero the previous overlap on CPU; GPU implementations track first-run state in-kernel.
+    if (inputBuffer.device() == DeviceType::CPU) {
+        std::memset(previousOverlap.data(), 0, previousOverlap.sizeBytes());
+    }
 
     outputs()["buffer"].produced(name(), "buffer", output);
 
