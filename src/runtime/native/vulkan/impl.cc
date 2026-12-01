@@ -79,6 +79,20 @@ struct NativeVulkanRuntime : public Runtime::Impl {
         return ctx->computeDeinitialize();
     }
 
+    static VkResult waitForFenceHybrid(VkDevice device, VkFence fence) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(200);
+        for (;;) {
+            const VkResult status = vkGetFenceStatus(device, fence);
+            if (status != VK_NOT_READY) {
+                return status;
+            }
+            if (std::chrono::steady_clock::now() >= deadline) {
+                break;
+            }
+        }
+        return vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX);
+    }
+
     void resetPendingTouchedContexts() {
         for (const auto& ctx : pendingTouchedContexts) {
             ctx->resetDescriptorPools();
@@ -412,7 +426,7 @@ Result NativeVulkanRuntime::compute(const std::vector<std::string>& modules,
     }
     submissionPending = true;
 
-    if (vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
+    if (waitForFenceHybrid(device, fence) != VK_SUCCESS) {
         JST_ERROR("[RUNTIME_IMPL_NATIVE_VULKAN] Failed while waiting for compute fence.");
         return Result::ERROR;
     }
