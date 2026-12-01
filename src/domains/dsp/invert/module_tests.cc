@@ -50,7 +50,7 @@ TEST_CASE("Invert Module - Even Length Alternating Sign", "[modules][invert][CF3
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("invert", impl.device, impl.runtime, impl.provider);
 
             auto input = ctx.createTensor<CF32>({4});
@@ -78,7 +78,7 @@ TEST_CASE("Invert Module - Even Length F32 Promotes To CF32",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("invert", impl.device, impl.runtime, impl.provider);
 
             auto input = ctx.createTensor<F32>({4});
@@ -104,7 +104,7 @@ TEST_CASE("Invert Module - Odd Length Integer Bin Shift", "[modules][invert][CF3
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("invert", impl.device, impl.runtime, impl.provider);
 
             auto input = ctx.createTensor<CF32>({5});
@@ -142,7 +142,7 @@ TEST_CASE("Invert Module - Odd Length F32 Promotes To CF32",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("invert", impl.device, impl.runtime, impl.provider);
 
             auto input = ctx.createTensor<F32>({5});
@@ -179,7 +179,7 @@ TEST_CASE("Invert Module - Unsupported DType Error", "[modules][invert][error]")
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             RequireInvertValidationError(impl, DataType::F64, {3}, Index{0});
         }
     }
@@ -191,7 +191,7 @@ TEST_CASE("Invert Module - Leading Batch Restarts For Each Batch",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("invert", impl.device, impl.runtime, impl.provider);
 
             auto input = ctx.createTensor<CF32>({2, 3});
@@ -236,7 +236,7 @@ TEST_CASE("Invert Module - Multi-Head Restarts For Each Head",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("invert", impl.device, impl.runtime, impl.provider);
 
             auto input = ctx.createTensor<CF32>({2, 4});
@@ -272,7 +272,7 @@ TEST_CASE("Invert Module - Rank-4 Batched Multi-Head With Opaque Planes",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("invert", impl.device, impl.runtime, impl.provider);
 
             auto input = ctx.createTensor<CF32>({2, 3, 4, 2});
@@ -325,7 +325,7 @@ TEST_CASE("Invert Module - Trailing Batch Strided View And Attributes",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             Tensor storage;
             REQUIRE(storage.create(DeviceType::CPU, DataType::CF32, {3, 2, 2}) ==
                     Result::SUCCESS);
@@ -384,7 +384,7 @@ TEST_CASE("Invert Module - Missing Or Invalid Signal Metadata Error",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             RequireInvertValidationError(impl, DataType::CF32, {2, 3});
             RequireInvertValidationError(
                 impl, DataType::CF32, {2, 3}, I64{1});

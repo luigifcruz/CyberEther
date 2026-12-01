@@ -54,7 +54,7 @@ TEST_CASE("FFT - DC Signal CF32", "[modules][fft][dc]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("fft", impl.device, impl.runtime, impl.provider);
 
             Modules::Fft config;
@@ -97,7 +97,7 @@ TEST_CASE("FFT - Forward/Inverse Roundtrip CF32", "[modules][fft][roundtrip]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             // Forward FFT.
             TestContext forwardCtx("fft", impl.device, impl.runtime, impl.provider);
 
@@ -151,7 +151,7 @@ TEST_CASE("FFT - FFTPACK Real Signal F32", "[modules][fft][real][fftpack]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("fft", impl.device, impl.runtime, impl.provider);
 
             Modules::Fft config;
@@ -186,7 +186,7 @@ TEST_CASE("FFT - Complex Real Signal F32", "[modules][fft][real][complex]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("fft", impl.device, impl.runtime, impl.provider);
 
             Modules::Fft config;
@@ -228,7 +228,7 @@ TEST_CASE("FFT - Complex Real Signal Trailing Batch F32",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("fft", impl.device, impl.runtime, impl.provider);
 
             Modules::Fft config;
@@ -275,7 +275,7 @@ TEST_CASE("FFT - FFTPACK Real Inverse F32", "[modules][fft][real][fftpack][inver
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("fft", impl.device, impl.runtime, impl.provider);
 
             Modules::Fft config;
@@ -313,7 +313,7 @@ TEST_CASE("FFT - FFTPACK Real Inverse Edge Lengths F32",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             Modules::Fft config;
             config.forward = false;
 
@@ -359,7 +359,7 @@ TEST_CASE("FFT - FFTPACK Real Odd Roundtrip F32", "[modules][fft][real][fftpack]
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             constexpr U64 bufferSize = 7;
             Tensor input;
             REQUIRE(input.create(DeviceType::CPU, DataType::F32, {bufferSize}) == Result::SUCCESS);
@@ -398,7 +398,7 @@ TEST_CASE("FFT - FFTPACK Real Inverse Batched Strided F32",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             Tensor storage;
             REQUIRE(storage.create(DeviceType::CPU, DataType::F32, {3, 4, 2}) == Result::SUCCESS);
 
@@ -447,7 +447,7 @@ TEST_CASE("FFT - Multi-Head CF32", "[modules][fft][heads]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("fft", impl.device, impl.runtime, impl.provider);
 
             Modules::Fft config;
@@ -492,7 +492,7 @@ TEST_CASE("FFT - Rank 3 Batched Heads CF32",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("fft", impl.device, impl.runtime, impl.provider);
             Modules::Fft config;
             ctx.setConfig(config);
@@ -541,7 +541,7 @@ TEST_CASE("FFT - Preserves Signal Metadata With Opaque Dimensions",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("fft", impl.device, impl.runtime, impl.provider);
             Modules::Fft config;
             ctx.setConfig(config);
@@ -599,7 +599,7 @@ TEST_CASE("FFT - Multi-Head Strided Offset CF32",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("fft", impl.device, impl.runtime, impl.provider);
 
             Modules::Fft config;
@@ -650,7 +650,7 @@ TEST_CASE("FFT - Trailing Batch Strided CF32",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             Tensor storage;
             REQUIRE(storage.create(DeviceType::CPU, DataType::CF32, {2, 3, 2}) ==
                     Result::SUCCESS);
@@ -705,7 +705,7 @@ TEST_CASE("FFT - Validation rejects missing or malformed signal metadata",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             Modules::Fft config;
             RequireFftValidationError(impl, config,
                                       MakeFftTensor(impl, DataType::F32, {}));
@@ -761,7 +761,7 @@ TEST_CASE("FFT - CPU validation rejects static pocketfft bounds",
             continue;
         }
 
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             const U64 extent =
                 static_cast<U64>(std::numeric_limits<std::ptrdiff_t>::max()) /
                     sizeof(F32) +
@@ -785,7 +785,7 @@ TEST_CASE("FFT - CUDA validation rejects static layout grid bounds",
         }
         cudaAvailable = true;
 
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             const U64 extent =
                 static_cast<U64>(std::numeric_limits<I32>::max()) * 256 + 1;
             Tensor input = MakeFftTensor(impl, DataType::F32, {extent}, true);
@@ -805,7 +805,7 @@ TEST_CASE("FFT - Trailing Batch Roundtrip CF32",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext forwardCtx("fft", impl.device, impl.runtime, impl.provider);
             auto input = forwardCtx.createTensor<CF32>({3, 2});
             REQUIRE(input.setAttribute("sampleAxis", Index{0}) == Result::SUCCESS);
@@ -857,7 +857,7 @@ TEST_CASE("FFT - Trailing Batch Roundtrip FFTPACK F32",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext forwardCtx("fft", impl.device, impl.runtime, impl.provider);
             auto input = forwardCtx.createTensor<F32>({5, 2});
             REQUIRE(input.setAttribute("sampleAxis", Index{0}) == Result::SUCCESS);
@@ -906,7 +906,7 @@ TEST_CASE("FFT - CUDA Recreation Resets Execution Path",
     }
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             std::shared_ptr<Module> module;
             REQUIRE(Registry::BuildModule("fft",
                                           impl.device,

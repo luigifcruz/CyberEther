@@ -962,25 +962,108 @@ class FrontendCompiler {
             const ValueId startVal = emitCast(blk, startV.vals[0], lt);
             const ValueId endVal = emitCast(blk, endV.vals[0], lt);
 
+            // Auto-unroll simple leaf (for ...) loops by 8x for memory-level parallelism.
+            constexpr U64 kAutoUnrollFactor = 8;
+            constexpr std::size_t kMaxUnrollAstNodes = 48;
+            std::size_t astNodes = 0;
+            bool allowUnroll = true;
+            const auto inspectBody = [&](const auto& self, const SExpr& node) -> void {
+                if (!allowUnroll) return;
+                if (++astNodes > kMaxUnrollAstNodes) {
+                    allowUnroll = false;
+                    return;
+                }
+                if (!node.isList() || node.list.empty()) return;
+                if (node.list[0].isAtom()) {
+                    const std::string& h = node.list[0].atom;
+                    if (h == "barrier" || h == "return" || h == "for" || h == "unroll" ||
+                        h == "shared" || h == "local" || h == "atomic-add" ||
+                        h == "shfl" || h == "ballot" || h == "/" || h == "%" ||
+                        fns.contains(h)) {
+                        allowUnroll = false;
+                        return;
+                    }
+                    if ((h == "set!" || h == "+=") && node.list.size() >= 2 &&
+                        node.list[1].isAtom() && node.list[1].atom == var) {
+                        allowUnroll = false;
+                        return;
+                    }
+                }
+                for (const auto& child : node.list) {
+                    self(self, child);
+                }
+            };
+            for (std::size_t i = 2; i < expr.list.size(); ++i) {
+                inspectBody(inspectBody, expr.list[i]);
+            }
             scopes.emplace_back();
             const LocalBinding lb = allocLocalBinding(var, Type::Data(ldt));
             storeToLocal(blk, lb, FrontendVal::Scalar(ldt, startVal));
-            scopes.back()[var] = lb;
 
-            Stmt ws;
-            ws.kind = Stmt::Kind::While;
-            const FrontendVal cur = loadFromLocal(ws.condBlock, lb);
-            ws.whileCond = emitBinary(ws.condBlock, OpCode::Lt, cur.vals[0], endVal, IRType::Bool);
+            if (allowUnroll) {
+                const ValueId hasIters = emitBinary(blk, OpCode::Lt, startVal, endVal, IRType::Bool);
+                const ValueId rawDiff = emitBinary(blk, OpCode::Sub, endVal, startVal, lt);
+                const ValueId zero = emitConstInt(blk, lt, 0);
+                const ValueId safeDiff = ir.emit(blk, Inst{kInvalidValue, OpCode::Select, lt, {hasIters, rawDiff, zero}});
+                const U64 maskBits = use32 ? 0xFFFFFFF8ULL : ~7ULL;
+                const ValueId alignedDiff = emitBinary(blk, OpCode::BitAnd, safeDiff, emitConstInt(blk, lt, maskBits), lt);
+                const ValueId unrollEnd = emitBinary(blk, OpCode::Add, startVal, alignedDiff, lt);
 
-            for (std::size_t i = 2; i < expr.list.size(); ++i) {
-                compileExpr(expr.list[i], ws.bodyBlock);
+                Stmt wsMain;
+                wsMain.kind = Stmt::Kind::While;
+                const FrontendVal cur = loadFromLocal(wsMain.condBlock, lb);
+                wsMain.whileCond = emitBinary(wsMain.condBlock, OpCode::Lt, cur.vals[0], unrollEnd, IRType::Bool);
+
+                const FrontendVal base = loadFromLocal(wsMain.bodyBlock, lb);
+                for (U64 u = 0; u < kAutoUnrollFactor; ++u) {
+                    const ValueId iterVal = (u == 0)
+                        ? base.vals[0]
+                        : emitBinary(wsMain.bodyBlock, OpCode::Add, base.vals[0],
+                                     emitConstInt(wsMain.bodyBlock, lt, u), lt);
+                    LocalBinding ssaVar;
+                    ssaVar.type = Type::Data(ldt);
+                    ssaVar.isSSA = true;
+                    ssaVar.ssaVals = {iterVal};
+                    scopes.back()[var] = std::move(ssaVar);
+                    for (std::size_t i = 2; i < expr.list.size(); ++i) {
+                        compileExpr(expr.list[i], wsMain.bodyBlock);
+                    }
+                }
+                const ValueId nextChunk = emitBinary(wsMain.bodyBlock, OpCode::Add, base.vals[0],
+                                                     emitConstInt(wsMain.bodyBlock, lt, kAutoUnrollFactor), lt);
+                storeToLocal(wsMain.bodyBlock, lb, FrontendVal::Scalar(ldt, nextChunk));
+                blk.push_back(std::move(wsMain));
+
+                scopes.back()[var] = lb;
+                Stmt wsTail;
+                wsTail.kind = Stmt::Kind::While;
+                const FrontendVal tCur = loadFromLocal(wsTail.condBlock, lb);
+                wsTail.whileCond = emitBinary(wsTail.condBlock, OpCode::Lt, tCur.vals[0], endVal, IRType::Bool);
+                for (std::size_t i = 2; i < expr.list.size(); ++i) {
+                    compileExpr(expr.list[i], wsTail.bodyBlock);
+                }
+                const FrontendVal tCur2 = loadFromLocal(wsTail.bodyBlock, lb);
+                const ValueId tNext = emitBinary(wsTail.bodyBlock, OpCode::Add, tCur2.vals[0],
+                                                 emitConstInt(wsTail.bodyBlock, lt, 1), lt);
+                storeToLocal(wsTail.bodyBlock, lb, FrontendVal::Scalar(ldt, tNext));
+                blk.push_back(std::move(wsTail));
+            } else {
+                scopes.back()[var] = lb;
+                Stmt ws;
+                ws.kind = Stmt::Kind::While;
+                const FrontendVal cur = loadFromLocal(ws.condBlock, lb);
+                ws.whileCond = emitBinary(ws.condBlock, OpCode::Lt, cur.vals[0], endVal, IRType::Bool);
+
+                for (std::size_t i = 2; i < expr.list.size(); ++i) {
+                    compileExpr(expr.list[i], ws.bodyBlock);
+                }
+                const FrontendVal cur2 = loadFromLocal(ws.bodyBlock, lb);
+                const ValueId next = emitBinary(ws.bodyBlock, OpCode::Add, cur2.vals[0],
+                                                emitConstInt(ws.bodyBlock, lt, 1), lt);
+                storeToLocal(ws.bodyBlock, lb, FrontendVal::Scalar(ldt, next));
+
+                blk.push_back(std::move(ws));
             }
-            const FrontendVal cur2 = loadFromLocal(ws.bodyBlock, lb);
-            const ValueId next = emitBinary(ws.bodyBlock, OpCode::Add, cur2.vals[0],
-                                            emitConstInt(ws.bodyBlock, lt, 1), lt);
-            storeToLocal(ws.bodyBlock, lb, FrontendVal::Scalar(ldt, next));
-
-            blk.push_back(std::move(ws));
             scopes.pop_back();
             return {};
         }
@@ -1336,10 +1419,20 @@ class FrontendCompiler {
             return FrontendVal::Scalar(ValueType::Bool, emitBinary(blk, op, a.vals[0], b.vals[0], IRType::Bool));
         }
 
-        if (head == "sqrt") {
+        if (head == "sqrt" || head == "rint") {
+            if (expr.list.size() != 2) {
+                throw std::runtime_error("Expected 1 argument to " + head + " at " + expr.loc());
+            }
             const FrontendVal x = compileExpr(expr.list[1], blk);
+            const bool isFloatVec = (x.type.dt == ValueType::F32x2 || x.type.dt == ValueType::F32x4);
+            const bool validType = (head == "sqrt") ? (IsFloat(x.type.dt) || isFloatVec)
+                                                    : IsFloat(x.type.dt);
+            if (x.vals.size() != 1 || !validType) {
+                throw std::runtime_error(head + " requires a floating-point operand at " + expr.loc());
+            }
             const IRType irt = toIRScalar(x.type.dt);
-            return FrontendVal::Scalar(x.type.dt, ir.emit(blk, Inst{kInvalidValue, OpCode::Sqrt, irt, {x.vals[0]}}));
+            const OpCode op = (head == "sqrt") ? OpCode::Sqrt : OpCode::Rint;
+            return FrontendVal::Scalar(x.type.dt, ir.emit(blk, Inst{kInvalidValue, op, irt, {x.vals[0]}}));
         }
 
         if (head == "min" || head == "max") {

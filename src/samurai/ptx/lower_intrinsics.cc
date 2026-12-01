@@ -12,9 +12,24 @@ bool LowerIntrinsic(PtxContext& ctx, const PtxAnalysis& /*analysis*/, const Inst
             return true;
 
         case OpCode::Sqrt:
-            out << "    sqrt.rn" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
+            if (in.type == IRType::F32x2 || in.type == IRType::F32x4) {
+                const U32 lanes = (in.type == IRType::F32x4) ? 4 : 2;
+                for (U32 l = 0; l < lanes; ++l) {
+                    out << "    sqrt.rn.f32 %v" << in.id << "_" << l
+                        << ", %v" << in.args[0] << "_" << l << ";\n";
+                }
+            } else {
+                out << "    sqrt.rn" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
+                    << ", " << ctx.reg(in.args[0]) << ";\n";
+            }
+            return true;
+
+        case OpCode::Rint: {
+            const std::string sfx = PtxContext::ArithSuffix(in.type);
+            out << "    cvt.rni" << sfx << sfx << " " << ctx.reg(in.id)
                 << ", " << ctx.reg(in.args[0]) << ";\n";
             return true;
+        }
 
         case OpCode::Max:
             out << "    max" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
@@ -35,7 +50,21 @@ bool LowerIntrinsic(PtxContext& ctx, const PtxAnalysis& /*analysis*/, const Inst
             return true;
 
         case OpCode::Tanh:
-            out << "    tanh.approx.f32 " << ctx.reg(in.id) << ", " << ctx.reg(in.args[0]) << ";\n";
+            if (ctx.supportsSm(75)) {
+                out << "    tanh.approx.f32 " << ctx.reg(in.id) << ", " << ctx.reg(in.args[0]) << ";\n";
+            } else {
+                // Portable sm_70 fallback: tanh(x) = x for |x| < 1e-4 (0 ULP in F32),
+                // else sign(x) * (1 - e^{-2|x|}) / (1 + e^{-2|x|}).
+                out << "    abs.f32 %tf0, " << ctx.reg(in.args[0]) << ";\n"
+                    << "    setp.lt.f32 %tp0, %tf0, 0f38D1B717;\n"  // 1e-4f
+                    << "    mul.f32 %tf1, %tf0, 0fC038AA3B;\n"      // -2 * log2(e)
+                    << "    ex2.approx.f32 %tf2, %tf1;\n"
+                    << "    sub.f32 %tf3, 0f3F800000, %tf2;\n"
+                    << "    add.f32 %tf4, 0f3F800000, %tf2;\n"
+                    << "    div.rn.f32 %tf5, %tf3, %tf4;\n"
+                    << "    copysign.f32 %tf6, " << ctx.reg(in.args[0]) << ", %tf5;\n"
+                    << "    selp.f32 " << ctx.reg(in.id) << ", " << ctx.reg(in.args[0]) << ", %tf6, %tp0;\n";
+            }
             return true;
 
         case OpCode::IsFinite: {

@@ -17,7 +17,7 @@ TEST_CASE("Window - Blackman coefficients match formula", "[modules][window]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("window", impl.device, impl.runtime, impl.provider);
 
             Modules::Window config;
@@ -59,7 +59,7 @@ TEST_CASE("Window - shape and value bounds for various sizes", "[modules][window
 
     for (const auto& impl : implementations) {
         for (const auto& testSize : testSizes) {
-            DYNAMIC_SECTION("Device: " << impl.device << " Size: " << testSize) {
+            DYNAMIC_SECTION("Device: " << impl.device << " Size: " << testSize << " Provider: " << impl.provider) {
                 TestContext ctx("window", impl.device, impl.runtime, impl.provider);
 
                 Modules::Window config;
@@ -98,7 +98,7 @@ TEST_CASE("Window - invalid size is rejected", "[modules][window][validation]") 
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("window", impl.device, impl.runtime, impl.provider);
 
             Modules::Window config;
@@ -116,7 +116,7 @@ TEST_CASE("Window - singleton is the multiplicative identity",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("window", impl.device, impl.runtime, impl.provider);
 
             Modules::Window config;
@@ -137,7 +137,7 @@ TEST_CASE("Window - repeated construction keeps output stable", "[modules][windo
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("window", impl.device, impl.runtime, impl.provider);
 
             Modules::Window config;

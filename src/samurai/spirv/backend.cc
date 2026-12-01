@@ -85,6 +85,7 @@ constexpr U16 OpULessThanEqual = 178;
 constexpr U16 OpSLessThanEqual = 179;
 constexpr U16 OpFOrdEqual = 180;
 constexpr U16 OpFOrdNotEqual = 182;
+constexpr U16 OpFUnordNotEqual = 183;
 constexpr U16 OpFOrdLessThan = 184;
 constexpr U16 OpFOrdGreaterThan = 186;
 constexpr U16 OpFOrdLessThanEqual = 188;
@@ -142,6 +143,7 @@ constexpr U32 BIWorkgroupId = 26;
 constexpr U32 BILocalInvocationId = 27;
 constexpr U32 BIGlobalInvocationId = 28;
 
+constexpr U32 GLSL_RoundEven = 2;
 constexpr U32 GLSL_FAbs = 4;
 constexpr U32 GLSL_SAbs = 5;
 constexpr U32 GLSL_Sin  = 13;
@@ -638,7 +640,7 @@ class SpirvEmitter {
                 U16 op = spv::OpIEqual;
                 if (IsIRFloat(ot)) {
                     op = (in.op == OpCode::Eq) ? spv::OpFOrdEqual :
-                         (in.op == OpCode::Ne) ? spv::OpFOrdNotEqual :
+                         (in.op == OpCode::Ne) ? spv::OpFUnordNotEqual :
                          (in.op == OpCode::Lt) ? spv::OpFOrdLessThan :
                          (in.op == OpCode::Le) ? spv::OpFOrdLessThanEqual :
                          (in.op == OpCode::Gt) ? spv::OpFOrdGreaterThan : spv::OpFOrdGreaterThanEqual;
@@ -701,6 +703,10 @@ class SpirvEmitter {
             case OpCode::Sqrt:
                 res = emitOp(spv::OpExtInst, getType(in.type),
                              {glslExt, spv::GLSL_Sqrt, val(in.args[0])});
+                break;
+            case OpCode::Rint:
+                res = emitOp(spv::OpExtInst, getType(in.type),
+                             {glslExt, spv::GLSL_RoundEven, val(in.args[0])});
                 break;
             case OpCode::Max: {
                 const bool isFlt = IsIRFloat(in.type) || in.type == IRType::F32x2 || in.type == IRType::F32x4;

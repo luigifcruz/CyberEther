@@ -53,7 +53,7 @@ void expectDuplicateSuccess(const std::string& tag,
 
     for (const auto& impl : implementations) {
         DYNAMIC_SECTION("Type: " << tag << " Device: " << impl.device
-                        << " Runtime: " << impl.runtime) {
+                        << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("duplicate", impl.device, impl.runtime, impl.provider);
 
             Modules::Duplicate config;
@@ -264,7 +264,7 @@ TEST_CASE("Duplicate Module - None preserves input device",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             std::shared_ptr<Module> module;
             REQUIRE(Registry::BuildModule("duplicate",
                                           impl.device,
@@ -322,7 +322,7 @@ TEST_CASE("Duplicate Module - CUDA preserves non-contiguous views", "[modules][d
     }
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             std::shared_ptr<Module> module;
             REQUIRE(Registry::BuildModule("duplicate",
                                           impl.device,
@@ -453,7 +453,7 @@ TEST_CASE("Duplicate Module - CUDA runtime can target CPU output", "[modules][du
     }
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             std::shared_ptr<Module> module;
             REQUIRE(Registry::BuildModule("duplicate",
                                           impl.device,

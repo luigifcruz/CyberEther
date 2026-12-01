@@ -25,7 +25,7 @@ bool IsPureOp(const OpCode op) {
         case OpCode::Eq: case OpCode::Ne: case OpCode::Lt:
         case OpCode::Le: case OpCode::Gt: case OpCode::Ge:
         case OpCode::Select: case OpCode::Cast: case OpCode::Bitcast:
-        case OpCode::Abs: case OpCode::Sqrt: case OpCode::Sin: case OpCode::Cos:
+        case OpCode::Abs: case OpCode::Sqrt: case OpCode::Rint: case OpCode::Sin: case OpCode::Cos:
         case OpCode::Tanh: case OpCode::Pow: case OpCode::Floor: case OpCode::Hypot:
         case OpCode::Min: case OpCode::Max: case OpCode::IsFinite:
         case OpCode::FrexpFrac: case OpCode::FrexpExp:
@@ -97,12 +97,13 @@ class Optimizer {
     void run(KernelIR& ir) {
         kernelIr = &ir;
 
-        // Pass 1: Constant folding + strength reduction + max/min peephole + scoped CSE.
+        // Pass 1: Constant folding + strength reduction + div/mod fusion + U32 narrowing + scoped CSE.
         remap.clear();
         consts.clear();
         cmps.clear();
         std::unordered_map<CSEKey, ValueId, CSEKeyHash> cse;
-        foldAndCseBlock(ir.body, cse);
+        std::unordered_set<ValueId> fitsU32;
+        foldAndCseBlock(ir.body, cse, fitsU32);
 
         // Pass 2: Loop-Invariant Code Motion (LICM).
         licmBlock(ir.body);
@@ -112,7 +113,8 @@ class Optimizer {
         consts.clear();
         cmps.clear();
         cse.clear();
-        foldAndCseBlock(ir.body, cse);
+        fitsU32.clear();
+        foldAndCseBlock(ir.body, cse, fitsU32);
 
         // Pass 4: Dead Code Elimination (DCE).
         dce(ir);
@@ -144,7 +146,73 @@ class Optimizer {
         return v != 0 && (v & (v - 1)) == 0;
     }
 
-    void foldAndCseBlock(Block& blk, std::unordered_map<CSEKey, ValueId, CSEKeyHash>& cse) {
+    ValueId emitOrCse(Block& out,
+                      std::unordered_map<CSEKey, ValueId, CSEKeyHash>& cse,
+                      std::unordered_set<ValueId>& fitsU32,
+                      Inst inst) {
+        if ((inst.op == OpCode::Add || inst.op == OpCode::Mul ||
+             inst.op == OpCode::BitAnd || inst.op == OpCode::BitOr ||
+             inst.op == OpCode::BitXor || inst.op == OpCode::Eq || inst.op == OpCode::Ne) &&
+            inst.args.size() == 2 && inst.args[0] > inst.args[1]) {
+            std::swap(inst.args[0], inst.args[1]);
+        }
+        const CSEKey key{inst.op, inst.type, inst.immU64, F64Bits(inst.immF64),
+                         inst.paramIndex, inst.builtIn, inst.args};
+        if (const auto it = cse.find(key); it != cse.end()) {
+            return it->second;
+        }
+        inst.id = kernelIr->allocValue(inst.type);
+        if (inst.op == OpCode::ConstInt) {
+            consts[inst.id] = {true, inst.immU64, inst.type};
+            if (inst.type == IRType::U64 && inst.immU64 <= 0xFFFFFFFFULL) {
+                fitsU32.insert(inst.id);
+            }
+        } else if (inst.op == OpCode::Cast && inst.type == IRType::U64) {
+            const IRType st = kernelIr->typeOf(inst.args[0]);
+            if (st == IRType::U8 || st == IRType::U16 || st == IRType::U32) {
+                fitsU32.insert(inst.id);
+            }
+        }
+        cse[key] = inst.id;
+        const ValueId id = inst.id;
+        Stmt s;
+        s.kind = Stmt::Kind::Inst;
+        s.inst = std::move(inst);
+        out.push_back(std::move(s));
+        return id;
+    }
+
+    ValueId emitConstInt(Block& out,
+                         std::unordered_map<CSEKey, ValueId, CSEKeyHash>& cse,
+                         std::unordered_set<ValueId>& fitsU32,
+                         const IRType type,
+                         const U64 val) {
+        Inst kInst{};
+        kInst.op = OpCode::ConstInt;
+        kInst.type = type;
+        kInst.immU64 = val;
+        return emitOrCse(out, cse, fitsU32, std::move(kInst));
+    }
+
+    void foldAndCseBlock(Block& blk,
+                         std::unordered_map<CSEKey, ValueId, CSEKeyHash>& cse,
+                         std::unordered_set<ValueId>& fitsU32) {
+        // Pre-scan for (x, d) pairs that have a Div(x, d) in this block so Mod(x, d)
+        // appearing before Div(x, d) can still fuse into x - (x / d) * d.
+        struct PairHash {
+            std::size_t operator()(const std::pair<ValueId, ValueId>& p) const {
+                const U64 key = (static_cast<U64>(p.first) << 32) | static_cast<U64>(p.second);
+                return std::hash<U64>{}(key);
+            }
+        };
+        std::unordered_set<std::pair<ValueId, ValueId>, PairHash> blockDivPairs;
+        for (const auto& s : blk) {
+            if (s.kind == Stmt::Kind::Inst && s.inst.op == OpCode::Div &&
+                IsIRUnsigned(s.inst.type) && s.inst.args.size() == 2) {
+                blockDivPairs.insert({resolve(s.inst.args[0]), resolve(s.inst.args[1])});
+            }
+        }
+
         Block out;
         out.reserve(blk.size());
 
@@ -153,17 +221,39 @@ class Optimizer {
                 stmt.cond = resolve(stmt.cond);
                 auto thenCse = cse;
                 auto elseCse = cse;
-                foldAndCseBlock(stmt.thenBlock, thenCse);
-                foldAndCseBlock(stmt.elseBlock, elseCse);
+                auto thenFitsU32 = fitsU32;
+                auto elseFitsU32 = fitsU32;
+                if (const auto cit = cmps.find(stmt.cond); cit != cmps.end()) {
+                    const auto& c = cit->second;
+                    if (kernelIr->typeOf(c.a) == IRType::U64 &&
+                        kernelIr->typeOf(c.b) == IRType::U64) {
+                        const auto cb = consts.find(c.b);
+                        if (c.op == OpCode::Lt) {
+                            if ((cb != consts.end() && cb->second.u64 <= 0x100000000ULL) ||
+                                fitsU32.count(c.b)) {
+                                thenFitsU32.insert(c.a);
+                            }
+                        } else if (c.op == OpCode::Le) {
+                            if ((cb != consts.end() && cb->second.u64 <= 0xFFFFFFFFULL) ||
+                                fitsU32.count(c.b)) {
+                                thenFitsU32.insert(c.a);
+                            }
+                        }
+                    }
+                }
+                foldAndCseBlock(stmt.thenBlock, thenCse, thenFitsU32);
+                foldAndCseBlock(stmt.elseBlock, elseCse, elseFitsU32);
                 out.push_back(std::move(stmt));
                 continue;
             }
             if (stmt.kind == Stmt::Kind::While) {
                 auto condCse = cse;
-                foldAndCseBlock(stmt.condBlock, condCse);
+                auto condFitsU32 = fitsU32;
+                foldAndCseBlock(stmt.condBlock, condCse, condFitsU32);
                 stmt.whileCond = resolve(stmt.whileCond);
                 auto bodyCse = condCse;
-                foldAndCseBlock(stmt.bodyBlock, bodyCse);
+                auto bodyFitsU32 = condFitsU32;
+                foldAndCseBlock(stmt.bodyBlock, bodyCse, bodyFitsU32);
                 out.push_back(std::move(stmt));
                 continue;
             }
@@ -179,6 +269,9 @@ class Optimizer {
 
             if (in.op == OpCode::ConstInt) {
                 consts[in.id] = {true, in.immU64, in.type};
+                if (in.type == IRType::U64 && in.immU64 <= 0xFFFFFFFFULL) {
+                    fitsU32.insert(in.id);
+                }
             } else if (in.op == OpCode::Gt || in.op == OpCode::Ge ||
                        in.op == OpCode::Lt || in.op == OpCode::Le) {
                 cmps[in.id] = {in.op, in.args[0], in.args[1]};
@@ -242,26 +335,101 @@ class Optimizer {
                     continue;
                 } else if (c1 != consts.end() && isPow2(c1->second.u64) && IsIRUnsigned(in.type)) {
                     const U64 k = static_cast<U64>(std::countr_zero(c1->second.u64));
-                    Inst kInst{};
-                    kInst.op = OpCode::ConstInt;
-                    kInst.type = in.type;
-                    kInst.immU64 = k;
-                    kInst.id = kernelIr->allocValue(in.type);
-                    consts[kInst.id] = {true, k, in.type};
-
-                    CSEKey kk{kInst.op, kInst.type, k, 0, 0, BuiltInKind::GidX, {}};
-                    ValueId kId = kInst.id;
-                    if (const auto it = cse.find(kk); it != cse.end()) {
-                        kId = it->second;
-                    } else {
-                        cse[kk] = kId;
-                        Stmt ks;
-                        ks.kind = Stmt::Kind::Inst;
-                        ks.inst = kInst;
-                        out.push_back(std::move(ks));
-                    }
                     in.op = OpCode::Shl;
-                    in.args[1] = kId;
+                    in.args[1] = emitConstInt(out, cse, fitsU32, in.type, k);
+                }
+            } else if (in.op == OpCode::Div && IsIRUnsigned(in.type)) {
+                const auto c0 = consts.find(in.args[0]);
+                const auto c1 = consts.find(in.args[1]);
+                const U64 d1 = (c1 != consts.end()) ? TruncateInt(c1->second.u64, in.type) : 0;
+                if (c0 != consts.end() && c1 != consts.end() && d1 != 0) {
+                    const U64 d0 = TruncateInt(c0->second.u64, in.type);
+                    in.op = OpCode::ConstInt;
+                    in.immU64 = TruncateInt(d0 / d1, in.type);
+                    in.args.clear();
+                    consts[in.id] = {true, in.immU64, in.type};
+                } else if (c1 != consts.end() && d1 == 1) {
+                    remap[in.id] = in.args[0];
+                    continue;
+                } else if (c1 != consts.end() && isPow2(d1)) {
+                    const U64 k = static_cast<U64>(std::countr_zero(d1));
+                    in.op = OpCode::Shr;
+                    in.args[1] = emitConstInt(out, cse, fitsU32, in.type, k);
+                } else if (in.type == IRType::U64 &&
+                           fitsU32.count(in.args[0]) && fitsU32.count(in.args[1])) {
+                    const ValueId origA = in.args[0];
+                    const ValueId origB = in.args[1];
+                    const ValueId a32 = emitOrCse(out, cse, fitsU32,
+                                                  Inst{kInvalidValue, OpCode::Cast, IRType::U32, {origA}});
+                    const ValueId b32 = emitOrCse(out, cse, fitsU32,
+                                                  Inst{kInvalidValue, OpCode::Cast, IRType::U32, {origB}});
+                    const ValueId q32 = emitOrCse(out, cse, fitsU32,
+                                                  Inst{kInvalidValue, OpCode::Div, IRType::U32, {a32, b32}});
+                    in.op = OpCode::Cast;
+                    in.args = {q32};
+                    // Register Div(origA, origB) -> in.id only if not already present (preserving
+                    // the surviving CSE leader when a duplicate narrowed Div is later eliminated).
+                    const CSEKey origDivKey{OpCode::Div, IRType::U64, 0, 0, 0, BuiltInKind::GidX, {origA, origB}};
+                    cse.emplace(origDivKey, in.id);
+                }
+            } else if (in.op == OpCode::Mod && IsIRUnsigned(in.type)) {
+                const auto c0 = consts.find(in.args[0]);
+                const auto c1 = consts.find(in.args[1]);
+                const U64 d1 = (c1 != consts.end()) ? TruncateInt(c1->second.u64, in.type) : 0;
+                if (c0 != consts.end() && c1 != consts.end() && d1 != 0) {
+                    const U64 d0 = TruncateInt(c0->second.u64, in.type);
+                    in.op = OpCode::ConstInt;
+                    in.immU64 = TruncateInt(d0 % d1, in.type);
+                    in.args.clear();
+                    consts[in.id] = {true, in.immU64, in.type};
+                } else if (c1 != consts.end() && d1 == 1) {
+                    in.op = OpCode::ConstInt;
+                    in.immU64 = 0;
+                    in.args.clear();
+                    consts[in.id] = {true, 0, in.type};
+                } else if (c1 != consts.end() && isPow2(d1)) {
+                    in.op = OpCode::BitAnd;
+                    in.args[1] = emitConstInt(out, cse, fitsU32, in.type, d1 - 1);
+                } else {
+                    // Div/Mod fusion: if Div(x, d) is already in scope or later in this block,
+                    // rewrite Mod(x, d) -> x - (x / d) * d to avoid a second hardware division.
+                    const ValueId x = in.args[0];
+                    const ValueId d = in.args[1];
+                    const CSEKey divKey{OpCode::Div, in.type, 0, 0, 0, BuiltInKind::GidX, {x, d}};
+                    ValueId qId = kInvalidValue;
+                    if (const auto dit = cse.find(divKey); dit != cse.end()) {
+                        qId = resolve(dit->second);
+                    } else if (blockDivPairs.count({x, d})) {
+                        if (in.type == IRType::U64 && fitsU32.count(x) && fitsU32.count(d)) {
+                            const ValueId a32 = emitOrCse(out, cse, fitsU32,
+                                                          Inst{kInvalidValue, OpCode::Cast, IRType::U32, {x}});
+                            const ValueId b32 = emitOrCse(out, cse, fitsU32,
+                                                          Inst{kInvalidValue, OpCode::Cast, IRType::U32, {d}});
+                            const ValueId q32 = emitOrCse(out, cse, fitsU32,
+                                                          Inst{kInvalidValue, OpCode::Div, IRType::U32, {a32, b32}});
+                            qId = emitOrCse(out, cse, fitsU32,
+                                            Inst{kInvalidValue, OpCode::Cast, IRType::U64, {q32}});
+                            cse[divKey] = qId;
+                        } else {
+                            qId = emitOrCse(out, cse, fitsU32,
+                                            Inst{kInvalidValue, OpCode::Div, in.type, {x, d}});
+                        }
+                    }
+                    if (qId != kInvalidValue) {
+                        const ValueId prod = emitOrCse(out, cse, fitsU32,
+                                                       Inst{kInvalidValue, OpCode::Mul, in.type, {qId, d}});
+                        in.op = OpCode::Sub;
+                        in.args = {x, prod};
+                    } else if (in.type == IRType::U64 && fitsU32.count(x) && fitsU32.count(d)) {
+                        const ValueId a32 = emitOrCse(out, cse, fitsU32,
+                                                      Inst{kInvalidValue, OpCode::Cast, IRType::U32, {x}});
+                        const ValueId b32 = emitOrCse(out, cse, fitsU32,
+                                                      Inst{kInvalidValue, OpCode::Cast, IRType::U32, {d}});
+                        const ValueId r32 = emitOrCse(out, cse, fitsU32,
+                                                      Inst{kInvalidValue, OpCode::Mod, IRType::U32, {a32, b32}});
+                        in.op = OpCode::Cast;
+                        in.args = {r32};
+                    }
                 }
             } else if (in.op == OpCode::Cast && IsIRInt(in.type)) {
                 const auto c0 = consts.find(in.args[0]);
@@ -270,6 +438,31 @@ class Optimizer {
                     in.immU64 = TruncateInt(c0->second.u64, in.type);
                     in.args.clear();
                     consts[in.id] = {true, in.immU64, in.type};
+                }
+            }
+
+            // Track U64 values mathematically proven to fit in U32.
+            if (in.id != kInvalidValue && in.type == IRType::U64) {
+                if (in.op == OpCode::ConstInt && in.immU64 <= 0xFFFFFFFFULL) {
+                    fitsU32.insert(in.id);
+                } else if (in.op == OpCode::Cast) {
+                    const IRType st = kernelIr->typeOf(in.args[0]);
+                    if (st == IRType::U8 || st == IRType::U16 || st == IRType::U32) {
+                        fitsU32.insert(in.id);
+                    }
+                } else if (in.op == OpCode::BitAnd || in.op == OpCode::Mod) {
+                    if (fitsU32.count(in.args[0]) || fitsU32.count(in.args[1])) {
+                        fitsU32.insert(in.id);
+                    }
+                } else if (in.op == OpCode::Div) {
+                    if (fitsU32.count(in.args[0])) {
+                        fitsU32.insert(in.id);
+                    }
+                } else if (in.op == OpCode::Shr) {
+                    const auto cs = consts.find(in.args[1]);
+                    if (fitsU32.count(in.args[0]) || (cs != consts.end() && cs->second.u64 >= 32)) {
+                        fitsU32.insert(in.id);
+                    }
                 }
             }
 

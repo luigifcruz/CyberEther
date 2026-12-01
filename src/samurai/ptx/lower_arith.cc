@@ -91,6 +91,23 @@ bool LowerArith(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
             if (IsIRFloat(in.type)) {
                 out << "    div.rn" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
                     << ", " << ctx.reg(in.args[0]) << ", " << ctx.reg(in.args[1]) << ";\n";
+            } else if (in.type == IRType::U64 && !analysis.isIntConst(in.args[1])) {
+                const U32 lbl = ctx.nextLabelId();
+                const std::string aReg = ctx.reg(in.args[0]);
+                const std::string bReg = ctx.reg(in.args[1]);
+                const std::string dReg = ctx.reg(in.id);
+                out << "    or.b64 %td0, " << aReg << ", " << bReg << ";\n"
+                    << "    shr.u64 %td1, %td0, 32;\n"
+                    << "    setp.ne.u64 %tp0, %td1, 0;\n"
+                    << "    @%tp0 bra L_div64_" << lbl << ";\n"
+                    << "    cvt.u32.u64 %tu0, " << aReg << ";\n"
+                    << "    cvt.u32.u64 %tu1, " << bReg << ";\n"
+                    << "    div.u32 %tu2, %tu0, %tu1;\n"
+                    << "    cvt.u64.u32 " << dReg << ", %tu2;\n"
+                    << "    bra L_divdone_" << lbl << ";\n"
+                    << "L_div64_" << lbl << ":\n"
+                    << "    div.u64 " << dReg << ", " << aReg << ", " << bReg << ";\n"
+                    << "L_divdone_" << lbl << ":\n";
             } else {
                 out << "    div" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
                     << ", " << ctx.reg(in.args[0]) << ", " << analysis.immOrReg(ctx, in.args[1]) << ";\n";
@@ -98,8 +115,27 @@ bool LowerArith(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
             return true;
 
         case OpCode::Mod:
-            out << "    rem" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
-                << ", " << ctx.reg(in.args[0]) << ", " << analysis.immOrReg(ctx, in.args[1]) << ";\n";
+            if (in.type == IRType::U64 && !analysis.isIntConst(in.args[1])) {
+                const U32 lbl = ctx.nextLabelId();
+                const std::string aReg = ctx.reg(in.args[0]);
+                const std::string bReg = ctx.reg(in.args[1]);
+                const std::string dReg = ctx.reg(in.id);
+                out << "    or.b64 %td0, " << aReg << ", " << bReg << ";\n"
+                    << "    shr.u64 %td1, %td0, 32;\n"
+                    << "    setp.ne.u64 %tp0, %td1, 0;\n"
+                    << "    @%tp0 bra L_rem64_" << lbl << ";\n"
+                    << "    cvt.u32.u64 %tu0, " << aReg << ";\n"
+                    << "    cvt.u32.u64 %tu1, " << bReg << ";\n"
+                    << "    rem.u32 %tu2, %tu0, %tu1;\n"
+                    << "    cvt.u64.u32 " << dReg << ", %tu2;\n"
+                    << "    bra L_remdone_" << lbl << ";\n"
+                    << "L_rem64_" << lbl << ":\n"
+                    << "    rem.u64 " << dReg << ", " << aReg << ", " << bReg << ";\n"
+                    << "L_remdone_" << lbl << ":\n";
+            } else {
+                out << "    rem" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
+                    << ", " << ctx.reg(in.args[0]) << ", " << analysis.immOrReg(ctx, in.args[1]) << ";\n";
+            }
             return true;
 
         case OpCode::Neg:
@@ -166,7 +202,7 @@ bool LowerArith(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
         case OpCode::Ge: {
             const IRType ot = ir.typeOf(in.args[0]);
             const char* cmp = (in.op == OpCode::Eq) ? "eq" :
-                              (in.op == OpCode::Ne) ? "ne" :
+                              (in.op == OpCode::Ne) ? (IsIRFloat(ot) ? "neu" : "ne") :
                               (in.op == OpCode::Lt) ? "lt" :
                               (in.op == OpCode::Le) ? "le" :
                               (in.op == OpCode::Gt) ? "gt" : "ge";

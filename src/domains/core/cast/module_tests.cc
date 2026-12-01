@@ -55,7 +55,7 @@ TEST_CASE("Cast Module - CI8 to CF32", "[modules][cast][CI8]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
 
             Modules::Cast config;
@@ -98,7 +98,7 @@ TEST_CASE("Cast Module - F32 to F32", "[modules][cast][F32]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
 
             Modules::Cast config;
@@ -130,7 +130,7 @@ TEST_CASE("Cast Module - F32 to CF32", "[modules][cast][F32][CF32]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
 
             Modules::Cast config;
@@ -165,7 +165,7 @@ TEST_CASE("Cast Module - CF32 bypass", "[modules][cast][CF32][bypass]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
 
             Modules::Cast config;
@@ -213,7 +213,7 @@ TEST_CASE("Cast Module preserves every matching dtype bypass",
     for (const auto& impl : implementations) {
         for (const DataType dtype : kDataTypes) {
             DYNAMIC_SECTION("Type: " << dtype << " Device: " << impl.device
-                            << " Runtime: " << impl.runtime) {
+                            << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
                 const Tensor input = MakeCastTensor(impl, dtype, {1});
                 TensorMap inputs;
                 inputs["buffer"].requested("test", "buffer");
@@ -239,7 +239,7 @@ TEST_CASE("Cast Module - I8 to F32", "[modules][cast][I8]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
 
             Modules::Cast config;
@@ -271,7 +271,7 @@ TEST_CASE("Cast Module - U8 to F32", "[modules][cast][U8]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
 
             Modules::Cast config;
@@ -305,7 +305,7 @@ TEST_CASE("Cast Module - CI16 to CF32", "[modules][cast][CI16]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
 
             Modules::Cast config;
@@ -341,7 +341,7 @@ TEST_CASE("Cast Module - I16 to F32", "[modules][cast][I16]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
 
             Modules::Cast config;
@@ -373,7 +373,7 @@ TEST_CASE("Cast Module - U16 to F32", "[modules][cast][U16]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
 
             Modules::Cast config;
@@ -404,7 +404,7 @@ TEST_CASE("Cast Module - I32 to F32", "[modules][cast][I32]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
 
             Modules::Cast config;
@@ -435,7 +435,7 @@ TEST_CASE("Cast Module - U32 to F32", "[modules][cast][U32]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
 
             Modules::Cast config;
@@ -466,7 +466,7 @@ TEST_CASE("Cast Module - CI32 to CF32", "[modules][cast][CI32]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
 
             Modules::Cast config;
@@ -497,7 +497,7 @@ TEST_CASE("Cast Module - CU8 to CF32", "[modules][cast][CU8]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
 
             Modules::Cast config;
@@ -533,7 +533,7 @@ TEST_CASE("Cast Module - CU16 to CF32", "[modules][cast][CU16]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
 
             Modules::Cast config;
@@ -566,7 +566,7 @@ TEST_CASE("Cast Module - CU32 to CF32", "[modules][cast][CU32]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
 
             Modules::Cast config;
@@ -597,7 +597,7 @@ TEST_CASE("Cast Module - 2D Tensor CI8", "[modules][cast][CI8][2d]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
 
             Modules::Cast config;
@@ -635,7 +635,7 @@ TEST_CASE("Cast Module - Non-Contiguous I8 to F32",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
 
             Tensor storage(DeviceType::CPU, DataType::I8, {2, 3, 4});
@@ -679,7 +679,7 @@ TEST_CASE("Cast Module validation rejects invalid output spelling",
     for (const auto& impl : implementations) {
         for (const char* spelling : {"", "cf32", "CF32 ", "NONE", "NOPE"}) {
             DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime
-                            << " Output: " << spelling) {
+                            << " Output: " << spelling << " Provider: " << impl.provider) {
                 Modules::Cast config;
                 config.outputType = spelling;
                 const Tensor input = MakeCastTensor(impl, DataType::CI8, {2});
@@ -710,7 +710,7 @@ TEST_CASE("Cast Module validation rejects complex to real",
     for (const auto& impl : implementations) {
         for (const auto& pair : kInvalidPairs) {
             DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime
-                            << " Pair: " << pair.input << " -> " << pair.output) {
+                            << " Pair: " << pair.input << " -> " << pair.output << " Provider: " << impl.provider) {
                 Modules::Cast config;
                 config.outputType = pair.output;
                 const Tensor input = MakeCastTensor(impl, pair.input, {2});
@@ -726,7 +726,7 @@ TEST_CASE("Cast Module validation rejects logical output byte overflow",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             Modules::Cast config;
             config.outputType = "F32";
             const Shape shape = {
@@ -744,7 +744,7 @@ TEST_CASE("Cast Module validation rejects non-bypass rank-zero output",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             Tensor input = MakeCastTensor(impl, DataType::I8, {1});
             REQUIRE(input.squeezeDims(0) == Result::SUCCESS);
 
@@ -770,7 +770,7 @@ TEST_CASE("Cast Module validation rejects invalid sample scales",
     for (const auto& impl : implementations) {
         for (const auto scale : kInvalidScales) {
             DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime
-                            << " Scale: " << scale) {
+                            << " Scale: " << scale << " Provider: " << impl.provider) {
                 auto input = MakeCastTensor(impl, DataType::CI16, {4});
                 REQUIRE(input.setAttribute("sampleScale", scale) == Result::SUCCESS);
                 RequireCastValidationError(impl, Modules::Cast{}, input);
@@ -785,7 +785,7 @@ TEST_CASE("Cast Module validation rejects a sample scale the output type cannot 
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             Modules::Cast config;
             config.outputType = "CI8";
             auto input = MakeCastTensor(impl, DataType::CI16, {4});
@@ -806,7 +806,7 @@ TEST_CASE("Cast Module CPU validation rejects unsupported allocation size",
             continue;
         }
 
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             Modules::Cast config;
             config.outputType = "F32";
             const Shape shape = {std::numeric_limits<U64>::max() / sizeof(F32)};
@@ -826,7 +826,7 @@ TEST_CASE("Cast Module CUDA validation rejects unsupported grid size",
             continue;
         }
 
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             Modules::Cast config;
             config.outputType = "F32";
             const Shape shape = {
@@ -843,7 +843,7 @@ TEST_CASE("Cast Module - CF32 to CI8 rounds and clips", "[modules][cast][CI8][qu
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
 
             Modules::Cast config;
@@ -874,7 +874,7 @@ TEST_CASE("Cast Module - CF32 to CI8 inverts CI8 to CF32", "[modules][cast][CI8]
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
 
             Modules::Cast config;
@@ -904,7 +904,7 @@ TEST_CASE("Cast Module - CF32 to CU8 centers on the midpoint", "[modules][cast][
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
 
             Modules::Cast config;
@@ -934,7 +934,7 @@ TEST_CASE("Cast Module - F32 to CU8 sets the imaginary part to the midpoint",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
 
             Modules::Cast config;
@@ -960,7 +960,7 @@ TEST_CASE("Cast Module - I8 to CF32 adds a zero imaginary part", "[modules][cast
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
 
             Modules::Cast config;
@@ -985,7 +985,7 @@ TEST_CASE("Cast Module - I16 to I8 keeps the level", "[modules][cast][I16][I8]")
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
 
             Modules::Cast config;
@@ -1018,7 +1018,7 @@ TEST_CASE("Cast Module - U8 to I8 flips the offset exactly", "[modules][cast][U8
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
 
             Modules::Cast config;
@@ -1047,7 +1047,7 @@ TEST_CASE("Cast Module - F64 to 64-bit integers clips at the type range",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             {
                 TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
 
@@ -1098,7 +1098,7 @@ TEST_CASE("Cast Module - Float conversions keep values", "[modules][cast][F64][C
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             {
                 TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
 
@@ -1143,7 +1143,7 @@ TEST_CASE("Cast Module - 64-bit integers convert without a float step",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             {
                 TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
 
@@ -1200,7 +1200,7 @@ TEST_CASE("Cast Module - Unsigned outputs round before the offset",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             {
                 TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
 
@@ -1246,7 +1246,7 @@ TEST_CASE("Cast Module - Sample scale sets the level and follows the output type
     for (const auto& impl : implementations) {
         for (const auto* outputType : kOutputTypes) {
             DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime
-                            << " Output: " << outputType) {
+                            << " Output: " << outputType << " Provider: " << impl.provider) {
                 TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
 
                 Modules::Cast config;
@@ -1298,7 +1298,7 @@ TEST_CASE("Cast Module - Sample scale on float input only sets the output scale"
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
 
             Modules::Cast config;
@@ -1333,7 +1333,7 @@ TEST_CASE("Cast Module - Sample scale on unsigned input removes the midpoint fir
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("cast", impl.device, impl.runtime, impl.provider);
             ctx.setConfig(Modules::Cast{});
 
