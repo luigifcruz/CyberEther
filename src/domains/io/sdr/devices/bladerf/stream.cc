@@ -44,6 +44,8 @@ constexpr std::array<F64, 16> Bladerf1FilterWidths = {
     6.0e6, 7.0e6, 8.75e6, 10.0e6, 12.0e6, 14.0e6, 20.0e6, 28.0e6,
 };
 constexpr unsigned SyncBuffers = 16;
+constexpr unsigned HighRateSyncBuffers = 64;
+constexpr F64 HighRateSyncThreshold = 30.72e6;
 constexpr unsigned SyncBufferSize = 8192;
 constexpr unsigned SyncTransfers = 8;
 constexpr unsigned SyncTimeout = 3500;
@@ -93,9 +95,11 @@ class BladeRfStream final : public Stream {
                                  std::chrono::milliseconds timeout) override;
 
  protected:
+    Result validate(const Settings& settings) const override;
     Result apply(const Settings& settings) override;
     Result open() override;
     void close() override;
+    void disableBiasTee() override;
     Result tune(F64 frequency) override;
     Result setAutomaticGain(bool automaticGain) override;
     Result setGain(F64 gain) override;
@@ -127,11 +131,46 @@ class BladeRfStream final : public Stream {
 BladeRfStream::~BladeRfStream() {
     close();
     if (handle) {
-        if (biasTeeEnabled) {
-            bladerf_set_bias_tee(handle, Channel, false);
-        }
+        disableBiasTee();
         bladerf_close(handle);
     }
+}
+
+void BladeRfStream::disableBiasTee() {
+    if (handle && biasTeeEnabled) {
+        if (bladerf_set_bias_tee(handle, Channel, false) != 0) {
+            JST_WARN("[SDR_BLADERF] Failed to disable Bias-T.");
+            return;
+        }
+        biasTeeEnabled = false;
+        appliedSettings.biasTee = false;
+    }
+}
+
+Result BladeRfStream::validate(const Settings& settings) const {
+    JST_CHECK(Stream::validate(settings));
+    if (settings.receiveChannels == 2 && handle) {
+        struct bladerf_version version = {};
+        if (bladerf_fpga_version(handle, &version) != 0) {
+            JST_ERROR("[SDR_BLADERF] Failed to query the FPGA version for multi-channel RX.");
+            return Result::ERROR;
+        }
+        if (std::tuple{version.major, version.minor, version.patch} < std::tuple{0, 15, 3}) {
+            JST_ERROR("[SDR_BLADERF] Multiple RX channels require FPGA v0.15.3 or newer for "
+                      "correct timestamps, and the device has v{}.{}.{}. Load a compatible FPGA "
+                      "image before enabling multiple channels.",
+                      version.major, version.minor, version.patch);
+            return Result::ERROR;
+        }
+    }
+    if (settings.sampleRate * static_cast<F64>(settings.receiveChannels) > MaxTotalSampleRate) {
+        JST_ERROR("[SDR_BLADERF] The total rate of {} channels at {:.3f} MHz exceeds the "
+                  "{:.0f} MS/s that USB can carry. Lower Sample Rate to {:.3f} MHz or less.",
+                  settings.receiveChannels, settings.sampleRate / 1e6, MaxTotalSampleRate / 1e6,
+                  MaxTotalSampleRate / static_cast<F64>(settings.receiveChannels) / 1e6);
+        return Result::ERROR;
+    }
+    return Result::SUCCESS;
 }
 
 Result BladeRfStream::connect(const Device::Info& info) {
@@ -227,8 +266,21 @@ Result BladeRfStream::apply(const Settings& settings) {
     bladerf_sample_rate actualRate = 0;
     bladerf_bandwidth actualBandwidth = 0;
     const auto rate = static_cast<bladerf_sample_rate>(std::lround(settings.sampleRate));
-    const auto bandwidth = static_cast<bladerf_bandwidth>(
-        settings.bandwidth > 0.0 ? std::lround(settings.bandwidth) : rate * 0.8);
+    F64 requestedBandwidth = settings.bandwidth > 0.0
+        ? settings.bandwidth
+        : static_cast<F64>(rate) * 0.8;
+    if (!deviceCapabilities.bandwidthRanges.empty()) {
+        F64 minBw = deviceCapabilities.bandwidthRanges.front().minimum;
+        F64 maxBw = deviceCapabilities.bandwidthRanges.front().maximum;
+        for (const auto& range : deviceCapabilities.bandwidthRanges) {
+            minBw = std::min(minBw, range.minimum);
+            maxBw = std::max(maxBw, range.maximum);
+        }
+        requestedBandwidth = std::clamp(requestedBandwidth, minBw, maxBw);
+    }
+    requestedBandwidth = std::clamp(
+        requestedBandwidth, 0.0, static_cast<F64>(std::numeric_limits<bladerf_bandwidth>::max()));
+    const auto bandwidth = static_cast<bladerf_bandwidth>(std::llround(requestedBandwidth));
     if (bladerf_set_sample_rate(handle, Channel, rate, &actualRate) != 0) {
         JST_ERROR("[SDR_BLADERF] Failed to set the sample rate.");
         return Result::ERROR;
@@ -266,7 +318,12 @@ Result BladeRfStream::open() {
         return Result::ERROR;
     }
     const auto layout = requestedSettings.receiveChannels == 2 ? BLADERF_RX_X2 : BLADERF_RX_X1;
-    if (bladerf_sync_config(handle, layout, BLADERF_FORMAT_SC16_Q11_META, SyncBuffers,
+    const unsigned syncBuffers =
+        requestedSettings.sampleRate * static_cast<F64>(requestedSettings.receiveChannels) >
+            HighRateSyncThreshold
+            ? HighRateSyncBuffers
+            : SyncBuffers;
+    if (bladerf_sync_config(handle, layout, BLADERF_FORMAT_SC16_Q11_META, syncBuffers,
                             SyncBufferSize, SyncTransfers, SyncTimeout) != 0) {
         JST_ERROR("[SDR_BLADERF] Failed to configure reception.");
         return Result::ERROR;

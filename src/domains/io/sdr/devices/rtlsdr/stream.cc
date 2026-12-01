@@ -80,6 +80,7 @@ class RtlSdrStream final : public Stream {
     Result apply(const Settings& settings) override;
     Result open() override;
     void close() override;
+    void disableBiasTee() override;
     Result tune(F64 frequency) override;
     Result setAutomaticGain(bool automaticGain) override;
     Result setGain(F64 gain) override;
@@ -108,10 +109,19 @@ class RtlSdrStream final : public Stream {
 RtlSdrStream::~RtlSdrStream() {
     close();
     if (handle) {
-        if (biasTeeEnabled) {
-            rtlsdr_set_bias_tee(handle, 0);
-        }
+        disableBiasTee();
         rtlsdr_close(handle);
+    }
+}
+
+void RtlSdrStream::disableBiasTee() {
+    if (handle && biasTeeEnabled) {
+        if (rtlsdr_set_bias_tee(handle, 0) < 0) {
+            JST_WARN("[SDR_RTLSDR] Failed to disable Bias-T.");
+            return;
+        }
+        biasTeeEnabled = false;
+        appliedSettings.biasTee = false;
     }
 }
 
@@ -197,7 +207,19 @@ Result RtlSdrStream::apply(const Settings& settings) {
 
     const bool manualBandwidth = settings.bandwidth > 0.0 &&
                                  !deviceCapabilities.bandwidthRanges.empty();
-    const U32 bandwidth = manualBandwidth ? static_cast<U32>(std::lround(settings.bandwidth)) : 0;
+    U32 bandwidth = 0;
+    if (manualBandwidth) {
+        F64 minBw = deviceCapabilities.bandwidthRanges.front().minimum;
+        F64 maxBw = deviceCapabilities.bandwidthRanges.front().maximum;
+        for (const auto& range : deviceCapabilities.bandwidthRanges) {
+            minBw = std::min(minBw, range.minimum);
+            maxBw = std::max(maxBw, range.maximum);
+        }
+        const F64 clamped = std::clamp(
+            std::clamp(settings.bandwidth, minBw, maxBw), 0.0,
+            static_cast<F64>(std::numeric_limits<U32>::max()));
+        bandwidth = static_cast<U32>(std::llround(clamped));
+    }
     if (manualBandwidth || tunerBandwidthSet) {
         if (rtlsdr_set_tuner_bandwidth(handle, bandwidth) < 0) {
             JST_ERROR("[SDR_RTLSDR] Failed to set the filter bandwidth to {:.3f} MHz.",

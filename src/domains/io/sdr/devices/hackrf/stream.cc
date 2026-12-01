@@ -62,6 +62,7 @@ class HackRfStream final : public Stream {
     Result apply(const Settings& settings) override;
     Result open() override;
     void close() override;
+    void disableBiasTee() override;
     Result tune(F64 frequency) override;
     Result setAutomaticGain(bool automaticGain) override;
     Result setGain(F64 gain) override;
@@ -84,10 +85,19 @@ class HackRfStream final : public Stream {
 HackRfStream::~HackRfStream() {
     close();
     if (handle) {
-        if (biasTeeEnabled) {
-            hackrf_set_antenna_enable(handle, 0);
-        }
+        disableBiasTee();
         hackrf_close(handle);
+    }
+}
+
+void HackRfStream::disableBiasTee() {
+    if (handle && biasTeeEnabled) {
+        if (hackrf_set_antenna_enable(handle, 0) != HACKRF_SUCCESS) {
+            JST_WARN("[SDR_HACKRF] Failed to disable Bias-T.");
+            return;
+        }
+        biasTeeEnabled = false;
+        appliedSettings.biasTee = false;
     }
 }
 
