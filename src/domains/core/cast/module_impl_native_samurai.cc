@@ -1,11 +1,11 @@
+#include <jetstream/module_context.hh>
+#include <jetstream/registry.hh>
+#include <jetstream/runtime_context_samurai.hh>
+#include <jetstream/scheduler_context.hh>
+
 #include <cstdint>
 #include <limits>
 #include <string>
-
-#include <jetstream/module_context.hh>
-#include <jetstream/registry.hh>
-#include <jetstream/runtime_context_native_cuda.hh>
-#include <jetstream/scheduler_context.hh>
 
 #include "module_impl.hh"
 
@@ -15,7 +15,7 @@ namespace {
 
 constexpr U64 kThreadsPerBlock = 256;
 constexpr U64 kMaxGridSizeX = std::numeric_limits<I32>::max();
-constexpr const char* kCastKernelName = "cast_kernel";
+constexpr const char* kKernelName = "cast_kernel";
 
 const char* SamuraiScalarType(const DataType& dtype) {
     switch (dtype) {
@@ -131,14 +131,34 @@ std::string EmitConvertScalarBindings(const std::string& inVar,
         const std::string negGain = MakeFloatLiteral(-outputScale.fullScale, doubleWork);
         const std::string zero = doubleWork ? "0.0" : "0.0f";
         const std::string p = outVar;
+        if (outputScale.bits == 64) {
+            return jst::fmt::format(
+                "({0}_raw (cast {1} {2}))\n"
+                "            ({0}_lvl (select (!= {0}_raw {0}_raw) {3} {0}_raw))\n"
+                "            ({0}_prod (* {0}_lvl {4}))\n"
+                "            ({0}_hi (>= {0}_prod {4}))\n"
+                "            ({0}_lo (<= {0}_prod {6}))\n"
+                "            ({0}_satF (select {0}_hi 4611686018427387904.0 -4611686018427387904.0))\n"
+                "            ({0}_satHalf (cast I64 {0}_satF))\n"
+                "            ({0}_satVal (+ {0}_satHalf (select {0}_hi (- {0}_satHalf (cast I64 1)) {0}_satHalf)))\n"
+                "            ({0}_inRange (and (not {0}_hi) (not {0}_lo)))\n"
+                "            ({0}_scl (rint (select {0}_inRange {0}_prod {3})))\n"
+                "            ({0}_q (select {0}_inRange (cast I64 {0}_scl) {0}_satVal))\n"
+                "            ({0} {7})",
+                p, workType, inVar, zero, gain, outputMax, negGain,
+                EmitEncodeExpr(p + "_q", outScalar, outputScale)
+            );
+        }
         return jst::fmt::format(
             "({0}_raw (cast {1} {2}))\n"
             "            ({0}_lvl (select (!= {0}_raw {0}_raw) {3} {0}_raw))\n"
-            "            ({0}_scl (rint (* {0}_lvl {4})))\n"
+            "            ({0}_prod (* {0}_lvl {4}))\n"
+            "            ({0}_inRange (and (< {0}_prod {4}) (> {0}_prod {6})))\n"
+            "            ({0}_scl (rint (select {0}_inRange {0}_prod {3})))\n"
             "            ({0}_min (- (cast I64 -{5}) (cast I64 1)))\n"
-            "            ({0}_q (select (>= {0}_scl {4})\n"
+            "            ({0}_q (select (or (>= {0}_prod {4}) (>= {0}_scl {4}))\n"
             "                     (cast I64 {5})\n"
-            "                     (select (< {0}_scl {6})\n"
+            "                     (select (or (<= {0}_prod {6}) (< {0}_scl {6}))\n"
             "                       {0}_min\n"
             "                       (cast I64 {0}_scl))))\n"
             "            ({0} {7})",
@@ -260,15 +280,14 @@ std::string BuildCastSamuraiSource(const Tensor& input,
 
 }  // namespace
 
-struct CastImplNativeCudaSamurai : public CastImpl,
-                                   public NativeCudaRuntimeContext,
-                                   public Scheduler::Context {
+struct CastImplNativeSamurai : public CastImpl,
+                               public SamuraiRuntimeContext,
+                               public Scheduler::Context {
  public:
     Result validate() final;
     Result create() final;
-
     Result computeInitialize() override;
-    Result computeSubmit(const cudaStream_t& stream) override;
+    Result computeSubmit(void* submitContext) override;
     Result computeDeinitialize() override;
 
  private:
@@ -276,7 +295,7 @@ struct CastImplNativeCudaSamurai : public CastImpl,
     std::string kernelSource;
 };
 
-Result CastImplNativeCudaSamurai::validate() {
+Result CastImplNativeSamurai::validate() {
     JST_CHECK(CastImpl::validate());
 
     if (!inputs().contains("buffer")) {
@@ -295,14 +314,14 @@ Result CastImplNativeCudaSamurai::validate() {
     const U64 blockCount = validatedOutputElementCount / kThreadsPerBlock +
                            (validatedOutputElementCount % kThreadsPerBlock != 0);
     if (blockCount > kMaxGridSizeX) {
-        JST_ERROR("[MODULE_CAST_NATIVE_CUDA_SAMURAI] Output size exceeds the CUDA grid limit.");
+        JST_ERROR("[MODULE_CAST_SAMURAI] Output size exceeds device grid limit.");
         return Result::ERROR;
     }
 
     return Result::SUCCESS;
 }
 
-Result CastImplNativeCudaSamurai::create() {
+Result CastImplNativeSamurai::create() {
     JST_CHECK(CastImpl::create());
 
     if (bypass) {
@@ -313,61 +332,44 @@ Result CastImplNativeCudaSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result CastImplNativeCudaSamurai::computeInitialize() {
+Result CastImplNativeSamurai::computeInitialize() {
     if (bypass) {
         return Result::SUCCESS;
     }
 
-    JST_CHECK(createKernelFromSamurai(kCastKernelName, kernelSource));
+    JST_CHECK(createKernel(kKernelName, kernelSource));
     kernelCreated = true;
-
     return Result::SUCCESS;
 }
 
-Result CastImplNativeCudaSamurai::computeSubmit(const cudaStream_t& stream) {
-    if (bypass) {
+Result CastImplNativeSamurai::computeSubmit(void* submitContext) {
+    if (bypass || output.size() == 0) {
         return Result::SUCCESS;
     }
 
-    if (output.size() == 0) {
-        return Result::SUCCESS;
-    }
-
-    const auto* inputBase = static_cast<const std::uint8_t*>(input.buffer().data());
-    void* outputData = output.buffer().data();
-
-    if (!inputBase || !outputData) {
-        JST_ERROR("[MODULE_CAST_NATIVE_CUDA_SAMURAI] Missing input or output device buffer.");
-        return Result::ERROR;
-    }
-
-    const void* inputData = inputBase;
-    void* inputArgument = const_cast<void*>(inputData);
-    void* outputArgument = outputData;
-    U64 inputOffset = input.offset();
-
-    void* arguments[] = {
-        &inputArgument,
-        &outputArgument,
-        &inputOffset,
+    const U64 inputOffset = input.offset();
+    const Extent3D<U64> grid = {
+        (output.size() + kThreadsPerBlock - 1) / kThreadsPerBlock,
+        1,
+        1,
     };
-
-    const Extent3D<U64> block = {kThreadsPerBlock, 1, 1};
-    const Extent3D<U64> grid = {(output.size() + kThreadsPerBlock - 1) / kThreadsPerBlock, 1, 1};
-
-    return scheduleKernel(kCastKernelName, stream, grid, block, arguments);
+    return scheduleKernel(kKernelName, submitContext, grid, {&input, &output},
+                          &inputOffset, sizeof(inputOffset));
 }
 
-Result CastImplNativeCudaSamurai::computeDeinitialize() {
+Result CastImplNativeSamurai::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(destroyKernel(kCastKernelName));
+        JST_CHECK(destroyKernel(kKernelName));
     }
-
     kernelCreated = false;
-
     return Result::SUCCESS;
 }
 
-JST_REGISTER_MODULE(CastImplNativeCudaSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+#ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
+JST_REGISTER_MODULE(CastImplNativeSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+#endif
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+JST_REGISTER_MODULE(CastImplNativeSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+#endif
 
 }  // namespace Jetstream::Modules

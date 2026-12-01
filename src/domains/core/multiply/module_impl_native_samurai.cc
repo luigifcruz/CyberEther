@@ -1,6 +1,6 @@
 #include <jetstream/module_context.hh>
 #include <jetstream/registry.hh>
-#include <jetstream/runtime_context_native_cuda.hh>
+#include <jetstream/runtime_context_samurai.hh>
 #include <jetstream/scheduler_context.hh>
 
 #include <cstdint>
@@ -15,8 +15,8 @@ namespace {
 
 constexpr U64 kThreadsPerBlock = 256;
 constexpr U64 kMaxGridSizeX = std::numeric_limits<I32>::max();
-constexpr const char* kMultiplyKernelName = "multiply_samurai";
-constexpr const char* kMultiplyKernelSource = R"samurai(
+constexpr const char* kKernelName = "multiply_samurai";
+constexpr const char* kKernelSource = R"samurai(
 (kernel multiply_samurai
   (workgroup 256 1 1)
   (spec (N U64) (RANK U64) (CONTIGUOUS Bool) (T Type)
@@ -24,37 +24,41 @@ constexpr const char* kMultiplyKernelSource = R"samurai(
   (params
     (a       (Buf T))
     (b       (Buf T))
-    (c       (MutBuf T))
+    (out     (MutBuf T))
     (offsetA U64)
     (offsetB U64))
   (let ((idx gid.x))
     (when (< idx N)
       (when-const (== CONTIGUOUS 1)
-        (store c idx (* (load a (+ offsetA idx)) (load b (+ offsetB idx)))))
+        (store out idx (* (load a (+ offsetA idx)) (load b (+ offsetB idx)))))
       (when-const (== CONTIGUOUS 0)
         (let ((rem idx)
-              (idxA 0u64)
-              (idxB 0u64))
+              (ia offsetA)
+              (ib offsetB))
           (unroll (axis (- RANK 1) -1 -1)
             (let ((dim (at SHAPE axis))
                   (coord (% rem dim)))
               (set! rem (/ rem dim))
-              (+= idxA (* coord (at STRIDE_A axis)))
-              (+= idxB (* coord (at STRIDE_B axis)))))
-          (store c idx (* (load a (+ offsetA idxA)) (load b (+ offsetB idxB)))))))))
+              (+= ia (* coord (at STRIDE_A axis)))
+              (+= ib (* coord (at STRIDE_B axis)))))
+          (store out idx (* (load a ia) (load b ib))))))))
 )samurai";
+
+struct MultiplyScalars {
+    U64 offsetA;
+    U64 offsetB;
+};
 
 }  // namespace
 
-struct MultiplyImplNativeCudaSamurai : public MultiplyImpl,
-                                       public NativeCudaRuntimeContext,
-                                       public Scheduler::Context {
+struct MultiplyImplNativeSamurai : public MultiplyImpl,
+                                   public SamuraiRuntimeContext,
+                                   public Scheduler::Context {
  public:
     Result validate() final;
     Result create() final;
-
     Result computeInitialize() override;
-    Result computeSubmit(const cudaStream_t& stream) override;
+    Result computeSubmit(void* submitContext) override;
     Result computeDeinitialize() override;
 
  private:
@@ -62,7 +66,7 @@ struct MultiplyImplNativeCudaSamurai : public MultiplyImpl,
     Samurai::SpecMap specs;
 };
 
-Result MultiplyImplNativeCudaSamurai::validate() {
+Result MultiplyImplNativeSamurai::validate() {
     JST_CHECK(MultiplyImpl::validate());
 
     if (!validatedA.validShape() || !validatedB.validShape() || validatedOutputElementCount == 0) {
@@ -85,14 +89,14 @@ Result MultiplyImplNativeCudaSamurai::validate() {
     const U64 blockCount = validatedOutputElementCount / kThreadsPerBlock +
                            (validatedOutputElementCount % kThreadsPerBlock != 0);
     if (blockCount > kMaxGridSizeX) {
-        JST_ERROR("[MODULE_MULTIPLY_SAMURAI] Tensor size exceeds CUDA grid limit.");
+        JST_ERROR("[MODULE_MULTIPLY_SAMURAI] Tensor size exceeds device grid limit.");
         return Result::ERROR;
     }
 
     return Result::SUCCESS;
 }
 
-Result MultiplyImplNativeCudaSamurai::create() {
+Result MultiplyImplNativeSamurai::create() {
     JST_CHECK(MultiplyImpl::create());
 
     const bool bothContiguous = a.contiguous() && b.contiguous() &&
@@ -109,13 +113,13 @@ Result MultiplyImplNativeCudaSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result MultiplyImplNativeCudaSamurai::computeInitialize() {
-    JST_CHECK(createKernelFromSamurai(kMultiplyKernelName, kMultiplyKernelSource, specs));
+Result MultiplyImplNativeSamurai::computeInitialize() {
+    JST_CHECK(createKernel(kKernelName, kKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
 
-Result MultiplyImplNativeCudaSamurai::computeSubmit(const cudaStream_t& stream) {
+Result MultiplyImplNativeSamurai::computeSubmit(void* submitContext) {
     const U64 elementCount = c.size();
     if (elementCount == 0) {
         return Result::SUCCESS;
@@ -123,38 +127,29 @@ Result MultiplyImplNativeCudaSamurai::computeSubmit(const cudaStream_t& stream) 
 
     const Tensor& liveA = inputs().at("a").tensor;
     const Tensor& liveB = inputs().at("b").tensor;
-    const auto* aBase = static_cast<const std::uint8_t*>(liveA.buffer().data());
-    const auto* bBase = static_cast<const std::uint8_t*>(liveB.buffer().data());
-    auto* cBase = static_cast<std::uint8_t*>(c.buffer().data());
-    if (!aBase || !bBase || !cBase) {
-        JST_ERROR("[MODULE_MULTIPLY_SAMURAI] Missing device buffer.");
-        return Result::ERROR;
-    }
-
-    void* aData = const_cast<void*>(static_cast<const void*>(aBase));
-    void* bData = const_cast<void*>(static_cast<const void*>(bBase));
-    void* cData = cBase + c.offsetBytes();
-    U64 offsetA = liveA.offset();
-    U64 offsetB = liveB.offset();
-    void* arguments[] = {&aData, &bData, &cData, &offsetA, &offsetB};
-
-    const Extent3D<U64> block = {kThreadsPerBlock, 1, 1};
+    const MultiplyScalars scalars{liveA.offset(), liveB.offset()};
     const Extent3D<U64> grid = {
         (elementCount + kThreadsPerBlock - 1) / kThreadsPerBlock,
         1,
         1,
     };
-    return scheduleKernel(kMultiplyKernelName, stream, grid, block, arguments);
+    return scheduleKernel(kKernelName, submitContext, grid, {&liveA, &liveB, &c},
+                          &scalars, sizeof(scalars));
 }
 
-Result MultiplyImplNativeCudaSamurai::computeDeinitialize() {
+Result MultiplyImplNativeSamurai::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(destroyKernel(kMultiplyKernelName));
+        JST_CHECK(destroyKernel(kKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;
 }
 
-JST_REGISTER_MODULE(MultiplyImplNativeCudaSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+#ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
+JST_REGISTER_MODULE(MultiplyImplNativeSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+#endif
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+JST_REGISTER_MODULE(MultiplyImplNativeSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+#endif
 
 }  // namespace Jetstream::Modules

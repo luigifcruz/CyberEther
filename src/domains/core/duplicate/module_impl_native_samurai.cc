@@ -1,0 +1,231 @@
+#include <jetstream/module_context.hh>
+#include <jetstream/registry.hh>
+#include <jetstream/runtime_context_samurai.hh>
+#include <jetstream/scheduler_context.hh>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+
+#include "module_impl.hh"
+
+namespace Jetstream::Modules {
+
+namespace {
+
+constexpr U64 kThreadsPerBlock = 256;
+constexpr const char* kKernelName = "duplicate_strided";
+
+U64 SelectWordSize(const Tensor& input) {
+    const U64 candidate = std::min(input.elementSize(), static_cast<U64>(sizeof(U64)));
+    if (candidate > 1 && (input.elementSize() % candidate == 0) &&
+        (input.offsetBytes() % candidate == 0)) {
+        return candidate;
+    }
+    return 1;
+}
+
+const char* WordTypeName(const U64 wordSize) {
+    switch (wordSize) {
+        case 1: return "U8";
+        case 2: return "U16";
+        case 4: return "U32";
+        default: return "U64";
+    }
+}
+
+std::string BuildDuplicateSamuraiSource(const U64 wordSize) {
+    const char* wordType = WordTypeName(wordSize);
+    return jst::fmt::format(R"samurai(
+(kernel duplicate_strided
+  (workgroup 256 1 1)
+  (params
+    (input           (Buf {0}))
+    (output          (MutBuf {0}))
+    (elementCount    U64)
+    (wordsPerElement U64)
+    (offsetWords     U64)
+    (rank            I32)
+    (shape           (Buf U64))
+    (stride          (Buf U64)))
+  (let ((idx gid.x))
+    (when (< idx elementCount)
+      (let ((remaining idx)
+            (sourceIndex 0u64))
+        (for (k 0 rank)
+          (let ((axis (- (- rank 1) k))
+                (dim (load shape axis))
+                (coord (% remaining dim)))
+            (set! remaining (/ remaining dim))
+            (+= sourceIndex (* coord (load stride axis)))))
+        (let ((srcBase (+ offsetWords (* sourceIndex wordsPerElement)))
+              (dstBase (* idx wordsPerElement)))
+          (for (w 0u64 wordsPerElement)
+            (store output (+ dstBase w) (load input (+ srcBase w)))))))))
+)samurai", wordType);
+}
+
+struct DuplicateScalars {
+    U64 elementCount;
+    U64 wordsPerElement;
+    U64 offsetWords;
+    I32 rank;
+};
+
+}  // namespace
+
+struct DuplicateImplNativeSamurai : public DuplicateImpl,
+                                    public SamuraiRuntimeContext,
+                                    public Scheduler::Context {
+ public:
+    Result validate() final;
+    Result create() final;
+    Result computeInitialize() override;
+    Result computeSubmit(void* submitContext) override;
+    Result computeDeinitialize() override;
+
+ private:
+    bool requiresKernel = false;
+    bool kernelCreated = false;
+    U64 wordSize = 1;
+    Tensor shapeTensor;
+    Tensor strideTensor;
+};
+
+Result DuplicateImplNativeSamurai::validate() {
+    const auto previousTargetDevice = validatedTargetDevice;
+    JST_CHECK(DuplicateImpl::validate());
+
+    if (validatedTargetDevice == DeviceType::CPU ||
+        validatedTargetDevice == device()) {
+        return Result::SUCCESS;
+    }
+
+#if defined(JETSTREAM_BACKEND_VULKAN_AVAILABLE) && !defined(JST_OS_WINDOWS)
+    if (device() == DeviceType::CUDA && validatedTargetDevice == DeviceType::Vulkan) {
+        return Result::SUCCESS;
+    }
+#endif
+#if defined(JETSTREAM_BACKEND_CUDA_AVAILABLE) && !defined(JST_OS_WINDOWS)
+    if (device() == DeviceType::Vulkan && validatedTargetDevice == DeviceType::CUDA) {
+        if (StringToResidency(candidate()->residency) == Residency::Device) {
+            return Result::SUCCESS;
+        }
+        JST_ERROR("[DUPLICATE_SAMURAI] Vulkan-to-CUDA duplicate requires residency='device' (got '{}').",
+                  candidate()->residency);
+        validatedTargetDevice = previousTargetDevice;
+        return Result::ERROR;
+    }
+#endif
+
+    JST_ERROR("[DUPLICATE_SAMURAI] Cannot map {} output to a {} input.",
+              validatedTargetDevice, device());
+    validatedTargetDevice = previousTargetDevice;
+    return Result::ERROR;
+}
+
+Result DuplicateImplNativeSamurai::create() {
+    if (device() == DeviceType::Vulkan && validatedTargetDevice == DeviceType::CPU) {
+        input = inputs().at("buffer").tensor;
+
+        Buffer::Config stagingConfig{};
+        stagingConfig.residency = Residency::Shared;
+        Tensor newStaging;
+        JST_CHECK(newStaging.create(device(), input.dtype(), input.shape(), stagingConfig));
+        JST_CHECK(newStaging.propagateAttributes(input));
+
+        Tensor newOutput;
+        JST_CHECK(newOutput.create(DeviceType::CPU, newStaging));
+        JST_CHECK(newOutput.propagateAttributes(input));
+
+        staging = std::move(newStaging);
+        output = std::move(newOutput);
+
+        outputs()["buffer"].produced(name(), "buffer", output);
+        return Result::SUCCESS;
+    }
+
+    staging = Tensor{};
+    output = Tensor{};
+    return DuplicateImpl::create();
+}
+
+Result DuplicateImplNativeSamurai::computeInitialize() {
+    requiresKernel = !(input.contiguous() && input.sizeBytes() == input.buffer().sizeBytes());
+
+    if (!requiresKernel) {
+        return Result::SUCCESS;
+    }
+
+    const Shape metadataShape = {static_cast<U64>(input.rank())};
+    Tensor shapeCpu;
+    Tensor strideCpu;
+    JST_CHECK(shapeCpu.create(DeviceType::CPU, DataType::U64, metadataShape));
+    JST_CHECK(strideCpu.create(DeviceType::CPU, DataType::U64, metadataShape));
+
+    auto* shapeData = shapeCpu.data<U64>();
+    auto* strideData = strideCpu.data<U64>();
+    for (Index axis = 0; axis < input.rank(); ++axis) {
+        shapeData[axis] = input.shape(axis);
+        strideData[axis] = input.stride(axis);
+    }
+
+    Buffer::Config metadataConfig{};
+    metadataConfig.residency = Residency::Shared;
+    JST_CHECK(shapeTensor.create(device(), DataType::U64, metadataShape, metadataConfig));
+    JST_CHECK(strideTensor.create(device(), DataType::U64, metadataShape, metadataConfig));
+    JST_CHECK(shapeTensor.copyFrom(shapeCpu));
+    JST_CHECK(strideTensor.copyFrom(strideCpu));
+
+    wordSize = SelectWordSize(input);
+    JST_CHECK(createKernel(kKernelName, BuildDuplicateSamuraiSource(wordSize)));
+    kernelCreated = true;
+
+    return Result::SUCCESS;
+}
+
+Result DuplicateImplNativeSamurai::computeSubmit(void* submitContext) {
+    if (input.size() == 0) {
+        return Result::SUCCESS;
+    }
+
+    if (!requiresKernel) {
+        return staging.copyFrom(input, submitContext);
+    }
+
+    const DuplicateScalars scalars{
+        input.size(),
+        input.elementSize() / wordSize,
+        input.offsetBytes() / wordSize,
+        static_cast<I32>(input.rank()),
+    };
+
+    const Extent3D<U64> grid = {
+        (input.size() + kThreadsPerBlock - 1) / kThreadsPerBlock,
+        1,
+        1,
+    };
+    return scheduleKernel(kKernelName, submitContext, grid,
+                          {&input, &staging, &shapeTensor, &strideTensor},
+                          &scalars, offsetof(DuplicateScalars, rank) + sizeof(I32));
+}
+
+Result DuplicateImplNativeSamurai::computeDeinitialize() {
+    if (kernelCreated) {
+        JST_CHECK(destroyKernel(kKernelName));
+    }
+    kernelCreated = false;
+    shapeTensor = {};
+    strideTensor = {};
+    return Result::SUCCESS;
+}
+
+#ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
+JST_REGISTER_MODULE(DuplicateImplNativeSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+#endif
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+JST_REGISTER_MODULE(DuplicateImplNativeSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+#endif
+
+}  // namespace Jetstream::Modules

@@ -1,6 +1,6 @@
 #include <jetstream/module_context.hh>
 #include <jetstream/registry.hh>
-#include <jetstream/runtime_context_native_cuda.hh>
+#include <jetstream/runtime_context_samurai.hh>
 #include <jetstream/scheduler_context.hh>
 
 #include <cstdint>
@@ -13,11 +13,12 @@ namespace Jetstream::Modules {
 namespace {
 
 constexpr U64 kThreadsPerBlock = 256;
-constexpr const char* kRangeKernelName = "range_samurai";
-constexpr const char* kRangeKernelSource = R"samurai(
+constexpr const char* kKernelName = "range_samurai";
+constexpr const char* kKernelSource = R"samurai(
 (kernel range_samurai
   (workgroup 256 1 1)
-  (spec (N U64) (RANK U64) (CONTIGUOUS Bool) (SHAPE (Array U64)) (STRIDE (Array U64)))
+  (spec (N U64) (RANK U64) (CONTIGUOUS Bool)
+        (SHAPE (Array U64)) (STRIDE (Array U64)))
   (params
     (input       (Buf F32))
     (output      (MutBuf F32))
@@ -26,32 +27,37 @@ constexpr const char* kRangeKernelSource = R"samurai(
     (offset      F32))
   (let ((idx gid.x))
     (when (< idx N)
-      (let ((inIdx idx))
+      (let ((inIdx (+ inputOffset idx)))
         (when-const (== CONTIGUOUS 0)
           (let ((rem idx)
-                (acc 0u64))
+                (acc inputOffset))
             (unroll (axis (- RANK 1) -1 -1)
               (let ((dim (at SHAPE axis))
                     (coord (% rem dim)))
                 (set! rem (/ rem dim))
                 (+= acc (* coord (at STRIDE axis)))))
             (set! inIdx acc)))
-        (let ((norm (+ (* (load input (+ inputOffset inIdx)) scale) offset))
+        (let ((norm (+ (* (load input inIdx) scale) offset))
               (clamped (select (isfinite norm) norm (select (> norm 0.0f) 1.0f 0.0f))))
           (store output idx (select (== scale 0.0f) 0.5f clamped)))))))
 )samurai";
 
+struct RangeScalars {
+    U64 inputOffset;
+    F32 scale;
+    F32 offset;
+};
+
 }  // namespace
 
-struct RangeImplNativeCudaSamurai : public RangeImpl,
-                                    public NativeCudaRuntimeContext,
-                                    public Scheduler::Context {
+struct RangeImplNativeSamurai : public RangeImpl,
+                                public SamuraiRuntimeContext,
+                                public Scheduler::Context {
  public:
     Result validate() final;
     Result create() final;
-
     Result computeInitialize() override;
-    Result computeSubmit(const cudaStream_t& stream) override;
+    Result computeSubmit(void* submitContext) override;
     Result computeDeinitialize() override;
 
  private:
@@ -59,7 +65,7 @@ struct RangeImplNativeCudaSamurai : public RangeImpl,
     Samurai::SpecMap specs;
 };
 
-Result RangeImplNativeCudaSamurai::validate() {
+Result RangeImplNativeSamurai::validate() {
     JST_CHECK(RangeImpl::validate());
 
     if (!inputs().contains("signal")) {
@@ -80,7 +86,7 @@ Result RangeImplNativeCudaSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result RangeImplNativeCudaSamurai::create() {
+Result RangeImplNativeSamurai::create() {
     JST_CHECK(RangeImpl::create());
 
     specs = {
@@ -93,49 +99,41 @@ Result RangeImplNativeCudaSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result RangeImplNativeCudaSamurai::computeInitialize() {
-    JST_CHECK(createKernelFromSamurai(kRangeKernelName, kRangeKernelSource, specs));
+Result RangeImplNativeSamurai::computeInitialize() {
+    JST_CHECK(createKernel(kKernelName, kKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
 
-Result RangeImplNativeCudaSamurai::computeSubmit(const cudaStream_t& stream) {
+Result RangeImplNativeSamurai::computeSubmit(void* submitContext) {
     const U64 elementCount = output.size();
     if (elementCount == 0) {
         return Result::SUCCESS;
     }
 
-    const auto* inputBase = static_cast<const std::uint8_t*>(input.buffer().data());
-    auto* outputBase = static_cast<std::uint8_t*>(output.buffer().data());
-    if (!inputBase || !outputBase) {
-        JST_ERROR("[MODULE_RANGE_SAMURAI] Missing device buffer.");
-        return Result::ERROR;
-    }
-
-    void* inputData = const_cast<void*>(static_cast<const void*>(inputBase));
-    void* outputData = outputBase + output.offsetBytes();
-    U64 inputOffset = input.offset();
-    F32 scale = scalingCoeff;
-    F32 offset = offsetCoeff;
-    void* arguments[] = {&inputData, &outputData, &inputOffset, &scale, &offset};
-
-    const Extent3D<U64> block = {kThreadsPerBlock, 1, 1};
+    const RangeScalars scalars{input.offset(), scalingCoeff, offsetCoeff};
     const Extent3D<U64> grid = {
         (elementCount + kThreadsPerBlock - 1) / kThreadsPerBlock,
         1,
         1,
     };
-    return scheduleKernel(kRangeKernelName, stream, grid, block, arguments);
+    return scheduleKernel(kKernelName, submitContext, grid, {&input, &output},
+                          &scalars, sizeof(scalars));
 }
 
-Result RangeImplNativeCudaSamurai::computeDeinitialize() {
+Result RangeImplNativeSamurai::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(destroyKernel(kRangeKernelName));
+        JST_CHECK(destroyKernel(kKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;
 }
 
-JST_REGISTER_MODULE(RangeImplNativeCudaSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+#ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
+JST_REGISTER_MODULE(RangeImplNativeSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+#endif
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+JST_REGISTER_MODULE(RangeImplNativeSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+#endif
 
 }  // namespace Jetstream::Modules

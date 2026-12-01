@@ -1,8 +1,11 @@
-#include <jetstream/backend/devices/cuda/helpers.hh>
+#include <jetstream/backend/base.hh>
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+#include <jetstream/backend/devices/vulkan/base.hh>
+#endif
 #include <jetstream/memory/macros.hh>
 #include <jetstream/module_context.hh>
 #include <jetstream/registry.hh>
-#include <jetstream/runtime_context_native_cuda.hh>
+#include <jetstream/runtime_context_samurai.hh>
 #include <jetstream/scheduler_context.hh>
 #include <jetstream/tools/numeric.hh>
 
@@ -10,9 +13,12 @@
 #include <bit>
 #include <cmath>
 #include <complex>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <numbers>
+#include <string>
 #include <vector>
 
 #include "module_impl.hh"
@@ -217,7 +223,7 @@ constexpr const char* kGatherSource = R"samurai(
         (if (>= k N)
           (store dst idx (cf32 0.0f 0.0f))
           (let ((rem batch)
-                (baseOff inputOffset))
+                (baseOff 0u64))
             (unroll (ax (- RANK 1) -1 -1)
               (when-const (!= ax AXIS)
                 (let ((dim (at SHAPE ax))
@@ -225,27 +231,28 @@ constexpr const char* kGatherSource = R"samurai(
                   (set! rem (/ rem dim))
                   (+= baseOff (* coord (at STRIDE ax))))))
             (let ((axStride (at STRIDE AXIS))
+                  (inBase (+ inputOffset baseOff))
                   (val (cf32 0.0f 0.0f)))
               (when-const (== MODE 0)
-                (set! val (load input (+ baseOff (* k axStride)))))
+                (set! val (load input (+ inBase (* k axStride)))))
               (when-const (== MODE 1)
-                (set! val (cf32 (load input (+ baseOff (* k axStride))) 0.0f)))
+                (set! val (cf32 (load input (+ inBase (* k axStride))) 0.0f)))
               (when-const (== MODE 2)
                 (let ((twoK (* k 2u64)))
                   (if (== k 0u64)
-                    (set! val (cf32 (load input baseOff) 0.0f))
+                    (set! val (cf32 (load input inBase) 0.0f))
                     (if (== twoK N)
-                      (set! val (cf32 (load input (+ baseOff (* (- N 1u64) axStride))) 0.0f))
+                      (set! val (cf32 (load input (+ inBase (* (- N 1u64) axStride))) 0.0f))
                       (if (< twoK N)
                         (let ((rIdx (- twoK 1u64))
                               (iIdx twoK))
-                          (set! val (cf32 (load input (+ baseOff (* rIdx axStride)))
-                                          (load input (+ baseOff (* iIdx axStride))))))
+                          (set! val (cf32 (load input (+ inBase (* rIdx axStride)))
+                                          (load input (+ inBase (* iIdx axStride))))))
                         (let ((m (- N k))
                               (rIdx (- (* m 2u64) 1u64))
                               (iIdx (* m 2u64)))
-                          (set! val (cf32 (load input (+ baseOff (* rIdx axStride)))
-                                          (- 0.0f (load input (+ baseOff (* iIdx axStride))))))))))))
+                          (set! val (cf32 (load input (+ inBase (* rIdx axStride)))
+                                          (- 0.0f (load input (+ inBase (* iIdx axStride))))))))))))
               (when-const (== USE_BLUESTEIN 1)
                 (set! val (* val (load chirp k))))
               (store dst idx val))))))))
@@ -267,7 +274,7 @@ constexpr const char* kBluesteinMulSource = R"samurai(
         (store dst idx (* (load src idx) (load chirpFft k)))))))
 )samurai";
 
-// Scatter + optional Bluestein post-chirp/scale + optional FFTPACK pack or real extraction.
+// Scatter + optional Bluestein post-chirp + optional FFTPACK pack or real extraction.
 // MODE: 0 = CF32 C2C (len N), 1 = CF32 R2C (len N/2+1), 2 = F32 FFTPACK pack (len N), 3 = F32 real part (len N).
 constexpr const char* kScatterSource = R"samurai(
 (kernel fft_scatter
@@ -392,8 +399,8 @@ U64 ChooseMixedRadixBlockDim(const U64 n) {
 }
 
 std::string EmitRadixButterflyBindings(const std::string& pfx,
-                                       const U64 r,
-                                       const F64 sign) {
+                                              const U64 r,
+                                              const F64 sign) {
     if (r == 2) {
         return jst::fmt::format(
             "      ({0}_y0 (+ {0}_x0 {0}_x1))\n"
@@ -402,7 +409,6 @@ std::string EmitRadixButterflyBindings(const std::string& pfx,
         );
     }
     if (r == 4) {
-        // sign * i * d: fwd (-1) -> (d.im, -d.re), inv (+1) -> (-d.im, d.re)
         const std::string t3Expr = (sign < 0.0)
             ? jst::fmt::format("(cf32 {0}_d13.im (- 0.0f {0}_d13.re))", pfx)
             : jst::fmt::format("(cf32 (- 0.0f {0}_d13.im) {0}_d13.re)", pfx);
@@ -432,7 +438,6 @@ std::string EmitRadixButterflyBindings(const std::string& pfx,
             pfx, -s1, s1
         );
     }
-    // r == 5
     const F64 c1 = 0.30901699437494742410;
     const F64 c2 = -0.80901699437494742410;
     const F64 s1 = sign * 0.95105651629515357212;
@@ -458,9 +463,9 @@ std::string EmitRadixButterflyBindings(const std::string& pfx,
 }
 
 std::string BuildMixedRadixSharedFftSource(const U64 n,
-                                           const std::vector<U64>& radices,
-                                           const F64 sign,
-                                           const U64 blockDim) {
+                                                  const std::vector<U64>& radices,
+                                                  const F64 sign,
+                                                  const U64 blockDim) {
     const bool useTwoBufs = (n <= kMaxSharedFftSize);
     std::string src;
     src += jst::fmt::format(
@@ -484,7 +489,6 @@ std::string BuildMixedRadixSharedFftSource(const U64 n,
         n
     );
 
-    // Coalesced global -> shared load.
     const U64 loadIters = (n + blockDim - 1) / blockDim;
     for (U64 it = 0; it < loadIters; ++it) {
         const U64 off = it * blockDim;
@@ -505,7 +509,6 @@ std::string BuildMixedRadixSharedFftSource(const U64 n,
     }
     src += "    (barrier)\n";
 
-    // Stockham mixed-radix stages.
     U64 m = 1;
     for (std::size_t s = 0; s < radices.size(); ++s) {
         const U64 r = radices[s];
@@ -570,8 +573,6 @@ std::string BuildMixedRadixSharedFftSource(const U64 n,
             }
             src += "    (barrier)\n";
         } else {
-            // 1-buffer in-place mode (N in (2048, 4096], 32 KB smem): compute all iters in SSA
-            // registers, barrier, then write back to buf0, barrier.
             src += "    (let (\n";
             for (U64 it = 0; it < maxIters; ++it) {
                 const U64 off = it * blockDim;
@@ -644,7 +645,6 @@ std::string BuildMixedRadixSharedFftSource(const U64 n,
         m = rm;
     }
 
-    // Coalesced shared -> global store.
     const char* finalBuf = (useTwoBufs && (radices.size() % 2 == 1)) ? "buf1" : "buf0";
     for (U64 it = 0; it < loadIters; ++it) {
         const U64 off = it * blockDim;
@@ -687,8 +687,6 @@ U64 NextPowerOfTwo(U64 n) {
     return std::bit_ceil(n);
 }
 
-// Choose batching factor (columns/rows per block) for 4-step FFT pass so blockDim <= 256
-// and shared memory (2 ping-pong CF32 buffers) <= 32 KB.
 U64 ChooseFourStepPacking(const U64 fftLen, const U64 otherDim) {
     const U64 half = fftLen / 2;
     U64 pack = 1;
@@ -728,25 +726,60 @@ void HostRadix2Fft(std::vector<std::complex<F64>>& data) {
     }
 }
 
+void BuildBluesteinTables(const U64 transformLength,
+                                 const U64 fftLength,
+                                 const bool forward,
+                                 std::vector<CF32>& chirpHost,
+                                 std::vector<CF32>& chirpFftHost) {
+    const F64 sign = forward ? -1.0 : 1.0;
+    chirpHost.resize(transformLength);
+    std::vector<std::complex<F64>> bHost(fftLength, {0.0, 0.0});
+    const U64 twoN = 2 * transformLength;
+    for (U64 k = 0; k < transformLength; ++k) {
+        const U64 rem = MulModU64(k, k, twoN);
+        const F64 angle = sign * std::numbers::pi * static_cast<F64>(rem) /
+                          static_cast<F64>(transformLength);
+        const F64 c = std::cos(angle);
+        const F64 s = std::sin(angle);
+        chirpHost[k] = CF32{static_cast<F32>(c), static_cast<F32>(s)};
+        const std::complex<F64> bVal(c, -s);
+        bHost[k] = bVal;
+        if (k > 0) {
+            bHost[fftLength - k] = bVal;
+        }
+    }
+    HostRadix2Fft(bHost);
+    const F64 invM = 1.0 / static_cast<F64>(fftLength);
+    chirpFftHost.resize(fftLength);
+    for (U64 k = 0; k < fftLength; ++k) {
+        chirpFftHost[k] = CF32{static_cast<F32>(bHost[k].real() * invM),
+                               static_cast<F32>(bHost[k].imag() * invM)};
+    }
+}
+
+struct GlobalFftScalars {
+    U64 batchSize;
+    U32 stage;
+};
+
 }  // namespace
 
-struct FftImplNativeCudaSamurai : public FftImpl,
-                                  public NativeCudaRuntimeContext,
-                                  public Scheduler::Context {
+struct FftImplNativeSamurai : public FftImpl,
+                              public SamuraiRuntimeContext,
+                              public Scheduler::Context {
  public:
     Result validate() final;
     Result create() final;
-
     Result computeInitialize() override;
-    Result computeSubmit(const cudaStream_t& stream) override;
+    Result computeSubmit(void* submitContext) override;
     Result computeDeinitialize() override;
 
  private:
-    Result runPow2Fft(const cudaStream_t& stream,
-                      void* srcPtr,
+    Result runPow2Fft(void* submitContext,
+                      const Tensor* src,
                       U64 srcOffset,
-                      void* dstPtr,
-                      void* tmpPtr,
+                      Tensor* dst,
+                      Tensor* tmp,
                       bool isForward);
 
     TransformType transformType = TransformType::C2C;
@@ -786,7 +819,7 @@ struct FftImplNativeCudaSamurai : public FftImpl,
     Tensor chirpFftTensor;
 };
 
-Result FftImplNativeCudaSamurai::validate() {
+Result FftImplNativeSamurai::validate() {
     JST_CHECK(FftImpl::validate());
 
     if (!inputs().contains("signal")) {
@@ -818,20 +851,34 @@ Result FftImplNativeCudaSamurai::validate() {
         return Result::ERROR;
     }
 
+    U64 maxGridSizeX = kMaxGridSizeX;
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+    if (device() == DeviceType::Vulkan) {
+        const auto& vkState = Backend::State<DeviceType::Vulkan>();
+        if (vkState->isAvailable()) {
+            VkPhysicalDeviceProperties props{};
+            vkGetPhysicalDeviceProperties(vkState->getPhysicalDevice(), &props);
+            maxGridSizeX = std::min<U64>(maxGridSizeX, props.limits.maxComputeWorkGroupCount[0]);
+        }
+    }
+#endif
+
     if (n == 1) {
         const U64 gridBlocks = batches / kThreadsPerBlock +
                                (batches % kThreadsPerBlock != 0);
-        if (gridBlocks > kMaxGridSizeX) {
-            JST_ERROR("[MODULE_FFT_SAMURAI] Transform grid exceeds CUDA limits.");
+        if (gridBlocks > maxGridSizeX) {
+            JST_ERROR("[MODULE_FFT_SAMURAI] Transform grid exceeds device limits.");
             return Result::ERROR;
         }
     } else if (n > 1) {
+        std::vector<U64> smoothRadices;
+        const bool isMixedRadix = (n <= kMaxMixedRadixSharedSize && Factor5Smooth(n, smoothRadices));
         const bool isPow2 = IsPowerOfTwo(n);
-        if (!isPow2 && n > (std::numeric_limits<U64>::max() / 4)) {
+        if (!isMixedRadix && !isPow2 && n > (std::numeric_limits<U64>::max() / 4)) {
             JST_ERROR("[MODULE_FFT_SAMURAI] Transform length exceeds Bluestein range.");
             return Result::ERROR;
         }
-        const U64 m = isPow2 ? n : NextPowerOfTwo(2 * n - 1);
+        const U64 m = (isMixedRadix || isPow2) ? n : NextPowerOfTwo(2 * n - 1);
         U64 scratchElems = 0;
         U64 scratchBytes = 0;
         U64 alignedScratch = 0;
@@ -843,8 +890,8 @@ Result FftImplNativeCudaSamurai::validate() {
         }
         const U64 gridBlocks = scratchElems / kThreadsPerBlock +
                                (scratchElems % kThreadsPerBlock != 0);
-        if (batches > kMaxGridSizeX || gridBlocks > kMaxGridSizeX) {
-            JST_ERROR("[MODULE_FFT_SAMURAI] Transform grid exceeds CUDA limits.");
+        if (batches > maxGridSizeX || (!isMixedRadix && gridBlocks > maxGridSizeX)) {
+            JST_ERROR("[MODULE_FFT_SAMURAI] Transform grid exceeds device limits.");
             return Result::ERROR;
         }
     }
@@ -852,7 +899,7 @@ Result FftImplNativeCudaSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result FftImplNativeCudaSamurai::create() {
+Result FftImplNativeSamurai::create() {
     JST_CHECK(FftImpl::create());
 
     if (input.dtype() == DataType::CF32) {
@@ -918,17 +965,17 @@ Result FftImplNativeCudaSamurai::create() {
         }
     }
 
-    // Direct path works for contiguous last-axis CF32 C2C on both MixedRadixShared and FourStep!
     useDirectPath = (transformType == TransformType::C2C) &&
                     !useBluestein &&
                     (pow2Strategy != Pow2Strategy::Global) &&
                     input.contiguous() &&
+                    (output.offsetBytes() == 0) &&
                     (resolvedAxis == input.rank() - 1);
 
     return Result::SUCCESS;
 }
 
-Result FftImplNativeCudaSamurai::computeInitialize() {
+Result FftImplNativeSamurai::computeInitialize() {
     if (output.size() == 0 || batchSize == 0) {
         return Result::SUCCESS;
     }
@@ -943,7 +990,7 @@ Result FftImplNativeCudaSamurai::computeInitialize() {
             {"SHAPE", std::vector<U64>(input.shape().begin(), input.shape().end())},
             {"STRIDE", std::vector<U64>(input.stride().begin(), input.stride().end())},
         };
-        JST_CHECK(createKernelFromSamurai(kCopyOneName, kCopyOneSource, copySpecs));
+        JST_CHECK(createKernel(kCopyOneName, kCopyOneSource, copySpecs));
         copyOneCreated = true;
         return Result::SUCCESS;
     }
@@ -955,7 +1002,7 @@ Result FftImplNativeCudaSamurai::computeInitialize() {
             const char* kname = isForward ? kSharedFwdName : kSharedInvName;
             const std::string src = BuildMixedRadixSharedFftSource(
                 fftLength, mixedRadices, sign, mixedBlockDim);
-            JST_CHECK(createKernelFromSamurai(kname, src));
+            JST_CHECK(createKernel(kname, src));
             if (isForward) { sharedFwdCreated = true; } else { sharedInvCreated = true; }
             return Result::SUCCESS;
         }
@@ -990,18 +1037,10 @@ Result FftImplNativeCudaSamurai::computeInitialize() {
                 {"SMEM_ELEMS", fourStepRpb * fourStepN2},
                 {"SIGN", sign},
             };
-            JST_CHECK(createKernelFromSamurai(k1, kFourStepPass1Source, s1));
-            if (isForward) {
-                fourStep1FwdCreated = true;
-            } else {
-                fourStep1InvCreated = true;
-            }
-            JST_CHECK(createKernelFromSamurai(k2, kFourStepPass2Source, s2));
-            if (isForward) {
-                fourStep2FwdCreated = true;
-            } else {
-                fourStep2InvCreated = true;
-            }
+            JST_CHECK(createKernel(k1, kFourStepPass1Source, s1));
+            if (isForward) { fourStep1FwdCreated = true; } else { fourStep1InvCreated = true; }
+            JST_CHECK(createKernel(k2, kFourStepPass2Source, s2));
+            if (isForward) { fourStep2FwdCreated = true; } else { fourStep2InvCreated = true; }
             return Result::SUCCESS;
         }
 
@@ -1011,7 +1050,7 @@ Result FftImplNativeCudaSamurai::computeInitialize() {
             {"HALF", fftLength / 2},
             {"SIGN", sign},
         };
-        JST_CHECK(createKernelFromSamurai(kname, kGlobalFftStageSource, specs));
+        JST_CHECK(createKernel(kname, kGlobalFftStageSource, specs));
         if (isForward) { globalFwdCreated = true; } else { globalInvCreated = true; }
         return Result::SUCCESS;
     };
@@ -1023,7 +1062,6 @@ Result FftImplNativeCudaSamurai::computeInitialize() {
         return compilePow2(forward);
     }
 
-    // General path: allocate scratch buffers.
     JST_CHECK(bufA.create(device(), DataType::CF32, {batchSize * fftLength}));
     JST_CHECK(bufB.create(device(), DataType::CF32, {batchSize * fftLength}));
     if (pow2Strategy == Pow2Strategy::FourStep) {
@@ -1031,45 +1069,23 @@ Result FftImplNativeCudaSamurai::computeInitialize() {
     }
 
     if (useBluestein) {
-        const F64 sign = forward ? -1.0 : 1.0;
-        std::vector<CF32> chirpHost(transformLength);
-        std::vector<std::complex<F64>> bHost(fftLength, {0.0, 0.0});
-        const U64 twoN = 2 * transformLength;
-        for (U64 k = 0; k < transformLength; ++k) {
-            const U64 rem = MulModU64(k, k, twoN);
-            const F64 angle = sign * std::numbers::pi * static_cast<F64>(rem) /
-                              static_cast<F64>(transformLength);
-            const F64 c = std::cos(angle);
-            const F64 s = std::sin(angle);
-            chirpHost[k] = CF32{static_cast<F32>(c), static_cast<F32>(s)};
-            const std::complex<F64> bVal(c, -s);
-            bHost[k] = bVal;
-            if (k > 0) {
-                bHost[fftLength - k] = bVal;
-            }
-        }
-        HostRadix2Fft(bHost);
-        const F64 invM = 1.0 / static_cast<F64>(fftLength);
-        std::vector<CF32> chirpFftHost(fftLength);
-        for (U64 k = 0; k < fftLength; ++k) {
-            chirpFftHost[k] = CF32{static_cast<F32>(bHost[k].real() * invM),
-                                   static_cast<F32>(bHost[k].imag() * invM)};
-        }
+        std::vector<CF32> chirpHost;
+        std::vector<CF32> chirpFftHost;
+        BuildBluesteinTables(transformLength, fftLength, forward, chirpHost, chirpFftHost);
 
-        JST_CHECK(chirpTensor.create(device(), DataType::CF32, {transformLength}));
-        JST_CHECK(chirpFftTensor.create(device(), DataType::CF32, {fftLength}));
-        JST_CUDA_CHECK(cudaMemcpy(chirpTensor.buffer().data(),
-                                  chirpHost.data(),
-                                  chirpHost.size() * sizeof(CF32),
-                                  cudaMemcpyHostToDevice), [&] {
-            JST_ERROR("[MODULE_FFT_SAMURAI] Failed to upload Bluestein chirp: {}.", err);
-        });
-        JST_CUDA_CHECK(cudaMemcpy(chirpFftTensor.buffer().data(),
-                                  chirpFftHost.data(),
-                                  chirpFftHost.size() * sizeof(CF32),
-                                  cudaMemcpyHostToDevice), [&] {
-            JST_ERROR("[MODULE_FFT_SAMURAI] Failed to upload Bluestein chirp FFT: {}.", err);
-        });
+        Tensor chirpCpu;
+        Tensor chirpFftCpu;
+        JST_CHECK(chirpCpu.create(DeviceType::CPU, DataType::CF32, {transformLength}));
+        JST_CHECK(chirpFftCpu.create(DeviceType::CPU, DataType::CF32, {fftLength}));
+        std::memcpy(chirpCpu.data(), chirpHost.data(), chirpHost.size() * sizeof(CF32));
+        std::memcpy(chirpFftCpu.data(), chirpFftHost.data(), chirpFftHost.size() * sizeof(CF32));
+
+        Buffer::Config tableConfig{};
+        tableConfig.residency = Residency::Shared;
+        JST_CHECK(chirpTensor.create(device(), DataType::CF32, {transformLength}, tableConfig));
+        JST_CHECK(chirpFftTensor.create(device(), DataType::CF32, {fftLength}, tableConfig));
+        JST_CHECK(chirpTensor.copyFrom(chirpCpu));
+        JST_CHECK(chirpFftTensor.copyFrom(chirpFftCpu));
 
         JST_CHECK(compilePow2(true));
         JST_CHECK(compilePow2(false));
@@ -1077,7 +1093,7 @@ Result FftImplNativeCudaSamurai::computeInitialize() {
             {"M", fftLength},
             {"BATCH", batchSize},
         };
-        JST_CHECK(createKernelFromSamurai(kBluesteinMulName, kBluesteinMulSource, mulSpecs));
+        JST_CHECK(createKernel(kBluesteinMulName, kBluesteinMulSource, mulSpecs));
         bluesteinMulCreated = true;
     } else {
         JST_CHECK(chirpTensor.create(device(), DataType::CF32, {1}));
@@ -1098,7 +1114,7 @@ Result FftImplNativeCudaSamurai::computeInitialize() {
         {"SHAPE", std::vector<U64>(input.shape().begin(), input.shape().end())},
         {"STRIDE", std::vector<U64>(input.stride().begin(), input.stride().end())},
     };
-    JST_CHECK(createKernelFromSamurai(kGatherName, kGatherSource, gatherSpecs));
+    JST_CHECK(createKernel(kGatherName, kGatherSource, gatherSpecs));
     gatherCreated = true;
 
     const U64 scatterMode = (transformType == TransformType::C2C) ? 0 :
@@ -1117,115 +1133,85 @@ Result FftImplNativeCudaSamurai::computeInitialize() {
         {"INV_M", 1.0 / static_cast<F64>(fftLength)},
         {"OUT_SHAPE", std::vector<U64>(output.shape().begin(), output.shape().end())},
     };
-    JST_CHECK(createKernelFromSamurai(kScatterName, kScatterSource, scatterSpecs));
+    JST_CHECK(createKernel(kScatterName, kScatterSource, scatterSpecs));
     scatterCreated = true;
 
     return Result::SUCCESS;
 }
 
-Result FftImplNativeCudaSamurai::runPow2Fft(const cudaStream_t& stream,
-                                            void* srcPtr,
-                                            U64 srcOffset,
-                                            void* dstPtr,
-                                            void* tmpPtr,
-                                            const bool isForward) {
+Result FftImplNativeSamurai::runPow2Fft(void* submitContext,
+                                        const Tensor* src,
+                                        const U64 srcOffset,
+                                        Tensor* dst,
+                                        Tensor* tmp,
+                                        const bool isForward) {
     if (pow2Strategy == Pow2Strategy::MixedRadixShared) {
         const char* kname = isForward ? kSharedFwdName : kSharedInvName;
-        void* arguments[] = {&srcPtr, &dstPtr, &srcOffset};
-        const Extent3D<U64> block = {mixedBlockDim, 1, 1};
         const Extent3D<U64> grid = {batchSize, 1, 1};
-        return scheduleKernel(kname, stream, grid, block, arguments);
+        return scheduleKernel(kname, submitContext, grid, {src, dst},
+                              &srcOffset, sizeof(srcOffset));
     }
 
     if (pow2Strategy == Pow2Strategy::FourStep) {
         const char* k1 = isForward ? kFourStep1FwdName : kFourStep1InvName;
         const char* k2 = isForward ? kFourStep2FwdName : kFourStep2InvName;
         {
-            void* args1[] = {&srcPtr, &tmpPtr, &srcOffset};
-            const Extent3D<U64> block1 = {fourStepCpb * (fourStepN1 / 2), 1, 1};
             const Extent3D<U64> grid1 = {batchSize * (fourStepN2 / fourStepCpb), 1, 1};
-            JST_CHECK(scheduleKernel(k1, stream, grid1, block1, args1));
+            JST_CHECK(scheduleKernel(k1, submitContext, grid1, {src, tmp},
+                                     &srcOffset, sizeof(srcOffset)));
         }
         {
-            void* args2[] = {&tmpPtr, &dstPtr};
-            const Extent3D<U64> block2 = {fourStepRpb * (fourStepN2 / 2), 1, 1};
             const Extent3D<U64> grid2 = {batchSize * (fourStepN1 / fourStepRpb), 1, 1};
-            return scheduleKernel(k2, stream, grid2, block2, args2);
+            return scheduleKernel(k2, submitContext, grid2, {tmp, dst});
         }
     }
 
     const char* kname = isForward ? kGlobalFwdName : kGlobalInvName;
     const U32 logM = static_cast<U32>(std::countr_zero(fftLength));
     const U64 totalPairs = batchSize * (fftLength / 2);
-    const Extent3D<U64> block = {kThreadsPerBlock, 1, 1};
     const Extent3D<U64> grid = {
         totalPairs / kThreadsPerBlock + (totalPairs % kThreadsPerBlock != 0),
         1,
         1,
     };
 
-    void* curSrc = srcPtr;
-    void* curDst = dstPtr;
+    Tensor* curSrc = const_cast<Tensor*>(src);
+    Tensor* curDst = dst;
     for (U32 s = 0; s < logM; ++s) {
-        U64 batchArg = batchSize;
-        U32 stageArg = s;
-        void* arguments[] = {&curSrc, &curDst, &batchArg, &stageArg};
-        JST_CHECK(scheduleKernel(kname, stream, grid, block, arguments));
+        const GlobalFftScalars scalars{batchSize, s};
+        JST_CHECK(scheduleKernel(kname, submitContext, grid, {curSrc, curDst},
+                                 &scalars, offsetof(GlobalFftScalars, stage) + sizeof(U32)));
         std::swap(curSrc, curDst);
     }
-    if (curSrc != dstPtr) {
-        JST_CUDA_CHECK(cudaMemcpyAsync(dstPtr, curSrc,
-                                       batchSize * fftLength * sizeof(CF32),
-                                       cudaMemcpyDeviceToDevice, stream), [&] {
-            JST_ERROR("[MODULE_FFT_SAMURAI] Failed to copy global FFT result: {}.", err);
-        });
+    if (curSrc != dst) {
+        JST_CHECK(dst->copyFrom(*curSrc, submitContext));
     }
     return Result::SUCCESS;
 }
 
-Result FftImplNativeCudaSamurai::computeSubmit(const cudaStream_t& stream) {
+Result FftImplNativeSamurai::computeSubmit(void* submitContext) {
     if (output.size() == 0 || batchSize == 0) {
         return Result::SUCCESS;
     }
 
-    const auto* inputBase = static_cast<const std::uint8_t*>(input.buffer().data());
-    auto* outputBase = static_cast<std::uint8_t*>(output.buffer().data());
-    if (!inputBase || !outputBase) {
-        JST_ERROR("[MODULE_FFT_SAMURAI] Missing input or output device buffer.");
-        return Result::ERROR;
-    }
-
-    const void* inputData = inputBase;
-    void* inputArgument = const_cast<void*>(inputData);
-    void* outputData = outputBase + output.offsetBytes();
-    U64 inputOffset = input.offset();
+    const U64 inputOffset = input.offset();
 
     if (transformLength == 1) {
-        void* arguments[] = {&inputArgument, &outputData, &inputOffset};
-        const Extent3D<U64> block = {kThreadsPerBlock, 1, 1};
         const Extent3D<U64> grid = {
             output.size() / kThreadsPerBlock + (output.size() % kThreadsPerBlock != 0),
             1,
             1,
         };
-        return scheduleKernel(kCopyOneName, stream, grid, block, arguments);
+        return scheduleKernel(kCopyOneName, submitContext, grid, {&input, &output},
+                              &inputOffset, sizeof(inputOffset));
     }
 
-    void* tmpPtr = (pow2Strategy == Pow2Strategy::FourStep) ? bufTmp.buffer().data() : nullptr;
+    Tensor* tmpPtr = (pow2Strategy == Pow2Strategy::FourStep) ? &bufTmp : nullptr;
 
     if (useDirectPath) {
-        return runPow2Fft(stream, inputArgument, inputOffset, outputData, tmpPtr, forward);
+        return runPow2Fft(submitContext, &input, inputOffset, &output, tmpPtr, forward);
     }
 
-    void* ptrA = bufA.buffer().data();
-    void* ptrB = bufB.buffer().data();
-    void* chirpPtr = chirpTensor.buffer().data();
-    if (!ptrA || !ptrB || !chirpPtr) {
-        JST_ERROR("[MODULE_FFT_SAMURAI] Missing scratch device buffer.");
-        return Result::ERROR;
-    }
-
-    const Extent3D<U64> block = {kThreadsPerBlock, 1, 1};
     const U64 scratchElems = batchSize * fftLength;
     const Extent3D<U64> scratchGrid = {
         scratchElems / kThreadsPerBlock + (scratchElems % kThreadsPerBlock != 0),
@@ -1233,40 +1219,29 @@ Result FftImplNativeCudaSamurai::computeSubmit(const cudaStream_t& stream) {
         1,
     };
 
-    // 1. Gather (and optional FFTPACK unpack + Bluestein pre-chirp/zero-pad) into bufA.
-    {
-        void* gatherArgs[] = {&inputArgument, &ptrA, &chirpPtr, &inputOffset};
-        JST_CHECK(scheduleKernel(kGatherName, stream, scratchGrid, block, gatherArgs));
-    }
+    JST_CHECK(scheduleKernel(kGatherName, submitContext, scratchGrid,
+                             {&input, &bufA, &chirpTensor},
+                             &inputOffset, sizeof(inputOffset)));
 
-    // 2. Execute power-of-2 FFT (or Bluestein convolution via fwd -> mul -> inv).
     if (useBluestein) {
-        void* chirpFftPtr = chirpFftTensor.buffer().data();
-        JST_CHECK(runPow2Fft(stream, ptrA, 0, ptrB, tmpPtr, true));
-        {
-            void* mulArgs[] = {&ptrB, &chirpFftPtr, &ptrA};
-            JST_CHECK(scheduleKernel(kBluesteinMulName, stream, scratchGrid, block, mulArgs));
-        }
-        JST_CHECK(runPow2Fft(stream, ptrA, 0, ptrB, tmpPtr, false));
+        JST_CHECK(runPow2Fft(submitContext, &bufA, 0, &bufB, tmpPtr, true));
+        JST_CHECK(scheduleKernel(kBluesteinMulName, submitContext, scratchGrid,
+                                 {&bufB, &chirpFftTensor, &bufA}));
+        JST_CHECK(runPow2Fft(submitContext, &bufA, 0, &bufB, tmpPtr, false));
     } else {
-        JST_CHECK(runPow2Fft(stream, ptrA, 0, ptrB, tmpPtr, forward));
+        JST_CHECK(runPow2Fft(submitContext, &bufA, 0, &bufB, tmpPtr, forward));
     }
 
-    // 3. Scatter (and optional Bluestein post-chirp/scale + FFTPACK pack / real part) from bufB to output.
-    {
-        const Extent3D<U64> outGrid = {
-            output.size() / kThreadsPerBlock + (output.size() % kThreadsPerBlock != 0),
-            1,
-            1,
-        };
-        void* scatterArgs[] = {&ptrB, &outputData, &chirpPtr};
-        JST_CHECK(scheduleKernel(kScatterName, stream, outGrid, block, scatterArgs));
-    }
-
-    return Result::SUCCESS;
+    const Extent3D<U64> outGrid = {
+        output.size() / kThreadsPerBlock + (output.size() % kThreadsPerBlock != 0),
+        1,
+        1,
+    };
+    return scheduleKernel(kScatterName, submitContext, outGrid,
+                          {&bufB, &output, &chirpTensor});
 }
 
-Result FftImplNativeCudaSamurai::computeDeinitialize() {
+Result FftImplNativeSamurai::computeDeinitialize() {
     Result result = Result::SUCCESS;
     const auto cleanup = [&](bool& flag, const char* name) {
         if (flag) {
@@ -1299,6 +1274,11 @@ Result FftImplNativeCudaSamurai::computeDeinitialize() {
     return result;
 }
 
-JST_REGISTER_MODULE(FftImplNativeCudaSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+#ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
+JST_REGISTER_MODULE(FftImplNativeSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+#endif
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+JST_REGISTER_MODULE(FftImplNativeSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+#endif
 
 }  // namespace Jetstream::Modules

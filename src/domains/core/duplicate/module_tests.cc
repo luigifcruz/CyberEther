@@ -278,7 +278,16 @@ TEST_CASE("Duplicate Module - None preserves input device",
 
             Tensor input = cpuInput;
             if (impl.device != DeviceType::CPU) {
-                input = Tensor(impl.device, cpuInput);
+                Tensor deviceInput;
+                if (deviceInput.create(impl.device, cpuInput) != Result::SUCCESS) {
+                    Buffer::Config cfg{};
+                    if (impl.device == DeviceType::Vulkan) {
+                        cfg.residency = Residency::Shared;
+                    }
+                    REQUIRE(deviceInput.create(impl.device, cpuInput.dtype(), cpuInput.shape(), cfg) == Result::SUCCESS);
+                    REQUIRE(deviceInput.copyFrom(cpuInput) == Result::SUCCESS);
+                }
+                input = deviceInput;
             }
 
             Modules::Duplicate config;

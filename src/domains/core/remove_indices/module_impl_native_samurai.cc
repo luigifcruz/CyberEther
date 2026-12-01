@@ -1,12 +1,12 @@
-#include <algorithm>
-#include <limits>
-#include <string>
-
 #include <jetstream/memory/macros.hh>
 #include <jetstream/module_context.hh>
 #include <jetstream/registry.hh>
-#include <jetstream/runtime_context_native_cuda.hh>
+#include <jetstream/runtime_context_samurai.hh>
 #include <jetstream/scheduler_context.hh>
+
+#include <algorithm>
+#include <limits>
+#include <string>
 
 #include "module_impl.hh"
 
@@ -16,7 +16,7 @@ namespace {
 
 constexpr U64 kThreadsPerBlock = 256;
 constexpr U64 kMaxGridSizeX = std::numeric_limits<I32>::max();
-constexpr const char* kRemoveIndicesKernelName = "remove_indices_kernel";
+constexpr const char* kKernelName = "remove_indices_kernel";
 
 U64 CopyWordSize(const Tensor& tensor) {
     return std::min(tensor.elementSize(), static_cast<U64>(sizeof(U64)));
@@ -104,15 +104,14 @@ std::string BuildRemoveIndicesSamuraiSource(const Tensor& input,
 
 }  // namespace
 
-struct RemoveIndicesImplNativeCudaSamurai : public RemoveIndicesImpl,
-                                            public NativeCudaRuntimeContext,
-                                            public Scheduler::Context {
+struct RemoveIndicesImplNativeSamurai : public RemoveIndicesImpl,
+                                        public SamuraiRuntimeContext,
+                                        public Scheduler::Context {
  public:
     Result validate() final;
     Result create() final;
-
     Result computeInitialize() override;
-    Result computeSubmit(const cudaStream_t& stream) override;
+    Result computeSubmit(void* submitContext) override;
     Result computeDeinitialize() override;
 
  private:
@@ -122,7 +121,7 @@ struct RemoveIndicesImplNativeCudaSamurai : public RemoveIndicesImpl,
     std::string kernelSource;
 };
 
-Result RemoveIndicesImplNativeCudaSamurai::validate() {
+Result RemoveIndicesImplNativeSamurai::validate() {
     JST_CHECK(RemoveIndicesImpl::validate());
 
     if (!inputs().contains("buffer")) {
@@ -134,7 +133,7 @@ Result RemoveIndicesImplNativeCudaSamurai::validate() {
     }
 
     if (inputTensor.rank() > static_cast<Index>(std::numeric_limits<I32>::max())) {
-        JST_ERROR("[MODULE_REMOVE_INDICES_NATIVE_CUDA_SAMURAI] Tensor rank exceeds the CUDA kernel limit.");
+        JST_ERROR("[MODULE_REMOVE_INDICES_SAMURAI] Tensor rank exceeds kernel limit.");
         return Result::ERROR;
     }
 
@@ -142,11 +141,11 @@ Result RemoveIndicesImplNativeCudaSamurai::validate() {
     const U64 keptCount = axisSize - validatedRemovedIndices.size();
     const U64 outputElements = (inputTensor.size() / axisSize) * keptCount;
     const U64 candidateWordCount = outputElements *
-                                    (inputTensor.elementSize() / CopyWordSize(inputTensor));
+                                   (inputTensor.elementSize() / CopyWordSize(inputTensor));
     const U64 blockCount = candidateWordCount / kThreadsPerBlock +
                            (candidateWordCount % kThreadsPerBlock != 0);
     if (blockCount > kMaxGridSizeX) {
-        JST_ERROR("[MODULE_REMOVE_INDICES_NATIVE_CUDA_SAMURAI] Output size exceeds the CUDA grid limit.");
+        JST_ERROR("[MODULE_REMOVE_INDICES_SAMURAI] Output size exceeds device grid limit.");
         return Result::ERROR;
     }
 
@@ -155,65 +154,67 @@ Result RemoveIndicesImplNativeCudaSamurai::validate() {
     if (!detail::CheckedMultiply(keptCount, static_cast<U64>(sizeof(U64)), metadataBytes) ||
         !detail::CheckedPageAlignedSize(metadataBytes, alignedBytes) ||
         !detail::CheckedPageAlignedSize(outputElements * inputTensor.elementSize(), alignedBytes)) {
-        JST_ERROR("[MODULE_REMOVE_INDICES_NATIVE_CUDA_SAMURAI] Allocation size is too large.");
+        JST_ERROR("[MODULE_REMOVE_INDICES_SAMURAI] Allocation size is too large.");
         return Result::ERROR;
     }
 
     return Result::SUCCESS;
 }
 
-Result RemoveIndicesImplNativeCudaSamurai::create() {
+Result RemoveIndicesImplNativeSamurai::create() {
     JST_CHECK(RemoveIndicesImpl::create());
-    wordCount = output.sizeBytes() / CopyWordSize(input);
+    const U64 wordSize = CopyWordSize(input);
+    wordCount = output.sizeBytes() / wordSize;
     kernelSource = BuildRemoveIndicesSamuraiSource(input, output, resolvedAxis);
     return Result::SUCCESS;
 }
 
-Result RemoveIndicesImplNativeCudaSamurai::computeInitialize() {
+Result RemoveIndicesImplNativeSamurai::computeInitialize() {
+    Tensor indicesCpu;
+    JST_CHECK(indicesCpu.create(DeviceType::CPU, DataType::U64,
+                                {static_cast<U64>(keptIndices.size())}));
+    std::copy(keptIndices.begin(), keptIndices.end(), indicesCpu.data<U64>());
+
     Buffer::Config metadataConfig{};
     metadataConfig.residency = Residency::Shared;
     JST_CHECK(indicesTensor.create(device(), DataType::U64,
-                                    {static_cast<U64>(keptIndices.size())}, metadataConfig));
-    std::copy(keptIndices.begin(), keptIndices.end(), indicesTensor.data<U64>());
+                                   {static_cast<U64>(keptIndices.size())}, metadataConfig));
+    JST_CHECK(indicesTensor.copyFrom(indicesCpu));
 
-    JST_CHECK(createKernelFromSamurai(kRemoveIndicesKernelName, kernelSource));
+    JST_CHECK(createKernel(kKernelName, kernelSource));
     kernelCreated = true;
     return Result::SUCCESS;
 }
 
-Result RemoveIndicesImplNativeCudaSamurai::computeSubmit(const cudaStream_t& stream) {
-    const auto* inputBase = static_cast<const U8*>(input.buffer().data());
-    auto* outputBase = static_cast<U8*>(output.buffer().data());
-    void* indicesData = indicesTensor.data();
-    if (!inputBase || !outputBase || !indicesData) {
-        JST_ERROR("[MODULE_REMOVE_INDICES_NATIVE_CUDA_SAMURAI] Missing device buffer.");
-        return Result::ERROR;
+Result RemoveIndicesImplNativeSamurai::computeSubmit(void* submitContext) {
+    if (wordCount == 0) {
+        return Result::SUCCESS;
     }
 
-    const void* inputData = inputBase;
-    void* inputArgument = const_cast<void*>(inputData);
-    void* outputData = outputBase + output.offsetBytes();
-    U64 inputOffsetWords = input.offsetBytes() / CopyWordSize(input);
-    void* arguments[] = {&inputArgument, &outputData, &indicesData, &inputOffsetWords};
-
-    const Extent3D<U64> block = {kThreadsPerBlock, 1, 1};
+    const U64 inputOffsetWords = input.offsetBytes() / CopyWordSize(input);
     const Extent3D<U64> grid = {
         wordCount / kThreadsPerBlock + (wordCount % kThreadsPerBlock != 0),
         1,
         1,
     };
-    return scheduleKernel(kRemoveIndicesKernelName, stream, grid, block, arguments);
+    return scheduleKernel(kKernelName, submitContext, grid, {&input, &output, &indicesTensor},
+                          &inputOffsetWords, sizeof(inputOffsetWords));
 }
 
-Result RemoveIndicesImplNativeCudaSamurai::computeDeinitialize() {
+Result RemoveIndicesImplNativeSamurai::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(destroyKernel(kRemoveIndicesKernelName));
+        JST_CHECK(destroyKernel(kKernelName));
     }
     kernelCreated = false;
     indicesTensor = {};
     return Result::SUCCESS;
 }
 
-JST_REGISTER_MODULE(RemoveIndicesImplNativeCudaSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+#ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
+JST_REGISTER_MODULE(RemoveIndicesImplNativeSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+#endif
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+JST_REGISTER_MODULE(RemoveIndicesImplNativeSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+#endif
 
 }  // namespace Jetstream::Modules

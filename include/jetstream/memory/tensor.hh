@@ -24,11 +24,11 @@ namespace Jetstream {
 class Tensor;
 
 namespace detail {
-Result CopyTensorToDevice(Tensor& dst,
-                          const DeviceType& device,
-                          const Tensor& source,
-                          const Buffer::Config& config = {},
-                          const Buffer* sourceBuffer = nullptr);
+JETSTREAM_API Result CopyTensorToDevice(Tensor& dst,
+                                        const DeviceType& device,
+                                        const Tensor& source,
+                                        const Buffer::Config& config = {},
+                                        const Buffer* sourceBuffer = nullptr);
 }  // namespace detail
 
 class JETSTREAM_API Tensor : public std::enable_shared_from_this<Tensor> {

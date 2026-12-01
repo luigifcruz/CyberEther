@@ -12,7 +12,12 @@ src_lst += files([
 if cfg_lst.get('JETSTREAM_BACKEND_CUDA_AVAILABLE', false)
     src_lst += files([
         'module_impl_native_cuda.cc',
-        'module_impl_native_cuda_samurai.cc',
+    ])
+endif
+
+if cfg_lst.get('JETSTREAM_BACKEND_CUDA_AVAILABLE', false) or cfg_lst.get('JETSTREAM_BACKEND_VULKAN_AVAILABLE', false)
+    src_lst += files([
+        'module_impl_native_samurai.cc',
     ])
 endif
 

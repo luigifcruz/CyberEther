@@ -1,7 +1,7 @@
-#include <jetstream/module_context.hh>
 #include <jetstream/memory/macros.hh>
+#include <jetstream/module_context.hh>
 #include <jetstream/registry.hh>
-#include <jetstream/runtime_context_native_cuda.hh>
+#include <jetstream/runtime_context_samurai.hh>
 #include <jetstream/scheduler_context.hh>
 
 #include <cstdint>
@@ -15,8 +15,8 @@ namespace {
 
 constexpr U64 kThreadsPerBlock = 256;
 constexpr U64 kMaxGridSizeX = std::numeric_limits<I32>::max();
-constexpr const char* kOnesTensorKernelName = "ones_tensor_samurai";
-constexpr const char* kOnesTensorKernelSource = R"samurai(
+constexpr const char* kKernelName = "ones_tensor_samurai";
+constexpr const char* kKernelSource = R"samurai(
 (kernel ones_tensor_samurai
   (workgroup 256 1 1)
   (spec (N U64) (T Type))
@@ -29,14 +29,14 @@ constexpr const char* kOnesTensorKernelSource = R"samurai(
 
 }  // namespace
 
-struct OnesTensorImplNativeCudaSamurai : public OnesTensorImpl,
-                                         public NativeCudaRuntimeContext,
-                                         public Scheduler::Context {
+struct OnesTensorImplNativeSamurai : public OnesTensorImpl,
+                                     public SamuraiRuntimeContext,
+                                     public Scheduler::Context {
  public:
     Result validate() final;
     Result create() final;
     Result computeInitialize() override;
-    Result computeSubmit(const cudaStream_t& stream) override;
+    Result computeSubmit(void* submitContext) override;
     Result computeDeinitialize() override;
 
  private:
@@ -44,7 +44,7 @@ struct OnesTensorImplNativeCudaSamurai : public OnesTensorImpl,
     Samurai::SpecMap specs;
 };
 
-Result OnesTensorImplNativeCudaSamurai::validate() {
+Result OnesTensorImplNativeSamurai::validate() {
     JST_CHECK(OnesTensorImpl::validate());
 
     U64 alignedOutputSize = 0;
@@ -56,14 +56,14 @@ Result OnesTensorImplNativeCudaSamurai::validate() {
     const U64 blockCount = validatedElementCount / kThreadsPerBlock +
                            (validatedElementCount % kThreadsPerBlock != 0);
     if (blockCount > kMaxGridSizeX) {
-        JST_ERROR("[MODULE_ONES_TENSOR_SAMURAI] Tensor size exceeds CUDA grid limit.");
+        JST_ERROR("[MODULE_ONES_TENSOR_SAMURAI] Tensor size exceeds device grid limit.");
         return Result::ERROR;
     }
 
     return Result::SUCCESS;
 }
 
-Result OnesTensorImplNativeCudaSamurai::create() {
+Result OnesTensorImplNativeSamurai::create() {
     JST_CHECK(OnesTensorImpl::create());
     specs = {
         {"N", output.size()},
@@ -72,44 +72,39 @@ Result OnesTensorImplNativeCudaSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result OnesTensorImplNativeCudaSamurai::computeInitialize() {
-    JST_CHECK(createKernelFromSamurai(kOnesTensorKernelName, kOnesTensorKernelSource, specs));
+Result OnesTensorImplNativeSamurai::computeInitialize() {
+    JST_CHECK(createKernel(kKernelName, kKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
 
-Result OnesTensorImplNativeCudaSamurai::computeSubmit(const cudaStream_t& stream) {
+Result OnesTensorImplNativeSamurai::computeSubmit(void* submitContext) {
     const U64 elementCount = output.size();
     if (elementCount == 0) {
         return Result::SUCCESS;
     }
 
-    auto* outputBase = static_cast<std::uint8_t*>(output.buffer().data());
-    if (!outputBase) {
-        JST_ERROR("[MODULE_ONES_TENSOR_SAMURAI] Missing output device buffer.");
-        return Result::ERROR;
-    }
-
-    void* outputData = outputBase + output.offsetBytes();
-    void* arguments[] = {&outputData};
-
-    const Extent3D<U64> block = {kThreadsPerBlock, 1, 1};
     const Extent3D<U64> grid = {
         (elementCount + kThreadsPerBlock - 1) / kThreadsPerBlock,
         1,
         1,
     };
-    return scheduleKernel(kOnesTensorKernelName, stream, grid, block, arguments);
+    return scheduleKernel(kKernelName, submitContext, grid, {&output});
 }
 
-Result OnesTensorImplNativeCudaSamurai::computeDeinitialize() {
+Result OnesTensorImplNativeSamurai::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(destroyKernel(kOnesTensorKernelName));
+        JST_CHECK(destroyKernel(kKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;
 }
 
-JST_REGISTER_MODULE(OnesTensorImplNativeCudaSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+#ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
+JST_REGISTER_MODULE(OnesTensorImplNativeSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+#endif
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+JST_REGISTER_MODULE(OnesTensorImplNativeSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+#endif
 
 }  // namespace Jetstream::Modules

@@ -1,6 +1,6 @@
 #include <jetstream/module_context.hh>
 #include <jetstream/registry.hh>
-#include <jetstream/runtime_context_native_cuda.hh>
+#include <jetstream/runtime_context_samurai.hh>
 #include <jetstream/scheduler_context.hh>
 
 #include <cstdint>
@@ -15,8 +15,8 @@ namespace {
 
 constexpr U64 kThreadsPerBlock = 256;
 constexpr U64 kMaxGridSizeX = std::numeric_limits<I32>::max();
-constexpr const char* kMultiplyConstantKernelName = "multiply_constant_samurai";
-constexpr const char* kMultiplyConstantKernelSource = R"samurai(
+constexpr const char* kKernelName = "multiply_constant_samurai";
+constexpr const char* kKernelSource = R"samurai(
 (kernel multiply_constant_samurai
   (workgroup 256 1 1)
   (spec (N U64) (RANK U64) (CONTIGUOUS Bool) (T Type)
@@ -32,26 +32,30 @@ constexpr const char* kMultiplyConstantKernelSource = R"samurai(
         (store output idx (* (load input (+ inputOffset idx)) factor)))
       (when-const (== CONTIGUOUS 0)
         (let ((rem idx)
-              (inIdx 0u64))
+              (inIdx inputOffset))
           (unroll (axis (- RANK 1) -1 -1)
             (let ((dim (at SHAPE axis))
                   (coord (% rem dim)))
               (set! rem (/ rem dim))
               (+= inIdx (* coord (at STRIDE axis)))))
-          (store output idx (* (load input (+ inputOffset inIdx)) factor)))))))
+          (store output idx (* (load input inIdx) factor)))))))
 )samurai";
+
+struct MultiplyConstantScalars {
+    U64 inputOffset;
+    F32 factor;
+};
 
 }  // namespace
 
-struct MultiplyConstantImplNativeCudaSamurai : public MultiplyConstantImpl,
-                                               public NativeCudaRuntimeContext,
-                                               public Scheduler::Context {
+struct MultiplyConstantImplNativeSamurai : public MultiplyConstantImpl,
+                                           public SamuraiRuntimeContext,
+                                           public Scheduler::Context {
  public:
     Result validate() final;
     Result create() final;
-
     Result computeInitialize() override;
-    Result computeSubmit(const cudaStream_t& stream) override;
+    Result computeSubmit(void* submitContext) override;
     Result computeDeinitialize() override;
 
  private:
@@ -59,7 +63,7 @@ struct MultiplyConstantImplNativeCudaSamurai : public MultiplyConstantImpl,
     Samurai::SpecMap specs;
 };
 
-Result MultiplyConstantImplNativeCudaSamurai::validate() {
+Result MultiplyConstantImplNativeSamurai::validate() {
     JST_CHECK(MultiplyConstantImpl::validate());
 
     if (!inputs().contains("factor")) {
@@ -83,14 +87,14 @@ Result MultiplyConstantImplNativeCudaSamurai::validate() {
     const U64 blockCount = inputTensor.size() / kThreadsPerBlock +
                            (inputTensor.size() % kThreadsPerBlock != 0);
     if (blockCount > kMaxGridSizeX) {
-        JST_ERROR("[MODULE_MULTIPLY_CONSTANT_SAMURAI] Tensor size exceeds CUDA grid limit.");
+        JST_ERROR("[MODULE_MULTIPLY_CONSTANT_SAMURAI] Tensor size exceeds device grid limit.");
         return Result::ERROR;
     }
 
     return Result::SUCCESS;
 }
 
-Result MultiplyConstantImplNativeCudaSamurai::create() {
+Result MultiplyConstantImplNativeSamurai::create() {
     JST_CHECK(MultiplyConstantImpl::create());
 
     specs = {
@@ -104,48 +108,41 @@ Result MultiplyConstantImplNativeCudaSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result MultiplyConstantImplNativeCudaSamurai::computeInitialize() {
-    JST_CHECK(createKernelFromSamurai(kMultiplyConstantKernelName, kMultiplyConstantKernelSource, specs));
+Result MultiplyConstantImplNativeSamurai::computeInitialize() {
+    JST_CHECK(createKernel(kKernelName, kKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
 
-Result MultiplyConstantImplNativeCudaSamurai::computeSubmit(const cudaStream_t& stream) {
+Result MultiplyConstantImplNativeSamurai::computeSubmit(void* submitContext) {
     const U64 elementCount = output.size();
     if (elementCount == 0) {
         return Result::SUCCESS;
     }
 
-    const auto* inputBase = static_cast<const std::uint8_t*>(input.buffer().data());
-    auto* outputBase = static_cast<std::uint8_t*>(output.buffer().data());
-    if (!inputBase || !outputBase) {
-        JST_ERROR("[MODULE_MULTIPLY_CONSTANT_SAMURAI] Missing device buffer.");
-        return Result::ERROR;
-    }
-
-    void* inputData = const_cast<void*>(static_cast<const void*>(inputBase));
-    void* outputData = outputBase + output.offsetBytes();
-    U64 inputOffset = input.offset();
-    F32 factorVal = constant;
-    void* arguments[] = {&inputData, &outputData, &inputOffset, &factorVal};
-
-    const Extent3D<U64> block = {kThreadsPerBlock, 1, 1};
+    const MultiplyConstantScalars scalars{input.offset(), constant};
     const Extent3D<U64> grid = {
         (elementCount + kThreadsPerBlock - 1) / kThreadsPerBlock,
         1,
         1,
     };
-    return scheduleKernel(kMultiplyConstantKernelName, stream, grid, block, arguments);
+    return scheduleKernel(kKernelName, submitContext, grid, {&input, &output},
+                          &scalars, sizeof(scalars));
 }
 
-Result MultiplyConstantImplNativeCudaSamurai::computeDeinitialize() {
+Result MultiplyConstantImplNativeSamurai::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(destroyKernel(kMultiplyConstantKernelName));
+        JST_CHECK(destroyKernel(kKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;
 }
 
-JST_REGISTER_MODULE(MultiplyConstantImplNativeCudaSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+#ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
+JST_REGISTER_MODULE(MultiplyConstantImplNativeSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+#endif
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+JST_REGISTER_MODULE(MultiplyConstantImplNativeSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+#endif
 
 }  // namespace Jetstream::Modules

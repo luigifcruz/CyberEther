@@ -13,7 +13,7 @@ Samurai is CyberEther's zero-dependency, S-expression DSP kernel JIT compiler (`
 
 | Feature / Lowering | IR | PTX (CUDA) | SPIR-V (Vulkan) | MSL (Metal) | WGSL (WebGPU) | Notes / Impact |
 |---|---|---|---|---|---|---|
-| `I8..I64` / `U8..U64` / `F32` / `F64` / `Bool` | ✓ | ✓ | ◐ | — | — | SPIR-V lacks `Int16`/`Float16` caps; `I8`/`U8`/`I32`/`U32`/`I64`/`U64`/`F32`/`F64` ready |
+| `I8..I64` / `U8..U64` / `F32` / `F64` / `Bool` | ✓ | ✓ | ✓ | — | — | Full scalar integer & float coverage including SPIR-V 8-bit/16-bit storage |
 | Complex (`CI8..CF64`) & `CF32x2` | ✓ | ✓ | ✓ | — | — | Scalarized in IR; `CF32` → `v2.f32` (64-bit), `CF32x2` → `v4.f32` (128-bit) |
 | Packed SIMD (`U32x2`, `U32x4`, `F32x2`, `F32x4`) | ✓ | ✓ | ✓ | — | — | Vectorized global loads/stores + `.x`/`.y`/`.z`/`.w` lane extraction |
 | `Buf` / `MutBuf` + Push Constants | ✓ | ✓ | ✓ | — | — | Read-only mutability enforced on `store` and `atomic-add` |
@@ -80,25 +80,27 @@ Samurai is CyberEther's zero-dependency, S-expression DSP kernel JIT compiler (`
 
 | Target | Lowering Location | Runtime Integration | Status |
 |---|---|---|---|
-| **PTX (CUDA)** | `src/samurai/ptx/` (modular: `context`, `analysis`, `lower_{arith,memory,warp,intrinsics,control}`, `backend`) | `NativeCudaRuntimeContext::createKernelFromSamurai` | ✓ Ready (`sm_80`..`sm_121`) |
-| **SPIR-V (Vulkan)** | `src/samurai/spirv/backend.cc` | Pending `NativeVulkanRuntimeContext` | ◐ Emitter ready |
+| **PTX (CUDA)** | `src/samurai/ptx/` (modular: `context`, `analysis`, `lower_{arith,memory,warp,intrinsics,control}`, `backend`) | `SamuraiRuntimeContext` → `NativeCudaRuntime` | ✓ Ready (`sm_80`..`sm_121`) |
+| **SPIR-V (Vulkan)** | `src/samurai/spirv/backend.cc` | `SamuraiRuntimeContext` → `NativeVulkanRuntime` (direct `vkCreateShaderModule`, zero `glslang`) | ✓ Ready (Vulkan 1.2) |
 | **MSL (Metal)** | Planned `src/samurai/msl/` | `[MTLDevice newLibraryWithSource:]` (OS-native JIT) | ★ Planned |
 | **WGSL (WebGPU)** | Planned `src/samurai/wgsl/` | Browser / Dawn compute pipeline | ★ Planned |
 | **CPU (SIMD JIT / AOT)** | Future `src/samurai/cpu/` (AsmJit UJIT, Cranelift, or AOT C++) | `NativeCpuRuntimeContext` | — Future |
 
-## 7. Ported CyberEther Blocks (`CUDA / Native / samurai`)
+## 7. Ported CyberEther Blocks (`CUDA` & `Vulkan` / `Native` / `samurai`)
 
-| Domain | Block | Status | Notes |
-|---|---|---|---|
-| **DSP** | `amplitude` | ✓ | Contiguous & strided `F32`/`CF32`, subnormal & overflow-safe magnitude |
-| **DSP** | `window` | ✓ | Blackman window (~6.9× faster than NVRTC `generic` on GB10) |
-| **DSP** | `invert` | ✓ | `F32`/`CF32` sign-flip kernel |
-| **DSP** | `fft` | ✓ | 100% pure Samurai (zero `cuFFT`): single-pass mixed-radix 2/3/4/5 (`N <= 4096`, beats `cuFFT` on 1024/1500/4096), 2-pass Bailey 4-step (`N <= 4M`), Bluestein (primes), strided/arbitrary axis, `R2C`/`C2R`/FFTPACK |
-| **Core** | `multiply` | ✓ | Contiguous & broadcasted strided `F32`/`CF32` |
-| **Core** | `multiply_constant` | ✓ | `F32`/`CF32` scalar & complex multiply |
-| **Core** | `ones_tensor` | ✓ | All dtypes |
-| **Core** | `range` | ✓ | Linear range scaling |
-| **Core** | `cast` | ✓ | All 20 dtypes, real/complex, `rint` round-to-even, saturation, contiguous & strided |
-| **Core** | `duplicate` | ✓ | Contiguous copy + word-widened strided gather |
-| **Core** | `remove_indices` | ✓ | Contiguous & unrolled strided word-copy gather |
-| **Visualization** | `signal_view` | ✓ | `lineplot_update`, `history_copy_update`, `waterfall_average_update` |
+Every ported block is a single backend-agnostic `module_impl_native_samurai.cc` inheriting `SamuraiRuntimeContext`, automatically compiled to PTX on CUDA and SPIR-V on Vulkan.
+
+| Domain | Block | CUDA | Vulkan | Notes |
+|---|---|---|---|---|
+| **DSP** | `amplitude` | ✓ | ✓ | Contiguous & strided `F32`/`CF32`, subnormal & overflow-safe magnitude |
+| **DSP** | `window` | ✓ | ✓ | Blackman window (~6.9× faster than NVRTC `generic` on GB10) |
+| **DSP** | `invert` | ✓ | ✓ | `F32`/`CF32` sign-flip & exact modular odd-length phase shift |
+| **DSP** | `fft` | ✓ | ✓ | 100% pure Samurai (zero `cuFFT` / `glslang`): single-pass mixed-radix 2/3/4/5 (`N <= 4096`), 2-pass Bailey 4-step (`N <= 4M`), Bluestein (primes), strided/arbitrary axis, `R2C`/`C2R`/FFTPACK |
+| **Core** | `multiply` | ✓ | ✓ | Contiguous & broadcasted strided `F32`/`CF32` |
+| **Core** | `multiply_constant` | ✓ | ✓ | `F32`/`CF32`/`F64`/`CF64` scalar & complex multiply |
+| **Core** | `ones_tensor` | ✓ | ✓ | All dtypes |
+| **Core** | `range` | ✓ | ✓ | Linear range scaling |
+| **Core** | `cast` | ✓ | ✓ | All 20 dtypes, real/complex, `rint` round-to-even, saturation, contiguous & strided |
+| **Core** | `duplicate` | ✓ | ✓ | Contiguous copy (`Tensor::copyFrom`) + word-widened strided gather |
+| **Core** | `remove_indices` | ✓ | ✓ | Contiguous & unrolled strided word-copy gather |
+| **Visualization** | `signal_view` | ✓ | ✓ | `lineplot_update`, `history_copy_update`, `waterfall_average_update` |

@@ -1,14 +1,15 @@
-#include <algorithm>
-#include <cstdint>
-#include <limits>
-#include <vector>
-
-#include <jetstream/backend/devices/cuda/helpers.hh>
 #include <jetstream/module_context.hh>
 #include <jetstream/registry.hh>
-#include <jetstream/runtime_context_native_cuda.hh>
+#include <jetstream/runtime_context_samurai.hh>
 #include <jetstream/scheduler_context.hh>
 #include <jetstream/tools/numeric.hh>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <vector>
 
 #include "module_impl.hh"
 
@@ -103,7 +104,7 @@ constexpr const char* kWaterfallAverageSamuraiSource = R"samurai(
   (params
     (input                    (Buf F32))
     (waterfallBins            (MutBuf F32))
-    (waterfallAveragingBuffer (MutBuf F64))
+    (waterfallAveragingBuffer (MutBuf F32))
     (inputOffset              U64)
     (elementCount             U64)
     (numberOfBatches          U64)
@@ -117,33 +118,76 @@ constexpr const char* kWaterfallAverageSamuraiSource = R"samurai(
   (let ((element gid.x))
     (when (< element elementCount)
       (let ((pendingRows pendingRowsIn)
-            (sum (select (!= pendingRowsIn 0u64)
-                   (load waterfallAveragingBuffer element)
-                   0.0))
+            (mean (select (!= pendingRowsIn 0u64)
+                    (load waterfallAveragingBuffer element)
+                    0.0f))
             (outputRow 0u64))
         (for (batch 0u64 numberOfBatches)
           (let ((val (load input (+ inputOffset
                                     (* batch inputBatchStride)
                                     (* element inputElementStride))))
-                (clean (select (isfinite val) val (select (> val 0.0f) 1.0f 0.0f))))
-            (+= sum (cast F64 clean))
+                (clean (select (isfinite val) val (select (> val 0.0f) 1.0f 0.0f)))
+                (prevCount (cast F32 pendingRows)))
             (+= pendingRows 1u64)
+            (let ((countF (cast F32 pendingRows))
+                  (sameSign (or (and (>= mean 0.0f) (>= clean 0.0f))
+                                (and (< mean 0.0f) (< clean 0.0f)))))
+              (set! mean (select sameSign
+                           (+ mean (/ (- clean mean) countF))
+                           (+ (* mean (/ prevCount countF))
+                              (* clean (/ 1.0f countF))))))
             (when (== pendingRows waterfallAveraging)
               (when (>= outputRow sourceRow)
-                (let ((destinationRow (% (+ writeIndex (% outputRow height)) height))
-                      (averaged (cast F32 (/ sum (cast F64 waterfallAveraging)))))
-                  (store waterfallBins (+ (* destinationRow elementCount) element) averaged)))
+                (let ((destinationRow (% (+ writeIndex (% outputRow height)) height)))
+                  (store waterfallBins (+ (* destinationRow elementCount) element) mean)))
               (set! pendingRows 0u64)
-              (set! sum 0.0)
+              (set! mean 0.0f)
               (+= outputRow 1u64))))
-        (store waterfallAveragingBuffer element sum)))))
+        (store waterfallAveragingBuffer element mean)))))
 )samurai";
+
+struct LineplotScalars {
+    U64 inputOffset;
+    U64 numberOfElements;
+    U64 numberOfBatches;
+    U64 inputBatchStride;
+    U64 inputElementStride;
+    F32 normalizationFactor;
+    U64 lineplotAveraging;
+    U32 maxHoldEnabled;
+    U32 averagingInitialized;
+    U32 linearAmplitude;
+};
+
+struct HistoryCopyScalars {
+    U64 inputOffset;
+    U64 elementCount;
+    U64 inputElementStride;
+    U64 inputBatchStride;
+    U64 retainedBatches;
+    U64 height;
+    U64 sourceRow;
+    U64 destinationRow;
+};
+
+struct WaterfallAverageScalars {
+    U64 inputOffset;
+    U64 elementCount;
+    U64 numberOfBatches;
+    U64 inputElementStride;
+    U64 inputBatchStride;
+    U64 height;
+    U64 sourceRow;
+    U64 writeIndex;
+    U64 waterfallAveraging;
+    U64 pendingRowsIn;
+};
 
 }  // namespace
 
-struct SignalViewImplNativeCudaSamurai : public SignalViewImpl,
-                                         public NativeCudaRuntimeContext,
-                                         public Scheduler::Context {
+struct SignalViewImplNativeSamurai : public SignalViewImpl,
+                                     public SamuraiRuntimeContext,
+                                     public Scheduler::Context {
  public:
     Result validate() final;
     Result create() final;
@@ -152,7 +196,7 @@ struct SignalViewImplNativeCudaSamurai : public SignalViewImpl,
     Result presentCapture() override;
     Result presentSubmit() override;
     Result computeInitialize() override;
-    Result computeSubmit(const cudaStream_t& stream) override;
+    Result computeSubmit(void* submitContext) override;
     Result computeDeinitialize() override;
 
     Buffer::Config renderStateBufferConfig() const override;
@@ -171,7 +215,7 @@ struct SignalViewImplNativeCudaSamurai : public SignalViewImpl,
     bool waterfallAverageKernelCreated = false;
 };
 
-Result SignalViewImplNativeCudaSamurai::validate() {
+Result SignalViewImplNativeSamurai::validate() {
     validatedLineplotGridSize = 0;
     validatedWaterfallGridSize = 0;
     validatedDensityGridSize = 0;
@@ -187,7 +231,7 @@ Result SignalViewImplNativeCudaSamurai::validate() {
     }
 
     if (inputTensor.dtype() != DataType::F32) {
-        JST_ERROR("[MODULE_SIGNAL_VIEW_NATIVE_CUDA_SAMURAI] Unsupported input data type: {}.",
+        JST_ERROR("[MODULE_SIGNAL_VIEW_SAMURAI] Unsupported input data type: {}.",
                   inputTensor.dtype());
         return Result::ERROR;
     }
@@ -197,8 +241,7 @@ Result SignalViewImplNativeCudaSamurai::validate() {
             validatedNumberOfElements / kThreadsPerBlock +
             (validatedNumberOfElements % kThreadsPerBlock != 0);
         if (validatedLineplotGridSize > kMaxGridSizeX) {
-            JST_ERROR("[MODULE_SIGNAL_VIEW_NATIVE_CUDA_SAMURAI] Lineplot size exceeds "
-                      "the CUDA grid limit.");
+            JST_ERROR("[MODULE_SIGNAL_VIEW_SAMURAI] Lineplot size exceeds device grid limit.");
             return Result::ERROR;
         }
     }
@@ -210,16 +253,14 @@ Result SignalViewImplNativeCudaSamurai::validate() {
         if (!Jetstream::detail::CheckedMultiply(retainedBatches,
                                                 validatedNumberOfElements,
                                                 workItems)) {
-            JST_ERROR("[MODULE_SIGNAL_VIEW_NATIVE_CUDA_SAMURAI] Waterfall work size "
-                      "exceeds the supported range.");
+            JST_ERROR("[MODULE_SIGNAL_VIEW_SAMURAI] Waterfall work size exceeds range.");
             return Result::ERROR;
         }
         validatedWaterfallGridSize =
             workItems / kThreadsPerBlock +
             (workItems % kThreadsPerBlock != 0);
         if (validatedWaterfallGridSize > kMaxGridSizeX) {
-            JST_ERROR("[MODULE_SIGNAL_VIEW_NATIVE_CUDA_SAMURAI] Waterfall size exceeds "
-                      "the CUDA grid limit.");
+            JST_ERROR("[MODULE_SIGNAL_VIEW_SAMURAI] Waterfall size exceeds device grid limit.");
             return Result::ERROR;
         }
     }
@@ -230,8 +271,7 @@ Result SignalViewImplNativeCudaSamurai::validate() {
         validatedDensityGridSize = workItems / kThreadsPerBlock +
                                    (workItems % kThreadsPerBlock != 0);
         if (validatedDensityGridSize > kMaxGridSizeX) {
-            JST_ERROR("[MODULE_SIGNAL_VIEW_NATIVE_CUDA_SAMURAI] Density size exceeds "
-                      "the CUDA grid limit.");
+            JST_ERROR("[MODULE_SIGNAL_VIEW_SAMURAI] Density size exceeds device grid limit.");
             return Result::ERROR;
         }
     }
@@ -239,7 +279,7 @@ Result SignalViewImplNativeCudaSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result SignalViewImplNativeCudaSamurai::create() {
+Result SignalViewImplNativeSamurai::create() {
     JST_CHECK(SignalViewImpl::create());
 
     lineplotGridSize = validatedLineplotGridSize;
@@ -249,170 +289,106 @@ Result SignalViewImplNativeCudaSamurai::create() {
     if (lineplotEnabled) {
         JST_CHECK(lineplotAveragingBuffer.create(device(), DataType::F32, {numberOfElements}));
 
-        std::vector<F32> initialPoints(signalPoints.size(), 0.0f);
-        std::vector<F32> initialMaxHoldPoints(maxHoldPoints.size(), 0.0f);
-        detail::InitializeLineplotPoints(initialPoints.data(),
-                                         initialMaxHoldPoints.data(),
+        Tensor initSignalCpu;
+        Tensor initMaxHoldCpu;
+        JST_CHECK(initSignalCpu.create(DeviceType::CPU, DataType::F32, signalPoints.shape()));
+        JST_CHECK(initMaxHoldCpu.create(DeviceType::CPU, DataType::F32, maxHoldPoints.shape()));
+        std::memset(initSignalCpu.data(), 0, initSignalCpu.sizeBytes());
+        std::memset(initMaxHoldCpu.data(), 0, initMaxHoldCpu.sizeBytes());
+        detail::InitializeLineplotPoints(initSignalCpu.data<F32>(),
+                                         initMaxHoldCpu.data<F32>(),
                                          numberOfElements);
 
-        auto* signalBase = static_cast<std::uint8_t*>(signalPoints.buffer().data());
-        auto* maxHoldBase = static_cast<std::uint8_t*>(maxHoldPoints.buffer().data());
-        if (!signalBase || !maxHoldBase) {
-            JST_ERROR("[MODULE_SIGNAL_VIEW_NATIVE_CUDA_SAMURAI] Missing lineplot "
-                      "state buffer.");
-            return Result::ERROR;
-        }
-
-        JST_CUDA_CHECK(cudaMemcpy(signalBase + signalPoints.offsetBytes(),
-                                  initialPoints.data(),
-                                  signalPoints.sizeBytes(),
-                                  cudaMemcpyHostToDevice), [&] {
-            JST_ERROR("[MODULE_SIGNAL_VIEW_NATIVE_CUDA_SAMURAI] Failed to "
-                      "initialize signal points: {}.",
-                      err);
-        });
-
-        JST_CUDA_CHECK(cudaMemcpy(maxHoldBase + maxHoldPoints.offsetBytes(),
-                                  initialMaxHoldPoints.data(),
-                                  maxHoldPoints.sizeBytes(),
-                                  cudaMemcpyHostToDevice), [&] {
-            JST_ERROR("[MODULE_SIGNAL_VIEW_NATIVE_CUDA_SAMURAI] Failed to "
-                      "initialize max hold points: {}.",
-                      err);
-        });
+        JST_CHECK(signalPoints.copyFrom(initSignalCpu));
+        JST_CHECK(maxHoldPoints.copyFrom(initMaxHoldCpu));
     }
 
     if (waterfallEnabled) {
-        JST_CHECK(waterfallAveragingBuffer.create(device(), DataType::F64,
-                                                  {numberOfElements}));
+        JST_CHECK(waterfallAveragingBuffer.create(device(), DataType::F32, {numberOfElements}));
     }
 
     return Result::SUCCESS;
 }
 
-Result SignalViewImplNativeCudaSamurai::presentInitialize() {
+Result SignalViewImplNativeSamurai::presentInitialize() {
     return createPresent();
 }
 
-Buffer::Config SignalViewImplNativeCudaSamurai::renderStateBufferConfig() const {
-    return {.residency = Residency::Host};
+Buffer::Config SignalViewImplNativeSamurai::renderStateBufferConfig() const {
+    return {.residency = (device() == DeviceType::Vulkan) ? Residency::Shared : Residency::Host};
 }
 
-Result SignalViewImplNativeCudaSamurai::presentCapture() {
+Result SignalViewImplNativeSamurai::presentCapture() {
     return capture();
 }
 
-Result SignalViewImplNativeCudaSamurai::presentSubmit() {
+Result SignalViewImplNativeSamurai::presentSubmit() {
     return present();
 }
 
-Result SignalViewImplNativeCudaSamurai::computeInitialize() {
+Result SignalViewImplNativeSamurai::computeInitialize() {
     if (lineplotEnabled) {
-        JST_CHECK(createKernelFromSamurai(kLineplotKernelName, kLineplotSamuraiSource));
+        JST_CHECK(createKernel(kLineplotKernelName, kLineplotSamuraiSource));
         lineplotKernelCreated = true;
     }
     if (waterfallEnabled || densityEnabled) {
-        JST_CHECK(createKernelFromSamurai(kHistoryCopyKernelName,
-                                          kHistoryCopySamuraiSource));
+        JST_CHECK(createKernel(kHistoryCopyKernelName, kHistoryCopySamuraiSource));
         historyKernelCreated = true;
     }
     if (waterfallEnabled) {
-        JST_CHECK(createKernelFromSamurai(kWaterfallAverageKernelName,
-                                          kWaterfallAverageSamuraiSource));
+        JST_CHECK(createKernel(kWaterfallAverageKernelName, kWaterfallAverageSamuraiSource));
         waterfallAverageKernelCreated = true;
     }
     return Result::SUCCESS;
 }
 
-Result SignalViewImplNativeCudaSamurai::computeSubmit(const cudaStream_t& stream) {
+Result SignalViewImplNativeSamurai::computeSubmit(void* submitContext) {
     if (numberOfElements == 0 || numberOfBatches == 0) {
         return Result::SUCCESS;
     }
 
-    const auto* inputBase = static_cast<const std::uint8_t*>(input.buffer().data());
-    if (!inputBase) {
-        JST_ERROR("[MODULE_SIGNAL_VIEW_NATIVE_CUDA_SAMURAI] Missing input buffer.");
-        return Result::ERROR;
-    }
-
-    const void* inputData = inputBase;
-    void* inputArgument = const_cast<void*>(inputData);
-    U64 inputOffset = input.offset();
-    const Extent3D<U64> block = {kThreadsPerBlock, 1, 1};
+    const U64 inputOffset = input.offset();
     bool updateMaxHold = false;
     if (lineplotEnabled) {
-        void* signalData = signalPoints.buffer().data();
-        void* averageData = lineplotAveragingBuffer.buffer().data();
-        void* maxHoldData = maxHoldPoints.buffer().data();
-        if (!signalData || !averageData || !maxHoldData) {
-            JST_ERROR("[MODULE_SIGNAL_VIEW_NATIVE_CUDA_SAMURAI] Missing lineplot "
-                      "state buffer.");
-            return Result::ERROR;
-        }
-
         updateMaxHold =
             maxHold && detail::LineplotMaxHoldReady(maxHoldWarmupBlocks, lineplotAveraging);
-        U32 maxHoldEnabled = updateMaxHold ? 1 : 0;
-        U32 averagingInitialized = lineplotAveragingInitialized ? 1 : 0;
-        U32 linearAmplitude = (densityEnabled || amplitudeScale == "log") ? 1 : 0;
-        void* arguments[] = {
-            &inputArgument,
-            &signalData,
-            &averageData,
-            &maxHoldData,
-            &inputOffset,
-            &numberOfElements,
-            &numberOfBatches,
-            &inputBatchStride,
-            &inputElementStride,
-            &normalizationFactor,
-            &lineplotAveraging,
-            &maxHoldEnabled,
-            &averagingInitialized,
-            &linearAmplitude,
+        const LineplotScalars scalars{
+            inputOffset,
+            numberOfElements,
+            numberOfBatches,
+            inputBatchStride,
+            inputElementStride,
+            normalizationFactor,
+            lineplotAveraging,
+            updateMaxHold ? 1u : 0u,
+            lineplotAveragingInitialized ? 1u : 0u,
+            (densityEnabled || amplitudeScale == "log") ? 1u : 0u,
         };
-        const Extent3D<U64> grid = {
-            lineplotGridSize,
-            1,
-            1,
-        };
-        JST_CHECK(scheduleKernel(kLineplotKernelName, stream, grid, block, arguments));
+        const Extent3D<U64> grid = {lineplotGridSize, 1, 1};
+        JST_CHECK(scheduleKernel(kLineplotKernelName, submitContext, grid,
+                                 {&input, &signalPoints, &lineplotAveragingBuffer, &maxHoldPoints},
+                                 &scalars, offsetof(LineplotScalars, linearAmplitude) + sizeof(U32)));
         lineplotAveragingInitialized = true;
     }
 
     if (waterfallEnabled) {
-        void* waterfallData = waterfallBins.buffer().data();
-        if (!waterfallData) {
-            JST_ERROR("[MODULE_SIGNAL_VIEW_NATIVE_CUDA_SAMURAI] Missing waterfall "
-                      "state buffer.");
-            return Result::ERROR;
-        }
-
         const auto averagePlan = PlanWaterfallAveraging(waterfallAveragingCount,
                                                         numberOfBatches, waterfallAveraging);
-        auto plan = PlanWaterfallWrite(waterfallHistory.writeIndex,
-                                       averagePlan.rowCount,
-                                       waterfallHeight);
+        const auto plan = PlanWaterfallWrite(waterfallHistory.writeIndex,
+                                             averagePlan.rowCount,
+                                             waterfallHeight);
         if (waterfallAveraging > 1) {
-            void* averageData = waterfallAveragingBuffer.buffer().data();
-            if (!averageData) {
-                JST_ERROR("[MODULE_SIGNAL_VIEW_NATIVE_CUDA_SAMURAI] Missing waterfall averaging buffer.");
-                return Result::ERROR;
-            }
-            void* waterfallArguments[] = {
-                &inputArgument,
-                &waterfallData,
-                &averageData,
-                &inputOffset,
-                &numberOfElements,
-                &numberOfBatches,
-                &inputElementStride,
-                &inputBatchStride,
-                &waterfallHeight,
-                &plan.sourceRow,
-                &waterfallHistory.writeIndex,
-                &waterfallAveraging,
-                &waterfallAveragingCount,
+            const WaterfallAverageScalars scalars{
+                inputOffset,
+                numberOfElements,
+                numberOfBatches,
+                inputElementStride,
+                inputBatchStride,
+                waterfallHeight,
+                plan.sourceRow,
+                waterfallHistory.writeIndex,
+                waterfallAveraging,
+                waterfallAveragingCount,
             };
             const Extent3D<U64> waterfallGrid = {
                 numberOfElements / kThreadsPerBlock +
@@ -420,68 +396,46 @@ Result SignalViewImplNativeCudaSamurai::computeSubmit(const cudaStream_t& stream
                 1,
                 1,
             };
-            JST_CHECK(scheduleKernel(kWaterfallAverageKernelName, stream,
-                                     waterfallGrid, block, waterfallArguments));
+            JST_CHECK(scheduleKernel(kWaterfallAverageKernelName, submitContext, waterfallGrid,
+                                     {&input, &waterfallBins, &waterfallAveragingBuffer},
+                                     &scalars, sizeof(scalars)));
         } else {
-            void* waterfallArguments[] = {
-                &inputArgument,
-                &waterfallData,
-                &inputOffset,
-                &numberOfElements,
-                &inputElementStride,
-                &inputBatchStride,
-                &plan.rowCount,
-                &waterfallHeight,
-                &plan.sourceRow,
-                &plan.destinationRow,
+            const HistoryCopyScalars scalars{
+                inputOffset,
+                numberOfElements,
+                inputElementStride,
+                inputBatchStride,
+                plan.rowCount,
+                waterfallHeight,
+                plan.sourceRow,
+                plan.destinationRow,
             };
-            const Extent3D<U64> waterfallGrid = {
-                waterfallGridSize,
-                1,
-                1,
-            };
-            JST_CHECK(scheduleKernel(kHistoryCopyKernelName,
-                                     stream,
-                                     waterfallGrid,
-                                     block,
-                                     waterfallArguments));
+            const Extent3D<U64> waterfallGrid = {waterfallGridSize, 1, 1};
+            JST_CHECK(scheduleKernel(kHistoryCopyKernelName, submitContext, waterfallGrid,
+                                     {&input, &waterfallBins},
+                                     &scalars, sizeof(scalars)));
         }
         waterfallAveragingCount = averagePlan.pendingRows;
         waterfallHistory.advance(averagePlan.rowCount, waterfallHeight);
     }
 
     if (densityEnabled) {
-        void* densityData = densityBins.buffer().data();
-        if (!densityData) {
-            JST_ERROR("[MODULE_SIGNAL_VIEW_NATIVE_CUDA_SAMURAI] Missing density "
-                      "state buffer.");
-            return Result::ERROR;
-        }
-
-        U64 height = detail::kDensityHistoryRows;
-        auto plan = PlanWaterfallWrite(densityHistory.writeIndex, numberOfBatches, height);
-        void* densityArguments[] = {
-            &inputArgument,
-            &densityData,
-            &inputOffset,
-            &numberOfElements,
-            &inputElementStride,
-            &inputBatchStride,
-            &plan.rowCount,
-            &height,
-            &plan.sourceRow,
-            &plan.destinationRow,
+        const U64 height = detail::kDensityHistoryRows;
+        const auto plan = PlanWaterfallWrite(densityHistory.writeIndex, numberOfBatches, height);
+        const HistoryCopyScalars scalars{
+            inputOffset,
+            numberOfElements,
+            inputElementStride,
+            inputBatchStride,
+            plan.rowCount,
+            height,
+            plan.sourceRow,
+            plan.destinationRow,
         };
-        const Extent3D<U64> densityGrid = {
-            densityGridSize,
-            1,
-            1,
-        };
-        JST_CHECK(scheduleKernel(kHistoryCopyKernelName,
-                                 stream,
-                                 densityGrid,
-                                 block,
-                                 densityArguments));
+        const Extent3D<U64> densityGrid = {densityGridSize, 1, 1};
+        JST_CHECK(scheduleKernel(kHistoryCopyKernelName, submitContext, densityGrid,
+                                 {&input, &densityBins},
+                                 &scalars, sizeof(scalars)));
         densityHistory.advance(numberOfBatches, height);
     }
 
@@ -496,7 +450,7 @@ Result SignalViewImplNativeCudaSamurai::computeSubmit(const cudaStream_t& stream
     return Result::SUCCESS;
 }
 
-Result SignalViewImplNativeCudaSamurai::computeDeinitialize() {
+Result SignalViewImplNativeSamurai::computeDeinitialize() {
     Result result = Result::SUCCESS;
     if (lineplotKernelCreated &&
         destroyKernel(kLineplotKernelName) != Result::SUCCESS) {
@@ -517,6 +471,11 @@ Result SignalViewImplNativeCudaSamurai::computeDeinitialize() {
     return result;
 }
 
-JST_REGISTER_MODULE(SignalViewImplNativeCudaSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+#ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
+JST_REGISTER_MODULE(SignalViewImplNativeSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+#endif
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+JST_REGISTER_MODULE(SignalViewImplNativeSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+#endif
 
 }  // namespace Jetstream::Modules
