@@ -189,7 +189,7 @@ std::string BuildCastSamuraiSource(const Tensor& input,
     std::string indexSetup;
     if (!input.contiguous()) {
         indexSetup += "        (let ((rem idx)\n"
-                      "              (acc 0u64))\n";
+                      "              (acc inputOffset))\n";
         for (Index ax = input.rank(); ax > 0; --ax) {
             const Index cur = ax - 1;
             indexSetup += jst::fmt::format(
@@ -245,11 +245,12 @@ std::string BuildCastSamuraiSource(const Tensor& input,
         "(kernel cast_kernel\n"
         "  (workgroup 256 1 1)\n"
         "  (params\n"
-        "    (input  (Buf {0}))\n"
-        "    (output (MutBuf {1})))\n"
+        "    (input       (Buf {0}))\n"
+        "    (output      (MutBuf {1}))\n"
+        "    (inputOffset U64))\n"
         "  (let ((idx gid.x))\n"
         "    (when (< idx {2}u64)\n"
-        "      (let ((srcIdx idx))\n"
+        "      (let ((srcIdx (+ inputOffset idx)))\n"
         "{3}"
         "{4}"
         "      ))))\n",
@@ -340,13 +341,15 @@ Result CastImplNativeCudaSamurai::computeSubmit(const cudaStream_t& stream) {
         return Result::ERROR;
     }
 
-    const void* inputData = inputBase + input.offsetBytes();
+    const void* inputData = inputBase;
     void* inputArgument = const_cast<void*>(inputData);
     void* outputArgument = outputData;
+    U64 inputOffset = input.offset();
 
     void* arguments[] = {
         &inputArgument,
         &outputArgument,
+        &inputOffset,
     };
 
     const Extent3D<U64> block = {kThreadsPerBlock, 1, 1};

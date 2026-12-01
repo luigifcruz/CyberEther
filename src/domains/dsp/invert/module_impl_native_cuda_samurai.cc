@@ -21,8 +21,9 @@ constexpr const char* kInvertKernelSource = R"samurai(
         (AXIS_LEN U64) (AXIS_INNER U64) (IS_EVEN Bool) (ODD_PHASE_STEP F64)
         (SHAPE (Array U64)) (STRIDE (Array U64)))
   (params
-    (input (Buf T))
-    (output (MutBuf CF32)))
+    (input       (Buf T))
+    (output      (MutBuf CF32))
+    (inputOffset U64))
   (let ((idx gid.x))
     (when (< idx N)
       (let ((inIdx idx))
@@ -35,7 +36,7 @@ constexpr const char* kInvertKernelSource = R"samurai(
                 (set! rem (/ rem dim))
                 (+= acc (* coord (at STRIDE axis)))))
             (set! inIdx acc)))
-        (let ((v (cast CF32 (load input inIdx)))
+        (let ((v (cast CF32 (load input (+ inputOffset inIdx))))
               (axisCoord (% (/ idx AXIS_INNER) AXIS_LEN)))
           (when-const (== IS_EVEN 1)
             (let ((isOdd (!= (& axisCoord 1u64) 0u64))
@@ -141,10 +142,11 @@ Result InvertImplNativeCudaSamurai::computeSubmit(const cudaStream_t& stream) {
         return Result::ERROR;
     }
 
-    const void* inputData = inputBase + input.offsetBytes();
+    const void* inputData = inputBase;
     void* outputData = outputBase + output.offsetBytes();
     void* inputArgument = const_cast<void*>(inputData);
-    void* arguments[] = {&inputArgument, &outputData};
+    U64 inputOffset = input.offset();
+    void* arguments[] = {&inputArgument, &outputData, &inputOffset};
 
     const Extent3D<U64> block = {kThreadsPerBlock, 1, 1};
     const Extent3D<U64> grid = {

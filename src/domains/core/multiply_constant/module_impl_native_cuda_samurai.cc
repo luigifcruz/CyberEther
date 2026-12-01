@@ -22,13 +22,14 @@ constexpr const char* kMultiplyConstantKernelSource = R"samurai(
   (spec (N U64) (RANK U64) (CONTIGUOUS Bool) (T Type)
         (SHAPE (Array U64)) (STRIDE (Array U64)))
   (params
-    (input  (Buf T))
-    (output (MutBuf T))
-    (factor F32))
+    (input       (Buf T))
+    (output      (MutBuf T))
+    (inputOffset U64)
+    (factor      F32))
   (let ((idx gid.x))
     (when (< idx N)
       (when-const (== CONTIGUOUS 1)
-        (store output idx (* (load input idx) factor)))
+        (store output idx (* (load input (+ inputOffset idx)) factor)))
       (when-const (== CONTIGUOUS 0)
         (let ((rem idx)
               (inIdx 0u64))
@@ -37,7 +38,7 @@ constexpr const char* kMultiplyConstantKernelSource = R"samurai(
                   (coord (% rem dim)))
               (set! rem (/ rem dim))
               (+= inIdx (* coord (at STRIDE axis)))))
-          (store output idx (* (load input inIdx) factor)))))))
+          (store output idx (* (load input (+ inputOffset inIdx)) factor)))))))
 )samurai";
 
 }  // namespace
@@ -122,10 +123,11 @@ Result MultiplyConstantImplNativeCudaSamurai::computeSubmit(const cudaStream_t& 
         return Result::ERROR;
     }
 
-    void* inputData = const_cast<void*>(static_cast<const void*>(inputBase + input.offsetBytes()));
+    void* inputData = const_cast<void*>(static_cast<const void*>(inputBase));
     void* outputData = outputBase + output.offsetBytes();
+    U64 inputOffset = input.offset();
     F32 factorVal = constant;
-    void* arguments[] = {&inputData, &outputData, &factorVal};
+    void* arguments[] = {&inputData, &outputData, &inputOffset, &factorVal};
 
     const Extent3D<U64> block = {kThreadsPerBlock, 1, 1};
     const Extent3D<U64> grid = {

@@ -49,7 +49,7 @@ std::string BuildRemoveIndicesSamuraiSource(const Tensor& input,
             "      (let ((inner (% idx {0}u64))\n"
             "            (axisIdx (% (/ idx {0}u64) {1}u64))\n"
             "            (outer (/ idx {2}u64))\n"
-            "            (srcIdx (+ (* (+ (* outer {3}u64) (load keptIndices axisIdx)) {0}u64) inner)))\n"
+            "            (srcIdx (+ inputOffsetWords (+ (* (+ (* outer {3}u64) (load keptIndices axisIdx)) {0}u64) inner))))\n"
             "        (store output idx (load input srcIdx)))\n",
             innerWords, outputAxisSize, outerStride, inputAxisSize
         );
@@ -80,7 +80,7 @@ std::string BuildRemoveIndicesSamuraiSource(const Tensor& input,
             }
         }
         body += jst::fmt::format(
-            "        (let ((srcIdx (+ (* sourceElem {0}u64) (% idx {0}u64))))\n"
+            "        (let ((srcIdx (+ inputOffsetWords (+ (* sourceElem {0}u64) (% idx {0}u64)))))\n"
             "          (store output idx (load input srcIdx))))\n",
             wordsPerElement
         );
@@ -90,9 +90,10 @@ std::string BuildRemoveIndicesSamuraiSource(const Tensor& input,
         "(kernel remove_indices_kernel\n"
         "  (workgroup 256 1 1)\n"
         "  (params\n"
-        "    (input       (Buf {0}))\n"
-        "    (output      (MutBuf {0}))\n"
-        "    (keptIndices (Buf U64)))\n"
+        "    (input            (Buf {0}))\n"
+        "    (output           (MutBuf {0}))\n"
+        "    (keptIndices      (Buf U64))\n"
+        "    (inputOffsetWords U64))\n"
         "  (let ((idx gid.x))\n"
         "    (when (< idx {1}u64)\n"
         "{2}"
@@ -189,10 +190,11 @@ Result RemoveIndicesImplNativeCudaSamurai::computeSubmit(const cudaStream_t& str
         return Result::ERROR;
     }
 
-    const void* inputData = inputBase + input.offsetBytes();
+    const void* inputData = inputBase;
     void* inputArgument = const_cast<void*>(inputData);
     void* outputData = outputBase + output.offsetBytes();
-    void* arguments[] = {&inputArgument, &outputData, &indicesData};
+    U64 inputOffsetWords = input.offsetBytes() / CopyWordSize(input);
+    void* arguments[] = {&inputArgument, &outputData, &indicesData, &inputOffsetWords};
 
     const Extent3D<U64> block = {kThreadsPerBlock, 1, 1};
     const Extent3D<U64> grid = {

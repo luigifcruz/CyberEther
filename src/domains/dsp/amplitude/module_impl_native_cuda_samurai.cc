@@ -34,8 +34,9 @@ constexpr const char* kAmplitudeKernelSource = R"samurai(
   (spec (N U64) (RANK U64) (CONTIGUOUS Bool) (T Type) (IS_COMPLEX Bool)
         (SHAPE (Array U64)) (STRIDE (Array U64)))
   (params
-    (input (Buf T))
-    (output (MutBuf F32))
+    (input        (Buf T))
+    (output       (MutBuf F32))
+    (inputOffset  U64)
     (scalingCoeff F32))
   (let ((idx gid.x))
     (when (< idx N)
@@ -49,7 +50,7 @@ constexpr const char* kAmplitudeKernelSource = R"samurai(
                 (set! rem (/ rem dim))
                 (+= acc (* coord (at STRIDE axis)))))
             (set! inIdx acc)))
-        (let ((raw (load input inIdx))
+        (let ((raw (load input (+ inputOffset inIdx)))
               (mag 0.0f))
           (when-const (== IS_COMPLEX 1)
             (let ((ar (abs raw.re))
@@ -155,11 +156,12 @@ Result AmplitudeImplNativeCudaSamurai::computeSubmit(const cudaStream_t& stream)
         return Result::ERROR;
     }
 
-    const void* inputData = inputBase + input.offsetBytes();
+    const void* inputData = inputBase;
     void* outputData = outputBase + output.offsetBytes();
     void* inputArgument = const_cast<void*>(inputData);
+    U64 inputOffset = input.offset();
     F32 coefficient = scalingCoeff;
-    void* arguments[] = {&inputArgument, &outputData, &coefficient};
+    void* arguments[] = {&inputArgument, &outputData, &inputOffset, &coefficient};
 
     const Extent3D<U64> block = {kThreadsPerBlock, 1, 1};
     const Extent3D<U64> grid = {

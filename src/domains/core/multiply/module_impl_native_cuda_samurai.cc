@@ -22,13 +22,15 @@ constexpr const char* kMultiplyKernelSource = R"samurai(
   (spec (N U64) (RANK U64) (CONTIGUOUS Bool) (T Type)
         (SHAPE (Array U64)) (STRIDE_A (Array U64)) (STRIDE_B (Array U64)))
   (params
-    (a (Buf T))
-    (b (Buf T))
-    (c (MutBuf T)))
+    (a       (Buf T))
+    (b       (Buf T))
+    (c       (MutBuf T))
+    (offsetA U64)
+    (offsetB U64))
   (let ((idx gid.x))
     (when (< idx N)
       (when-const (== CONTIGUOUS 1)
-        (store c idx (* (load a idx) (load b idx))))
+        (store c idx (* (load a (+ offsetA idx)) (load b (+ offsetB idx)))))
       (when-const (== CONTIGUOUS 0)
         (let ((rem idx)
               (idxA 0u64)
@@ -39,7 +41,7 @@ constexpr const char* kMultiplyKernelSource = R"samurai(
               (set! rem (/ rem dim))
               (+= idxA (* coord (at STRIDE_A axis)))
               (+= idxB (* coord (at STRIDE_B axis)))))
-          (store c idx (* (load a idxA) (load b idxB))))))))
+          (store c idx (* (load a (+ offsetA idxA)) (load b (+ offsetB idxB)))))))))
 )samurai";
 
 }  // namespace
@@ -119,18 +121,22 @@ Result MultiplyImplNativeCudaSamurai::computeSubmit(const cudaStream_t& stream) 
         return Result::SUCCESS;
     }
 
-    const auto* aBase = static_cast<const std::uint8_t*>(a.buffer().data());
-    const auto* bBase = static_cast<const std::uint8_t*>(b.buffer().data());
+    const Tensor& liveA = inputs().at("a").tensor;
+    const Tensor& liveB = inputs().at("b").tensor;
+    const auto* aBase = static_cast<const std::uint8_t*>(liveA.buffer().data());
+    const auto* bBase = static_cast<const std::uint8_t*>(liveB.buffer().data());
     auto* cBase = static_cast<std::uint8_t*>(c.buffer().data());
     if (!aBase || !bBase || !cBase) {
         JST_ERROR("[MODULE_MULTIPLY_SAMURAI] Missing device buffer.");
         return Result::ERROR;
     }
 
-    void* aData = const_cast<void*>(static_cast<const void*>(aBase + a.offsetBytes()));
-    void* bData = const_cast<void*>(static_cast<const void*>(bBase + b.offsetBytes()));
+    void* aData = const_cast<void*>(static_cast<const void*>(aBase));
+    void* bData = const_cast<void*>(static_cast<const void*>(bBase));
     void* cData = cBase + c.offsetBytes();
-    void* arguments[] = {&aData, &bData, &cData};
+    U64 offsetA = liveA.offset();
+    U64 offsetB = liveB.offset();
+    void* arguments[] = {&aData, &bData, &cData, &offsetA, &offsetB};
 
     const Extent3D<U64> block = {kThreadsPerBlock, 1, 1};
     const Extent3D<U64> grid = {

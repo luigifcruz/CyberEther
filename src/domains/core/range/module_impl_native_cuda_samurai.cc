@@ -19,10 +19,11 @@ constexpr const char* kRangeKernelSource = R"samurai(
   (workgroup 256 1 1)
   (spec (N U64) (RANK U64) (CONTIGUOUS Bool) (SHAPE (Array U64)) (STRIDE (Array U64)))
   (params
-    (input  (Buf F32))
-    (output (MutBuf F32))
-    (scale  F32)
-    (offset F32))
+    (input       (Buf F32))
+    (output      (MutBuf F32))
+    (inputOffset U64)
+    (scale       F32)
+    (offset      F32))
   (let ((idx gid.x))
     (when (< idx N)
       (let ((inIdx idx))
@@ -35,7 +36,7 @@ constexpr const char* kRangeKernelSource = R"samurai(
                 (set! rem (/ rem dim))
                 (+= acc (* coord (at STRIDE axis)))))
             (set! inIdx acc)))
-        (let ((norm (+ (* (load input inIdx) scale) offset))
+        (let ((norm (+ (* (load input (+ inputOffset inIdx)) scale) offset))
               (clamped (select (isfinite norm) norm (select (> norm 0.0f) 1.0f 0.0f))))
           (store output idx (select (== scale 0.0f) 0.5f clamped)))))))
 )samurai";
@@ -111,11 +112,12 @@ Result RangeImplNativeCudaSamurai::computeSubmit(const cudaStream_t& stream) {
         return Result::ERROR;
     }
 
-    void* inputData = const_cast<void*>(static_cast<const void*>(inputBase + input.offsetBytes()));
+    void* inputData = const_cast<void*>(static_cast<const void*>(inputBase));
     void* outputData = outputBase + output.offsetBytes();
+    U64 inputOffset = input.offset();
     F32 scale = scalingCoeff;
     F32 offset = offsetCoeff;
-    void* arguments[] = {&inputData, &outputData, &scale, &offset};
+    void* arguments[] = {&inputData, &outputData, &inputOffset, &scale, &offset};
 
     const Extent3D<U64> block = {kThreadsPerBlock, 1, 1};
     const Extent3D<U64> grid = {

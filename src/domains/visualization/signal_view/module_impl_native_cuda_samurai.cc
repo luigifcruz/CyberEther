@@ -30,6 +30,7 @@ constexpr const char* kLineplotSamuraiSource = R"samurai(
     (signalPoints            (MutBuf F32))
     (lineplotAveragingBuffer (MutBuf F32))
     (maxHoldPoints           (MutBuf F32))
+    (inputOffset             U64)
     (numberOfElements        U64)
     (numberOfBatches         U64)
     (inputBatchStride        U64)
@@ -43,7 +44,7 @@ constexpr const char* kLineplotSamuraiSource = R"samurai(
     (when (< idx numberOfElements)
       (let ((sum 0.0f))
         (for (batch 0u64 numberOfBatches)
-          (let ((val (load input (+ (* batch inputBatchStride) (* idx inputElementStride))))
+          (let ((val (load input (+ inputOffset (* batch inputBatchStride) (* idx inputElementStride))))
                 (clean (select (isfinite val) val (select (> val 0.0f) 1.0f 0.0f))))
             (+= sum clean)))
         (let ((amp (- (* sum normalizationFactor) 1.0f)))
@@ -74,6 +75,7 @@ constexpr const char* kHistoryCopySamuraiSource = R"samurai(
   (params
     (input              (Buf F32))
     (history            (MutBuf F32))
+    (inputOffset        U64)
     (elementCount       U64)
     (inputElementStride U64)
     (inputBatchStride   U64)
@@ -88,7 +90,8 @@ constexpr const char* kHistoryCopySamuraiSource = R"samurai(
             (element (% idx elementCount))
             (sourceBatch (+ sourceRow retainedBatch))
             (destinationBatch (% (+ destinationRow retainedBatch) height))
-            (val (load input (+ (* sourceBatch inputBatchStride)
+            (val (load input (+ inputOffset
+                                (* sourceBatch inputBatchStride)
                                 (* element inputElementStride))))
             (clean (select (isfinite val) val (select (> val 0.0f) 1.0f 0.0f))))
         (store history (+ (* destinationBatch elementCount) element) clean)))))
@@ -101,6 +104,7 @@ constexpr const char* kWaterfallAverageSamuraiSource = R"samurai(
     (input                    (Buf F32))
     (waterfallBins            (MutBuf F32))
     (waterfallAveragingBuffer (MutBuf F64))
+    (inputOffset              U64)
     (elementCount             U64)
     (numberOfBatches          U64)
     (inputElementStride       U64)
@@ -118,7 +122,8 @@ constexpr const char* kWaterfallAverageSamuraiSource = R"samurai(
                    0.0))
             (outputRow 0u64))
         (for (batch 0u64 numberOfBatches)
-          (let ((val (load input (+ (* batch inputBatchStride)
+          (let ((val (load input (+ inputOffset
+                                    (* batch inputBatchStride)
                                     (* element inputElementStride))))
                 (clean (select (isfinite val) val (select (> val 0.0f) 1.0f 0.0f))))
             (+= sum (cast F64 clean))
@@ -330,8 +335,9 @@ Result SignalViewImplNativeCudaSamurai::computeSubmit(const cudaStream_t& stream
         return Result::ERROR;
     }
 
-    const void* inputData = inputBase + input.offsetBytes();
+    const void* inputData = inputBase;
     void* inputArgument = const_cast<void*>(inputData);
+    U64 inputOffset = input.offset();
     const Extent3D<U64> block = {kThreadsPerBlock, 1, 1};
     bool updateMaxHold = false;
     if (lineplotEnabled) {
@@ -354,6 +360,7 @@ Result SignalViewImplNativeCudaSamurai::computeSubmit(const cudaStream_t& stream
             &signalData,
             &averageData,
             &maxHoldData,
+            &inputOffset,
             &numberOfElements,
             &numberOfBatches,
             &inputBatchStride,
@@ -396,6 +403,7 @@ Result SignalViewImplNativeCudaSamurai::computeSubmit(const cudaStream_t& stream
                 &inputArgument,
                 &waterfallData,
                 &averageData,
+                &inputOffset,
                 &numberOfElements,
                 &numberOfBatches,
                 &inputElementStride,
@@ -418,6 +426,7 @@ Result SignalViewImplNativeCudaSamurai::computeSubmit(const cudaStream_t& stream
             void* waterfallArguments[] = {
                 &inputArgument,
                 &waterfallData,
+                &inputOffset,
                 &numberOfElements,
                 &inputElementStride,
                 &inputBatchStride,
@@ -454,6 +463,7 @@ Result SignalViewImplNativeCudaSamurai::computeSubmit(const cudaStream_t& stream
         void* densityArguments[] = {
             &inputArgument,
             &densityData,
+            &inputOffset,
             &numberOfElements,
             &inputElementStride,
             &inputBatchStride,
