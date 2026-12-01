@@ -6,6 +6,7 @@
 #include <jetstream/runtime_context_native_vulkan.hh>
 
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <unordered_map>
 #include <unordered_set>
@@ -136,8 +137,7 @@ NativeVulkanRuntimeContext::BufferBinding NativeVulkanRuntimeContext::makeBuffer
     }
     const auto& state = Backend::State<DeviceType::Vulkan>();
     if (state->isAvailable()) {
-        VkPhysicalDeviceProperties props{};
-        vkGetPhysicalDeviceProperties(state->getPhysicalDevice(), &props);
+        const auto& props = state->getPhysicalDeviceProperties();
         if (range > props.limits.maxStorageBufferRange) {
             JST_ERROR("[RUNTIME_CONTEXT_NATIVE_VULKAN] Buffer range {} exceeds maxStorageBufferRange ({}).",
                       range, props.limits.maxStorageBufferRange);
@@ -480,8 +480,7 @@ Result NativeVulkanRuntimeContext::scheduleKernel(const std::string& name,
 
     const auto& state = Backend::State<DeviceType::Vulkan>();
     VkDevice device = state->getDevice();
-    VkPhysicalDeviceProperties props{};
-    vkGetPhysicalDeviceProperties(state->getPhysicalDevice(), &props);
+    const auto& props = state->getPhysicalDeviceProperties();
     if (grid.x > props.limits.maxComputeWorkGroupCount[0] ||
         grid.y > props.limits.maxComputeWorkGroupCount[1] ||
         grid.z > props.limits.maxComputeWorkGroupCount[2]) {
@@ -564,9 +563,21 @@ Result NativeVulkanRuntimeContext::scheduleKernel(const std::string& name,
                 return Result::ERROR;
             }
 
-            std::vector<VkDescriptorBufferInfo> bufInfos(effectiveBuffers.size());
-            std::vector<VkWriteDescriptorSet> writes(effectiveBuffers.size());
-            for (std::size_t i = 0; i < effectiveBuffers.size(); ++i) {
+            constexpr std::size_t kStackBindings = 16;
+            const std::size_t bufCount = effectiveBuffers.size();
+            std::array<VkDescriptorBufferInfo, kStackBindings> stackBufInfos{};
+            std::array<VkWriteDescriptorSet, kStackBindings> stackWrites{};
+            std::vector<VkDescriptorBufferInfo> heapBufInfos;
+            std::vector<VkWriteDescriptorSet> heapWrites;
+            VkDescriptorBufferInfo* bufInfos = stackBufInfos.data();
+            VkWriteDescriptorSet* writes = stackWrites.data();
+            if (bufCount > kStackBindings) {
+                heapBufInfos.resize(bufCount);
+                heapWrites.resize(bufCount);
+                bufInfos = heapBufInfos.data();
+                writes = heapWrites.data();
+            }
+            for (std::size_t i = 0; i < bufCount; ++i) {
                 bufInfos[i].buffer = effectiveBuffers[i].buffer;
                 bufInfos[i].offset = effectiveBuffers[i].offset;
                 bufInfos[i].range = effectiveBuffers[i].range;
@@ -579,7 +590,7 @@ Result NativeVulkanRuntimeContext::scheduleKernel(const std::string& name,
                 writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
                 writes[i].pBufferInfo = &bufInfos[i];
             }
-            vkUpdateDescriptorSets(device, static_cast<U32>(writes.size()), writes.data(), 0, nullptr);
+            vkUpdateDescriptorSets(device, static_cast<U32>(bufCount), writes, 0, nullptr);
             kernel.descriptorSets.push_back(descSet);
             kernel.boundBuffers.push_back(std::move(effectiveBuffers));
         }

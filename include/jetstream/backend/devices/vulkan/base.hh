@@ -75,6 +75,10 @@ class JETSTREAM_API Vulkan {
         return physicalDevice;
     }
 
+    constexpr const VkPhysicalDeviceProperties& getPhysicalDeviceProperties() const {
+        return properties;
+    }
+
     constexpr VkInstance& getInstance() {
         return instance;
     }
