@@ -4,6 +4,11 @@
 #include "jetstream/module.hh"
 #include "jetstream/runtime.hh"
 
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+#include "jetstream/backend/base.hh"
+#include "jetstream/backend/devices/vulkan/helpers.hh"
+#endif
+
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -18,6 +23,7 @@ struct TestContext::Impl {
 
     std::unordered_map<std::string, Tensor> cpuInputs;
     std::unordered_map<std::string, Tensor> cpuOutputs;
+    std::vector<std::pair<Tensor, Tensor>> copiedInputs;
     Parser::Map config;
 
     std::shared_ptr<Module> module;
@@ -29,6 +35,7 @@ struct TestContext::Impl {
     }
 
     Result cleanup() {
+        copiedInputs.clear();
         Result result = Result::SUCCESS;
 
         if (runtime) {
@@ -51,6 +58,30 @@ struct TestContext::Impl {
         return result;
     }
 
+    Result syncCopiedInputs() {
+        for (auto& [cpuTensor, deviceTensor] : copiedInputs) {
+            const U64 bytes = cpuTensor.buffer().sizeBytes();
+            if (bytes != deviceTensor.buffer().sizeBytes()) {
+                JST_ERROR("[TESTING] Copied input buffer size changed ({} -> {}).",
+                          deviceTensor.buffer().sizeBytes(), bytes);
+                return Result::ERROR;
+            }
+            if (bytes == 0) {
+                continue;
+            }
+            if (deviceTensor.buffer().device() == cpuTensor.buffer().device()) {
+                JST_CHECK(deviceTensor.buffer().copyFrom(cpuTensor.buffer()));
+            } else if (deviceTensor.buffer().hostData() != nullptr && cpuTensor.buffer().hostData() != nullptr) {
+                std::memcpy(const_cast<void*>(deviceTensor.buffer().hostData()), cpuTensor.buffer().hostData(), bytes);
+            } else {
+                Buffer mapped;
+                JST_CHECK(mapped.create(deviceTensor.device(), cpuTensor.buffer()));
+                JST_CHECK(deviceTensor.buffer().copyFrom(mapped));
+            }
+        }
+        return Result::SUCCESS;
+    }
+
     Result snapshotOutputs() {
         for (const auto& [name, entry] : module->outputs()) {
             if (entry.tensor.device() == DeviceType::CPU) {
@@ -60,9 +91,13 @@ struct TestContext::Impl {
                        entry.tensor.offset() == 0 &&
                        entry.tensor.sizeBytes() == entry.tensor.buffer().sizeBytes()) {
                 Tensor cpuOutput;
+                const bool isScalar = (entry.tensor.rank() == 0);
                 JST_CHECK(cpuOutput.create(DeviceType::CPU,
                                            entry.tensor.dtype(),
-                                           entry.tensor.shape()));
+                                           isScalar ? Shape{1} : entry.tensor.shape()));
+                if (isScalar) {
+                    JST_CHECK(cpuOutput.slice({0}));
+                }
 
                 Tensor deviceMappedOutput;
                 JST_CHECK(deviceMappedOutput.create(entry.tensor.device(), cpuOutput));
@@ -70,6 +105,27 @@ struct TestContext::Impl {
                 JST_CHECK(cpuOutput.propagateAttributes(entry.tensor));
 
                 cpuOutputs[name] = cpuOutput;
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+            } else if (entry.tensor.device() == DeviceType::Vulkan &&
+                       entry.tensor.buffer().hostData() == nullptr) {
+                const U64 backingBytes = entry.tensor.buffer().sizeBytes();
+                Buffer::Config stagingConfig{};
+                stagingConfig.residency = Residency::Shared;
+                Buffer stagingBuffer;
+                JST_CHECK(stagingBuffer.create(DeviceType::Vulkan, backingBytes, stagingConfig));
+                if (backingBytes > 0) {
+                    const auto& vkState = Backend::State<DeviceType::Vulkan>();
+                    JST_CHECK(Backend::SubmitOnce(vkState->getDevice(),
+                                                  vkState->getPhysicalDevice(),
+                                                  vkState->getComputeQueue(),
+                                                  [&](VkCommandBuffer& cmd) {
+                        return stagingBuffer.copyFrom(entry.tensor.buffer(), static_cast<void*>(cmd));
+                    }));
+                }
+                Tensor cpuOutput;
+                JST_CHECK(detail::CopyTensorToDevice(cpuOutput, DeviceType::CPU, entry.tensor, {}, &stagingBuffer));
+                cpuOutputs[name] = cpuOutput;
+#endif
             } else {
                 cpuOutputs[name] = Tensor(DeviceType::CPU, entry.tensor);
             }
@@ -121,24 +177,36 @@ Result TestContext::start() {
         return Result::ERROR;
     }
 
+    std::shared_ptr<Module> builtModule;
     JST_CHECK(Registry::BuildModule(
         pimpl->moduleType,
         pimpl->deviceType,
         pimpl->runtimeType,
         pimpl->providerType,
-        pimpl->module));
+        builtModule));
 
     TensorMap deviceInputs;
+    std::vector<std::pair<Tensor, Tensor>> pendingCopiedInputs;
     for (auto& [name, cpuTensor] : pimpl->cpuInputs) {
-        if (pimpl->deviceType == DeviceType::CPU) {
+        if (pimpl->deviceType == DeviceType::CPU || cpuTensor.device() == pimpl->deviceType) {
             deviceInputs[name].requested("test", name);
             deviceInputs[name].tensor = cpuTensor;
         } else {
-            Tensor deviceTensor(pimpl->deviceType, cpuTensor);
+            Tensor deviceTensor;
+            if (deviceTensor.create(pimpl->deviceType, cpuTensor) != Result::SUCCESS) {
+                Buffer::Config fallbackConfig{};
+                if (pimpl->deviceType == DeviceType::Vulkan) {
+                    fallbackConfig.residency = Residency::Shared;
+                }
+                JST_CHECK(detail::CopyTensorToDevice(deviceTensor, pimpl->deviceType, cpuTensor, fallbackConfig));
+                pendingCopiedInputs.emplace_back(cpuTensor, deviceTensor);
+            }
             deviceInputs[name].requested("test", name);
             deviceInputs[name].tensor = deviceTensor;
         }
     }
+
+    pimpl->module = std::move(builtModule);
 
     auto createResult = pimpl->module->create("test", pimpl->config, deviceInputs);
     if (createResult != Result::SUCCESS) {
@@ -159,6 +227,7 @@ Result TestContext::start() {
         return runtimeCreateResult;
     }
 
+    pimpl->copiedInputs = std::move(pendingCopiedInputs);
     return Result::SUCCESS;
 }
 
@@ -167,6 +236,8 @@ Result TestContext::compute() {
         JST_ERROR("[TESTING] Test context session is not active: {}", pimpl->moduleType);
         return Result::ERROR;
     }
+
+    JST_CHECK(pimpl->syncCopiedInputs());
 
     std::unordered_set<std::string> skippedModules;
     std::unordered_set<std::string> stalledModules;

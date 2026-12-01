@@ -111,10 +111,12 @@ constexpr U16 OpGroupNonUniformShuffle = 345;
 constexpr U32 CapShader = 1;
 constexpr U32 CapFloat64 = 10;
 constexpr U32 CapInt64 = 11;
+constexpr U32 CapInt16 = 22;
 constexpr U32 CapInt8 = 39;
 constexpr U32 CapGroupNonUniform = 61;
 constexpr U32 CapGroupNonUniformBallot = 64;
 constexpr U32 CapGroupNonUniformShuffle = 65;
+constexpr U32 CapStorageBuffer16BitAccess = 4433;
 constexpr U32 CapStorageBuffer8BitAccess = 4448;
 constexpr U32 CapPhysicalStorageBufferAddresses = 5347;
 
@@ -184,6 +186,7 @@ class SpirvEmitter {
         constU64.clear();
         constF32.clear();
         valId.clear();
+        u64AddArgs.clear();
         bufVarIds.clear();
         sharedVarIds.clear();
         localVarIds.clear();
@@ -194,10 +197,25 @@ class SpirvEmitter {
         pushOp(caps, spv::OpCapability, {spv::CapShader});
         if (ir.usesInt64 || ir.usesPtrMemory) pushOp(caps, spv::OpCapability, {spv::CapInt64});
         if (ir.usesFloat64) pushOp(caps, spv::OpCapability, {spv::CapFloat64});
+        bool usesBuf8 = false;
+        bool usesBuf16 = false;
+        for (const auto& bp : ir.bufParams) {
+            if (bp.elemType == IRType::I8 || bp.elemType == IRType::U8) usesBuf8 = true;
+            if (bp.elemType == IRType::I16 || bp.elemType == IRType::U16) usesBuf16 = true;
+        }
         if (ir.usesInt8) {
             pushOp(caps, spv::OpCapability, {spv::CapInt8});
+        }
+        if (usesBuf8) {
             pushOp(caps, spv::OpCapability, {spv::CapStorageBuffer8BitAccess});
             pushOpStr(exts, spv::OpExtension, "SPV_KHR_8bit_storage");
+        }
+        if (ir.usesInt16) {
+            pushOp(caps, spv::OpCapability, {spv::CapInt16});
+        }
+        if (usesBuf16) {
+            pushOp(caps, spv::OpCapability, {spv::CapStorageBuffer16BitAccess});
+            pushOpStr(exts, spv::OpExtension, "SPV_KHR_16bit_storage");
         }
         if (ir.usesPtrMemory) {
             pushOp(caps, spv::OpCapability, {spv::CapPhysicalStorageBufferAddresses});
@@ -343,10 +361,34 @@ class SpirvEmitter {
     std::unordered_map<U64, U32> constU64;
     std::unordered_map<U32, U32> constF32;
     std::unordered_map<ValueId, U32> valId;
+    std::unordered_map<ValueId, std::pair<ValueId, ValueId>> u64AddArgs;
     std::unordered_map<U32, U32> builtinVars;
     std::vector<U32> bufVarIds, sharedVarIds, localVarIds, interfaceIds;
 
     U32 allocId() { return nextId++; }
+
+    U32 emitIndexU32(const ValueId v) {
+        std::unordered_map<ValueId, U32> memo;
+        return emitIndexU32Impl(v, memo);
+    }
+
+    U32 emitIndexU32Impl(const ValueId v, std::unordered_map<ValueId, U32>& memo) {
+        if (const auto mit = memo.find(v); mit != memo.end()) {
+            return mit->second;
+        }
+        U32 out = 0;
+        if (kernelIr->typeOf(v) == IRType::U32) {
+            out = val(v);
+        } else if (const auto it = u64AddArgs.find(v); it != u64AddArgs.end()) {
+            const U32 a32 = emitIndexU32Impl(it->second.first, memo);
+            const U32 b32 = emitIndexU32Impl(it->second.second, memo);
+            out = emitOp(spv::OpIAdd, getType(IRType::U32), {a32, b32});
+        } else {
+            out = emitOp(spv::OpUConvert, getType(IRType::U32), {val(v)});
+        }
+        memo[v] = out;
+        return out;
+    }
 
     static void append(std::vector<U32>& dst, const std::vector<U32>& src) {
         dst.insert(dst.end(), src.begin(), src.end());
@@ -583,6 +625,9 @@ class SpirvEmitter {
             case OpCode::Add:
                 res = emitOp(IsIRFloat(in.type) ? spv::OpFAdd : spv::OpIAdd,
                              getType(in.type), {val(in.args[0]), val(in.args[1])});
+                if (in.type == IRType::U64 && in.id != kInvalidValue) {
+                    u64AddArgs[in.id] = {in.args[0], in.args[1]};
+                }
                 break;
             case OpCode::Sub:
                 res = emitOp(IsIRFloat(in.type) ? spv::OpFSub : spv::OpISub,
@@ -845,7 +890,7 @@ class SpirvEmitter {
             case OpCode::BufLoadStreaming: {
                 const U32 elemT = getType(in.type);
                 const U32 ptrT = getPtrType(spv::SCStorageBuffer, elemT);
-                const U32 idx32 = emitOp(spv::OpUConvert, getType(IRType::U32), {val(in.args[0])});
+                const U32 idx32 = emitIndexU32(in.args[0]);
                 const U32 ptr = emitOp(spv::OpAccessChain, ptrT,
                                        {bufVarIds[in.paramIndex], getConstU32(0), idx32});
                 res = emitOp(spv::OpLoad, elemT, {ptr});
@@ -855,7 +900,7 @@ class SpirvEmitter {
                 const IRType vt = kernelIr->typeOf(in.args[1]);
                 const U32 elemT = getType(vt);
                 const U32 ptrT = getPtrType(spv::SCStorageBuffer, elemT);
-                const U32 idx32 = emitOp(spv::OpUConvert, getType(IRType::U32), {val(in.args[0])});
+                const U32 idx32 = emitIndexU32(in.args[0]);
                 const U32 ptr = emitOp(spv::OpAccessChain, ptrT,
                                        {bufVarIds[in.paramIndex], getConstU32(0), idx32});
                 pushOp(fnBody, spv::OpStore, {ptr, val(in.args[1])});
@@ -867,7 +912,7 @@ class SpirvEmitter {
                 }
                 const U32 elemT = getType(in.type);
                 const U32 ptrT = getPtrType(spv::SCStorageBuffer, elemT);
-                const U32 idx32 = emitOp(spv::OpUConvert, getType(IRType::U32), {val(in.args[0])});
+                const U32 idx32 = emitIndexU32(in.args[0]);
                 const U32 ptr = emitOp(spv::OpAccessChain, ptrT,
                                        {bufVarIds[in.paramIndex], getConstU32(0), idx32});
                 res = emitOp(spv::OpAtomicIAdd, elemT,

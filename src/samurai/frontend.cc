@@ -417,6 +417,7 @@ class FrontendCompiler {
                     bp.binding = binding++;
                     bp.cudaArgIndex = cudaArg++;
                     if (bp.elemType == IRType::I8 || bp.elemType == IRType::U8) ir.usesInt8 = true;
+                    if (bp.elemType == IRType::I16 || bp.elemType == IRType::U16) ir.usesInt16 = true;
                     if (bp.elemType == IRType::I64 || bp.elemType == IRType::U64) ir.usesInt64 = true;
                     if (bp.elemType == IRType::F64) ir.usesFloat64 = true;
                     const U32 bpIdx = static_cast<U32>(ir.bufParams.size());
@@ -435,6 +436,8 @@ class FrontendCompiler {
                     sp.cudaArgIndex = cudaArg++;
                     if (irt == IRType::I64 || irt == IRType::U64) ir.usesInt64 = true;
                     if (irt == IRType::F64) ir.usesFloat64 = true;
+                    if (irt == IRType::I16 || irt == IRType::U16) ir.usesInt16 = true;
+                    if (irt == IRType::I8  || irt == IRType::U8)  ir.usesInt8  = true;
                     pushOffset += sz;
                     const U32 spIdx = static_cast<U32>(ir.scalarParams.size());
                     ir.scalarParams.push_back(sp);
@@ -774,6 +777,8 @@ class FrontendCompiler {
             sv.name = name;
             sv.elemType = componentIRType(elemDt);
             sv.count = total * comps;
+            if (sv.elemType == IRType::I16 || sv.elemType == IRType::U16) ir.usesInt16 = true;
+            if (sv.elemType == IRType::I8  || sv.elemType == IRType::U8)  ir.usesInt8  = true;
             const U32 svId = static_cast<U32>(ir.sharedVars.size());
             ir.sharedVars.push_back(sv);
             arrays[name] = ArrayBinding{elemDt, std::move(dims), true, svId, {}};

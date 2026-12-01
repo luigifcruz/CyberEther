@@ -229,7 +229,10 @@ Result FrameCaptureVulkan::destroy() {
 
     auto& device = Backend::State<DeviceType::Vulkan>()->getDevice();
 
-    vkDeviceWaitIdle(device);
+    {
+        std::lock_guard<std::mutex> queueLock(Backend::VulkanQueueMutex());
+        vkDeviceWaitIdle(device);
+    }
 
     for (U32 i = 0; i < Impl::MAX_FRAMES_IN_FLIGHT; i++) {
         if (pimpl->fences[i] != VK_NULL_HANDLE) {
@@ -378,9 +381,12 @@ Result FrameCaptureVulkan::captureFrame() {
     submitInfo.pCommandBuffers = &commandBuffer;
 
     auto& graphicsQueue = Backend::State<DeviceType::Vulkan>()->getGraphicsQueue();
-    JST_VK_CHECK(vkQueueSubmit(graphicsQueue, 1, &submitInfo, pimpl->fences[pimpl->currentCaptureIndex]), [&]{
-        JST_ERROR("[CAPTURE] Failed to submit command buffer.");
-    });
+    {
+        std::lock_guard<std::mutex> queueLock(Backend::VulkanQueueMutex());
+        JST_VK_CHECK(vkQueueSubmit(graphicsQueue, 1, &submitInfo, pimpl->fences[pimpl->currentCaptureIndex]), [&]{
+            JST_ERROR("[CAPTURE] Failed to submit command buffer.");
+        });
+    }
 
     {
         std::lock_guard<std::mutex> lock(pimpl->frameMutex);

@@ -2,6 +2,7 @@
 #define JETSTREAM_BACKEND_DEVICE_VULKAN_HH
 
 #include <set>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -90,6 +91,10 @@ class JETSTREAM_API Vulkan {
         return computeQueue;
     }
 
+    constexpr U32 getComputeQueueFamily() const {
+        return computeQueueFamily;
+    }
+
     constexpr VkDescriptorPool& getDescriptorPool() {
         return descriptorPool;
     }
@@ -105,6 +110,8 @@ class JETSTREAM_API Vulkan {
     constexpr VkCommandBuffer& getDefaultCommandBuffer() {
         return defaultCommandBuffer;
     }
+
+    std::mutex& getQueueMutex();
 
  private:
     Config config;
@@ -146,6 +153,7 @@ class JETSTREAM_API Vulkan {
     } cache;
 
     VkDebugReportCallbackEXT debugReportCallback{};
+    U32 computeQueueFamily = 0;
 
     std::set<std::string> getRequiredInstanceExtensions();
     std::set<std::string> getOptionalInstanceExtensions();

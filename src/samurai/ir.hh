@@ -207,6 +207,7 @@ struct KernelIR {
     U32 pushConstantBytes = 0;
     bool usesPtrMemory = false;
     bool usesInt8 = false;
+    bool usesInt16 = false;
     bool usesInt64 = false;
     bool usesFloat64 = false;
     bool usesDp4a = false;
@@ -224,6 +225,7 @@ struct KernelIR {
         const ValueId id = nextValueId++;
         valueTypes.push_back(t);
         if (t == IRType::I8 || t == IRType::U8) usesInt8 = true;
+        if (t == IRType::I16 || t == IRType::U16) usesInt16 = true;
         if (t == IRType::I64 || t == IRType::U64) usesInt64 = true;
         if (t == IRType::F64) usesFloat64 = true;
         return id;

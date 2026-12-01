@@ -224,9 +224,12 @@ bool Implementation::created() const {
 }
 
 Result Implementation::rebuildFramebuffer() {
-    JST_VK_CHECK(vkQueueWaitIdle(Backend::State<DeviceType::Vulkan>()->getGraphicsQueue()), [&]{
-        JST_ERROR("[VULKAN] Can't wait for graphics queue to finish for surface destruction.");
-    });
+    {
+        std::lock_guard<std::mutex> queueLock(Backend::VulkanQueueMutex());
+        JST_VK_CHECK(vkQueueWaitIdle(Backend::State<DeviceType::Vulkan>()->getGraphicsQueue()), [&]{
+            JST_ERROR("[VULKAN] Can't wait for graphics queue to finish for surface destruction.");
+        });
+    }
 
     if (config.multisampled) {
         framebuffer->size(requestedSize);
