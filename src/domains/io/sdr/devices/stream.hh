@@ -63,9 +63,11 @@ class JETSTREAM_API Stream {
                                          std::chrono::milliseconds timeout);
 
  protected:
+    virtual Result validate(const Settings& settings) const;
     virtual Result apply(const Settings& settings) = 0;
     virtual Result open() = 0;
     virtual void close() = 0;
+    virtual void disableBiasTee();
     virtual Result tune(F64 frequency) = 0;
     virtual Result setAutomaticGain(bool automaticGain) = 0;
     virtual Result setGain(F64 gain) = 0;
@@ -81,10 +83,11 @@ class JETSTREAM_API Stream {
     F64 defaultSettlingTime = 0.0;
 
  private:
-    Result configure(const Settings& settings);
+    Result validateSettings(const Settings& settings, F64 guardRate) const;
+    Result configure(const Settings& settings, std::optional<F64> guardRate = std::nullopt);
     Result setSettlingTime(F64 settlingTime);
-    Result restart(const Settings& settings, const Settings& previous);
-    Result restore(const Settings& previous, Result failure);
+    Result restart(const Settings& settings, const Settings& previous, F64 previousRate);
+    Result restore(const Settings& previous, Result failure, F64 previousRate);
 
     std::atomic<U64> currentGeneration{0};
 };

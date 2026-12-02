@@ -53,6 +53,7 @@ class BirriaSdrStream final : public Stream {
     Device::Capture read(std::span<std::byte> samples, std::chrono::milliseconds timeout) override;
 
  protected:
+    Result validate(const Settings& settings) const override;
     Result apply(const Settings& settings) override;
     Result open() override;
     void close() override;
@@ -116,6 +117,22 @@ Result BirriaSdrStream::connect(const Device::Info& info) {
     deviceCapabilities.formats = {{}, {DataType::CI16, SampleScale}};
     defaultSettlingTime = SettlingTime;
     appliedSettings.gainRange = Device::Range{0.0, static_cast<F64>(BirriaSdrSettings::MaxGain)};
+    return Result::SUCCESS;
+}
+
+Result BirriaSdrStream::validate(const Settings& settings) const {
+    JST_CHECK(Stream::validate(settings));
+    const F64 rate = settings.sampleRate == requestedSettings.sampleRate &&
+                             appliedSettings.sampleRate > 0.0
+        ? appliedSettings.sampleRate
+        : settings.sampleRate;
+    const F64 seconds = settings.settlingTime >= 0.0 ? settings.settlingTime : defaultSettlingTime;
+    const U64 settle = GuardSamples(seconds, rate);
+    const U64 stale = StaleSamples(rate);
+    if (settle > std::numeric_limits<U64>::max() - stale) {
+        JST_ERROR("[SDR_BIRRIASDR] Settling guard exceeds the sample count range.");
+        return Result::ERROR;
+    }
     return Result::SUCCESS;
 }
 
@@ -252,14 +269,19 @@ Result BirriaSdrStream::setFrequency(const F64 frequency) {
 }
 
 Result BirriaSdrStream::tune(const F64 frequency) {
+    const U64 settle = guard();
+    const U64 stale = StaleSamples(appliedSettings.sampleRate);
+    if (settle > std::numeric_limits<U64>::max() - stale) {
+        JST_ERROR("[SDR_BIRRIASDR] Settling guard exceeds the sample count range.");
+        return Result::ERROR;
+    }
     JST_CHECK(setFrequency(frequency));
     requestedSettings.frequency = frequency;
     if (!worker.joinable()) {
         return Result::SUCCESS;
     }
     queueGeneration = nextGeneration();
-    queue.retune(queueGeneration, 0, guard() + StaleSamples(appliedSettings.sampleRate),
-                 appliedSettings.frequency);
+    queue.retune(queueGeneration, 0, settle + stale, appliedSettings.frequency);
     return Result::SUCCESS;
 }
 

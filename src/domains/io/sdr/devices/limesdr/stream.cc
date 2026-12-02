@@ -64,6 +64,7 @@ class LimeSdrStream final : public Stream {
                                  std::chrono::milliseconds timeout) override;
 
  protected:
+    Result validate(const Settings& settings) const override;
     Result apply(const Settings& settings) override;
     Result open() override;
     void close() override;
@@ -244,6 +245,68 @@ Result LimeSdrStream::CheckFrequency(const U64 channels, const F64 frequency) {
     return Result::SUCCESS;
 }
 
+Result LimeSdrStream::validate(const Settings& settings) const {
+    const std::vector<Device::Range> frequencyRanges = {{
+        settings.receiveChannels > 1 ? std::max(tunableRange.minimum, MinMultiChannelFrequency)
+                                     : tunableRange.minimum,
+        tunableRange.maximum,
+    }};
+    JST_CHECK(CheckFrequency(settings.receiveChannels, settings.frequency));
+    if (!Device::Range::Contains(frequencyRanges, settings.frequency)) {
+        JST_ERROR("[SDR_LIMESDR] Frequency ({:.3f} MHz) not supported. Use {}.",
+                  settings.frequency / 1e6,
+                  Device::Range::Describe(frequencyRanges));
+        return Result::ERROR;
+    }
+    const auto& antennas = deviceCapabilities.antennas;
+    std::vector<std::optional<U8>> antennaPaths(settings.receiveChannels);
+    for (U64 i = 0; i < settings.receiveChannels; ++i) {
+        const auto& name = i < settings.channelAntennas.size() ? settings.channelAntennas[i]
+                                                               : settings.antenna;
+        if (name.empty()) {
+            if (autoLowAntenna) {
+                antennaPaths[i] = AutoAntenna;
+            }
+            continue;
+        }
+        const auto antenna = std::find(antennas.begin(), antennas.end(), name);
+        if (antenna == antennas.end()) {
+            JST_ERROR("[SDR_LIMESDR] Receive antenna '{}' is not supported.", name);
+            return Result::ERROR;
+        }
+        antennaPaths[i] = antennaIndices[antenna - antennas.begin()];
+    }
+    std::optional<U8> switchPath;
+    bool switchConflict = false;
+    for (const auto& path : antennaPaths) {
+        if (path) {
+            switchConflict = switchConflict || (switchPath && *switchPath != *path);
+            switchPath = path;
+        }
+    }
+    if (sharedAntenna && switchConflict) {
+        JST_ERROR("[SDR_LIMESDR] LimeSDR XTRX routes every receiver through one antenna "
+                  "switch. Select the same Antenna on each receiver.");
+        return Result::ERROR;
+    }
+    if (device && stream && settings.receiveChannels == receiveChannels &&
+        settings.sampleRate == requestedSettings.sampleRate) {
+        const F64 oscillator = std::max(settings.frequency, MinOscillatorFrequency);
+        const F64 offset = oscillator - settings.frequency;
+        if (offset > 0.0) {
+            U32 rfRate = 0;
+            const F64 hostRate = device->GetSampleRate(0, lime::TRXDir::Rx, 0, &rfRate);
+            if (rfRate > 0 && offset + hostRate / 2.0 >= rfRate / 2.0) {
+                JST_ERROR("[SDR_LIMESDR] Frequency ({:.3f} MHz) is out of reach of the receive "
+                          "mixer at {:.3f} MS/s. Raise the frequency or lower the sample rate.",
+                          settings.frequency / 1e6, hostRate / 1e6);
+                return Result::ERROR;
+            }
+        }
+    }
+    return Result::SUCCESS;
+}
+
 Result LimeSdrStream::apply(const Settings& settings) {
     if (stream) {
         disconnect();
@@ -255,7 +318,7 @@ Result LimeSdrStream::apply(const Settings& settings) {
             return result;
         }
     }
-    deviceCapabilities.frequencyRanges = {{
+    const std::vector<Device::Range> frequencyRanges = {{
         settings.receiveChannels > 1 ? std::max(tunableRange.minimum, MinMultiChannelFrequency)
                                      : tunableRange.minimum,
         tunableRange.maximum,
@@ -266,10 +329,10 @@ Result LimeSdrStream::apply(const Settings& settings) {
         return Result::ERROR;
     }
     JST_CHECK(CheckFrequency(settings.receiveChannels, settings.frequency));
-    if (!Device::Range::Contains(deviceCapabilities.frequencyRanges, settings.frequency)) {
+    if (!Device::Range::Contains(frequencyRanges, settings.frequency)) {
         JST_ERROR("[SDR_LIMESDR] Frequency ({:.3f} MHz) not supported. Use {}.",
                   settings.frequency / 1e6,
-                  Device::Range::Describe(deviceCapabilities.frequencyRanges));
+                  Device::Range::Describe(frequencyRanges));
         return Result::ERROR;
     }
     const auto& antennas = deviceCapabilities.antennas;
@@ -380,6 +443,7 @@ Result LimeSdrStream::apply(const Settings& settings) {
         return Result::ERROR;
     }
 
+    deviceCapabilities.frequencyRanges = frequencyRanges;
     requestedSettings = settings;
     appliedSettings.sampleRate = hostRate;
     appliedSettings.frequency = frequency;
@@ -392,11 +456,6 @@ Result LimeSdrStream::apply(const Settings& settings) {
 Result LimeSdrStream::setCarrier(const F64 frequency) {
     const F64 oscillator = std::max(frequency, MinOscillatorFrequency);
     const F64 offset = oscillator - frequency;
-    if (device->SetFrequency(0, lime::TRXDir::Rx, 0, oscillator) != lime::OpStatus::Success) {
-        JST_ERROR("[SDR_LIMESDR] Failed to tune to {:.3f} MHz: {}", frequency / 1e6,
-                  lime::GetLastErrorMessage());
-        return Result::ERROR;
-    }
     if (offset > 0.0) {
         U32 rfRate = 0;
         const F64 hostRate = device->GetSampleRate(0, lime::TRXDir::Rx, 0, &rfRate);
@@ -406,6 +465,11 @@ Result LimeSdrStream::setCarrier(const F64 frequency) {
                       frequency / 1e6, hostRate / 1e6);
             return Result::ERROR;
         }
+    }
+    if (device->SetFrequency(0, lime::TRXDir::Rx, 0, oscillator) != lime::OpStatus::Success) {
+        JST_ERROR("[SDR_LIMESDR] Failed to tune to {:.3f} MHz: {}", frequency / 1e6,
+                  lime::GetLastErrorMessage());
+        return Result::ERROR;
     }
     if (offset != mixerOffset) {
         for (U64 i = 0; i < receiveChannels; ++i) {

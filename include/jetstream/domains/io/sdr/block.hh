@@ -9,6 +9,7 @@ namespace Jetstream::Blocks {
 
 struct Sdr : public Block::Config {
     std::string deviceString = "";
+    bool showAllDrivers = false;
     std::string driverArguments = "";
     std::string antenna = "";
     std::vector<std::string> antennas;
@@ -29,9 +30,10 @@ struct Sdr : public Block::Config {
     JST_BLOCK_TYPE(sdr);
     JST_BLOCK_DOMAIN("IO");
     JST_BLOCK_NODE_SIZE(M);
-    JST_BLOCK_PARAMS(deviceString, driverArguments, antenna, antennas, channels, frequency, frequencyStep,
-                     sampleRate, bandwidth, sampleFormat, automaticGain, manualGain, manualGains,
-                     biasTee, numberOfBatches, numberOfTimeSamples, bufferMultiplier);
+    JST_BLOCK_PARAMS(deviceString, showAllDrivers, driverArguments, antenna, antennas, channels,
+                     frequency, frequencyStep, sampleRate, bandwidth, sampleFormat, automaticGain,
+                     manualGain, manualGains, biasTee, numberOfBatches, numberOfTimeSamples,
+                     bufferMultiplier);
     JST_BLOCK_DESCRIPTION(
         "SDR",
         "Receives samples from a USB radio.",
@@ -111,6 +113,9 @@ struct Sdr : public Block::Config {
         "size downstream. |\n"
         "| **Buffer Multiplier** | 4x | 1 or more | Output buffers the internal buffer "
         "holds before old samples are overwritten. |\n"
+        "| **Show All Drivers** | Off | On, Off | Also lists radios through installed "
+        "drivers such as SoapySDR when CyberEther already has a built-in driver for "
+        "them. Shown under Advanced. |\n"
         "| **Driver Arguments** | Empty | Pairs of `key=value` separated by commas | "
         "SoapySDR stream arguments, such as `bufflen=8192`. Shown for SoapySDR radios, "
         "under Advanced. |\n"

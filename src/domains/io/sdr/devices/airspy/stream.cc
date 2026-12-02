@@ -52,6 +52,7 @@ class AirspyStream final : public Stream {
     Result apply(const Settings& settings) override;
     Result open() override;
     void close() override;
+    void disableBiasTee() override;
     Result tune(F64 frequency) override;
     Result setAutomaticGain(bool automaticGain) override;
     Result setGain(F64 gain) override;
@@ -73,10 +74,19 @@ class AirspyStream final : public Stream {
 AirspyStream::~AirspyStream() {
     close();
     if (handle) {
-        if (biasTeeEnabled) {
-            airspy_set_rf_bias(handle, 0);
-        }
+        disableBiasTee();
         airspy_close(handle);
+    }
+}
+
+void AirspyStream::disableBiasTee() {
+    if (handle && biasTeeEnabled) {
+        if (airspy_set_rf_bias(handle, 0) != AIRSPY_SUCCESS) {
+            JST_WARN("[SDR_AIRSPY] Failed to disable Bias-T.");
+            return;
+        }
+        biasTeeEnabled = false;
+        appliedSettings.biasTee = false;
     }
 }
 

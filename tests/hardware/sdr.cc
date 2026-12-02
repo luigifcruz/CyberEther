@@ -11,13 +11,19 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "domains/io/sdr/devices/device.hh"
 #include "domains/io/sdr/devices/stream.hh"
 #include "domains/io/sdr/devices/sweep.hh"
 #include "domains/io/sdr_sweep/tools/sweep_plan.hh"
+#include "jetstream/domains/io/sdr/module.hh"
 #include "jetstream/logger.hh"
+#include "jetstream/module.hh"
+#include "jetstream/module_context.hh"
+#include "jetstream/registry.hh"
+#include "jetstream/runtime_context_native_cpu.hh"
 
 using namespace Jetstream;
 using namespace std::chrono_literals;
@@ -68,17 +74,19 @@ struct Results {
     }
 };
 
-void Ranges(const std::vector<Device::Range>& ranges, const std::string& name) {
+void Ranges(const std::vector<Device::Range>& ranges, const std::string& name,
+            const bool allowZeroMin = false) {
     Require(!ranges.empty(), jst::fmt::format("{} ranges are missing", name));
     for (const auto& range : ranges) {
         Require(std::isfinite(range.minimum) && std::isfinite(range.maximum) &&
-                range.minimum > 0.0 && range.minimum <= range.maximum,
+                (allowZeroMin ? range.minimum >= 0.0 : range.minimum > 0.0) &&
+                range.maximum > 0.0 && range.minimum <= range.maximum,
                 jst::fmt::format("{} range is invalid", name));
     }
 }
 
 void Capabilities(const Device::Capabilities& caps) {
-    Ranges(caps.frequencyRanges, "frequency");
+    Ranges(caps.frequencyRanges, "frequency", true);
     Ranges(caps.sampleRateRanges, "sample rate");
     Require(Device::Range::Contains(caps.sampleRateRanges, caps.sweepSampleRate),
             "default sweep rate is outside the advertised ranges");
@@ -92,19 +100,24 @@ void GainRange(const std::optional<Device::Range>& range) {
 }
 
 Device::Range FrequencyBand(const Device::Capabilities& caps) {
-    Ranges(caps.frequencyRanges, "frequency");
+    Ranges(caps.frequencyRanges, "frequency", true);
     return *std::max_element(caps.frequencyRanges.begin(), caps.frequencyRanges.end(),
                             [](const auto& a, const auto& b) {
         return a.maximum - a.minimum < b.maximum - b.minimum;
     });
 }
 
-std::vector<F64> Rates(const Device::Capabilities& caps) {
+std::vector<F64> Rates(const Device::Capabilities& caps, const Device::Info* info = nullptr) {
     Capabilities(caps);
     std::set<F64> rates{caps.sweepSampleRate};
     for (const auto& range : caps.sampleRateRanges) {
         if (range.maximum == std::numeric_limits<F64>::max()) {
-            rates.insert(std::round(caps.sweepSampleRate / 2.0));
+            if (info && info->driver == "soapy" &&
+                std::getenv("CYBERETHER_SDR_TEST_HIGH_RATE") != nullptr &&
+                (info->label.find("B210") != std::string::npos ||
+                 info->label.find("B200") != std::string::npos)) {
+                rates.insert(30.72e6);
+            }
             continue;
         }
         rates.insert(range.minimum);
@@ -153,8 +166,10 @@ void Applied(const Stream& stream, const Stream::Settings& settings) {
     Require(Near(applied.frequency, settings.frequency), "applied frequency mismatch");
     Require(std::isfinite(applied.sampleRate) && applied.sampleRate > 0.0,
             "applied sample rate is invalid");
-    Require(stream.info().driver == "soapy" || Near(applied.sampleRate, settings.sampleRate),
-            "applied sample rate mismatch");
+    Require(Near(applied.sampleRate, settings.sampleRate,
+                 stream.info().driver == "soapy" ? 0.15 : 0.05),
+            jst::fmt::format("applied sample rate mismatch ({:.3f} vs requested {:.3f} MS/s)",
+                             applied.sampleRate / 1e6, settings.sampleRate / 1e6));
     Require(applied.automaticGain == settings.automaticGain, "applied AGC mismatch");
     GainRange(applied.gainRange);
     if (!settings.automaticGain) {
@@ -174,32 +189,54 @@ struct Delivery {
     F64 firstSampleSeconds = 0.0;
 };
 
-bool InRange(const Stream& stream, const std::byte* sample) {
+bool BufferInRange(const Stream& stream, const std::byte* data, const U64 count) {
     const auto format = stream.settings().format;
     const F64 limit = stream.capabilities().format(format)->fullScale;
-    const auto within = [&](const F64 value, const F64 offset) {
-        return std::abs(value - offset) <= limit;
-    };
     switch (format) {
         case DataType::CF32: {
-            const auto value = *reinterpret_cast<const CF32*>(sample);
-            return std::isfinite(value.real()) && std::isfinite(value.imag());
+            const auto* samples = reinterpret_cast<const CF32*>(data);
+            for (U64 i = 0; i < count; ++i) {
+                if (!std::isfinite(samples[i].real()) || !std::isfinite(samples[i].imag())) {
+                    return false;
+                }
+            }
+            return true;
         }
         case DataType::CF64: {
-            const auto value = *reinterpret_cast<const CF64*>(sample);
-            return std::isfinite(value.real()) && std::isfinite(value.imag());
+            const auto* samples = reinterpret_cast<const CF64*>(data);
+            for (U64 i = 0; i < count; ++i) {
+                if (!std::isfinite(samples[i].real()) || !std::isfinite(samples[i].imag())) {
+                    return false;
+                }
+            }
+            return true;
         }
         case DataType::CI16: {
-            const auto* value = reinterpret_cast<const I16*>(sample);
-            return within(value[0], 0.0) && within(value[1], 0.0);
+            const auto* values = reinterpret_cast<const I16*>(data);
+            for (U64 i = 0; i < count * 2; ++i) {
+                if (std::abs(static_cast<F64>(values[i])) > limit) {
+                    return false;
+                }
+            }
+            return true;
         }
         case DataType::CI8: {
-            const auto* value = reinterpret_cast<const I8*>(sample);
-            return within(value[0], 0.0) && within(value[1], 0.0);
+            const auto* values = reinterpret_cast<const I8*>(data);
+            for (U64 i = 0; i < count * 2; ++i) {
+                if (std::abs(static_cast<F64>(values[i])) > limit) {
+                    return false;
+                }
+            }
+            return true;
         }
         case DataType::CU8: {
-            const auto* value = reinterpret_cast<const U8*>(sample);
-            return within(value[0], 128.0) && within(value[1], 128.0);
+            const auto* values = reinterpret_cast<const U8*>(data);
+            for (U64 i = 0; i < count * 2; ++i) {
+                if (std::abs(static_cast<F64>(values[i]) - 128.0) > limit) {
+                    return false;
+                }
+            }
+            return true;
         }
         default:
             return false;
@@ -242,9 +279,7 @@ Delivery Receive(Stream& stream, const Clock::duration duration) {
             } else {
                 expected.reset();
             }
-            for (U64 i = 0; i < capture.count; i += 257) {
-                Require(InRange(stream, buffer.data() + i * bytes), "IQ sample out of range");
-            }
+            Require(BufferInRange(stream, buffer.data(), capture.count), "IQ sample out of range");
             if (delivery.samples == 0) {
                 delivery.firstSampleSeconds = std::chrono::duration<F64>(Clock::now() - begin).count();
             }
@@ -290,9 +325,9 @@ void Throughput(const Device::Info& info, const F64 rate) {
             "delivered throughput is outside +/-30% of applied rate");
     Require(delivery.gaps + delivery.timestampGaps <= allowedGaps,
             jst::fmt::format("gap count exceeds allowance of {}", allowedGaps));
-    Require(std::max(delivery.lost, delivery.timestampMissing) <=
+    Require(delivery.lost + delivery.timestampMissing <=
                 stream->applied().sampleRate * delivery.seconds * LostFraction,
-            "reported loss exceeds 1% of expected samples");
+            "combined loss exceeds 1% of expected samples");
 }
 
 void Controls(const Device::Info& info) {
@@ -302,9 +337,22 @@ void Controls(const Device::Info& info) {
     Success(stream->start(settings), "start controls stream");
     Applied(*stream, settings);
     Receive(*stream, Warmup);
-    const auto change = [&](const std::string& name) {
+    enum class GenExpect {
+        Same,
+        Advance,
+    };
+    const auto change = [&](const std::string& name, const GenExpect expect) {
+        const auto before = stream->generation();
         Success(stream->update(settings), name);
         Applied(*stream, settings);
+        if (expect == GenExpect::Same) {
+            Require(stream->generation() == before,
+                    jst::fmt::format("{} unexpectedly advanced generation ({} -> {})",
+                                     name, before, stream->generation()));
+        } else {
+            Require(stream->generation() > before,
+                    jst::fmt::format("{} did not advance generation ({})", name, before));
+        }
         const auto delivery = Receive(*stream, 1s);
         jst::fmt::print("  {}: samples={}, first IQ={:.3f} s, generation={}, gaps={}, reported_lost={}\n",
                         name, delivery.samples, delivery.firstSampleSeconds, stream->generation(),
@@ -312,53 +360,70 @@ void Controls(const Device::Info& info) {
     };
     const auto band = FrequencyBand(caps);
     settings.frequency = std::round(band.minimum + (band.maximum - band.minimum) * 0.6);
-    const auto generation = stream->generation();
-    change("frequency update");
-    Require(stream->generation() > generation, "retune did not advance generation");
+    change("frequency update", GenExpect::Advance);
+    if (band.minimum > 0.0 && (info.driver != "limesdr" || band.minimum >= 30.0e6)) {
+        settings.frequency = band.minimum;
+        change("band minimum endpoint tune", GenExpect::Advance);
+    }
+    settings.frequency = band.maximum;
+    change("band maximum endpoint tune", GenExpect::Advance);
+    settings.frequency = std::round(band.minimum + (band.maximum - band.minimum) * 0.6);
+    change("frequency restore mid-band", GenExpect::Advance);
     const auto range = *stream->applied().gainRange;
     for (const F64 fraction : {0.25, 0.75}) {
         settings.gain = range.minimum + fraction * (range.maximum - range.minimum);
-        change("gain update");
+        change("gain update", GenExpect::Same);
     }
     if (caps.automaticGain) {
         settings.automaticGain = true;
-        change("AGC on");
+        change("AGC on", GenExpect::Same);
         settings.automaticGain = false;
-        change("AGC off");
+        change("AGC off", GenExpect::Same);
     } else {
         jst::fmt::print("  [SKIP] AGC is not supported\n");
     }
-    for (const auto rate : Rates(caps)) {
+    for (const auto rate : Rates(caps, &info)) {
         if (rate != settings.sampleRate) {
             settings.sampleRate = rate;
-            change(jst::fmt::format("sample-rate update to {:.3f} MS/s", rate / 1e6));
+            change(jst::fmt::format("sample-rate update to {:.3f} MS/s", rate / 1e6),
+                   GenExpect::Advance);
         }
     }
     if (!caps.bandwidthRanges.empty()) {
         const auto& filter = caps.bandwidthRanges.front();
         settings.bandwidth = std::clamp(settings.sampleRate * 0.5, filter.minimum, filter.maximum);
-        change(jst::fmt::format("filter bandwidth {:.3f} MHz", settings.bandwidth / 1e6));
+        change(jst::fmt::format("filter bandwidth {:.3f} MHz", settings.bandwidth / 1e6),
+               GenExpect::Advance);
         settings.bandwidth = 0.0;
-        change("filter bandwidth back to automatic");
+        change("filter bandwidth back to automatic", GenExpect::Advance);
     } else {
         jst::fmt::print("  [SKIP] filter bandwidth is not adjustable\n");
     }
+    bool switchedFormat = false;
     for (const auto& format : caps.formats) {
         if (format.type == DataType::CF32) {
             continue;
         }
         settings.format = format.type;
-        change(jst::fmt::format("sample format {}", format.type));
+        change(jst::fmt::format("sample format {}", format.type), GenExpect::Advance);
+        switchedFormat = true;
     }
-    settings.format = DataType::CF32;
-    change("sample format back to CF32");
-    settings.sampleRate = Rates(caps).front();
-    change("lowest-rate restart preparation");
+    if (switchedFormat) {
+        settings.format = DataType::CF32;
+        change("sample format back to CF32", GenExpect::Advance);
+    }
+    const F64 lowestRate = Rates(caps).front();
+    if (lowestRate != settings.sampleRate) {
+        settings.sampleRate = lowestRate;
+        change("lowest-rate restart preparation", GenExpect::Advance);
+    }
     Success(stream->start(settings), "stop/restart at lowest rate");
     Applied(*stream, settings);
     Receive(*stream, Warmup);
-    settings.sampleRate = caps.sweepSampleRate;
-    change("restore default rate");
+    if (caps.sweepSampleRate != settings.sampleRate) {
+        settings.sampleRate = caps.sweepSampleRate;
+        change("restore default rate", GenExpect::Advance);
+    }
     Success(stream->start(settings), "stop/restart stream");
     Applied(*stream, settings);
     Receive(*stream, Warmup);
@@ -482,7 +547,9 @@ void Sweeps(const Device::Info& info, const Plan::Mode mode) {
     GainRange(sweep->applied().gainRange);
     const F64 appliedRate = sweep->applied().sampleRate;
     Require(std::isfinite(appliedRate) && appliedRate > 0.0, "sweep applied rate is invalid");
-    Require(info.driver == "soapy" || Near(appliedRate, rate), "sweep applied rate mismatch");
+    Require(Near(appliedRate, rate, info.driver == "soapy" ? 0.15 : 0.05),
+            jst::fmt::format("sweep applied rate mismatch ({:.3f} vs requested {:.3f} MS/s)",
+                             appliedRate / 1e6, rate / 1e6));
     request.sampleRate = sweep->applied().sampleRate;
     Success(Plan::Create(request, caps, plan), "replan at applied sample rate");
     Require(plan.hops.size() > 1, "plan is not multi-hop");
@@ -588,6 +655,7 @@ void MultiChannelRx(const Device::Info& info) {
         jst::fmt::print("[SKIP] multi-channel RX: device has one receive channel\n");
         return;
     }
+    const bool supportsBelow30MHz = FrequencyBand(caps).minimum < 30.0e6;
     auto settings = Settings(caps);
     settings.sampleRate = 2.0e6;
     settings.receiveChannels = 2;
@@ -648,6 +716,8 @@ void MultiChannelRx(const Device::Info& info) {
             rate / 1e6, stream->applied().sampleRate / 1e6, gaps, lost);
         Require(count > 0 && Near(rate, stream->applied().sampleRate, RateTolerance),
                 "multi-channel RX throughput is outside tolerance");
+        Require(gaps <= static_cast<U64>(std::max(1.0, GapsPerSecond * seconds)),
+                "excessive multi-channel RX gaps");
         Require(static_cast<F64>(lost) / count <= LostFraction,
                 "excessive multi-channel RX sample loss");
     };
@@ -686,9 +756,28 @@ void MultiChannelRx(const Device::Info& info) {
     Success(stream->start(settings), "restart multi-channel RX");
     receive("multi-channel RX restart");
     if (info.driver == "bladerf") {
-        settings.sampleRate = 60.0e6;
-        Require(stream->start(settings) != Result::SUCCESS,
+        auto overBudget = settings;
+        overBudget.sampleRate = 60.0e6;
+        Require(stream->update(overBudget) != Result::SUCCESS,
+                "multi-channel RX update accepted a total rate above the USB budget");
+        receive("multi-channel RX survived over-budget rejection");
+        Require(stream->start(overBudget) != Result::SUCCESS,
                 "multi-channel RX accepted a total rate above the USB budget");
+    }
+    if (info.driver == "limesdr" && supportsBelow30MHz) {
+        auto belowMin = settings;
+        belowMin.frequency = 25.0e6;
+        Require(stream->update(belowMin) != Result::SUCCESS,
+                "LimeSDR 2-RX accepted frequency below 30 MHz");
+        receive("LimeSDR 2-RX survived <30 MHz rejection");
+        auto singleLow = settings;
+        singleLow.receiveChannels = 1;
+        singleLow.channelGains.clear();
+        singleLow.sampleRate = 2.0e6;
+        singleLow.frequency = 25.0e6;
+        Success(stream->update(singleLow), "LimeSDR 2-RX -> 1-RX <30 MHz transition");
+        Applied(*stream, singleLow);
+        Receive(*stream, 1s);
     }
 }
 
@@ -733,18 +822,257 @@ void Recovery(const Device::Info& info) {
     }
 }
 
+void DiscoveryEdgeCases(const std::vector<Device::Info>& devices) {
+    std::unique_ptr<Stream> stream;
+    std::unique_ptr<Sweep> sweep;
+    Require(Stream::Open("not-a-selector", stream) == Result::ERROR && !stream,
+            "malformed stream selector did not return ERROR");
+    Require(Stream::Open("driver=rtlsdr,unknown=1,serial=0", stream) == Result::ERROR && !stream,
+            "unknown key in stream selector did not return ERROR");
+    Require(Sweep::Open("not-a-selector", sweep) == Result::ERROR && !sweep,
+            "malformed sweep selector did not return ERROR");
+    Require(Sweep::Open("driver=rtlsdr,unknown=1,serial=0", sweep) == Result::ERROR && !sweep,
+            "unknown key in sweep selector did not return ERROR");
+    Require(Stream::Open("driver=__unknown_driver__,serial=0000", stream) != Result::SUCCESS && !stream,
+            "unknown driver selector unexpectedly succeeded");
+    if (!devices.empty()) {
+        const auto missing = jst::fmt::format("driver={},serial=__nonexistent_serial_9999__",
+                                              devices.front().driver);
+        Require(Stream::Open(missing, stream) == Result::INCOMPLETE && !stream,
+                "missing stream serial did not return INCOMPLETE");
+        Require(Sweep::Open(missing, sweep) == Result::INCOMPLETE && !sweep,
+                "missing sweep serial did not return INCOMPLETE");
+    }
 }
 
-int main() {
+void ConfigValidation(const Device::Info& info) {
+    auto stream = OpenStream(info);
+    const auto& caps = stream->capabilities();
+    const auto valid = Settings(caps);
+    Success(stream->start(valid), "start validation stream");
+    Applied(*stream, valid);
+    Receive(*stream, 500ms);
+    const auto beforeGen = stream->generation();
+
+    const auto reject = [&](const std::string& label, Stream::Settings bad) {
+        const auto res = stream->update(bad);
+        Require(res == Result::ERROR,
+                jst::fmt::format("invalid {} did not return ERROR", label));
+        Require(stream->generation() == beforeGen,
+                jst::fmt::format("invalid {} mutated stream generation", label));
+    };
+
+    {
+        auto bad = valid;
+        bad.frequency = std::numeric_limits<F64>::quiet_NaN();
+        reject("NaN frequency", bad);
+    }
+    {
+        auto bad = valid;
+        bad.frequency = std::numeric_limits<F64>::infinity();
+        reject("+Inf frequency", bad);
+    }
+    {
+        auto bad = valid;
+        bad.frequency = -1.0;
+        reject("negative frequency", bad);
+    }
+    {
+        auto bad = valid;
+        bad.sampleRate = std::numeric_limits<F64>::quiet_NaN();
+        reject("NaN sampleRate", bad);
+    }
+    {
+        auto bad = valid;
+        bad.sampleRate = 0.0;
+        reject("zero sampleRate", bad);
+    }
+    {
+        auto bad = valid;
+        bad.bandwidth = -1.0;
+        reject("negative bandwidth", bad);
+    }
+    {
+        auto bad = valid;
+        bad.gain = std::numeric_limits<F64>::quiet_NaN();
+        reject("NaN gain", bad);
+    }
+    {
+        auto bad = valid;
+        bad.settlingTime = std::numeric_limits<F64>::quiet_NaN();
+        reject("NaN settlingTime", bad);
+    }
+    if (caps.receiveChannels > 1) {
+        auto bad = valid;
+        bad.channelGains = {10.0, std::numeric_limits<F64>::quiet_NaN()};
+        reject("NaN channelGains", bad);
+    }
+    {
+        auto bad = valid;
+        bad.receiveChannels = 0;
+        reject("zero receiveChannels", bad);
+    }
+    {
+        auto bad = valid;
+        bad.format = DataType::F32;
+        reject("unsupported format F32", bad);
+    }
+    {
+        auto bad = valid;
+        bad.antenna = "__invalid_antenna_name__";
+        reject("unknown antenna", bad);
+    }
+    if (caps.receiveChannels == 1) {
+        auto bad = valid;
+        bad.channelGains = {10.0};
+        reject("channelGains on single-channel device", bad);
+    }
+
+    // Stream must still be healthy and delivering valid samples after all rejections.
+    Applied(*stream, valid);
+    Receive(*stream, 500ms);
+    jst::fmt::print("  rejected all invalid configs without mutating running stream\n");
+}
+
+void ModuleLifecycle(const Device::Info& info) {
+    const auto implementations = Registry::ListAvailableModules("sdr");
+    Require(!implementations.empty(), "no registered sdr module implementation");
+    const auto& impl = implementations.front();
+    std::shared_ptr<Module> module;
+    Success(Registry::BuildModule("sdr", impl.device, impl.runtime, impl.provider, module),
+            "build sdr module");
+    Require(module != nullptr, "BuildModule returned null");
+
+    Device::Capabilities caps;
+    {
+        auto probe = OpenStream(info);
+        caps = probe->capabilities();
+    }
+    const auto base = Settings(caps);
+    const auto band = FrequencyBand(caps);
+
+    Modules::Sdr config;
+    config.deviceString = info.selector();
+    config.antenna = base.antenna;
+    config.channels = 1;
+    config.frequency = base.frequency;
+    config.sampleRate = static_cast<F32>(base.sampleRate);
+    config.bandwidth = 0.0f;
+    config.sampleFormat = "CF32";
+    config.automaticGain = false;
+    config.manualGain = 20.0f;
+    config.biasTee = false;
+    config.numberOfBatches = 4;
+    config.numberOfTimeSamples = 4096;
+
+    struct Cleanup {
+        std::shared_ptr<Module> m;
+        bool destroyed = false;
+        ~Cleanup() {
+            if (m && !destroyed) {
+                (void)m->destroy();
+            }
+        }
+    } cleanup{module};
+
+    Success(module->create("hil-sdr", config, {}), "create sdr module");
+    std::this_thread::sleep_for(300ms);
+
+    // Live in-place reconfigure (must return SUCCESS, not RECREATE)
+    const F64 newFreq = std::round(band.minimum + (band.maximum - band.minimum) * 0.65);
+    Require(module->reconfigure({{"frequency", newFreq}}) == Result::SUCCESS,
+            "module live frequency reconfigure did not return SUCCESS");
+    Require(module->reconfigure({{"manualGain", 15.0f}}) == Result::SUCCESS,
+            "module live manualGain reconfigure did not return SUCCESS");
+    if (caps.automaticGain) {
+        Require(module->reconfigure({{"automaticGain", true}}) == Result::SUCCESS,
+                "module live automaticGain on did not return SUCCESS");
+        Require(module->reconfigure({{"automaticGain", false}}) == Result::SUCCESS,
+                "module live automaticGain off did not return SUCCESS");
+    }
+
+    // Structural changes must request RECREATE
+    Require(module->reconfigure({{"numberOfBatches", U64{8}}}) == Result::RECREATE,
+            "module numberOfBatches change did not return RECREATE");
+    Require(module->reconfigure({{"deviceString", std::string("driver=none,serial=0")}}) == Result::RECREATE,
+            "module deviceString change did not return RECREATE");
+    for (const auto& fmt : caps.formats) {
+        if (fmt.type != DataType::CF32) {
+            const std::string fmtName = jst::fmt::format("{}", fmt.type);
+            Require(module->reconfigure({{"sampleFormat", fmtName}}) == Result::RECREATE,
+                    "module sampleFormat change did not return RECREATE");
+            break;
+        }
+    }
+
+    // Invalid reconfigure must return ERROR and leave module alive
+    Require(module->reconfigure({{"bandwidth", -1.0f}}) == Result::ERROR,
+            "module negative bandwidth reconfigure did not return ERROR");
+
+    // Verify receiver thread stays alive and produces fresh frames after rejected reconfigure
+    auto runtime = std::dynamic_pointer_cast<NativeCpuRuntimeContext>(module->context()->runtime());
+    Require(runtime != nullptr, "module runtime is not NativeCpuRuntimeContext");
+    const U64 targetFrames = config.numberOfBatches + config.bufferMultiplier + 2;
+    U64 deliveredFrames = 0;
+    const auto liveDeadline = Clock::now() + 3s;
+    while (deliveredFrames < targetFrames && Clock::now() < liveDeadline) {
+        const auto step = runtime->computeSubmit();
+        Require(step != Result::ERROR && step != Result::FATAL,
+                "module computeSubmit failed after rejected reconfigure");
+        if (step == Result::SUCCESS) {
+            ++deliveredFrames;
+        } else {
+            std::this_thread::sleep_for(2ms);
+        }
+    }
+    Require(deliveredFrames >= targetFrames,
+            "module stopped producing fresh samples after rejected reconfigure");
+
+    const auto t0 = Clock::now();
+    Success(module->destroy(), "destroy sdr module");
+    cleanup.destroyed = true;
+    const F64 destroySec = std::chrono::duration<F64>(Clock::now() - t0).count();
+    jst::fmt::print("  SdrImpl live/RECREATE/ERROR checks passed; destroy() took {:.3f} s\n", destroySec);
+    Require(destroySec < 3.0, "module destroy() exceeded 3s latency bound");
+}
+
+}
+
+int main(const int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
     JST_LOG_SET_DEBUG_LEVEL(2);
     JST_LOG_COLOR(false);
-    jst::fmt::print("SDR hardware checks: +/-30% throughput, per-rate gap limits, <=1% reported loss.\n"
+    bool soapyOnly = false;
+    bool allDrivers = false;
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--soapy") {
+            soapyOnly = true;
+        } else if (arg == "--all-drivers") {
+            allDrivers = true;
+        } else {
+            jst::fmt::print("Unknown argument '{}'. Supported flags: --soapy, --all-drivers\n",
+                            arg);
+            return 2;
+        }
+    }
+    if (soapyOnly) {
+        std::vector<Device::Driver> filtered;
+        for (const auto& driver : Device::Drivers()) {
+            if (driver.name == "soapy") {
+                filtered.push_back(driver);
+            }
+        }
+        Device::Override(std::move(filtered));
+    }
+    jst::fmt::print("SDR hardware checks: +/-30% throughput, per-rate gap limits, <=1% combined loss, "
+                    "full-buffer IQ checks, strict live/restart generation invariants.\n"
                     "Loss counters and applied readbacks have driver-specific coverage; this is not "
                     "an independent RF freshness or lossless-FFT proof.\n");
     Results results;
     std::vector<Device::Info> devices;
-    results.run("discovery", [&] { devices = Device::List(true); });
+    results.run("discovery", [&] { devices = Device::List(true, soapyOnly || allDrivers); });
+    results.run("discovery edge cases", [&] { DiscoveryEdgeCases(devices); });
     for (const auto& driver : Device::Drivers()) {
         if (std::none_of(devices.begin(), devices.end(), [&](const auto& info) {
             return info.driver == driver.name;
@@ -766,7 +1094,7 @@ int main() {
             Require(selectors.insert(info.selector()).second, "duplicate device selector");
             {
                 auto stream = OpenStream(info);
-                rates = Rates(stream->capabilities());
+                rates = Rates(stream->capabilities(), &info);
                 const auto settings = Settings(stream->capabilities());
                 Success(stream->start(settings), "start capability check");
                 Applied(*stream, settings);
@@ -782,11 +1110,13 @@ int main() {
                                                 firmware->sampleRate), "invalid firmware capabilities");
             }
         });
+        results.run("negative config validation", [&] { ConfigValidation(info); });
         for (const auto rate : rates) {
             results.run(jst::fmt::format("throughput {:.3f} MS/s", rate / 1e6),
                         [&] { Throughput(info, rate); });
         }
         results.run("streaming controls and restart", [&] { Controls(info); });
+        results.run("SdrImpl module live/RECREATE lifecycle", [&] { ModuleLifecycle(info); });
         results.run("retune sweep and restart", [&] { Sweeps(info, Plan::Mode::Retune); });
         results.run("sweep/stream cross-band gain consistency", [&] { SweepGains(info); });
         results.run("low-rate sweep restart and rate recovery", [&] { SweepRestarts(info); });

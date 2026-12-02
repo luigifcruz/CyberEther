@@ -264,7 +264,7 @@ void Device::ClearCache() {
     cache.devices.clear();
 }
 
-std::vector<Device::Info> Device::List(const bool refresh) {
+std::vector<Device::Info> Device::List(const bool refresh, const bool includeSecondary) {
 #ifdef JST_OS_BROWSER
     const auto usbRevision = WebUsbRevision();
     if (usbRevision < 0) {
@@ -272,6 +272,20 @@ std::vector<Device::Info> Device::List(const bool refresh) {
         return {};
     }
 #endif
+
+    const auto visible = [&](const std::vector<Info>& all) {
+        if (includeSecondary) {
+            return all;
+        }
+        std::vector<Info> filtered;
+        filtered.reserve(all.size());
+        for (const auto& device : all) {
+            if (!device.secondary) {
+                filtered.push_back(device);
+            }
+        }
+        return filtered;
+    };
 
     auto& cache = Cache();
     {
@@ -283,7 +297,7 @@ std::vector<Device::Info> Device::List(const bool refresh) {
         }
 #endif
         if (!refresh && cache.ready && Clock::now() < cache.expiresAt) {
-            return cache.devices;
+            return visible(cache.devices);
         }
     }
 
@@ -293,7 +307,7 @@ std::vector<Device::Info> Device::List(const bool refresh) {
     cache.devices = devices;
     cache.expiresAt = Clock::now() + DiscoveryLifetime;
     cache.ready = true;
-    return devices;
+    return visible(devices);
 }
 
 Device::Labels Device::Label(const std::vector<Info>& devices) {
@@ -344,7 +358,7 @@ bool Device::SupportsBiasTee(const std::string& selector) {
     if (const auto capabilities = Cached(selector)) {
         return capabilities->biasTee;
     }
-    for (const auto& info : List()) {
+    for (const auto& info : List(false, true)) {
         if (info.selector() == selector) {
             return info.biasTee;
         }
@@ -360,7 +374,7 @@ U64 Device::ReceiveChannels(const std::string& selector) {
     if (!selection) {
         return 1;
     }
-    for (const auto& info : List()) {
+    for (const auto& info : List(false, true)) {
         if (selection->matches(info)) {
             return info.receiveChannels;
         }

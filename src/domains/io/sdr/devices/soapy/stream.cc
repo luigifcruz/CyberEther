@@ -68,9 +68,11 @@ class SoapySdrStream final : public Stream {
     F64 resolveGain(F64 gain, const std::optional<Device::Range>& range) const override;
 
  protected:
+    Result validate(const Settings& settings) const override;
     Result apply(const Settings& settings) override;
     Result open() override;
     void close() override;
+    void disableBiasTee() override;
     Result tune(F64 frequency) override;
     Result setAutomaticGain(bool automaticGain) override;
     Result setGain(F64 gain) override;
@@ -133,12 +135,50 @@ SoapySdrStream::~SoapySdrStream() {
     if (!device) {
         return;
     }
-    if (biasTeeEnabled) {
-        static_cast<void>(setBiasTee(false));
-    }
+    disableBiasTee();
     if (library->api().unmake(device) != 0) {
         JST_WARN("[SDR_SOAPY] Failed to release {}: {}", deviceInfo.label, failure());
     }
+}
+
+void SoapySdrStream::disableBiasTee() {
+    if (device && biasTeeEnabled) {
+        if (setBiasTee(false) != Result::SUCCESS) {
+            JST_WARN("[SDR_SOAPY] Failed to disable Bias-T on {}.", deviceInfo.label);
+            return;
+        }
+        biasTeeEnabled = false;
+        appliedSettings.biasTee = false;
+    }
+}
+
+Result SoapySdrStream::validate(const Settings& settings) const {
+    if (!Device::Range::Contains(deviceCapabilities.frequencyRanges, settings.frequency)) {
+        JST_ERROR("[SDR_SOAPY] Frequency ({:.3f} MHz) not supported by {}. Use {}.",
+                  settings.frequency / 1e6, deviceInfo.label,
+                  Device::Range::Describe(deviceCapabilities.frequencyRanges));
+        return Result::ERROR;
+    }
+    for (U64 channel = 0; channel < settings.receiveChannels; ++channel) {
+        const auto& selected = channel < settings.channelAntennas.size()
+            ? settings.channelAntennas[channel]
+            : settings.antenna;
+        if (selected.empty()) {
+            continue;
+        }
+        if (channel >= channelAntennaLists.size()) {
+            JST_ERROR("[SDR_SOAPY] Receive antenna '{}' is not supported on RX{}.", selected,
+                      channel + 1);
+            return Result::ERROR;
+        }
+        const auto& antennas = channelAntennaLists[channel];
+        if (std::find(antennas.begin(), antennas.end(), selected) == antennas.end()) {
+            JST_ERROR("[SDR_SOAPY] Receive antenna '{}' is not supported on RX{}.", selected,
+                      channel + 1);
+            return Result::ERROR;
+        }
+    }
+    return Result::SUCCESS;
 }
 
 std::string SoapySdrStream::failure() const {

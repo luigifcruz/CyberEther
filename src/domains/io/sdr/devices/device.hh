@@ -46,6 +46,7 @@ struct JETSTREAM_API Device {
         std::string label;
         bool biasTee = true;
         U64 receiveChannels = 1;
+        bool secondary = false;
 
         std::string selector() const;
     };
@@ -132,7 +133,7 @@ struct JETSTREAM_API Device {
 
     static std::vector<Driver> Drivers();
     static void Override(std::optional<std::vector<Driver>> drivers);
-    static std::vector<Info> List(bool refresh = false);
+    static std::vector<Info> List(bool refresh = false, bool includeSecondary = false);
     static void ClearCache();
     static Labels Label(const std::vector<Info>& devices);
     static std::optional<Capabilities> Cached(const std::string& selector);
