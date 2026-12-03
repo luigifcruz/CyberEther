@@ -113,7 +113,10 @@ static inline const char* JstVkResultToString(VkResult input_value) {
 
 namespace Jetstream::Backend {
 
-JETSTREAM_API std::mutex& VulkanQueueMutex();
+JETSTREAM_API VkResult QueueSubmit(VkQueue queue, const VkSubmitInfo& submitInfo, VkFence fence);
+JETSTREAM_API VkResult QueuePresent(VkQueue queue, const VkPresentInfoKHR& presentInfo);
+JETSTREAM_API VkResult QueueWaitIdle(VkQueue queue);
+JETSTREAM_API VkResult DeviceWaitIdle(VkDevice device);
 
 struct QueueFamilyIndices {
     std::optional<uint32_t> graphicFamily;
@@ -231,11 +234,7 @@ inline Result ExecuteOnce(VkDevice& device,
     submitInfo.signalSemaphoreCount = 0;
     submitInfo.pSignalSemaphores = nullptr;
 
-    VkResult submitRes = VK_SUCCESS;
-    {
-        std::lock_guard<std::mutex> queueLock(VulkanQueueMutex());
-        submitRes = vkQueueSubmit(queue, 1, &submitInfo, fence);
-    }
+    const VkResult submitRes = QueueSubmit(queue, submitInfo, fence);
     if (submitted && (submitRes == VK_SUCCESS || submitRes == VK_ERROR_DEVICE_LOST)) {
         *submitted = true;
     }
@@ -247,11 +246,7 @@ inline Result ExecuteOnce(VkDevice& device,
     const VkResult waitRes = vkWaitForFences(device, 1, &fence, true, UINT64_MAX);
     if (waitRes != VK_SUCCESS) {
         if (waitRes != VK_ERROR_DEVICE_LOST) {
-            VkResult idleRes = VK_SUCCESS;
-            {
-                std::lock_guard<std::mutex> queueLock(VulkanQueueMutex());
-                idleRes = vkQueueWaitIdle(queue);
-            }
+            const VkResult idleRes = QueueWaitIdle(queue);
             if (idleRes == VK_SUCCESS) {
                 if (vkResetFences(device, 1, &fence) != VK_SUCCESS) {
                     JST_ERROR("[VULKAN] Failed to reset one time fence after queue idle.");
@@ -325,8 +320,7 @@ inline Result SubmitOnce(VkDevice device,
     bool submitted = false;
     const Result res = ExecuteOnce(device, queue, scope.fence, commandBuffer, func, {}, {}, &submitted);
     if (res != Result::SUCCESS && submitted) {
-        std::lock_guard<std::mutex> queueLock(VulkanQueueMutex());
-        const VkResult idleRes = vkQueueWaitIdle(queue);
+        const VkResult idleRes = QueueWaitIdle(queue);
         scope.safeToDestroy = (idleRes == VK_SUCCESS || idleRes == VK_ERROR_DEVICE_LOST);
     }
     return res;

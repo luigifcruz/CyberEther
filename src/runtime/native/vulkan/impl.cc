@@ -242,19 +242,16 @@ Result NativeVulkanRuntime::destroy() {
                 result = Result::ERROR;
             }
         }
-        {
-            std::lock_guard<std::mutex> queueLock(state->getQueueMutex());
-            const VkResult idleRes = vkQueueWaitIdle(state->getComputeQueue());
-            if (idleRes == VK_SUCCESS || idleRes == VK_ERROR_DEVICE_LOST) {
-                submissionPending = false;
-                queueIdle = true;
-                if (idleRes == VK_ERROR_DEVICE_LOST) {
-                    result = Result::ERROR;
-                }
-            } else {
-                queueIdle = false;
+        const VkResult idleRes = Backend::QueueWaitIdle(state->getComputeQueue());
+        if (idleRes == VK_SUCCESS || idleRes == VK_ERROR_DEVICE_LOST) {
+            submissionPending = false;
+            queueIdle = true;
+            if (idleRes == VK_ERROR_DEVICE_LOST) {
                 result = Result::ERROR;
             }
+        } else {
+            queueIdle = false;
+            result = Result::ERROR;
         }
     }
 
@@ -410,11 +407,7 @@ Result NativeVulkanRuntime::compute(const std::vector<std::string>& modules,
     submitInfo.commandBufferCount = 1;
     submitInfo.pCommandBuffers = &commandBuffer;
 
-    VkResult submitRes = VK_SUCCESS;
-    {
-        std::lock_guard<std::mutex> queueLock(state->getQueueMutex());
-        submitRes = vkQueueSubmit(queue, 1, &submitInfo, fence);
-    }
+    const VkResult submitRes = Backend::QueueSubmit(queue, submitInfo, fence);
     if (submitRes != VK_SUCCESS) {
         JST_ERROR("[RUNTIME_IMPL_NATIVE_VULKAN] Failed to submit compute command buffer.");
         if (submitRes == VK_ERROR_DEVICE_LOST) {

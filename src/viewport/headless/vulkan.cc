@@ -158,10 +158,7 @@ Result Implementation::nextDrawable(VkSemaphore& semaphore) {
     submitInfo.pSignalSemaphores = &semaphore;
 
     auto& graphicsQueue = Backend::State<DeviceType::Vulkan>()->getGraphicsQueue();
-    {
-        std::lock_guard<std::mutex> queueLock(Backend::VulkanQueueMutex());
-        vkQueueSubmit(graphicsQueue, 1, &submitInfo, nullptr);
-    }
+    Backend::QueueSubmit(graphicsQueue, submitInfo, VK_NULL_HANDLE);
 
     return Result::SUCCESS;
 }
@@ -184,12 +181,9 @@ Result Implementation::commitDrawable(std::vector<VkSemaphore>& semaphores) {
     submitInfo.pSignalSemaphores = nullptr;
 
     auto& graphicsQueue = Backend::State<DeviceType::Vulkan>()->getGraphicsQueue();
-    {
-        std::lock_guard<std::mutex> queueLock(Backend::VulkanQueueMutex());
-        JST_VK_CHECK(vkQueueSubmit(graphicsQueue, 1, &submitInfo, nullptr), [&]{
-            JST_ERROR("[HEADLESS-VULKAN] Failed to consume render completion semaphores.");
-        });
-    }
+    JST_VK_CHECK(Backend::QueueSubmit(graphicsQueue, submitInfo, VK_NULL_HANDLE), [&]{
+        JST_ERROR("[HEADLESS-VULKAN] Failed to consume render completion semaphores.");
+    });
 
     return Result::SUCCESS;
 }

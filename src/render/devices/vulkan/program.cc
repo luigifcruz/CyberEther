@@ -360,12 +360,9 @@ Result Implementation::rebindTextures() {
         return Result::SUCCESS;
     }
 
-    {
-        std::lock_guard<std::mutex> queueLock(Backend::VulkanQueueMutex());
-        JST_VK_CHECK(vkQueueWaitIdle(Backend::State<DeviceType::Vulkan>()->getGraphicsQueue()), [&]{
-            JST_ERROR("[VULKAN] Can't wait for graphics queue before rebinding textures.");
-        });
-    }
+    JST_VK_CHECK(Backend::QueueWaitIdle(Backend::State<DeviceType::Vulkan>()->getGraphicsQueue()), [&]{
+        JST_ERROR("[VULKAN] Can't wait for graphics queue before rebinding textures.");
+    });
 
     JST_CHECK(writeTextureDescriptors());
 

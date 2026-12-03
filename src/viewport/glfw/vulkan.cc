@@ -352,13 +352,8 @@ Result Implementation::commitDrawable(std::vector<VkSemaphore>& semaphores) {
         presentInfo.pNext = &presentIdInfo;
     }
 
-    auto& vulkanBackend = Backend::State<DeviceType::Vulkan>();
-    auto& presentQueue = vulkanBackend->getPresentQueue();
-    VkResult result = VK_SUCCESS;
-    {
-        std::lock_guard<std::mutex> queueLock(vulkanBackend->getQueueMutex());
-        result = vkQueuePresentKHR(presentQueue, &presentInfo);
-    }
+    auto& presentQueue = Backend::State<DeviceType::Vulkan>()->getPresentQueue();
+    const VkResult result = Backend::QueuePresent(presentQueue, presentInfo);
     if (animating()) {
         glfwPostEmptyEvent();
     }

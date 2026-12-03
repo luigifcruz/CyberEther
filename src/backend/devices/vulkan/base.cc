@@ -9,13 +9,37 @@
 
 namespace Jetstream::Backend {
 
-std::mutex& VulkanQueueMutex() {
+namespace {
+
+std::mutex& QueueMutexStorage() {
     static std::mutex mutex;
     return mutex;
 }
 
+}  // namespace
+
 std::mutex& Vulkan::getQueueMutex() {
-    return VulkanQueueMutex();
+    return QueueMutexStorage();
+}
+
+VkResult QueueSubmit(VkQueue queue, const VkSubmitInfo& submitInfo, VkFence fence) {
+    std::lock_guard<std::mutex> queueLock(QueueMutexStorage());
+    return vkQueueSubmit(queue, 1, &submitInfo, fence);
+}
+
+VkResult QueuePresent(VkQueue queue, const VkPresentInfoKHR& presentInfo) {
+    std::lock_guard<std::mutex> queueLock(QueueMutexStorage());
+    return vkQueuePresentKHR(queue, &presentInfo);
+}
+
+VkResult QueueWaitIdle(VkQueue queue) {
+    std::lock_guard<std::mutex> queueLock(QueueMutexStorage());
+    return vkQueueWaitIdle(queue);
+}
+
+VkResult DeviceWaitIdle(VkDevice device) {
+    std::lock_guard<std::mutex> queueLock(QueueMutexStorage());
+    return vkDeviceWaitIdle(device);
 }
 
 static VKAPI_ATTR VkBool32 VKAPI_CALL debugMessageCallback(VkDebugReportFlagsEXT,

@@ -392,11 +392,7 @@ Result Implementation::underlyingEnd() {
         JST_ERROR("[VULKAN] Failed to reset an in-flight fence.");
         return abortFrame(Result::ERROR);
     }
-    VkResult submitResult = VK_SUCCESS;
-    {
-        std::lock_guard<std::mutex> queueLock(backend->getQueueMutex());
-        submitResult = vkQueueSubmit(graphicsQueue, 1, &submitInfo, inFlightFences[currentFrame]);
-    }
+    const VkResult submitResult = Backend::QueueSubmit(graphicsQueue, submitInfo, inFlightFences[currentFrame]);
     if (submitResult != VK_SUCCESS) {
         JST_ERROR("[VULKAN] Failed to submit draw command buffer.");
         return abortFrame(Result::ERROR);
@@ -458,8 +454,7 @@ Result Implementation::underlyingCancel() {
 }
 
 Result Implementation::underlyingSynchronize() {
-    std::lock_guard<std::mutex> queueLock(Backend::VulkanQueueMutex());
-    JST_VK_CHECK(vkQueueWaitIdle(Backend::State<DeviceType::Vulkan>()->getGraphicsQueue()), [&]{
+    JST_VK_CHECK(Backend::QueueWaitIdle(Backend::State<DeviceType::Vulkan>()->getGraphicsQueue()), [&]{
         JST_ERROR("[VULKAN] Can't synchronize graphics queue.");
     });
 
