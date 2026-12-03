@@ -37,7 +37,9 @@ TEST_CASE("Arithmetic Module - Add F32", "[modules][arithmetic][F32]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             TestContext ctx("arithmetic", impl.device, impl.runtime, impl.provider);
 
             Modules::Arithmetic config;
@@ -71,7 +73,9 @@ TEST_CASE("Arithmetic Module - Negative Axis", "[modules][arithmetic][F32][axis]
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             TestContext ctx("arithmetic", impl.device, impl.runtime, impl.provider);
 
             Modules::Arithmetic config;
@@ -102,7 +106,9 @@ TEST_CASE("Arithmetic Module - Sub F32", "[modules][arithmetic][F32]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             TestContext ctx("arithmetic", impl.device, impl.runtime, impl.provider);
 
             Modules::Arithmetic config;
@@ -133,7 +139,9 @@ TEST_CASE("Arithmetic Module - Add F32 Squeeze", "[modules][arithmetic][F32]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             TestContext ctx("arithmetic", impl.device, impl.runtime, impl.provider);
 
             Modules::Arithmetic config;
@@ -167,7 +175,9 @@ TEST_CASE("Arithmetic Module - Add CF32", "[modules][arithmetic][CF32]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             TestContext ctx("arithmetic", impl.device, impl.runtime, impl.provider);
 
             Modules::Arithmetic config;
@@ -201,7 +211,9 @@ TEST_CASE("Arithmetic Module - Invalid Operation", "[modules][arithmetic]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             Modules::Arithmetic config;
             config.operation = "invalid";
             RequireArithmeticValidationError(impl, config, DataType::F32);
@@ -215,7 +227,9 @@ TEST_CASE("Arithmetic Module - Invalid Axis", "[modules][arithmetic]") {
 
     for (const auto& impl : implementations) {
         for (const I64 axis : {I64{5}, I64{-2}}) {
-            DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime
+            DYNAMIC_SECTION("Device: " << impl.device
+                            << " Runtime: " << impl.runtime
+                            << " Provider: " << impl.provider
                             << " Axis: " << axis) {
                 Modules::Arithmetic config;
                 config.operation = "add";
@@ -232,7 +246,9 @@ TEST_CASE("Arithmetic Module - Rejects unsupported dtype during validation",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             Modules::Arithmetic config;
             RequireArithmeticValidationError(impl, config, DataType::I32);
         }
@@ -245,7 +261,9 @@ TEST_CASE("Arithmetic Module - Maps Signal Axes Across Reduction",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             Modules::Arithmetic config;
             config.operation = "add";
             Shape shape{2, 3, 4};
@@ -314,7 +332,9 @@ TEST_CASE("Arithmetic Module - Rejects Malformed Signal Axis Metadata",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             TestContext ctx("arithmetic", impl.device, impl.runtime, impl.provider);
             Modules::Arithmetic config;
             config.axis = 1;
@@ -338,7 +358,9 @@ TEST_CASE("Arithmetic Module - Long Axis Reduction F32 and CF32",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             {
                 TestContext ctx("arithmetic", impl.device, impl.runtime, impl.provider);
                 Modules::Arithmetic config;

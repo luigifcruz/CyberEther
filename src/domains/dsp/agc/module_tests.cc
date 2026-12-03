@@ -38,7 +38,9 @@ TEST_CASE("AGC - Uses complex RMS power", "[modules][agc][cf32]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             TestContext ctx("agc", impl.device, impl.runtime, impl.provider);
             Modules::Agc config;
             config.epsilon = 1e-30;
@@ -71,7 +73,9 @@ TEST_CASE("AGC - Interpolates tiled gains and handles a partial tile",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             TestContext ctx("agc", impl.device, impl.runtime, impl.provider);
             Modules::Agc config;
             config.tileSize = 2;
@@ -105,7 +109,9 @@ TEST_CASE("AGC - Applies gain bounds", "[modules][agc][f32][gain]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             TestContext ctx("agc", impl.device, impl.runtime, impl.provider);
             Modules::Agc config;
             config.tileSize = 1;
@@ -137,7 +143,9 @@ TEST_CASE("AGC - Limits gain change between tiles",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             TestContext ctx("agc", impl.device, impl.runtime, impl.provider);
             Modules::Agc config;
             config.tileSize = 2;
@@ -174,7 +182,9 @@ TEST_CASE("AGC - Processes sample lanes independently",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             TestContext ctx("agc", impl.device, impl.runtime, impl.provider);
             Modules::Agc config;
             config.tileSize = 2;
@@ -217,7 +227,9 @@ TEST_CASE("AGC - Processes many multi-tile lanes",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             TestContext ctx("agc", impl.device, impl.runtime, impl.provider);
             Modules::Agc config;
             config.tileSize = 2;
@@ -261,7 +273,9 @@ TEST_CASE("AGC - Keeps extreme finite CF32 input finite",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             TestContext ctx("agc", impl.device, impl.runtime, impl.provider);
             Modules::Agc config;
             config.epsilon = std::numeric_limits<F64>::denorm_min();
@@ -290,7 +304,9 @@ TEST_CASE("AGC - Saturates finite input instead of overflowing",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             TestContext ctx("agc", impl.device, impl.runtime, impl.provider);
             Modules::Agc config;
             config.tileSize = 1;
@@ -328,7 +344,9 @@ TEST_CASE("AGC - Clamps F64 rounding above the F32 boundary",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             TestContext ctx("agc", impl.device, impl.runtime, impl.provider);
             Modules::Agc config;
             config.tileSize = 1;
@@ -359,7 +377,9 @@ TEST_CASE("AGC - Complex saturation preserves phase",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             TestContext ctx("agc", impl.device, impl.runtime, impl.provider);
             Modules::Agc config;
             config.tileSize = 1;
@@ -391,7 +411,9 @@ TEST_CASE("AGC - Preserves representable CF32 magnitude",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             TestContext ctx("agc", impl.device, impl.runtime, impl.provider);
             Modules::Agc config;
             config.minGain = 1.0;
@@ -420,7 +442,9 @@ TEST_CASE("AGC - Preserves silence", "[modules][agc][f32][zero]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             TestContext ctx("agc", impl.device, impl.runtime, impl.provider);
             ctx.setConfig(Modules::Agc{});
 
@@ -442,7 +466,9 @@ TEST_CASE("AGC - Reconfigures controls without recreating output",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             TestContext ctx("agc", impl.device, impl.runtime, impl.provider);
             Modules::Agc config;
             config.epsilon = 1e-30;
@@ -478,7 +504,9 @@ TEST_CASE("AGC - Rejects invalid controls", "[modules][agc][validation]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             Modules::Agc config;
 
             SECTION("zero tile size") {
@@ -520,7 +548,9 @@ TEST_CASE("AGC - Rejects unsupported dtype", "[modules][agc][validation]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             RequireAgcValidationError(impl, Modules::Agc{}, DataType::U8);
         }
     }

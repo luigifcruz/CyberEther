@@ -1,10 +1,10 @@
+#include <catch2/catch_test_macros.hpp>
+
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
-
-#include <catch2/catch_test_macros.hpp>
 
 #include <jetstream/config.hh>
 #include <jetstream/samurai.hh>
@@ -70,7 +70,7 @@ constexpr const char* kAddrFoldKernel = R"samurai(
 }  // namespace
 
 TEST_CASE("Samurai compiles CF32 and F32 specialized kernels to PTX and SPIR-V",
-          "[samurai][compiler]") {
+          "[core][samurai][compiler]") {
     Samurai samurai;
 
     Samurai::SpecMap specs = {
@@ -79,12 +79,12 @@ TEST_CASE("Samurai compiles CF32 and F32 specialized kernels to PTX and SPIR-V",
     };
 
     SECTION("PTX lowering emits vectorized CF32 loads and correct metadata") {
-        Samurai::Options opts;
-        opts.target = Samurai::Target::PTX;
-        opts.arch = "sm_80";
+        Samurai::Options options;
+        options.target = Samurai::Target::PTX;
+        options.arch = "sm_80";
 
         Samurai::Artifact artifact;
-        REQUIRE(samurai.compile(kScaleKernel, specs, opts, artifact) == Result::SUCCESS);
+        REQUIRE(samurai.compile(kScaleKernel, specs, options, artifact) == Result::SUCCESS);
         REQUIRE(artifact.kernelName == "scale_cf32");
         REQUIRE(artifact.target == Samurai::Target::PTX);
         REQUIRE(artifact.workgroupSize.x == 256);
@@ -102,22 +102,22 @@ TEST_CASE("Samurai compiles CF32 and F32 specialized kernels to PTX and SPIR-V",
     }
 
     SECTION("PTX target profile selects PTX 8.8 for sm_121") {
-        Samurai::Options opts;
-        opts.target = Samurai::Target::PTX;
-        opts.arch = "sm_121";
+        Samurai::Options options;
+        options.target = Samurai::Target::PTX;
+        options.arch = "sm_121";
 
         Samurai::Artifact artifact;
-        REQUIRE(samurai.compile(kScaleKernel, specs, opts, artifact) == Result::SUCCESS);
+        REQUIRE(samurai.compile(kScaleKernel, specs, options, artifact) == Result::SUCCESS);
         REQUIRE(artifact.ptx.find(".version 8.8") != std::string::npos);
         REQUIRE(artifact.ptx.find(".target sm_121") != std::string::npos);
     }
 
     SECTION("SPIR-V lowering emits valid binary header and metadata") {
-        Samurai::Options opts;
-        opts.target = Samurai::Target::SPIRV;
+        Samurai::Options options;
+        options.target = Samurai::Target::SPIRV;
 
         Samurai::Artifact artifact;
-        REQUIRE(samurai.compile(kScaleKernel, specs, opts, artifact) == Result::SUCCESS);
+        REQUIRE(samurai.compile(kScaleKernel, specs, options, artifact) == Result::SUCCESS);
         REQUIRE(artifact.target == Samurai::Target::SPIRV);
         REQUIRE(artifact.ptx.empty());
         REQUIRE(artifact.spirv.size() > 20);
@@ -128,15 +128,15 @@ TEST_CASE("Samurai compiles CF32 and F32 specialized kernels to PTX and SPIR-V",
 }
 
 TEST_CASE("Samurai modular PTX lowering handles warp, intrinsics, shared memory, and address folding",
-          "[samurai][ptx]") {
+          "[core][samurai][ptx]") {
     Samurai samurai;
-    Samurai::Options opts;
-    opts.target = Samurai::Target::PTX;
-    opts.arch = "sm_80";
+    Samurai::Options options;
+    options.target = Samurai::Target::PTX;
+    options.arch = "sm_80";
 
-    SECTION("warp and DSP intrinsics") {
+    SECTION("Warp and DSP intrinsics lower to PTX") {
         Samurai::Artifact artifact;
-        REQUIRE(samurai.compile(kWarpAndIntrinsicsKernel, {}, opts, artifact) == Result::SUCCESS);
+        REQUIRE(samurai.compile(kWarpAndIntrinsicsKernel, {}, options, artifact) == Result::SUCCESS);
         REQUIRE(artifact.usesSubgroupOps);
         REQUIRE(artifact.sharedMemoryBytes == 32 * 4);
         REQUIRE(artifact.ptx.find("prmt.b32") != std::string::npos);
@@ -147,31 +147,31 @@ TEST_CASE("Samurai modular PTX lowering handles warp, intrinsics, shared memory,
         REQUIRE(artifact.ptx.find("bar.sync 0;") != std::string::npos);
     }
 
-    SECTION("address offset folding emits [%td1+16] and max.f32") {
+    SECTION("Constant address offsets fold into the load") {
         Samurai::Artifact artifact;
-        REQUIRE(samurai.compile(kAddrFoldKernel, {}, opts, artifact) == Result::SUCCESS);
+        REQUIRE(samurai.compile(kAddrFoldKernel, {}, options, artifact) == Result::SUCCESS);
         REQUIRE(artifact.ptx.find("[%td1+16]") != std::string::npos);
         REQUIRE(artifact.ptx.find("max.f32") != std::string::npos);
     }
 }
 
 TEST_CASE("Samurai cache and file loading work without leaking exceptions",
-          "[samurai][cache]") {
+          "[core][samurai][cache]") {
     Samurai samurai;
-    Samurai::Options opts;
-    opts.target = Samurai::Target::PTX;
+    Samurai::Options options;
+    options.target = Samurai::Target::PTX;
 
     Samurai::SpecMap specs = {
         {"N", U64(64)},
         {"T", DataType::F32},
     };
 
-    Samurai::Artifact a1;
-    Samurai::Artifact a2;
-    REQUIRE(samurai.compile(kScaleKernel, specs, opts, a1) == Result::SUCCESS);
-    REQUIRE(samurai.compile(kScaleKernel, specs, opts, a2) == Result::SUCCESS);
-    REQUIRE(a1.hash == a2.hash);
-    REQUIRE(a1.ptx == a2.ptx);
+    Samurai::Artifact first;
+    Samurai::Artifact second;
+    REQUIRE(samurai.compile(kScaleKernel, specs, options, first) == Result::SUCCESS);
+    REQUIRE(samurai.compile(kScaleKernel, specs, options, second) == Result::SUCCESS);
+    REQUIRE(first.hash == second.hash);
+    REQUIRE(first.ptx == second.ptx);
 
     const auto stats = samurai.cacheStats();
     REQUIRE(stats.misses == 1);
@@ -181,34 +181,34 @@ TEST_CASE("Samurai cache and file loading work without leaking exceptions",
     REQUIRE(samurai.clearCache() == Result::SUCCESS);
     REQUIRE(samurai.cacheStats().entries == 0);
 
-    SECTION("errors return Result::ERROR cleanly") {
+    SECTION("Malformed kernels and missing files return an error") {
         Samurai::Artifact bad;
-        REQUIRE(samurai.compile("(kernel broken", {}, opts, bad) == Result::ERROR);
-        REQUIRE(samurai.compile(kScaleKernel, {}, opts, bad) == Result::ERROR);
-        REQUIRE(samurai.compile("(kernel a (workgroup))", {}, opts, bad) == Result::ERROR);
-        REQUIRE(samurai.compile("(kernel a (workgroup (/ 32 0)))", {}, opts, bad) == Result::ERROR);
-        REQUIRE(samurai.compile("(kernel a (unroll (i 0 4 0)))", {}, opts, bad) == Result::ERROR);
-        REQUIRE(samurai.compile("(kernel a (params (in (Buf F32))) (store in 0u64 1.0f))", {}, opts, bad) == Result::ERROR);
-        REQUIRE(samurai.compileFile("/nonexistent/samurai/kernel.smr", {}, opts, bad) == Result::ERROR);
+        REQUIRE(samurai.compile("(kernel broken", {}, options, bad) == Result::ERROR);
+        REQUIRE(samurai.compile(kScaleKernel, {}, options, bad) == Result::ERROR);
+        REQUIRE(samurai.compile("(kernel a (workgroup))", {}, options, bad) == Result::ERROR);
+        REQUIRE(samurai.compile("(kernel a (workgroup (/ 32 0)))", {}, options, bad) == Result::ERROR);
+        REQUIRE(samurai.compile("(kernel a (unroll (i 0 4 0)))", {}, options, bad) == Result::ERROR);
+        REQUIRE(samurai.compile("(kernel a (params (in (Buf F32))) (store in 0u64 1.0f))", {}, options, bad) == Result::ERROR);
+        REQUIRE(samurai.compileFile("/nonexistent/samurai/kernel.smr", {}, options, bad) == Result::ERROR);
     }
 
-    SECTION("compileFile loads a .smr file from disk") {
-        const auto tmpPath = std::filesystem::temp_directory_path() / "samurai_unit_test.smr";
+    SECTION("Kernel files load from disk") {
+        const auto kernelPath = std::filesystem::temp_directory_path() / "samurai_unit_test.smr";
         {
-            std::ofstream ofs(tmpPath);
-            ofs << kScaleKernel;
+            std::ofstream file(kernelPath);
+            file << kScaleKernel;
         }
         Samurai::Artifact fromFile;
-        const Result res = samurai.compileFile(tmpPath.string(), specs, opts, fromFile);
-        std::filesystem::remove(tmpPath);
-        REQUIRE(res == Result::SUCCESS);
+        const Result result = samurai.compileFile(kernelPath.string(), specs, options, fromFile);
+        std::filesystem::remove(kernelPath);
+        REQUIRE(result == Result::SUCCESS);
         REQUIRE(fromFile.kernelName == "scale_cf32");
     }
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-TEST_CASE("Samurai executes compiled PTX kernel via NativeCudaRuntimeContext",
-          "[samurai][cuda]") {
+TEST_CASE("Samurai PTX kernels run on the native CUDA runtime context",
+          "[core][samurai][cuda]") {
     try {
         if (Backend::Initialize<DeviceType::CUDA>({}) != Result::SUCCESS) {
             SKIP("CUDA backend unavailable on this host");
@@ -217,44 +217,44 @@ TEST_CASE("Samurai executes compiled PTX kernel via NativeCudaRuntimeContext",
         SKIP("CUDA backend unavailable on this host");
     }
 
-    constexpr U64 kN = 1024;
-    std::vector<CF32> hIn(kN);
-    for (U64 i = 0; i < kN; ++i) {
-        hIn[i] = CF32(static_cast<F32>(i) * 0.25f, -static_cast<F32>(i) * 0.5f);
+    constexpr U64 kElementCount = 1024;
+    std::vector<CF32> hostInput(kElementCount);
+    for (U64 i = 0; i < kElementCount; ++i) {
+        hostInput[i] = CF32(static_cast<F32>(i) * 0.25f, -static_cast<F32>(i) * 0.5f);
     }
 
-    CF32* dIn = nullptr;
-    F32* dOut = nullptr;
-    REQUIRE(cudaMalloc(&dIn, kN * sizeof(CF32)) == cudaSuccess);
-    REQUIRE(cudaMalloc(&dOut, kN * sizeof(F32)) == cudaSuccess);
-    REQUIRE(cudaMemcpy(dIn, hIn.data(), kN * sizeof(CF32), cudaMemcpyHostToDevice) == cudaSuccess);
+    CF32* deviceInput = nullptr;
+    F32* deviceOutput = nullptr;
+    REQUIRE(cudaMalloc(&deviceInput, kElementCount * sizeof(CF32)) == cudaSuccess);
+    REQUIRE(cudaMalloc(&deviceOutput, kElementCount * sizeof(F32)) == cudaSuccess);
+    REQUIRE(cudaMemcpy(deviceInput, hostInput.data(), kElementCount * sizeof(CF32), cudaMemcpyHostToDevice) == cudaSuccess);
 
     NativeCudaRuntimeContext runtime;
     const Samurai::SpecMap specs = {
-        {"N", kN},
+        {"N", kElementCount},
         {"T", DataType::CF32},
     };
     REQUIRE(runtime.createKernelFromSamurai("scale_cf32", kScaleKernel, specs) == Result::SUCCESS);
 
     F32 gain = 2.5f;
-    void* args[] = {&dIn, &dOut, &gain};
+    void* args[] = {&deviceInput, &deviceOutput, &gain};
     REQUIRE(runtime.scheduleKernel("scale_cf32",
                                    nullptr,
-                                   {(kN + 255) / 256, 1, 1},
+                                   {(kElementCount + 255) / 256, 1, 1},
                                    {256, 1, 1},
                                    args) == Result::SUCCESS);
     REQUIRE(cudaDeviceSynchronize() == cudaSuccess);
 
-    std::vector<F32> hOut(kN, 0.0f);
-    REQUIRE(cudaMemcpy(hOut.data(), dOut, kN * sizeof(F32), cudaMemcpyDeviceToHost) == cudaSuccess);
+    std::vector<F32> hostOutput(kElementCount, 0.0f);
+    REQUIRE(cudaMemcpy(hostOutput.data(), deviceOutput, kElementCount * sizeof(F32), cudaMemcpyDeviceToHost) == cudaSuccess);
 
-    for (U64 i = 0; i < kN; ++i) {
-        const F32 expected = std::hypot(hIn[i].real(), hIn[i].imag()) * gain;
-        REQUIRE(std::abs(hOut[i] - expected) < 1e-4f);
+    for (U64 i = 0; i < kElementCount; ++i) {
+        const F32 expected = std::hypot(hostInput[i].real(), hostInput[i].imag()) * gain;
+        REQUIRE(std::abs(hostOutput[i] - expected) < 1e-4f);
     }
 
     REQUIRE(runtime.destroyKernel("scale_cf32") == Result::SUCCESS);
-    cudaFree(dIn);
-    cudaFree(dOut);
+    cudaFree(deviceInput);
+    cudaFree(deviceOutput);
 }
 #endif
