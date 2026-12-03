@@ -1,6 +1,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
+#include <array>
+#include <cmath>
 #include <numbers>
 
 #include "jetstream/testing.hh"
@@ -95,6 +97,46 @@ TEST_CASE("Complex Split Module - Magnitude and Phase", "[modules][complex_split
             REQUIRE_THAT(a.at<F32>(2), Catch::Matchers::WithinAbs(1.0f, 1e-6f));
             REQUIRE_THAT(b.at<F32>(2),
                          Catch::Matchers::WithinAbs(std::numbers::pi_v<F32>, 1e-6f));
+        }
+    }
+}
+
+TEST_CASE("Complex Split Module - Phase follows atan2 on signed zeros", "[modules][complex_split]") {
+    auto implementations = Registry::ListAvailableModules("complex_split");
+    REQUIRE(!implementations.empty());
+
+    const std::array<CF32, 6> samples{{
+        {-1.0f, -0.0f}, {-1.0f, 0.0f}, {-0.0f, -0.0f},
+        {-0.0f, 0.0f}, {0.0f, -0.0f}, {-0.0f, -1.0f},
+    }};
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            TestContext ctx("complex_split", impl.device, impl.runtime, impl.provider);
+
+            Modules::ComplexSplit config;
+            config.mode = "polar";
+            ctx.setConfig(config);
+
+            auto input = ctx.createTensor<CF32>({samples.size()});
+            for (U64 i = 0; i < samples.size(); ++i) {
+                input.at(i) = samples[i];
+            }
+            ctx.setInput("buffer", input);
+
+            REQUIRE(ctx.run() == Result::SUCCESS);
+
+            const auto& b = ctx.output("b");
+            for (U64 i = 0; i < samples.size(); ++i) {
+                CAPTURE(i);
+                const F32 expected = std::atan2(samples[i].imag(), samples[i].real());
+                REQUIRE_THAT(b.at<F32>(i), Catch::Matchers::WithinAbs(expected, 1e-6f));
+                if (expected == 0.0f) {
+                    REQUIRE(std::signbit(b.at<F32>(i)) == std::signbit(expected));
+                }
+            }
         }
     }
 }
