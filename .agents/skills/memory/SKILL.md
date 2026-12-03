@@ -109,7 +109,7 @@ JST_CHECK(stream.create(DeviceType::CUDA, DataType::CF32, {2048}, {.residency = 
 - **Never write through `hostData()`.** Do not `const_cast` `buffer().hostData()` to write into a GPU tensor, and do not read `hostData()` of a tensor that lives on another device. Go through `copyFrom` in `create()`, or a kernel.
 - **Allocate in `create()`, reuse every cycle.** Never allocate in `computeSubmit`.
 - **Respect strides.** Check `contiguous()` before walking `data<T>()`, or use `at<T>()`.
-- **Attributes are set in `create()`.** Use `propagateAttributes()` and `setDerivedAttribute()`, never during compute.
+- **Attributes are registered in `create()`.** Use `propagateAttributes()` and `setDerivedAttribute()`, never `setAttribute()` during compute. A derived attribute may return a new value every frame. That is how control data travels between modules (see "Control data between modules" in the `module` skill).
 - **Reuse the type helpers.** `DataTypeSize`, `IsDataTypeComplex`, `NameToDataType` and the checked-arithmetic helpers already exist. Do not re-implement them anywhere, including in another subsystem's `types.hh`.
 - **A new device** adds `buffer_<device>.cc` implementing the `buffer_backend.hh` interface, plus its row in the device mapping matrix in `docs/tensors.md`.
 

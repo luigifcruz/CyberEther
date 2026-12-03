@@ -58,7 +58,7 @@ struct Fold : public Module::Config {
 #endif  // JETSTREAM_DOMAINS_DSP_FOLD_MODULE_HH
 ```
 
-A public config holds only fields and macros, with no helpers and no constants. It includes `"jetstream/module.hh"` (and `"jetstream/memory/types.hh"` when needed) in quotes, after any standard headers. Anything else goes in `module_impl.hh` or an anonymous namespace.
+A public config holds only fields and macros, with no functions, helpers, enums or constants. It includes `"jetstream/module.hh"` (and `"jetstream/memory/types.hh"` when needed) in quotes, after any standard headers. Anything else goes in `module_impl.hh` or an anonymous namespace.
 
 ### `module_impl.hh`
 
@@ -424,6 +424,39 @@ A module that receives from hardware or a network reads on a background thread i
 - `hasPendingCompute()` answers immediately with `SUCCESS` or `TIMEOUT`.
 - The thread calls `Scheduler::Context::NotifyPendingCompute()` after pushing a batch.
 
+### Control data between modules
+
+Control data that belongs to a frame travels as derived attributes on the output tensor that carries the frame. That covers how many items in the frame are valid, lock state, an offset, and signaling a later stage needs. The producer registers the attribute once in `create()`, backed by state it updates in `computeSubmit()`. The consumer reads it while computing the same frame.
+
+```cpp
+// Producer: module_impl.hh
+struct SegmentState {
+    std::atomic<U64> segmentCount{0};
+    std::atomic<bool> locked{false};
+};
+
+std::shared_ptr<SegmentState> segmentState;
+
+// Producer: create()
+segmentState = std::make_shared<SegmentState>();
+JST_CHECK(segments.setDerivedAttribute("segmentCount", [state = segmentState]() -> std::any {
+    return state->segmentCount.load(std::memory_order_relaxed);
+}));
+
+// Producer: computeSubmit()
+segmentState->segmentCount.store(segmentCount, std::memory_order_relaxed);
+
+// Consumer: computeSubmit()
+std::optional<U64> segmentCount;
+JST_CHECK(ReadAttribute(segments, "segmentCount", segmentCount));
+```
+
+- **Frames stay aligned.** The scheduler holds a producer until every consumer has finished reading its frame, derived-attribute readers included (`docs/module-contract.md`). A consumer always reads the values of the frame it holds.
+- **The value is known on the host** when `computeSubmit()` returns. A value only a GPU kernel knows cannot be an attribute. Keep the bookkeeping that decides it on the host.
+- **Capture the state by value,** never `this`.
+- **Never pass control data** through a class or instance shared between modules, a getter one module calls on another, or an extra tensor whose only job is to carry a few values.
+- Block readouts still read module getters (see the `block` skill).
+
 ## Names
 
 | Thing | Form | Example |
@@ -443,18 +476,33 @@ A module that receives from hardware or a network reads on a background thread i
 | Samurai scalar struct | `<Config>Scalars`, fields in kernel `params` order | `MultiplyScalars` |
 | Host staging tensor, device table | `<thing>Cpu`, `<thing>Tensor` | `offsetsCpu`, `offsetsTensor` |
 | Created flag | `kernelCreated`, or one flag per kernel | |
+| Control attribute key | camelCase full words, named for the value, with no standard prefix | `segmentCount`, `firstFieldSegment`, `plpStart` |
 | Tags | `[MODULE_<TYPE>]` in shared code, and the file suffix in other files | `[MODULE_FOLD]`, `[MODULE_FOLD_NATIVE_CPU]`, `[MODULE_FOLD_SAMURAI]` |
 
 The tag uses the type the code registers, not the folder it happens to sit in. With one type per folder, the two are the same.
 
 ## Rules
 
-- **One module type per folder.** Each `<domain>/<name>/module.hh` declares exactly one `JST_MODULE_TYPE`, equal to `<name>`. Helpers go in the folder of the module that owns them, never in a helper-only folder under `src/domains/<domain>/`.
+- **One module type per folder.** Each `<domain>/<name>/module.hh` declares exactly one `JST_MODULE_TYPE`, equal to `<name>`. Helpers go in the folder of the module that owns them, and only that module uses them.
+- **One module per file.** Each source file implements one module. A backend file registers that module for its target, and a Samurai port registers the same module once per device. A second module always gets its own folder.
+- **Constants live in `src/`.** Values the module uses are `k` constants in an anonymous namespace, or members in `module_impl.hh`. Never in `module.hh`.
+- **Modules are self-contained.** A module never:
+  - includes another module's folder (`#include "../<other>/..."`);
+  - shares a class, an instance or state with another module;
+  - reads another module's constants or tables.
+
+  Code that several modules need is a missing module, or a mode of an existing one. It is never a helper-only folder (`*_common/`) or a shared class.
+- **Reuse before you write.** Before writing a signal-processing step, search `src/domains` for a module that already does it: FFT, resampling, filtering, demapping, deinterleaving, Viterbi, LDPC, BCH, Reed-Solomon, CRC, descrambling. Wire that module in the block, or add a mode to it with its own tests. Never write a second implementation inside another module.
+- **Standard-specific modules hold only what the standard defines:** its tables, framing and signaling. The generic math around them comes from the generic modules.
+- **No dead code.** A private function that nothing calls is deleted, not kept for later.
+- **Control data rides on the frame.** Values a later module needs for the same frame are derived attributes on the tensor that carries it, as in [Control data between modules](#control-data-between-modules).
+- **Every module has its own block,** in the same folder and change, so it can be used on its own: in a custom chain, or to tap one stage of a larger block. This holds for stages that only one standard uses (`atsc3_frame_sync`, `dab_demod`). The only exception is a surface module drawn by other blocks (`signal_view`).
 - **Validation ownership.**
   - Shared `validate()` checks config ranges, axes, rank and derived sizes.
   - Backend `validate() final` calls the shared one first, tolerates an invalid or empty input, then checks dtypes, device limits and representable sizes. A value narrowed to a smaller type for a kernel (`U64` to `U32`) is checked here first.
   - `create()` validates nothing. It consumes `validated*` values.
 - **Validate from `candidate()`.** Tolerate a missing or empty input by returning `SUCCESS`, so the framework emits the standard error.
+- **Config strings are parsed in `validate()`,** with `std::from_chars`, into `validated*` values that `create()` consumes. Never parse config during compute, and never with `std::sto*` inside a `try`/`catch`.
 - **One check per `JST_ERROR`.** Each message names the setting and the value. Never join unrelated conditions behind one generic message.
 - **No device in shared code.** The shared `module_impl.cc`:
   - never branches on `DeviceType`;
@@ -481,7 +529,7 @@ The tag uses the type the code registers, not the folder it happens to sit in. W
   - a conditional backend is one line, `src_lst += files(['module_impl_native_cuda.cc'])`, inside its availability `if`;
   - a module with an optional dependency follows `io/audio`: gate on the loader flag, set `JETSTREAM_MODULE_<NAME>_AVAILABLE` (and `..._<DEVICE>_AVAILABLE`), and add `sum_lst += {'<Name>': ['CPU']}`;
   - blocks that need the module gate on that flag, never on raw OS checks.
-- **Readout state** is exposed as `getX()` getters on the shared impl, backed by a `Tools::Snapshot<T>` when a background thread writes it.
+- **Readout state** is exposed as `getX()` getters on the shared impl, backed by `Tools::Snapshot<T>` members, because the UI reads them while compute writes them. Structs and lists go in a `Tools::Snapshot` too. A module never guards readout state with its own mutex.
 
 ### Samurai port
 
@@ -514,7 +562,14 @@ The tag uses the type the code registers, not the folder it happens to sit in. W
 | Three shared `module_impl.cc` files checked dtypes | Dtype checks in each backend's `validate() final` |
 | A module validated four tensors in one `if` with one message, "Invalid 'input' or 'mask' tensor." | One check and one message per rule |
 | One `module.hh` declared two module types, and another declared three, none named after its folder | One type per folder, named after the folder |
-| A helper-only folder under `src/domains/dsp/` held helpers shared by four modules | Helpers in the owning module's folder |
+| `atsc3_transport/module_impl_native_cpu.cc` implemented `atsc3_alp` and `atsc3_transport`. `dab_transport/module_impl_native_cpu.cc` implemented `dab_multiplex` and `dab_service`, and `dab_transport/dab_audio.cc` a third module. | One module per folder and per file |
+| `mpegts_deframer` guarded its readout counters and program list with its own `std::mutex` | `Tools::Snapshot` members, as in `squelch` and the network receivers |
+| `dab_transport` parsed its service selection during compute with `std::stoul` inside `catch (...)` | Parse in `validate()` with `std::from_chars` into a `validated*` value |
+| `atsc3_common` held one 2,349-line `Atsc3Phy` class (private FFT, resampler, LDPC, BCH, NUC demapping, deinterleaving, channel estimation). Three modules and a block used it directly, two through their own stateful instance, and 420 of its lines were never called. | Each step in its own module, or a mode of the shared module that already does it. No shared class, no helper folder, no dead code |
+| DAB transport carried its own K=7 Viterbi and RS(120,110), while `viterbi_decoder` has `dab_r1_4` and `outer_fec` has `dab_rs_120_110` | Wire `viterbi_decoder` and `outer_fec` |
+| ATSC 3.0 stages shared L1 parameters through their own `Atsc3Phy` instances | Derived attributes on the tensor that carries the frame |
+| Control attributes named `atsc1SegCount`, `atsc1PktCount` | `segmentCount`, `packetCount` |
+| 13 stashed modules (`atsc1_demod`, `atsc3_framer`, `dab_demod`, `mpegts_deframer`, ...) had no block and ran only inside receivers | A block for every module |
 | `[RECEIVER]` in a module's CPU backend | `[MODULE_<TYPE>_NATIVE_CPU]` |
 | `numTaps`, `numChannels` | `tapCount`, `channelCount` |
 | A module rejected nonzero-offset views in shared code | Handle the offset in every backend |
@@ -536,7 +591,11 @@ The tag uses the type the code registers, not the folder it happens to sit in. W
 
 ## Checklist
 
-- [ ] One module type per folder, named after the folder. `module.hh` has only fields and macros.
+- [ ] One module type per folder and one module per file, named after the folder. `module.hh` has only fields and macros, and constants live in `src/`.
+- [ ] The module has its own block (see the `block` skill), unless it is a surface module drawn by other blocks.
+- [ ] Self-contained: no `#include "../` in `src/domains`, no class or state shared with another module, no other module's constants.
+- [ ] No algorithm that an existing module already implements (search `src/domains` for it), and no dead code.
+- [ ] Control data for a frame travels as derived attributes on that frame's tensor, with keys from the Names table.
 - [ ] Shared impl: tensors, then `validated*`, then applied state. `validate` reads `candidate()`, and `create` consumes validated values.
 - [ ] No `DeviceType`, fixed-device allocation, device header or dtype check in shared code.
 - [ ] One backend file per target, named `<Config>ImplNative<Device>`, with `validate() final` calling the shared one first.

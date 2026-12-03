@@ -75,9 +75,15 @@ Before accepting one:
 
 Require evidence of a real gap. Report an addition that duplicates or could reuse something existing, and name the existing code.
 
+Look inside every new module and block, not only at its names and files:
+- **Duplicated algorithms.** For each step the change implements (FFT, resampling, filtering, demapping, deinterleaving, Viterbi, LDPC, BCH, Reed-Solomon, CRC, descrambling), search `src/domains`. A second implementation is a finding that names the module that already has it.
+- **Shared code.** An `#include "../` inside `src/domains`, a folder that registers no type, or a class used by several modules is a finding.
+- **Wrappers.** A module whose work happens in a class outside its own folder is a finding.
+- **Dead code.** A private function nothing calls is a finding.
+
 ### Placement
 
-- **One module type per folder,** named after the folder. Helpers live in the folder of the module that owns them, never in a helper-only folder under `src/domains/<domain>/`.
+- **One module type per folder,** named after the folder. Helpers live in the folder of the module that owns them, and only that module uses them. A helper-only folder under `src/domains/<domain>/` is a finding.
 - **Blocks.** A block lives in `include/jetstream/domains/<domain>/<name>/block.hh` and `src/domains/<domain>/<name>/`. The domains are:
   - `core` for tensor plumbing;
   - `dsp` for signal processing;
@@ -92,7 +98,8 @@ Require evidence of a real gap. Report an addition that duplicates or could reus
   - Files: `block_impl.cc`, `module_impl.hh`, `module_impl.cc`, one `module_impl_native_<device or provider>.cc` per backend, `block_tests.cc`, `module_tests.cc`, `meson.build`.
   - Its `meson.build` adds sources to `src_lst` and tests to `module_test_lst`, in the same order as the siblings.
   - The domain `meson.build` lists `subdir()` entries alphabetically.
-- **Public headers** expose entry points and config only. Helpers, constants and state stay in `module_impl.hh` or an anonymous namespace in a `.cc` file.
+- **Public headers** expose entry points and config only. Domain headers (`module.hh`, `block.hh`) hold only config fields and macros, with no functions or constants. Helpers, constants and state stay in `module_impl.hh` or an anonymous namespace in a `.cc` file.
+- **One module or block per file.** A source file that implements or registers a second module or block is a finding (a Samurai port registering one module per device is fine).
 - **Helpers.** Before writing one, search `include/jetstream/platform.hh`, `src/tools/` and the owning skill's helper list.
 - **No non-code files.** Never add a README or design doc under `src/` or `include/`.
 - **`apps/ios`.** Never edit it. It is unmaintained.
@@ -182,11 +189,13 @@ Only when the user asks for a PR verdict.
 | Applied a cosmetic cleanup nobody asked for | Report, then fix only the items the user marks |
 | Compared against a stale local `main` | `origin/main` and the merge base |
 | Called a comment in the Samurai compiler a finding | Comments are fine there |
+| Checked the names, tags and folders of the stashed ATSC 3.0 code, and missed that its modules wrapped one 2,349-line class duplicating six shared modules | Look inside: search for duplicated algorithms, shared classes and dead code |
 
 ## Checklist
 
 - [ ] Every finding names the existing code that does it differently.
 - [ ] Necessity checked for every new core API.
+- [ ] New modules and blocks looked inside: no duplicated algorithm, shared class, cross-folder include or dead code.
 - [ ] Nothing out of scope.
 - [ ] Flat numbered list, one line each.
 - [ ] No code edited during the review.

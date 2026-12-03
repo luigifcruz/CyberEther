@@ -65,6 +65,8 @@ The header has fields first, then the macros in this order:
 4. `PARAMS`, listing every field in declaration order;
 5. `DESCRIPTION`.
 
+It holds only configuration: no functions, helpers, enums or constants. Those live in `block_impl.cc`, in an anonymous namespace.
+
 ### `block_impl.cc`
 
 ```cpp
@@ -203,10 +205,12 @@ Never use generic names such as `plotConfig`, `demodConfig` or `tsConfig` when t
                                   }}}));
   ```
 - **Help strings are plain sentences** for the user, with no dtype or shape in parentheses ("Recovered data bytes." not "Recovered data stream (U8, 64-byte frames).").
-- **Readouts read module getters,** not tensor attributes. The module exposes `getX()`, the block stores `moduleImpl` in `create()`, and the lambda checks `if (!moduleImpl)` first.
+- **Readouts read module getters,** not tensor attributes. The module exposes `getX()` backed by a `Tools::Snapshot`, the block stores `moduleImpl` in `create()`, and the lambda checks `if (!moduleImpl)` first.
 - **Fixed values are named constants** in an anonymous namespace, with no explanatory comment. This covers roll-offs, tap counts, packet budgets and standard names.
 - **`JST_REGISTER_BLOCK` lists every module the block creates,** with continuation lines aligned under the first argument.
+- **One block per folder and per file.** `block.hh` declares one `JST_BLOCK_TYPE`, and `block_impl.cc` implements and registers that one block.
 - **No device logic in a block.** A block does not branch on device, except to pin a child module's target as shown above.
+- **A composite block only wires modules.** It creates children with `moduleCreate`, connects their tensors, and reads readouts through module getters. It never includes a module's implementation headers or helpers, never calls their code, and never reads their constants or tables. A value a child needs, such as an FFT size, is a named constant of the block or comes from another child's output.
 
 ## Docs (`JST_BLOCK_DESCRIPTION`)
 
@@ -788,14 +792,17 @@ New format keys get valid and malformed cases in `tests/core/serialization/inter
 | 9 new blocks shipped without `block_tests.cc` | Tests in the same change |
 | `JST_REGISTER_BLOCK(\n    ReceiverImpl,` | `JST_REGISTER_BLOCK(ReceiverImpl,` with aligned continuation lines |
 | No blank line before `return Result::SUCCESS;` in `configure()` and `create()` | Blank line |
+| `atsc3_receiver` included `../atsc3_common/atsc3_phy.hh` to read `Atsc3Phy::kFftSize` and four other constants | Block constants, or values from a child's outputs |
 
 ## Checklist
 
-- [ ] `block.hh`: fields, then `TYPE`, `DOMAIN`, `NODE_SIZE`, `PARAMS`, `DESCRIPTION`, with every field in `JST_BLOCK_PARAMS`.
+- [ ] `block.hh`: fields, then `TYPE`, `DOMAIN`, `NODE_SIZE`, `PARAMS`, `DESCRIPTION`, with every field in `JST_BLOCK_PARAMS`, and nothing else.
+- [ ] One block per folder and per file.
 - [ ] `block_impl.cc`: include order, child configs named after their module, `configure`/`define`/`create` doing only their own job.
 - [ ] `define()` formatting and help strings match the siblings.
 - [ ] Readouts use module getters and follow the table.
 - [ ] Every module listed in `JST_REGISTER_BLOCK` (or `JST_REGISTER_BLOCK_NO_MODULES`), with fixed targets in both places.
+- [ ] The block includes only its children's public `module.hh`, and uses none of their code or constants.
 - [ ] Block `validate()` only for block-owned rules. `define()` reads `candidate()` when config changes the ports.
 - [ ] Doc written from the code, with `blockdoc.py check` OK and the model run.
 - [ ] meson updated (`subdir` alphabetical, sources, tests).

@@ -120,6 +120,7 @@ A provider never takes a device's slot in a name:
   - Every queue operation (one-shot submit, per-frame submit, present, wait-idle) goes through a backend helper that locks the queue itself.
   - Nobody locks a backend mutex by hand, or queries a property the backend already caches.
   - A Samurai port reaches none of this directly. It asks its runtime context.
+- **Blocks compose, modules compute.** Each module is self-contained and does one step. A block that needs several steps wires several modules. Logic that several modules need becomes a module, or a mode of an existing one, never a shared class or a helper folder. The `module` and `block` skills have the details.
 - **Frontend rules live in core.** Any rule the compositor and the agent tools both apply goes in `Registry`, `Flowgraph` or `Instance`, and both frontends call it. Examples: the default target for a block, target ordering, valid targets, naming. A rule written inside one frontend's picker or tool is a defect, even if it is correct.
 - **Placement.** New public types go under `include/jetstream/`. Private helpers stay under `src/`, next to their only user. Nothing is added under `src/` or `include/` that is not code: no README, no design notes.
 - **Availability.** Optional features compile only behind their availability flag, set in meson (`JETSTREAM_BACKEND_CUDA_AVAILABLE`, `JETSTREAM_VIEWPORT_GLFW_AVAILABLE`, `JETSTREAM_SAMURAI_AVAILABLE`, `JETSTREAM_MODULE_<NAME>_AVAILABLE`).
