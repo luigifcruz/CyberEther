@@ -207,7 +207,7 @@ U64 WaveformCode(const std::string& type) {
 
 }  // namespace
 
-struct SignalGeneratorImplNativeSamurai : public SignalGeneratorImpl,
+struct SignalGeneratorImplSamurai : public SignalGeneratorImpl,
                                           public SamuraiRuntimeContext,
                                           public Scheduler::Context {
  public:
@@ -226,7 +226,7 @@ struct SignalGeneratorImplNativeSamurai : public SignalGeneratorImpl,
     Samurai::SpecMap specs;
 };
 
-Result SignalGeneratorImplNativeSamurai::validate() {
+Result SignalGeneratorImplSamurai::validate() {
     JST_CHECK(SignalGeneratorImpl::validate());
 
     const U64 elementCount = candidate()->bufferSize;
@@ -240,7 +240,7 @@ Result SignalGeneratorImplNativeSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result SignalGeneratorImplNativeSamurai::create() {
+Result SignalGeneratorImplSamurai::create() {
     JST_CHECK(SignalGeneratorImpl::create());
 
     oscillatorPhase = WrapPhase(phase, 2.0 * JST_PI);
@@ -259,7 +259,7 @@ Result SignalGeneratorImplNativeSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result SignalGeneratorImplNativeSamurai::reconfigure() {
+Result SignalGeneratorImplSamurai::reconfigure() {
     const auto& config = *candidate();
     const bool phaseBased = signalType == "sine" ||
                             signalType == "cosine" ||
@@ -284,7 +284,7 @@ Result SignalGeneratorImplNativeSamurai::reconfigure() {
     return Result::SUCCESS;
 }
 
-Result SignalGeneratorImplNativeSamurai::computeInitialize() {
+Result SignalGeneratorImplSamurai::computeInitialize() {
     std::string src = kKernelSource;
     const std::string clampStmt =
         "(let ()"
@@ -302,7 +302,7 @@ Result SignalGeneratorImplNativeSamurai::computeInitialize() {
     return Result::SUCCESS;
 }
 
-Result SignalGeneratorImplNativeSamurai::computeSubmit(void* submitContext) {
+Result SignalGeneratorImplSamurai::computeSubmit(void* submitContext) {
     if (bufferSize == 0) {
         return Result::SUCCESS;
     }
@@ -388,7 +388,7 @@ Result SignalGeneratorImplNativeSamurai::computeSubmit(void* submitContext) {
     return Result::SUCCESS;
 }
 
-Result SignalGeneratorImplNativeSamurai::computeDeinitialize() {
+Result SignalGeneratorImplSamurai::computeDeinitialize() {
     if (kernelCreated) {
         JST_CHECK(destroyKernel(kKernelName));
     }
@@ -397,10 +397,10 @@ Result SignalGeneratorImplNativeSamurai::computeDeinitialize() {
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(SignalGeneratorImplNativeSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(SignalGeneratorImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(SignalGeneratorImplNativeSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(SignalGeneratorImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

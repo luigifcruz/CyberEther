@@ -175,7 +175,7 @@ struct RrcScalars {
 
 }  // namespace
 
-struct RrcFilterImplNativeSamurai : public RrcFilterImpl,
+struct RrcFilterImplSamurai : public RrcFilterImpl,
                                     public SamuraiRuntimeContext,
                                     public Scheduler::Context {
  public:
@@ -197,7 +197,7 @@ struct RrcFilterImplNativeSamurai : public RrcFilterImpl,
     Samurai::SpecMap historySpecs;
 };
 
-Result RrcFilterImplNativeSamurai::validate() {
+Result RrcFilterImplSamurai::validate() {
     JST_CHECK(RrcFilterImpl::validate());
 
     if (!inputs().contains("buffer")) {
@@ -259,7 +259,7 @@ Result RrcFilterImplNativeSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result RrcFilterImplNativeSamurai::create() {
+Result RrcFilterImplSamurai::create() {
     JST_CHECK(RrcFilterImpl::create());
 
     const U64 histLen = taps - 1;
@@ -334,13 +334,13 @@ Result RrcFilterImplNativeSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result RrcFilterImplNativeSamurai::reconfigure() {
+Result RrcFilterImplSamurai::reconfigure() {
     JST_CHECK(RrcFilterImpl::reconfigure());
     coeffsDirty = true;
     return Result::SUCCESS;
 }
 
-Result RrcFilterImplNativeSamurai::computeInitialize() {
+Result RrcFilterImplSamurai::computeInitialize() {
     // Patch placeholder zero store cleanly via valid Samurai source.
     std::string histSrc = kHistoryKernelSource;
     const std::string zeroStmt =
@@ -359,7 +359,7 @@ Result RrcFilterImplNativeSamurai::computeInitialize() {
     return Result::SUCCESS;
 }
 
-Result RrcFilterImplNativeSamurai::computeSubmit(void* submitContext) {
+Result RrcFilterImplSamurai::computeSubmit(void* submitContext) {
     const U64 totalN = output.size();
     if (totalN == 0) {
         return Result::SUCCESS;
@@ -431,7 +431,7 @@ Result RrcFilterImplNativeSamurai::computeSubmit(void* submitContext) {
     return Result::SUCCESS;
 }
 
-Result RrcFilterImplNativeSamurai::computeDeinitialize() {
+Result RrcFilterImplSamurai::computeDeinitialize() {
     if (kernelsCreated) {
         JST_CHECK(destroyKernel(kFilterKernelName));
         JST_CHECK(destroyKernel(kHistoryKernelName));
@@ -441,10 +441,10 @@ Result RrcFilterImplNativeSamurai::computeDeinitialize() {
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(RrcFilterImplNativeSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(RrcFilterImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(RrcFilterImplNativeSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(RrcFilterImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

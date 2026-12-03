@@ -222,7 +222,7 @@ struct ShiftScalars {
 
 }  // namespace
 
-struct RationalResamplerImplNativeSamurai : public RationalResamplerImpl,
+struct RationalResamplerImplSamurai : public RationalResamplerImpl,
                                             public SamuraiRuntimeContext,
                                             public Scheduler::Context {
  public:
@@ -252,7 +252,7 @@ struct RationalResamplerImplNativeSamurai : public RationalResamplerImpl,
     Samurai::SpecMap shiftSpecs;
 };
 
-Result RationalResamplerImplNativeSamurai::validate() {
+Result RationalResamplerImplSamurai::validate() {
     JST_CHECK(RationalResamplerImpl::validate());
 
     if (!inputs().contains("buffer")) {
@@ -281,7 +281,7 @@ Result RationalResamplerImplNativeSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result RationalResamplerImplNativeSamurai::create() {
+Result RationalResamplerImplSamurai::create() {
     JST_CHECK(RationalResamplerImpl::create());
 
     // Build polyphase coefficients on host in F64 and upload without retaining a host copy.
@@ -429,7 +429,7 @@ Result RationalResamplerImplNativeSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result RationalResamplerImplNativeSamurai::computeInitialize() {
+Result RationalResamplerImplSamurai::computeInitialize() {
     auto cleanup = [&]() {
         destroyKernel(kProduceKernelName);
         destroyKernel(kHistoryKernelName);
@@ -456,7 +456,7 @@ Result RationalResamplerImplNativeSamurai::computeInitialize() {
     return Result::SUCCESS;
 }
 
-Result RationalResamplerImplNativeSamurai::computeSubmit(void* submitContext) {
+Result RationalResamplerImplSamurai::computeSubmit(void* submitContext) {
     JST_CHECK(updateSampleRate());
 
     const U64 totalDuration = plan.batchCount * plan.duration;
@@ -548,7 +548,7 @@ Result RationalResamplerImplNativeSamurai::computeSubmit(void* submitContext) {
     return Result::SUCCESS;
 }
 
-Result RationalResamplerImplNativeSamurai::computeDeinitialize() {
+Result RationalResamplerImplSamurai::computeDeinitialize() {
     if (kernelsCreated) {
         JST_CHECK(destroyKernel(kProduceKernelName));
         JST_CHECK(destroyKernel(kHistoryKernelName));
@@ -560,10 +560,10 @@ Result RationalResamplerImplNativeSamurai::computeDeinitialize() {
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(RationalResamplerImplNativeSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(RationalResamplerImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(RationalResamplerImplNativeSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(RationalResamplerImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

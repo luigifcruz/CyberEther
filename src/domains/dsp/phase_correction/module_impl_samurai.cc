@@ -61,7 +61,7 @@ struct PhaseCorrectionScalars {
 
 }  // namespace
 
-struct PhaseCorrectionImplNativeSamurai : public PhaseCorrectionImpl,
+struct PhaseCorrectionImplSamurai : public PhaseCorrectionImpl,
                                           public SamuraiRuntimeContext,
                                           public Scheduler::Context {
  public:
@@ -82,7 +82,7 @@ struct PhaseCorrectionImplNativeSamurai : public PhaseCorrectionImpl,
     Samurai::SpecMap specs;
 };
 
-Result PhaseCorrectionImplNativeSamurai::validate() {
+Result PhaseCorrectionImplSamurai::validate() {
     JST_CHECK(PhaseCorrectionImpl::validate());
 
     if (!inputs().contains("signal")) {
@@ -109,7 +109,7 @@ Result PhaseCorrectionImplNativeSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result PhaseCorrectionImplNativeSamurai::create() {
+Result PhaseCorrectionImplSamurai::create() {
     JST_CHECK(PhaseCorrectionImpl::create());
 
     batchCount = batchAxis ? input.shape(*batchAxis) : 1;
@@ -158,13 +158,13 @@ Result PhaseCorrectionImplNativeSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result PhaseCorrectionImplNativeSamurai::computeInitialize() {
+Result PhaseCorrectionImplSamurai::computeInitialize() {
     JST_CHECK(createKernel(kKernelName, kKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
 
-Result PhaseCorrectionImplNativeSamurai::computeSubmit(void* submitContext) {
+Result PhaseCorrectionImplSamurai::computeSubmit(void* submitContext) {
     const U64 elementCount = output.size();
     if (elementCount == 0) {
         return Result::SUCCESS;
@@ -226,7 +226,7 @@ Result PhaseCorrectionImplNativeSamurai::computeSubmit(void* submitContext) {
     return Result::SUCCESS;
 }
 
-Result PhaseCorrectionImplNativeSamurai::computeDeinitialize() {
+Result PhaseCorrectionImplSamurai::computeDeinitialize() {
     if (kernelCreated) {
         JST_CHECK(destroyKernel(kKernelName));
     }
@@ -235,10 +235,10 @@ Result PhaseCorrectionImplNativeSamurai::computeDeinitialize() {
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(PhaseCorrectionImplNativeSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(PhaseCorrectionImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(PhaseCorrectionImplNativeSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(PhaseCorrectionImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

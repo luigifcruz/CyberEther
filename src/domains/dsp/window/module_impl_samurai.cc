@@ -32,7 +32,7 @@ constexpr const char* kKernelSource = R"samurai(
 
 }  // namespace
 
-struct WindowImplNativeSamurai : public WindowImpl,
+struct WindowImplSamurai : public WindowImpl,
                                  public SamuraiRuntimeContext,
                                  public Scheduler::Context {
  public:
@@ -46,7 +46,7 @@ struct WindowImplNativeSamurai : public WindowImpl,
     Samurai::SpecMap specs;
 };
 
-Result WindowImplNativeSamurai::create() {
+Result WindowImplSamurai::create() {
     JST_CHECK(WindowImpl::create());
     const U64 n = output.size();
     const F64 invDenom = (n > 1) ? (2.0 * JST_PI / static_cast<F64>(n - 1)) : 0.0;
@@ -57,13 +57,13 @@ Result WindowImplNativeSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result WindowImplNativeSamurai::computeInitialize() {
+Result WindowImplSamurai::computeInitialize() {
     JST_CHECK(createKernel(kKernelName, kKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
 
-Result WindowImplNativeSamurai::computeSubmit(void* submitContext) {
+Result WindowImplSamurai::computeSubmit(void* submitContext) {
     const U64 n = output.size();
     if (n == 0) {
         return Result::SUCCESS;
@@ -76,7 +76,7 @@ Result WindowImplNativeSamurai::computeSubmit(void* submitContext) {
     return scheduleKernel(kKernelName, submitContext, grid, {&output});
 }
 
-Result WindowImplNativeSamurai::computeDeinitialize() {
+Result WindowImplSamurai::computeDeinitialize() {
     if (kernelCreated) {
         JST_CHECK(destroyKernel(kKernelName));
     }
@@ -85,10 +85,10 @@ Result WindowImplNativeSamurai::computeDeinitialize() {
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(WindowImplNativeSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(WindowImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(WindowImplNativeSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(WindowImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

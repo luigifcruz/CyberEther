@@ -280,7 +280,7 @@ std::string BuildCastSamuraiSource(const Tensor& input,
 
 }  // namespace
 
-struct CastImplNativeSamurai : public CastImpl,
+struct CastImplSamurai : public CastImpl,
                                public SamuraiRuntimeContext,
                                public Scheduler::Context {
  public:
@@ -295,7 +295,7 @@ struct CastImplNativeSamurai : public CastImpl,
     std::string kernelSource;
 };
 
-Result CastImplNativeSamurai::validate() {
+Result CastImplSamurai::validate() {
     JST_CHECK(CastImpl::validate());
 
     if (!inputs().contains("buffer")) {
@@ -321,7 +321,7 @@ Result CastImplNativeSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result CastImplNativeSamurai::create() {
+Result CastImplSamurai::create() {
     JST_CHECK(CastImpl::create());
 
     if (bypass) {
@@ -332,7 +332,7 @@ Result CastImplNativeSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result CastImplNativeSamurai::computeInitialize() {
+Result CastImplSamurai::computeInitialize() {
     if (bypass) {
         return Result::SUCCESS;
     }
@@ -342,7 +342,7 @@ Result CastImplNativeSamurai::computeInitialize() {
     return Result::SUCCESS;
 }
 
-Result CastImplNativeSamurai::computeSubmit(void* submitContext) {
+Result CastImplSamurai::computeSubmit(void* submitContext) {
     if (bypass || output.size() == 0) {
         return Result::SUCCESS;
     }
@@ -357,7 +357,7 @@ Result CastImplNativeSamurai::computeSubmit(void* submitContext) {
                           &inputOffset, sizeof(inputOffset));
 }
 
-Result CastImplNativeSamurai::computeDeinitialize() {
+Result CastImplSamurai::computeDeinitialize() {
     if (kernelCreated) {
         JST_CHECK(destroyKernel(kKernelName));
     }
@@ -366,10 +366,10 @@ Result CastImplNativeSamurai::computeDeinitialize() {
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(CastImplNativeSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(CastImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(CastImplNativeSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(CastImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

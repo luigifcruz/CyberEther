@@ -162,7 +162,7 @@ U64 OperationCode(const std::string& operation) {
 
 }  // namespace
 
-struct ArithmeticImplNativeSamurai : public ArithmeticImpl,
+struct ArithmeticImplSamurai : public ArithmeticImpl,
                                      public SamuraiRuntimeContext,
                                      public Scheduler::Context {
  public:
@@ -178,7 +178,7 @@ struct ArithmeticImplNativeSamurai : public ArithmeticImpl,
     Samurai::SpecMap specs;
 };
 
-Result ArithmeticImplNativeSamurai::validate() {
+Result ArithmeticImplSamurai::validate() {
     JST_CHECK(ArithmeticImpl::validate());
 
     if (!inputs().contains("buffer")) {
@@ -208,7 +208,7 @@ Result ArithmeticImplNativeSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result ArithmeticImplNativeSamurai::create() {
+Result ArithmeticImplSamurai::create() {
     JST_CHECK(ArithmeticImpl::create());
 
     std::vector<U64> outShape(input.shape().begin(), input.shape().end());
@@ -234,7 +234,7 @@ Result ArithmeticImplNativeSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result ArithmeticImplNativeSamurai::computeInitialize() {
+Result ArithmeticImplSamurai::computeInitialize() {
     if (useWorkgroupReduce) {
         JST_CHECK(createKernel(kReduceKernelName, kReduceKernelSource, specs));
     } else {
@@ -244,7 +244,7 @@ Result ArithmeticImplNativeSamurai::computeInitialize() {
     return Result::SUCCESS;
 }
 
-Result ArithmeticImplNativeSamurai::computeSubmit(void* submitContext) {
+Result ArithmeticImplSamurai::computeSubmit(void* submitContext) {
     const U64 elementCount = output.size();
     if (elementCount == 0) {
         return Result::SUCCESS;
@@ -267,7 +267,7 @@ Result ArithmeticImplNativeSamurai::computeSubmit(void* submitContext) {
                           &scalars, sizeof(scalars));
 }
 
-Result ArithmeticImplNativeSamurai::computeDeinitialize() {
+Result ArithmeticImplSamurai::computeDeinitialize() {
     if (kernelCreated) {
         JST_CHECK(destroyKernel(useWorkgroupReduce ? kReduceKernelName : kKernelName));
     }
@@ -276,10 +276,10 @@ Result ArithmeticImplNativeSamurai::computeDeinitialize() {
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(ArithmeticImplNativeSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(ArithmeticImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(ArithmeticImplNativeSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(ArithmeticImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

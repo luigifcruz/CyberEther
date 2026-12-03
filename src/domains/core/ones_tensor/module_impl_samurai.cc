@@ -29,7 +29,7 @@ constexpr const char* kKernelSource = R"samurai(
 
 }  // namespace
 
-struct OnesTensorImplNativeSamurai : public OnesTensorImpl,
+struct OnesTensorImplSamurai : public OnesTensorImpl,
                                      public SamuraiRuntimeContext,
                                      public Scheduler::Context {
  public:
@@ -44,7 +44,7 @@ struct OnesTensorImplNativeSamurai : public OnesTensorImpl,
     Samurai::SpecMap specs;
 };
 
-Result OnesTensorImplNativeSamurai::validate() {
+Result OnesTensorImplSamurai::validate() {
     JST_CHECK(OnesTensorImpl::validate());
 
     U64 alignedOutputSize = 0;
@@ -63,7 +63,7 @@ Result OnesTensorImplNativeSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result OnesTensorImplNativeSamurai::create() {
+Result OnesTensorImplSamurai::create() {
     JST_CHECK(OnesTensorImpl::create());
     specs = {
         {"N", output.size()},
@@ -72,13 +72,13 @@ Result OnesTensorImplNativeSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result OnesTensorImplNativeSamurai::computeInitialize() {
+Result OnesTensorImplSamurai::computeInitialize() {
     JST_CHECK(createKernel(kKernelName, kKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
 
-Result OnesTensorImplNativeSamurai::computeSubmit(void* submitContext) {
+Result OnesTensorImplSamurai::computeSubmit(void* submitContext) {
     const U64 elementCount = output.size();
     if (elementCount == 0) {
         return Result::SUCCESS;
@@ -92,7 +92,7 @@ Result OnesTensorImplNativeSamurai::computeSubmit(void* submitContext) {
     return scheduleKernel(kKernelName, submitContext, grid, {&output});
 }
 
-Result OnesTensorImplNativeSamurai::computeDeinitialize() {
+Result OnesTensorImplSamurai::computeDeinitialize() {
     if (kernelCreated) {
         JST_CHECK(destroyKernel(kKernelName));
     }
@@ -101,10 +101,10 @@ Result OnesTensorImplNativeSamurai::computeDeinitialize() {
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(OnesTensorImplNativeSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(OnesTensorImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(OnesTensorImplNativeSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(OnesTensorImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

@@ -75,7 +75,7 @@ struct DuplicateScalars {
 
 }  // namespace
 
-struct DuplicateImplNativeSamurai : public DuplicateImpl,
+struct DuplicateImplSamurai : public DuplicateImpl,
                                     public SamuraiRuntimeContext,
                                     public Scheduler::Context {
  public:
@@ -93,7 +93,7 @@ struct DuplicateImplNativeSamurai : public DuplicateImpl,
     Tensor strideTensor;
 };
 
-Result DuplicateImplNativeSamurai::validate() {
+Result DuplicateImplSamurai::validate() {
     const auto previousTargetDevice = validatedTargetDevice;
     JST_CHECK(DuplicateImpl::validate());
 
@@ -125,7 +125,7 @@ Result DuplicateImplNativeSamurai::validate() {
     return Result::ERROR;
 }
 
-Result DuplicateImplNativeSamurai::create() {
+Result DuplicateImplSamurai::create() {
     if (device() == DeviceType::Vulkan && validatedTargetDevice == DeviceType::CPU) {
         input = inputs().at("buffer").tensor;
 
@@ -149,7 +149,7 @@ Result DuplicateImplNativeSamurai::create() {
     return DuplicateImpl::create();
 }
 
-Result DuplicateImplNativeSamurai::computeInitialize() {
+Result DuplicateImplSamurai::computeInitialize() {
     requiresKernel = !(input.contiguous() && input.sizeBytes() == input.buffer().sizeBytes());
 
     if (!requiresKernel) {
@@ -183,7 +183,7 @@ Result DuplicateImplNativeSamurai::computeInitialize() {
     return Result::SUCCESS;
 }
 
-Result DuplicateImplNativeSamurai::computeSubmit(void* submitContext) {
+Result DuplicateImplSamurai::computeSubmit(void* submitContext) {
     if (input.size() == 0) {
         return Result::SUCCESS;
     }
@@ -209,7 +209,7 @@ Result DuplicateImplNativeSamurai::computeSubmit(void* submitContext) {
                           &scalars, offsetof(DuplicateScalars, rank) + sizeof(I32));
 }
 
-Result DuplicateImplNativeSamurai::computeDeinitialize() {
+Result DuplicateImplSamurai::computeDeinitialize() {
     if (kernelCreated) {
         JST_CHECK(destroyKernel(kKernelName));
     }
@@ -220,10 +220,10 @@ Result DuplicateImplNativeSamurai::computeDeinitialize() {
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(DuplicateImplNativeSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(DuplicateImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(DuplicateImplNativeSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(DuplicateImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

@@ -50,7 +50,7 @@ struct AddScalars {
 
 }  // namespace
 
-struct AddImplNativeSamurai : public AddImpl,
+struct AddImplSamurai : public AddImpl,
                               public SamuraiRuntimeContext,
                               public Scheduler::Context {
  public:
@@ -65,7 +65,7 @@ struct AddImplNativeSamurai : public AddImpl,
     Samurai::SpecMap specs;
 };
 
-Result AddImplNativeSamurai::validate() {
+Result AddImplSamurai::validate() {
     JST_CHECK(AddImpl::validate());
 
     if (!validatedA.validShape() || !validatedB.validShape() || validatedOutputSizeBytes == 0) {
@@ -97,7 +97,7 @@ Result AddImplNativeSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result AddImplNativeSamurai::create() {
+Result AddImplSamurai::create() {
     JST_CHECK(AddImpl::create());
 
     const bool bothContiguous = a.contiguous() && b.contiguous() &&
@@ -114,13 +114,13 @@ Result AddImplNativeSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result AddImplNativeSamurai::computeInitialize() {
+Result AddImplSamurai::computeInitialize() {
     JST_CHECK(createKernel(kKernelName, kKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
 
-Result AddImplNativeSamurai::computeSubmit(void* submitContext) {
+Result AddImplSamurai::computeSubmit(void* submitContext) {
     const U64 elementCount = c.size();
     if (elementCount == 0) {
         return Result::SUCCESS;
@@ -138,7 +138,7 @@ Result AddImplNativeSamurai::computeSubmit(void* submitContext) {
                           &scalars, sizeof(scalars));
 }
 
-Result AddImplNativeSamurai::computeDeinitialize() {
+Result AddImplSamurai::computeDeinitialize() {
     if (kernelCreated) {
         JST_CHECK(destroyKernel(kKernelName));
     }
@@ -147,10 +147,10 @@ Result AddImplNativeSamurai::computeDeinitialize() {
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(AddImplNativeSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(AddImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(AddImplNativeSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(AddImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

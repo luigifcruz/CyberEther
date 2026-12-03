@@ -185,7 +185,7 @@ struct WaterfallAverageScalars {
 
 }  // namespace
 
-struct SignalViewImplNativeSamurai : public SignalViewImpl,
+struct SignalViewImplSamurai : public SignalViewImpl,
                                      public SamuraiRuntimeContext,
                                      public Scheduler::Context {
  public:
@@ -215,7 +215,7 @@ struct SignalViewImplNativeSamurai : public SignalViewImpl,
     bool waterfallAverageKernelCreated = false;
 };
 
-Result SignalViewImplNativeSamurai::validate() {
+Result SignalViewImplSamurai::validate() {
     validatedLineplotGridSize = 0;
     validatedWaterfallGridSize = 0;
     validatedDensityGridSize = 0;
@@ -279,7 +279,7 @@ Result SignalViewImplNativeSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result SignalViewImplNativeSamurai::create() {
+Result SignalViewImplSamurai::create() {
     JST_CHECK(SignalViewImpl::create());
 
     lineplotGridSize = validatedLineplotGridSize;
@@ -310,23 +310,23 @@ Result SignalViewImplNativeSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result SignalViewImplNativeSamurai::presentInitialize() {
+Result SignalViewImplSamurai::presentInitialize() {
     return createPresent();
 }
 
-Buffer::Config SignalViewImplNativeSamurai::renderStateBufferConfig() const {
+Buffer::Config SignalViewImplSamurai::renderStateBufferConfig() const {
     return {.residency = (device() == DeviceType::Vulkan) ? Residency::Shared : Residency::Host};
 }
 
-Result SignalViewImplNativeSamurai::presentCapture() {
+Result SignalViewImplSamurai::presentCapture() {
     return capture();
 }
 
-Result SignalViewImplNativeSamurai::presentSubmit() {
+Result SignalViewImplSamurai::presentSubmit() {
     return present();
 }
 
-Result SignalViewImplNativeSamurai::computeInitialize() {
+Result SignalViewImplSamurai::computeInitialize() {
     if (lineplotEnabled) {
         JST_CHECK(createKernel(kLineplotKernelName, kLineplotSamuraiSource));
         lineplotKernelCreated = true;
@@ -342,7 +342,7 @@ Result SignalViewImplNativeSamurai::computeInitialize() {
     return Result::SUCCESS;
 }
 
-Result SignalViewImplNativeSamurai::computeSubmit(void* submitContext) {
+Result SignalViewImplSamurai::computeSubmit(void* submitContext) {
     if (numberOfElements == 0 || numberOfBatches == 0) {
         return Result::SUCCESS;
     }
@@ -450,7 +450,7 @@ Result SignalViewImplNativeSamurai::computeSubmit(void* submitContext) {
     return Result::SUCCESS;
 }
 
-Result SignalViewImplNativeSamurai::computeDeinitialize() {
+Result SignalViewImplSamurai::computeDeinitialize() {
     Result result = Result::SUCCESS;
     if (lineplotKernelCreated &&
         destroyKernel(kLineplotKernelName) != Result::SUCCESS) {
@@ -472,10 +472,10 @@ Result SignalViewImplNativeSamurai::computeDeinitialize() {
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(SignalViewImplNativeSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(SignalViewImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(SignalViewImplNativeSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(SignalViewImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

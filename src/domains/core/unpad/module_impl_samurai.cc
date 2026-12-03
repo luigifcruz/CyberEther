@@ -46,7 +46,7 @@ struct UnpadScalars {
 
 }  // namespace
 
-struct UnpadImplNativeSamurai : public UnpadImpl,
+struct UnpadImplSamurai : public UnpadImpl,
                                 public SamuraiRuntimeContext,
                                 public Scheduler::Context {
  public:
@@ -61,7 +61,7 @@ struct UnpadImplNativeSamurai : public UnpadImpl,
     Samurai::SpecMap specs;
 };
 
-Result UnpadImplNativeSamurai::validate() {
+Result UnpadImplSamurai::validate() {
     JST_CHECK(UnpadImpl::validate());
 
     if (!inputs().contains("padded")) {
@@ -91,7 +91,7 @@ Result UnpadImplNativeSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result UnpadImplNativeSamurai::create() {
+Result UnpadImplSamurai::create() {
     JST_CHECK(UnpadImpl::create());
 
     U64 innerSize = 1;
@@ -110,13 +110,13 @@ Result UnpadImplNativeSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result UnpadImplNativeSamurai::computeInitialize() {
+Result UnpadImplSamurai::computeInitialize() {
     JST_CHECK(createKernel(kKernelName, kKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
 
-Result UnpadImplNativeSamurai::computeSubmit(void* submitContext) {
+Result UnpadImplSamurai::computeSubmit(void* submitContext) {
     const U64 elementCount = input.size();
     if (elementCount == 0) {
         return Result::SUCCESS;
@@ -137,7 +137,7 @@ Result UnpadImplNativeSamurai::computeSubmit(void* submitContext) {
                           &scalars, sizeof(scalars));
 }
 
-Result UnpadImplNativeSamurai::computeDeinitialize() {
+Result UnpadImplSamurai::computeDeinitialize() {
     if (kernelCreated) {
         JST_CHECK(destroyKernel(kKernelName));
     }
@@ -146,10 +146,10 @@ Result UnpadImplNativeSamurai::computeDeinitialize() {
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(UnpadImplNativeSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(UnpadImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(UnpadImplNativeSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(UnpadImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

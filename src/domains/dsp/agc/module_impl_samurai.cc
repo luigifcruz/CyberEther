@@ -288,7 +288,7 @@ struct ApplyScalars {
 
 }  // namespace
 
-struct AgcImplNativeSamurai : public AgcImpl,
+struct AgcImplSamurai : public AgcImpl,
                               public SamuraiRuntimeContext,
                               public Scheduler::Context {
  public:
@@ -312,7 +312,7 @@ struct AgcImplNativeSamurai : public AgcImpl,
     Samurai::SpecMap applySpecs;
 };
 
-Result AgcImplNativeSamurai::validate() {
+Result AgcImplSamurai::validate() {
     JST_CHECK(AgcImpl::validate());
 
     if (!inputs().contains("signal")) {
@@ -341,7 +341,7 @@ Result AgcImplNativeSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result AgcImplNativeSamurai::ensureGainBuffers(const U64 neededTiles) {
+Result AgcImplSamurai::ensureGainBuffers(const U64 neededTiles) {
     if (neededTiles <= gainCapacity) {
         return Result::SUCCESS;
     }
@@ -351,7 +351,7 @@ Result AgcImplNativeSamurai::ensureGainBuffers(const U64 neededTiles) {
     return Result::SUCCESS;
 }
 
-Result AgcImplNativeSamurai::create() {
+Result AgcImplSamurai::create() {
     JST_CHECK(AgcImpl::create());
 
     sampleCount = input.shape(sampleAxis);
@@ -407,7 +407,7 @@ Result AgcImplNativeSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result AgcImplNativeSamurai::reconfigure() {
+Result AgcImplSamurai::reconfigure() {
     JST_CHECK(AgcImpl::reconfigure());
     if (sampleCount > 0) {
         const U64 tileCount = 1 + (sampleCount - 1) / tileSize;
@@ -416,7 +416,7 @@ Result AgcImplNativeSamurai::reconfigure() {
     return Result::SUCCESS;
 }
 
-Result AgcImplNativeSamurai::computeInitialize() {
+Result AgcImplSamurai::computeInitialize() {
     auto cleanup = [&]() {
         destroyKernel(kTileRmsKernelName);
         destroyKernel(kSmoothKernelName);
@@ -434,7 +434,7 @@ Result AgcImplNativeSamurai::computeInitialize() {
     return Result::SUCCESS;
 }
 
-Result AgcImplNativeSamurai::computeSubmit(void* submitContext) {
+Result AgcImplSamurai::computeSubmit(void* submitContext) {
     const U64 totalN = output.size();
     if (totalN == 0) {
         return Result::SUCCESS;
@@ -496,7 +496,7 @@ Result AgcImplNativeSamurai::computeSubmit(void* submitContext) {
                           &applyScalars, sizeof(applyScalars));
 }
 
-Result AgcImplNativeSamurai::computeDeinitialize() {
+Result AgcImplSamurai::computeDeinitialize() {
     if (kernelsCreated) {
         JST_CHECK(destroyKernel(kTileRmsKernelName));
         JST_CHECK(destroyKernel(kSmoothKernelName));
@@ -507,10 +507,10 @@ Result AgcImplNativeSamurai::computeDeinitialize() {
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(AgcImplNativeSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(AgcImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(AgcImplNativeSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(AgcImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

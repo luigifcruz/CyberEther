@@ -51,7 +51,7 @@ struct MultiplyScalars {
 
 }  // namespace
 
-struct MultiplyImplNativeSamurai : public MultiplyImpl,
+struct MultiplyImplSamurai : public MultiplyImpl,
                                    public SamuraiRuntimeContext,
                                    public Scheduler::Context {
  public:
@@ -66,7 +66,7 @@ struct MultiplyImplNativeSamurai : public MultiplyImpl,
     Samurai::SpecMap specs;
 };
 
-Result MultiplyImplNativeSamurai::validate() {
+Result MultiplyImplSamurai::validate() {
     JST_CHECK(MultiplyImpl::validate());
 
     if (!validatedA.validShape() || !validatedB.validShape() || validatedOutputElementCount == 0) {
@@ -96,7 +96,7 @@ Result MultiplyImplNativeSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result MultiplyImplNativeSamurai::create() {
+Result MultiplyImplSamurai::create() {
     JST_CHECK(MultiplyImpl::create());
 
     const bool bothContiguous = a.contiguous() && b.contiguous() &&
@@ -113,13 +113,13 @@ Result MultiplyImplNativeSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result MultiplyImplNativeSamurai::computeInitialize() {
+Result MultiplyImplSamurai::computeInitialize() {
     JST_CHECK(createKernel(kKernelName, kKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
 
-Result MultiplyImplNativeSamurai::computeSubmit(void* submitContext) {
+Result MultiplyImplSamurai::computeSubmit(void* submitContext) {
     const U64 elementCount = c.size();
     if (elementCount == 0) {
         return Result::SUCCESS;
@@ -137,7 +137,7 @@ Result MultiplyImplNativeSamurai::computeSubmit(void* submitContext) {
                           &scalars, sizeof(scalars));
 }
 
-Result MultiplyImplNativeSamurai::computeDeinitialize() {
+Result MultiplyImplSamurai::computeDeinitialize() {
     if (kernelCreated) {
         JST_CHECK(destroyKernel(kKernelName));
     }
@@ -146,10 +146,10 @@ Result MultiplyImplNativeSamurai::computeDeinitialize() {
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(MultiplyImplNativeSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(MultiplyImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(MultiplyImplNativeSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(MultiplyImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

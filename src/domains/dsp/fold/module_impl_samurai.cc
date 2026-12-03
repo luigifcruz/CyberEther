@@ -95,7 +95,7 @@ struct FoldScalars {
 
 }  // namespace
 
-struct FoldImplNativeSamurai : public FoldImpl,
+struct FoldImplSamurai : public FoldImpl,
                                public SamuraiRuntimeContext,
                                public Scheduler::Context {
  public:
@@ -111,7 +111,7 @@ struct FoldImplNativeSamurai : public FoldImpl,
     Samurai::SpecMap specs;
 };
 
-Result FoldImplNativeSamurai::validate() {
+Result FoldImplSamurai::validate() {
     JST_CHECK(FoldImpl::validate());
 
     if (!inputs().contains("buffer")) {
@@ -142,7 +142,7 @@ Result FoldImplNativeSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result FoldImplNativeSamurai::create() {
+Result FoldImplSamurai::create() {
     JST_CHECK(FoldImpl::create());
 
     const U64 rank = input.rank();
@@ -190,13 +190,13 @@ Result FoldImplNativeSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result FoldImplNativeSamurai::computeInitialize() {
+Result FoldImplSamurai::computeInitialize() {
     JST_CHECK(createKernel(kKernelName, kKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
 
-Result FoldImplNativeSamurai::computeSubmit(void* submitContext) {
+Result FoldImplSamurai::computeSubmit(void* submitContext) {
     const U64 elementCount = output.size();
     if (elementCount == 0) {
         return Result::SUCCESS;
@@ -217,7 +217,7 @@ Result FoldImplNativeSamurai::computeSubmit(void* submitContext) {
                           &scalars, sizeof(scalars));
 }
 
-Result FoldImplNativeSamurai::computeDeinitialize() {
+Result FoldImplSamurai::computeDeinitialize() {
     if (kernelCreated) {
         JST_CHECK(destroyKernel(kKernelName));
     }
@@ -226,10 +226,10 @@ Result FoldImplNativeSamurai::computeDeinitialize() {
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(FoldImplNativeSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(FoldImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(FoldImplNativeSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(FoldImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

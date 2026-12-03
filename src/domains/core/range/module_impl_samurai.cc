@@ -50,7 +50,7 @@ struct RangeScalars {
 
 }  // namespace
 
-struct RangeImplNativeSamurai : public RangeImpl,
+struct RangeImplSamurai : public RangeImpl,
                                 public SamuraiRuntimeContext,
                                 public Scheduler::Context {
  public:
@@ -65,7 +65,7 @@ struct RangeImplNativeSamurai : public RangeImpl,
     Samurai::SpecMap specs;
 };
 
-Result RangeImplNativeSamurai::validate() {
+Result RangeImplSamurai::validate() {
     JST_CHECK(RangeImpl::validate());
 
     if (!inputs().contains("signal")) {
@@ -86,7 +86,7 @@ Result RangeImplNativeSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result RangeImplNativeSamurai::create() {
+Result RangeImplSamurai::create() {
     JST_CHECK(RangeImpl::create());
 
     specs = {
@@ -99,13 +99,13 @@ Result RangeImplNativeSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result RangeImplNativeSamurai::computeInitialize() {
+Result RangeImplSamurai::computeInitialize() {
     JST_CHECK(createKernel(kKernelName, kKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
 
-Result RangeImplNativeSamurai::computeSubmit(void* submitContext) {
+Result RangeImplSamurai::computeSubmit(void* submitContext) {
     const U64 elementCount = output.size();
     if (elementCount == 0) {
         return Result::SUCCESS;
@@ -121,7 +121,7 @@ Result RangeImplNativeSamurai::computeSubmit(void* submitContext) {
                           &scalars, sizeof(scalars));
 }
 
-Result RangeImplNativeSamurai::computeDeinitialize() {
+Result RangeImplSamurai::computeDeinitialize() {
     if (kernelCreated) {
         JST_CHECK(destroyKernel(kKernelName));
     }
@@ -130,10 +130,10 @@ Result RangeImplNativeSamurai::computeDeinitialize() {
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(RangeImplNativeSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(RangeImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(RangeImplNativeSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(RangeImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

@@ -59,7 +59,7 @@ struct ComplexMergeScalars {
 
 }  // namespace
 
-struct ComplexMergeImplNativeSamurai : public ComplexMergeImpl,
+struct ComplexMergeImplSamurai : public ComplexMergeImpl,
                                        public SamuraiRuntimeContext,
                                        public Scheduler::Context {
  public:
@@ -74,7 +74,7 @@ struct ComplexMergeImplNativeSamurai : public ComplexMergeImpl,
     Samurai::SpecMap specs;
 };
 
-Result ComplexMergeImplNativeSamurai::validate() {
+Result ComplexMergeImplSamurai::validate() {
     JST_CHECK(ComplexMergeImpl::validate());
 
     if (!inputs().contains("a") || !inputs().contains("b")) {
@@ -97,7 +97,7 @@ Result ComplexMergeImplNativeSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result ComplexMergeImplNativeSamurai::create() {
+Result ComplexMergeImplSamurai::create() {
     JST_CHECK(ComplexMergeImpl::create());
 
     const bool bothContiguous = inputA.contiguous() && inputB.contiguous();
@@ -113,13 +113,13 @@ Result ComplexMergeImplNativeSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result ComplexMergeImplNativeSamurai::computeInitialize() {
+Result ComplexMergeImplSamurai::computeInitialize() {
     JST_CHECK(createKernel(kKernelName, kKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
 
-Result ComplexMergeImplNativeSamurai::computeSubmit(void* submitContext) {
+Result ComplexMergeImplSamurai::computeSubmit(void* submitContext) {
     const U64 elementCount = output.size();
     if (elementCount == 0) {
         return Result::SUCCESS;
@@ -137,7 +137,7 @@ Result ComplexMergeImplNativeSamurai::computeSubmit(void* submitContext) {
                           &scalars, sizeof(scalars));
 }
 
-Result ComplexMergeImplNativeSamurai::computeDeinitialize() {
+Result ComplexMergeImplSamurai::computeDeinitialize() {
     if (kernelCreated) {
         JST_CHECK(destroyKernel(kKernelName));
     }
@@ -146,10 +146,10 @@ Result ComplexMergeImplNativeSamurai::computeDeinitialize() {
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(ComplexMergeImplNativeSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(ComplexMergeImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(ComplexMergeImplNativeSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(ComplexMergeImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

@@ -78,7 +78,7 @@ struct ComplexSplitScalars {
 
 }  // namespace
 
-struct ComplexSplitImplNativeSamurai : public ComplexSplitImpl,
+struct ComplexSplitImplSamurai : public ComplexSplitImpl,
                                        public SamuraiRuntimeContext,
                                        public Scheduler::Context {
  public:
@@ -93,7 +93,7 @@ struct ComplexSplitImplNativeSamurai : public ComplexSplitImpl,
     Samurai::SpecMap specs;
 };
 
-Result ComplexSplitImplNativeSamurai::validate() {
+Result ComplexSplitImplSamurai::validate() {
     JST_CHECK(ComplexSplitImpl::validate());
 
     if (!inputs().contains("buffer")) {
@@ -116,7 +116,7 @@ Result ComplexSplitImplNativeSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result ComplexSplitImplNativeSamurai::create() {
+Result ComplexSplitImplSamurai::create() {
     JST_CHECK(ComplexSplitImpl::create());
 
     specs = {
@@ -130,13 +130,13 @@ Result ComplexSplitImplNativeSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result ComplexSplitImplNativeSamurai::computeInitialize() {
+Result ComplexSplitImplSamurai::computeInitialize() {
     JST_CHECK(createKernel(kKernelName, kKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
 
-Result ComplexSplitImplNativeSamurai::computeSubmit(void* submitContext) {
+Result ComplexSplitImplSamurai::computeSubmit(void* submitContext) {
     const U64 elementCount = outputA.size();
     if (elementCount == 0) {
         return Result::SUCCESS;
@@ -153,7 +153,7 @@ Result ComplexSplitImplNativeSamurai::computeSubmit(void* submitContext) {
                           &scalars, sizeof(scalars));
 }
 
-Result ComplexSplitImplNativeSamurai::computeDeinitialize() {
+Result ComplexSplitImplSamurai::computeDeinitialize() {
     if (kernelCreated) {
         JST_CHECK(destroyKernel(kKernelName));
     }
@@ -162,10 +162,10 @@ Result ComplexSplitImplNativeSamurai::computeDeinitialize() {
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(ComplexSplitImplNativeSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(ComplexSplitImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(ComplexSplitImplNativeSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(ComplexSplitImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

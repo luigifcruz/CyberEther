@@ -1046,7 +1046,7 @@ struct GlobalFftScalars {
 
 }  // namespace
 
-struct FftImplNativeSamurai : public FftImpl,
+struct FftImplSamurai : public FftImpl,
                               public SamuraiRuntimeContext,
                               public Scheduler::Context {
  public:
@@ -1101,7 +1101,7 @@ struct FftImplNativeSamurai : public FftImpl,
     Tensor chirpFftTensor;
 };
 
-Result FftImplNativeSamurai::validate() {
+Result FftImplSamurai::validate() {
     JST_CHECK(FftImpl::validate());
 
     if (!inputs().contains("signal")) {
@@ -1181,7 +1181,7 @@ Result FftImplNativeSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result FftImplNativeSamurai::create() {
+Result FftImplSamurai::create() {
     JST_CHECK(FftImpl::create());
 
     if (input.dtype() == DataType::CF32) {
@@ -1264,7 +1264,7 @@ Result FftImplNativeSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result FftImplNativeSamurai::computeInitialize() {
+Result FftImplSamurai::computeInitialize() {
     if (output.size() == 0 || batchSize == 0) {
         return Result::SUCCESS;
     }
@@ -1487,7 +1487,7 @@ Result FftImplNativeSamurai::computeInitialize() {
     return Result::SUCCESS;
 }
 
-Result FftImplNativeSamurai::runPow2Fft(void* submitContext,
+Result FftImplSamurai::runPow2Fft(void* submitContext,
                                         const Tensor* src,
                                         const U64 srcOffset,
                                         Tensor* dst,
@@ -1537,7 +1537,7 @@ Result FftImplNativeSamurai::runPow2Fft(void* submitContext,
     return Result::SUCCESS;
 }
 
-Result FftImplNativeSamurai::computeSubmit(void* submitContext) {
+Result FftImplSamurai::computeSubmit(void* submitContext) {
     if (output.size() == 0 || batchSize == 0) {
         return Result::SUCCESS;
     }
@@ -1589,7 +1589,7 @@ Result FftImplNativeSamurai::computeSubmit(void* submitContext) {
                           {&bufB, &output, &chirpTensor});
 }
 
-Result FftImplNativeSamurai::computeDeinitialize() {
+Result FftImplSamurai::computeDeinitialize() {
     Result result = Result::SUCCESS;
     const auto cleanup = [&](bool& flag, const char* name) {
         if (flag) {
@@ -1623,10 +1623,10 @@ Result FftImplNativeSamurai::computeDeinitialize() {
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(FftImplNativeSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(FftImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(FftImplNativeSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(FftImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

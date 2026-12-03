@@ -104,7 +104,7 @@ std::string BuildRemoveIndicesSamuraiSource(const Tensor& input,
 
 }  // namespace
 
-struct RemoveIndicesImplNativeSamurai : public RemoveIndicesImpl,
+struct RemoveIndicesImplSamurai : public RemoveIndicesImpl,
                                         public SamuraiRuntimeContext,
                                         public Scheduler::Context {
  public:
@@ -121,7 +121,7 @@ struct RemoveIndicesImplNativeSamurai : public RemoveIndicesImpl,
     std::string kernelSource;
 };
 
-Result RemoveIndicesImplNativeSamurai::validate() {
+Result RemoveIndicesImplSamurai::validate() {
     JST_CHECK(RemoveIndicesImpl::validate());
 
     if (!inputs().contains("buffer")) {
@@ -161,7 +161,7 @@ Result RemoveIndicesImplNativeSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result RemoveIndicesImplNativeSamurai::create() {
+Result RemoveIndicesImplSamurai::create() {
     JST_CHECK(RemoveIndicesImpl::create());
     const U64 wordSize = CopyWordSize(input);
     wordCount = output.sizeBytes() / wordSize;
@@ -169,7 +169,7 @@ Result RemoveIndicesImplNativeSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result RemoveIndicesImplNativeSamurai::computeInitialize() {
+Result RemoveIndicesImplSamurai::computeInitialize() {
     Tensor indicesCpu;
     JST_CHECK(indicesCpu.create(DeviceType::CPU, DataType::U64,
                                 {static_cast<U64>(keptIndices.size())}));
@@ -186,7 +186,7 @@ Result RemoveIndicesImplNativeSamurai::computeInitialize() {
     return Result::SUCCESS;
 }
 
-Result RemoveIndicesImplNativeSamurai::computeSubmit(void* submitContext) {
+Result RemoveIndicesImplSamurai::computeSubmit(void* submitContext) {
     if (wordCount == 0) {
         return Result::SUCCESS;
     }
@@ -201,7 +201,7 @@ Result RemoveIndicesImplNativeSamurai::computeSubmit(void* submitContext) {
                           &inputOffsetWords, sizeof(inputOffsetWords));
 }
 
-Result RemoveIndicesImplNativeSamurai::computeDeinitialize() {
+Result RemoveIndicesImplSamurai::computeDeinitialize() {
     if (kernelCreated) {
         JST_CHECK(destroyKernel(kKernelName));
     }
@@ -211,10 +211,10 @@ Result RemoveIndicesImplNativeSamurai::computeDeinitialize() {
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(RemoveIndicesImplNativeSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(RemoveIndicesImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(RemoveIndicesImplNativeSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(RemoveIndicesImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

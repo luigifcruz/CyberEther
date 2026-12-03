@@ -74,7 +74,7 @@ constexpr const char* kKernelSource = R"samurai(
 
 }  // namespace
 
-struct InvertImplNativeSamurai : public InvertImpl,
+struct InvertImplSamurai : public InvertImpl,
                                  public SamuraiRuntimeContext,
                                  public Scheduler::Context {
  public:
@@ -89,7 +89,7 @@ struct InvertImplNativeSamurai : public InvertImpl,
     Samurai::SpecMap specs;
 };
 
-Result InvertImplNativeSamurai::validate() {
+Result InvertImplSamurai::validate() {
     JST_CHECK(InvertImpl::validate());
 
     if (!inputs().contains("signal")) {
@@ -111,7 +111,7 @@ Result InvertImplNativeSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result InvertImplNativeSamurai::create() {
+Result InvertImplSamurai::create() {
     JST_CHECK(InvertImpl::create());
 
     U64 axisInnerSize = 1;
@@ -138,13 +138,13 @@ Result InvertImplNativeSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result InvertImplNativeSamurai::computeInitialize() {
+Result InvertImplSamurai::computeInitialize() {
     JST_CHECK(createKernel(kKernelName, kKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
 
-Result InvertImplNativeSamurai::computeSubmit(void* submitContext) {
+Result InvertImplSamurai::computeSubmit(void* submitContext) {
     const U64 elementCount = output.size();
     if (elementCount == 0) {
         return Result::SUCCESS;
@@ -160,7 +160,7 @@ Result InvertImplNativeSamurai::computeSubmit(void* submitContext) {
                           &inputOffset, sizeof(inputOffset));
 }
 
-Result InvertImplNativeSamurai::computeDeinitialize() {
+Result InvertImplSamurai::computeDeinitialize() {
     if (kernelCreated) {
         JST_CHECK(destroyKernel(kKernelName));
     }
@@ -169,10 +169,10 @@ Result InvertImplNativeSamurai::computeDeinitialize() {
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(InvertImplNativeSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(InvertImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(InvertImplNativeSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(InvertImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

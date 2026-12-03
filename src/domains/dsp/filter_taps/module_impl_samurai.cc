@@ -60,7 +60,7 @@ struct FilterTapsScalars {
 
 }  // namespace
 
-struct FilterTapsImplNativeSamurai : public FilterTapsImpl,
+struct FilterTapsImplSamurai : public FilterTapsImpl,
                                      public SamuraiRuntimeContext,
                                      public Scheduler::Context {
  public:
@@ -76,7 +76,7 @@ struct FilterTapsImplNativeSamurai : public FilterTapsImpl,
     Samurai::SpecMap specs;
 };
 
-Result FilterTapsImplNativeSamurai::validate() {
+Result FilterTapsImplSamurai::validate() {
     JST_CHECK(FilterTapsImpl::validate());
 
     const U64 elementCount =
@@ -91,7 +91,7 @@ Result FilterTapsImplNativeSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result FilterTapsImplNativeSamurai::create() {
+Result FilterTapsImplSamurai::create() {
     JST_CHECK(FilterTapsImpl::create());
 
     const U64 heads = center.size();
@@ -116,13 +116,13 @@ Result FilterTapsImplNativeSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result FilterTapsImplNativeSamurai::computeInitialize() {
+Result FilterTapsImplSamurai::computeInitialize() {
     JST_CHECK(createKernel(kKernelName, kKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
 
-Result FilterTapsImplNativeSamurai::computeSubmit(void* submitContext) {
+Result FilterTapsImplSamurai::computeSubmit(void* submitContext) {
     const U64 elementCount = coeffs.size();
     if (elementCount == 0) {
         return Result::SUCCESS;
@@ -140,7 +140,7 @@ Result FilterTapsImplNativeSamurai::computeSubmit(void* submitContext) {
                           &scalars, sizeof(scalars));
 }
 
-Result FilterTapsImplNativeSamurai::computeDeinitialize() {
+Result FilterTapsImplSamurai::computeDeinitialize() {
     if (kernelCreated) {
         JST_CHECK(destroyKernel(kKernelName));
     }
@@ -149,10 +149,10 @@ Result FilterTapsImplNativeSamurai::computeDeinitialize() {
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(FilterTapsImplNativeSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(FilterTapsImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(FilterTapsImplNativeSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(FilterTapsImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

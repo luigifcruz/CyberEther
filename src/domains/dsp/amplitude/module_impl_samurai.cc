@@ -95,7 +95,7 @@ struct AmplitudeScalars {
 
 }  // namespace
 
-struct AmplitudeImplNativeSamurai : public AmplitudeImpl,
+struct AmplitudeImplSamurai : public AmplitudeImpl,
                                     public SamuraiRuntimeContext,
                                     public Scheduler::Context {
  public:
@@ -110,7 +110,7 @@ struct AmplitudeImplNativeSamurai : public AmplitudeImpl,
     Samurai::SpecMap specs;
 };
 
-Result AmplitudeImplNativeSamurai::validate() {
+Result AmplitudeImplSamurai::validate() {
     JST_CHECK(AmplitudeImpl::validate());
 
     if (!inputs().contains("signal")) {
@@ -139,7 +139,7 @@ Result AmplitudeImplNativeSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result AmplitudeImplNativeSamurai::create() {
+Result AmplitudeImplSamurai::create() {
     JST_CHECK(AmplitudeImpl::create());
 
     specs = {
@@ -154,13 +154,13 @@ Result AmplitudeImplNativeSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result AmplitudeImplNativeSamurai::computeInitialize() {
+Result AmplitudeImplSamurai::computeInitialize() {
     JST_CHECK(createKernel(kKernelName, kKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
 
-Result AmplitudeImplNativeSamurai::computeSubmit(void* submitContext) {
+Result AmplitudeImplSamurai::computeSubmit(void* submitContext) {
     const U64 elementCount = output.size();
     if (elementCount == 0) {
         return Result::SUCCESS;
@@ -176,7 +176,7 @@ Result AmplitudeImplNativeSamurai::computeSubmit(void* submitContext) {
                           &scalars, sizeof(scalars));
 }
 
-Result AmplitudeImplNativeSamurai::computeDeinitialize() {
+Result AmplitudeImplSamurai::computeDeinitialize() {
     if (kernelCreated) {
         JST_CHECK(destroyKernel(kKernelName));
     }
@@ -185,10 +185,10 @@ Result AmplitudeImplNativeSamurai::computeDeinitialize() {
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(AmplitudeImplNativeSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(AmplitudeImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(AmplitudeImplNativeSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(AmplitudeImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules
