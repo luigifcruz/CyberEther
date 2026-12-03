@@ -156,6 +156,53 @@ void RequireStreaming(const Modules::RationalResampler& config, const U64 sample
     REQUIRE(module->destroy() == Result::SUCCESS);
 }
 
+template<typename T>
+std::vector<T> StreamOutputs(const DeviceType device, const RuntimeType runtime,
+                             const ProviderType& provider,
+                             const Modules::RationalResampler& config, const U64 samples) {
+    constexpr U64 frames = 24;
+    constexpr U64 lanes = 2;
+    Tensor input;
+    REQUIRE(input.create(DeviceType::CPU, TypeToDataType<T>(), {lanes, samples}) ==
+            Result::SUCCESS);
+    REQUIRE(input.setAttribute("sampleAxis", Index{1}) == Result::SUCCESS);
+    REQUIRE(input.setAttribute("channelAxis", Index{0}) == Result::SUCCESS);
+
+    TestContext context("rational_resampler", device, runtime, provider);
+    context.setConfig(config);
+    context.setInput("buffer", input);
+    REQUIRE(context.start() == Result::SUCCESS);
+
+    std::vector<T> outputs;
+    U64 emitted = 0;
+    for (U64 frame = 0; frame < frames; ++frame) {
+        for (U64 lane = 0; lane < lanes; ++lane) {
+            for (U64 sample = 0; sample < samples; ++sample) {
+                input.at<T>(lane, sample) = StreamSample<T>(frame * samples + sample, lane);
+            }
+        }
+        REQUIRE(context.compute() == Result::SUCCESS);
+
+        const auto& output = context.output("buffer");
+        const U64 quantum = output.shape(1);
+        const U64 ticks = (frame + 1) * samples * config.interpolation;
+        const U64 available = (ticks + config.decimation - 1) / config.decimation;
+        if (available - emitted < quantum) {
+            continue;
+        }
+
+        for (U64 lane = 0; lane < lanes; ++lane) {
+            for (U64 sample = 0; sample < quantum; ++sample) {
+                outputs.push_back(output.at<T>(lane, sample));
+            }
+        }
+        emitted += quantum;
+    }
+    REQUIRE(!outputs.empty());
+
+    return outputs;
+}
+
 }  // namespace
 
 TEST_CASE("Rational Resampler - CPU registration", "[modules][rational_resampler]") {
@@ -408,6 +455,39 @@ TEST_CASE("Rational Resampler - Streaming preserves samples across layouts and s
                     config.decimation = m;
                     RequireStreaming<F32>(config, samples, layout);
                     RequireStreaming<CF32>(config, samples, layout);
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("Rational Resampler - Streaming matches the CPU on every implementation",
+          "[modules][rational_resampler][streaming]") {
+    const auto implementations = Registry::ListAvailableModules("rational_resampler");
+    REQUIRE(!implementations.empty());
+
+    const std::array<std::pair<U64, U64>, 3> ratios{{{2, 3}, {3, 2}, {24, 125}}};
+    for (const auto& [l, m] : ratios) {
+        for (const U64 samples : {1, 7}) {
+            Modules::RationalResampler config;
+            config.interpolation = l;
+            config.decimation = m;
+            const auto expected = StreamOutputs<CF32>(DeviceType::CPU, RuntimeType::NATIVE,
+                                                      "generic", config, samples);
+
+            for (const auto& impl : implementations) {
+                DYNAMIC_SECTION("Device: " << impl.device
+                                << " Runtime: " << impl.runtime
+                                << " Provider: " << impl.provider
+                                << " Ratio: " << l << '/' << m
+                                << " Samples: " << samples) {
+                    const auto actual = StreamOutputs<CF32>(impl.device, impl.runtime,
+                                                            impl.provider, config, samples);
+                    REQUIRE(actual.size() == expected.size());
+                    for (U64 i = 0; i < expected.size(); ++i) {
+                        CAPTURE(i);
+                        REQUIRE(std::abs(actual[i] - expected[i]) < 1.0e-4f);
+                    }
                 }
             }
         }
