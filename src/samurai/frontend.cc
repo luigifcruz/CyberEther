@@ -5,7 +5,9 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <locale>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -55,10 +57,12 @@ bool ParseFloatLiteral(const std::string& text, F64& out) {
     if (text.empty()) {
         return false;
     }
-    errno = 0;
-    char* end = nullptr;
-    const double value = std::strtod(text.c_str(), &end);
-    if (end == text.c_str() || errno == ERANGE) {
+    std::istringstream stream(text);
+    stream.imbue(std::locale::classic());
+    double value = 0.0;
+    stream >> value;
+    if (stream.fail() || stream.peek() != std::char_traits<char>::eof() ||
+        !std::isfinite(value)) {
         return false;
     }
     out = static_cast<F64>(value);

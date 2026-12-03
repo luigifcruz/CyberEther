@@ -1,8 +1,10 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <clocale>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <locale>
 #include <string>
 #include <vector>
 
@@ -54,6 +56,32 @@ constexpr const char* kWarpAndIntrinsicsKernel = R"samurai(
     (barrier)
     (store out tid (+ s (cast I32 (at scratch tid))))))
 )samurai";
+
+constexpr const char* kLiteralKernel = R"samurai(
+(kernel literals
+  (workgroup 256 1 1)
+  (spec (N U64))
+  (params
+    (out (MutBuf F32)))
+  (let ((idx gid.x))
+    (when (< idx N)
+      (store out idx (+ 0.42f (* 0.08f (cast F32 idx)))))))
+)samurai";
+
+struct CommaNumpunct : std::numpunct<char> {
+    char do_decimal_point() const override { return ','; }
+    char do_thousands_sep() const override { return '.'; }
+    std::string do_grouping() const override { return "\3"; }
+};
+
+Samurai::Artifact CompileLiterals(const Samurai::Target target) {
+    Samurai::Options options;
+    options.target = target;
+    options.useCache = false;
+    Samurai::Artifact artifact;
+    REQUIRE(Samurai::Compile(kLiteralKernel, {{"N", U64{1024}}}, options, artifact) == Result::SUCCESS);
+    return artifact;
+}
 
 constexpr const char* kAddrFoldKernel = R"samurai(
 (kernel addr_fold
@@ -112,6 +140,22 @@ TEST_CASE("Samurai compiles CF32 and F32 specialized kernels to PTX and SPIR-V",
         REQUIRE(artifact.ptx.find(".target sm_121") != std::string::npos);
     }
 
+    SECTION("PTX target profile selects PTX 8.8 for sm_103 and 9.0 for sm_110") {
+        Samurai::Options options;
+        options.target = Samurai::Target::PTX;
+
+        Samurai::Artifact artifact;
+        options.arch = "sm_103";
+        REQUIRE(samurai.compile(kScaleKernel, specs, options, artifact) == Result::SUCCESS);
+        REQUIRE(artifact.ptx.find(".version 8.8") != std::string::npos);
+        REQUIRE(artifact.ptx.find(".target sm_103") != std::string::npos);
+
+        options.arch = "sm_110";
+        REQUIRE(samurai.compile(kScaleKernel, specs, options, artifact) == Result::SUCCESS);
+        REQUIRE(artifact.ptx.find(".version 9.0") != std::string::npos);
+        REQUIRE(artifact.ptx.find(".target sm_110") != std::string::npos);
+    }
+
     SECTION("SPIR-V lowering emits valid binary header and metadata") {
         Samurai::Options options;
         options.target = Samurai::Target::SPIRV;
@@ -153,6 +197,37 @@ TEST_CASE("Samurai modular PTX lowering handles warp, intrinsics, shared memory,
         REQUIRE(artifact.ptx.find("[%td1+16]") != std::string::npos);
         REQUIRE(artifact.ptx.find("max.f32") != std::string::npos);
     }
+}
+
+TEST_CASE("Samurai output does not depend on the process locale",
+          "[core][samurai][locale]") {
+    const auto ptx = CompileLiterals(Samurai::Target::PTX).ptx;
+    const auto spirv = CompileLiterals(Samurai::Target::SPIRV).spirv;
+
+    const std::locale previous = std::locale::global(std::locale(std::locale::classic(), new CommaNumpunct));
+    const auto ptxComma = CompileLiterals(Samurai::Target::PTX).ptx;
+    const auto spirvComma = CompileLiterals(Samurai::Target::SPIRV).spirv;
+    std::locale::global(previous);
+    REQUIRE(ptxComma == ptx);
+    REQUIRE(spirvComma == spirv);
+
+    const std::string previousNumeric = std::setlocale(LC_NUMERIC, nullptr);
+    bool commaLocale = false;
+    for (const char* name : {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "fr_FR.utf8"}) {
+        if (std::setlocale(LC_NUMERIC, name) != nullptr) {
+            commaLocale = true;
+            break;
+        }
+    }
+    if (!commaLocale) {
+        SUCCEED("No decimal-comma C locale is installed.");
+        return;
+    }
+    const auto ptxNumeric = CompileLiterals(Samurai::Target::PTX).ptx;
+    const auto spirvNumeric = CompileLiterals(Samurai::Target::SPIRV).spirv;
+    std::setlocale(LC_NUMERIC, previousNumeric.c_str());
+    REQUIRE(ptxNumeric == ptx);
+    REQUIRE(spirvNumeric == spirv);
 }
 
 TEST_CASE("Samurai cache and file loading work without leaking exceptions",

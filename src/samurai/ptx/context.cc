@@ -2,6 +2,7 @@
 
 #include <bit>
 #include <charconv>
+#include <locale>
 
 #include "jetstream/logger.hh"
 
@@ -30,8 +31,15 @@ U32 ParseSmVersion(const std::string& arch) {
 Context::Context(const KernelIR& ir, std::string targetArch)
     : kernelIr(ir),
       arch(targetArch.empty() ? "sm_80" : std::move(targetArch)) {
+    stream.imbue(std::locale::classic());
     smVer = ParseSmVersion(arch);
     if (smVer >= 121) {
+        ptxVer = "8.8";
+    } else if (smVer >= 120) {
+        ptxVer = "8.7";
+    } else if (smVer >= 110) {
+        ptxVer = "9.0";
+    } else if (smVer >= 103) {
         ptxVer = "8.8";
     } else if (smVer >= 100) {
         ptxVer = "8.7";
