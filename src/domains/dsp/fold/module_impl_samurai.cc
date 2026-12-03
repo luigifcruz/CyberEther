@@ -171,10 +171,11 @@ Result FoldImplSamurai<D>::create() {
         JST_CHECK(hostOffsets.create(DeviceType::CPU, DataType::U64, {1}));
         hostOffsets.at<U64>(0) = 0;
     }
-    JST_CHECK(detail::CopyTensorToDevice(channelOffsetsTensor,
-                                         input.device(),
-                                         hostOffsets,
-                                         {.residency = Residency::Shared}));
+    Buffer::Config offsetsConfig{};
+    offsetsConfig.residency = Residency::Shared;
+    JST_CHECK(channelOffsetsTensor.create(input.device(), DataType::U64,
+                                          hostOffsets.shape(), offsetsConfig));
+    JST_CHECK(channelOffsetsTensor.copyFrom(hostOffsets));
 
     specs = {
         {"OUT_N", output.size()},

@@ -109,10 +109,10 @@ Result FilterTapsImplSamurai<D>::create() {
         hostOffsets.at<CF32>(c) = {hi, lo};
     }
 
-    JST_CHECK(detail::CopyTensorToDevice(offsetsTensor,
-                                         device(),
-                                         hostOffsets,
-                                         {.residency = Residency::Shared}));
+    Buffer::Config offsetsConfig{};
+    offsetsConfig.residency = Residency::Shared;
+    JST_CHECK(offsetsTensor.create(device(), DataType::CF32, {heads}, offsetsConfig));
+    JST_CHECK(offsetsTensor.copyFrom(hostOffsets));
 
     specs = {
         {"N", coeffs.size()},

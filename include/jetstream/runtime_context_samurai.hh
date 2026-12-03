@@ -43,6 +43,8 @@ struct JETSTREAM_API SamuraiRuntimeContext<DeviceType::CUDA> : public NativeCuda
                           U32 scalarBytes = 0);
     Result destroyKernel(const std::string& name);
 
+    Extent3D<U64> maxGridSize() const;
+
  private:
     struct Impl;
     std::unique_ptr<Impl> pimpl;
@@ -70,6 +72,8 @@ struct JETSTREAM_API SamuraiRuntimeContext<DeviceType::Vulkan> : public NativeVu
                           const void* scalars = nullptr,
                           U32 scalarBytes = 0);
     Result destroyKernel(const std::string& name);
+
+    Extent3D<U64> maxGridSize() const;
 
  private:
     struct Impl;

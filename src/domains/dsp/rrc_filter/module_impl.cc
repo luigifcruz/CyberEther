@@ -92,9 +92,9 @@ Result RrcFilterImpl::create() {
     JST_CHECK(SetSignalAxes(output, signalAxes));
 
     // Allocate coefficient buffer (always F32).
-    const Residency coeffResidency =
-        input.device() == DeviceType::Vulkan ? Residency::Shared : Residency::Device;
-    JST_CHECK(coeffs.create(input.device(), DataType::F32, {taps}, {.residency = coeffResidency}));
+    Buffer::Config coeffConfig{};
+    coeffConfig.residency = Residency::Shared;
+    JST_CHECK(coeffs.create(input.device(), DataType::F32, {taps}, coeffConfig));
 
     // Allocate history buffer matching input dtype.
     JST_CHECK(history.create(input.device(), input.dtype(), {laneCount, taps - 1}));
@@ -135,14 +135,9 @@ Result RrcFilterImpl::generateCoefficients() {
     const F64 beta = static_cast<F64>(rollOff);
     const F64 normFactor = std::sqrt(1.0 / samplesPerSymbol);
 
-    F32* coeffData = nullptr;
-    if (coeffs.device() == DeviceType::CPU) {
-        hostCoeffs.clear();
-        coeffData = coeffs.data<F32>();
-    } else {
-        hostCoeffs.resize(taps);
-        coeffData = hostCoeffs.data();
-    }
+    Tensor hostCoeffs;
+    JST_CHECK(hostCoeffs.create(DeviceType::CPU, DataType::F32, {taps}));
+    auto* coeffData = hostCoeffs.data<F32>();
 
     for (U64 i = 0; i < taps; ++i) {
         const F64 t = (static_cast<F64>(i) - static_cast<F64>(taps - 1) / 2.0) / samplesPerSymbol;
@@ -171,6 +166,8 @@ Result RrcFilterImpl::generateCoefficients() {
 
         coeffData[i] = static_cast<F32>(rrcValue);
     }
+
+    JST_CHECK(coeffs.copyFrom(hostCoeffs));
 
     return Result::SUCCESS;
 }

@@ -1,7 +1,13 @@
 #include "jetstream/runtime_context_samurai.hh"
 #include "jetstream/logger.hh"
 
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+#include "jetstream/backend/base.hh"
+#include "jetstream/backend/devices/vulkan/base.hh"
+#endif
+
 #include <cstdint>
+#include <limits>
 #include <unordered_map>
 
 namespace Jetstream {
@@ -138,6 +144,10 @@ Result SamuraiRuntimeContext<DeviceType::CUDA>::destroyKernel(const std::string&
     return Result::SUCCESS;
 }
 
+Extent3D<U64> SamuraiRuntimeContext<DeviceType::CUDA>::maxGridSize() const {
+    return {std::numeric_limits<I32>::max(), 65535, 65535};
+}
+
 #endif  // JETSTREAM_BACKEND_CUDA_AVAILABLE
 
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
@@ -202,6 +212,16 @@ Result SamuraiRuntimeContext<DeviceType::Vulkan>::destroyKernel(const std::strin
     pimpl->kernels.erase(name);
 
     return Result::SUCCESS;
+}
+
+Extent3D<U64> SamuraiRuntimeContext<DeviceType::Vulkan>::maxGridSize() const {
+    const auto& limits = Backend::State<DeviceType::Vulkan>()->getPhysicalDeviceProperties().limits;
+
+    return {
+        limits.maxComputeWorkGroupCount[0],
+        limits.maxComputeWorkGroupCount[1],
+        limits.maxComputeWorkGroupCount[2],
+    };
 }
 
 #endif  // JETSTREAM_BACKEND_VULKAN_AVAILABLE

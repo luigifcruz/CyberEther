@@ -8,10 +8,6 @@
 #include <limits>
 #include <vector>
 
-#ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-#include <cuda_runtime.h>
-#endif
-
 #include "module_impl.hh"
 
 namespace Jetstream::Modules {
@@ -29,10 +25,11 @@ constexpr const char* kKernelSource = R"samurai(
         (CHANNEL_COUNT U64) (CHANNEL_INNER U64)
         (SHAPE (Array U64)) (STRIDE_IN (Array U64)))
   (params
-    (in          (Buf CF32))
-    (corrections (Buf CF32))
-    (out         (MutBuf CF32))
-    (offsetIn    U64))
+    (in         (Buf CF32))
+    (increments (Buf F64))
+    (out        (MutBuf CF32))
+    (offsetIn   U64)
+    (batchStart U64))
   (let ((idx gid.x))
     (when (< idx N)
       (let ((inIdx (+ offsetIn idx)))
@@ -51,12 +48,15 @@ constexpr const char* kKernelSource = R"samurai(
             (set! batch (% (/ idx BATCH_INNER) BATCH_COUNT)))
           (when-const (> CHANNEL_COUNT 1)
             (set! channel (% (/ idx CHANNEL_INNER) CHANNEL_COUNT)))
-          (let ((corr (load corrections (+ (* channel BATCH_COUNT) batch))))
-            (store out idx (* (load in inIdx) corr))))))))
+          (let ((twoPi 6.283185307179586)
+                (phase (* (load increments channel) (cast F64 (+ batchStart batch))))
+                (wrapped (- phase (* twoPi (rint (/ phase twoPi))))))
+            (store out idx (* (load in inIdx) (cf32 (cos wrapped) (sin wrapped))))))))))
 )samurai";
 
 struct PhaseCorrectionScalars {
     U64 offsetIn;
+    U64 batchStart;
 };
 
 }  // namespace
@@ -78,10 +78,8 @@ struct PhaseCorrectionImplSamurai : public PhaseCorrectionImpl,
     bool kernelCreated = false;
     U64 batchCount = 1;
     U64 channelCount = 1;
-    std::vector<F64> phases;
-    std::vector<F64> wrappedPhaseIncrements;
-    std::vector<CF32> hostCorrections;
-    Tensor corrections;
+    U64 batchStart = 0;
+    Tensor increments;
     Samurai::SpecMap specs;
 };
 
@@ -132,22 +130,21 @@ Result PhaseCorrectionImplSamurai<D>::create() {
         }
     }
 
-    phases.assign(channelCount, 0.0);
-    wrappedPhaseIncrements.resize(channelCount);
+    Tensor incrementsCpu;
+    JST_CHECK(incrementsCpu.create(DeviceType::CPU, DataType::F64, {channelCount}));
+    auto* incrementsData = incrementsCpu.data<F64>();
     for (U64 channel = 0; channel < channelCount; ++channel) {
         const F64 increment = channelPhaseIncrements.empty()
             ? phaseIncrement
             : channelPhaseIncrements[channel];
-        wrappedPhaseIncrements[channel] = std::remainder(increment, 2.0 * JST_PI);
+        incrementsData[channel] = std::remainder(increment, 2.0 * JST_PI);
     }
 
-    hostCorrections.resize(channelCount * batchCount);
-    const Residency corrResidency =
-        input.device() == DeviceType::CUDA ? Residency::Device : Residency::Shared;
-    JST_CHECK(corrections.create(input.device(),
-                                 DataType::CF32,
-                                 {channelCount * batchCount},
-                                 {.residency = corrResidency}));
+    Buffer::Config tableConfig{};
+    tableConfig.residency = Residency::Shared;
+    JST_CHECK(increments.create(input.device(), DataType::F64, {channelCount}, tableConfig));
+    JST_CHECK(increments.copyFrom(incrementsCpu));
+    batchStart = 0;
 
     specs = {
         {"N", output.size()},
@@ -177,57 +174,17 @@ Result PhaseCorrectionImplSamurai<D>::computeSubmit(const Handle& handle) {
         return Result::SUCCESS;
     }
 
-    for (U64 channel = 0; channel < channelCount; ++channel) {
-        for (U64 batch = 0; batch < batchCount; ++batch) {
-            const F64 batchPhase = phases[channel] +
-                wrappedPhaseIncrements[channel] * static_cast<F64>(batch);
-            hostCorrections[channel * batchCount + batch] = {
-                static_cast<F32>(std::cos(batchPhase)),
-                static_cast<F32>(std::sin(batchPhase)),
-            };
-        }
-    }
-
-#ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-    if constexpr (D == DeviceType::CUDA) {
-        const auto err = cudaMemcpyAsync(corrections.data(),
-                                         hostCorrections.data(),
-                                         hostCorrections.size() * sizeof(CF32),
-                                         cudaMemcpyHostToDevice,
-                                         handle);
-        if (err != cudaSuccess) {
-            JST_ERROR("[MODULE_PHASE_CORRECTION_SAMURAI] Failed to upload corrections: {}.",
-                      cudaGetErrorString(err));
-            return Result::ERROR;
-        }
-    } else
-#endif
-    {
-        auto* corrData = static_cast<CF32*>(const_cast<void*>(corrections.buffer().hostData()));
-        if (!corrData) {
-            JST_ERROR("[MODULE_PHASE_CORRECTION_SAMURAI] Correction buffer is not host-accessible.");
-            return Result::ERROR;
-        }
-        std::copy(hostCorrections.begin(), hostCorrections.end(), corrData);
-    }
-
     const Tensor& liveInput = inputs().at("signal").tensor;
-    const PhaseCorrectionScalars scalars{liveInput.offset()};
+    const PhaseCorrectionScalars scalars{liveInput.offset(), batchStart};
     const Extent3D<U64> grid = {
         (elementCount + kThreadsPerBlock - 1) / kThreadsPerBlock,
         1,
         1,
     };
     JST_CHECK(this->scheduleKernel(kKernelName, handle, grid,
-                                   {&liveInput, &corrections, &output},
+                                   {&liveInput, &increments, &output},
                                    &scalars, sizeof(scalars)));
-
-    for (U64 channel = 0; channel < channelCount; ++channel) {
-        phases[channel] = std::remainder(
-            phases[channel] +
-                wrappedPhaseIncrements[channel] * static_cast<F64>(batchCount),
-            2.0 * JST_PI);
-    }
+    batchStart += batchCount;
 
     return Result::SUCCESS;
 }

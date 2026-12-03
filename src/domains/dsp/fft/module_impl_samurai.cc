@@ -1,7 +1,3 @@
-#include <jetstream/backend/base.hh>
-#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-#include <jetstream/backend/devices/vulkan/base.hh>
-#endif
 #include <jetstream/memory/macros.hh>
 #include <jetstream/module_context.hh>
 #include <jetstream/registry.hh>
@@ -31,7 +27,6 @@ constexpr U64 kThreadsPerBlock = 256;
 constexpr U64 kMaxSharedFftSize = 2048;
 constexpr U64 kMaxMixedRadixSharedSize = 4096;
 constexpr U64 kMaxFourStepFftSize = kMaxSharedFftSize * kMaxSharedFftSize;
-constexpr U64 kMaxGridSizeX = std::numeric_limits<I32>::max();
 
 constexpr const char* kSharedFwdName = "fft_mixed_shared_fwd";
 constexpr const char* kSharedInvName = "fft_mixed_shared_inv";
@@ -1137,17 +1132,7 @@ Result FftImplSamurai<D>::validate() {
         return Result::ERROR;
     }
 
-    U64 maxGridSizeX = kMaxGridSizeX;
-#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-    if (device() == DeviceType::Vulkan) {
-        const auto& vkState = Backend::State<DeviceType::Vulkan>();
-        if (vkState->isAvailable()) {
-            VkPhysicalDeviceProperties props{};
-            vkGetPhysicalDeviceProperties(vkState->getPhysicalDevice(), &props);
-            maxGridSizeX = std::min<U64>(maxGridSizeX, props.limits.maxComputeWorkGroupCount[0]);
-        }
-    }
-#endif
+    const U64 maxGridSizeX = this->maxGridSize().x;
 
     if (n == 1) {
         const U64 gridBlocks = batches / kThreadsPerBlock +

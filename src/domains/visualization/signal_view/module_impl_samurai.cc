@@ -322,7 +322,7 @@ Result SignalViewImplSamurai<D>::presentInitialize() {
 
 template<DeviceType D>
 Buffer::Config SignalViewImplSamurai<D>::renderStateBufferConfig() const {
-    return {.residency = (device() == DeviceType::Vulkan) ? Residency::Shared : Residency::Host};
+    return {.residency = Residency::Shared};
 }
 
 template<DeviceType D>

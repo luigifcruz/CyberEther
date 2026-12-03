@@ -7,13 +7,8 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <limits>
 #include <vector>
-
-#ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-#include <cuda_runtime.h>
-#endif
 
 #include "module_impl.hh"
 
@@ -289,8 +284,12 @@ template<DeviceType D>
 Result RationalResamplerImplSamurai<D>::create() {
     JST_CHECK(RationalResamplerImpl::create());
 
-    // Build polyphase coefficients on host in F64 and upload without retaining a host copy.
-    std::vector<F32> coeffData(plan.interpolation * plan.phaseLength, 0.0f);
+    // Build polyphase coefficients on host in F64 and upload them once.
+    Tensor hostCoefficients;
+    JST_CHECK(hostCoefficients.create(DeviceType::CPU, DataType::F32,
+                                      {plan.interpolation, plan.phaseLength}));
+    auto* coeffData = hostCoefficients.data<F32>();
+    std::fill_n(coeffData, plan.interpolation * plan.phaseLength, 0.0f);
 
     const F64 frequency = 0.5 * cutoff /
                           std::max(plan.interpolation, plan.decimation);
@@ -310,36 +309,16 @@ Result RationalResamplerImplSamurai<D>::create() {
         sum += value;
     }
     const F64 gain = static_cast<F64>(plan.interpolation) / sum;
-    for (F32& c : coeffData) {
-        c = static_cast<F32>(c * gain);
+    for (U64 index = 0; index < plan.interpolation * plan.phaseLength; ++index) {
+        coeffData[index] = static_cast<F32>(coeffData[index] * gain);
     }
 
-#ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-    if (input.device() == DeviceType::CUDA) {
-        JST_CHECK(coefficients.create(DeviceType::CUDA, DataType::F32,
-                                      {plan.interpolation, plan.phaseLength}));
-        const auto err = cudaMemcpy(coefficients.data(),
-                                    coeffData.data(),
-                                    coeffData.size() * sizeof(F32),
-                                    cudaMemcpyHostToDevice);
-        if (err != cudaSuccess) {
-            JST_ERROR("[MODULE_RATIONAL_RESAMPLER_SAMURAI] Failed to upload coefficients: {}.",
-                      cudaGetErrorString(err));
-            return Result::ERROR;
-        }
-    } else
-#endif
-    {
-        JST_CHECK(coefficients.create(input.device(), DataType::F32,
-                                      {plan.interpolation, plan.phaseLength},
-                                      {.residency = Residency::Shared}));
-        auto* dst = static_cast<F32*>(const_cast<void*>(coefficients.buffer().hostData()));
-        if (!dst) {
-            JST_ERROR("[MODULE_RATIONAL_RESAMPLER_SAMURAI] Coefficient buffer is not host-accessible.");
-            return Result::ERROR;
-        }
-        std::memcpy(dst, coeffData.data(), coeffData.size() * sizeof(F32));
-    }
+    Buffer::Config coefficientConfig{};
+    coefficientConfig.residency = Residency::Shared;
+    JST_CHECK(coefficients.create(input.device(), DataType::F32,
+                                  {plan.interpolation, plan.phaseLength},
+                                  coefficientConfig));
+    JST_CHECK(coefficients.copyFrom(hostCoefficients));
 
     const U64 histLen = plan.phaseLength - 1;
     JST_CHECK(historyA.create(input.device(), input.dtype(), {plan.laneCount, histLen}));

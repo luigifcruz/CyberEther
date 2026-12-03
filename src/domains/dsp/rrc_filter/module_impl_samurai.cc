@@ -5,13 +5,8 @@
 #include <jetstream/scheduler_context.hh>
 #include <jetstream/tools/numeric.hh>
 
-#include <cstring>
 #include <limits>
 #include <vector>
-
-#ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-#include <cuda_runtime.h>
-#endif
 
 #include "module_impl.hh"
 
@@ -184,7 +179,6 @@ struct RrcFilterImplSamurai : public RrcFilterImpl,
 
     Result validate() final;
     Result create() final;
-    Result reconfigure() final;
     Result computeInitialize() override;
     Result computeSubmit(const Handle& handle) override;
     Result computeDeinitialize() override;
@@ -192,7 +186,6 @@ struct RrcFilterImplSamurai : public RrcFilterImpl,
  private:
     bool kernelsCreated = false;
     bool firstRun = true;
-    bool coeffsDirty = true;
     bool historyParity = false;
     U64 maxInSpan = 0;
     Tensor historyAlt;
@@ -296,7 +289,6 @@ Result RrcFilterImplSamurai<D>::create() {
     }
 
     firstRun = true;
-    coeffsDirty = true;
     historyParity = false;
     maxInSpan = 0;
     for (Index axis = 0; axis < input.rank(); ++axis) {
@@ -340,13 +332,6 @@ Result RrcFilterImplSamurai<D>::create() {
 }
 
 template<DeviceType D>
-Result RrcFilterImplSamurai<D>::reconfigure() {
-    JST_CHECK(RrcFilterImpl::reconfigure());
-    coeffsDirty = true;
-    return Result::SUCCESS;
-}
-
-template<DeviceType D>
 Result RrcFilterImplSamurai<D>::computeInitialize() {
     // Patch placeholder zero store cleanly via valid Samurai source.
     std::string histSrc = kHistoryKernelSource;
@@ -371,32 +356,6 @@ Result RrcFilterImplSamurai<D>::computeSubmit(const Handle& handle) {
     const U64 totalN = output.size();
     if (totalN == 0) {
         return Result::SUCCESS;
-    }
-
-    if (coeffsDirty) {
-#ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-        if constexpr (D == DeviceType::CUDA) {
-            const auto err = cudaMemcpyAsync(coeffs.data(),
-                                             hostCoeffs.data(),
-                                             hostCoeffs.size() * sizeof(F32),
-                                             cudaMemcpyHostToDevice,
-                                             handle);
-            if (err != cudaSuccess) {
-                JST_ERROR("[MODULE_RRC_FILTER_SAMURAI] Failed to upload coefficients: {}.",
-                          cudaGetErrorString(err));
-                return Result::ERROR;
-            }
-        } else
-#endif
-        {
-            auto* dst = static_cast<F32*>(const_cast<void*>(coeffs.buffer().hostData()));
-            if (!dst) {
-                JST_ERROR("[MODULE_RRC_FILTER_SAMURAI] Coefficient buffer is not host-accessible.");
-                return Result::ERROR;
-            }
-            std::memcpy(dst, hostCoeffs.data(), hostCoeffs.size() * sizeof(F32));
-        }
-        coeffsDirty = false;
     }
 
     const Tensor& liveInput = inputs().at("buffer").tensor;
