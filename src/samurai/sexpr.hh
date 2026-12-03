@@ -4,6 +4,8 @@
 #include <string>
 #include <vector>
 
+#include "jetstream/types.hh"
+
 namespace Jetstream::detail::samurai {
 
 struct SExpr {
@@ -30,7 +32,7 @@ struct SExpr {
     }
 };
 
-std::vector<SExpr> ParseSExprs(const std::string& source);
+Result ParseSExprs(const std::string& source, std::vector<SExpr>& forms);
 
 }  // namespace Jetstream::detail::samurai
 

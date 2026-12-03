@@ -2,10 +2,12 @@
 
 #include <bit>
 #include <cstdint>
-#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <vector>
+
+#include "jetstream/logger.hh"
+#include "jetstream/macros.hh"
 
 namespace Jetstream::detail::samurai::Spirv {
 
@@ -170,7 +172,7 @@ constexpr U32 SemNone = 0;
 
 class SpirvEmitter {
  public:
-    std::vector<U32> emit(const KernelIR& ir) {
+    Result emit(const KernelIR& ir, std::vector<U32>& mod) {
         kernelIr = &ir;
         nextId = 1;
         caps.clear();
@@ -311,11 +313,11 @@ class SpirvEmitter {
             localVarIds.push_back(var);
         }
 
-        emitBlock(ir.body);
+        JST_CHECK(emitBlock(ir.body));
         pushOp(fnBody, spv::OpReturn, {});
         pushOp(fnBody, spv::OpFunctionEnd, {});
 
-        std::vector<U32> mod;
+        mod.clear();
         mod.push_back(spv::MagicNumber);
         mod.push_back(spv::Version15);
         mod.push_back(0);
@@ -340,7 +342,8 @@ class SpirvEmitter {
         append(mod, types);
         append(mod, globals);
         append(mod, fnBody);
-        return mod;
+
+        return Result::SUCCESS;
     }
 
  private:
@@ -504,11 +507,11 @@ class SpirvEmitter {
         return id;
     }
 
-    void emitBlock(const Block& blk) {
+    Result emitBlock(const Block& blk) {
         for (const auto& stmt : blk) {
             switch (stmt.kind) {
                 case Stmt::Kind::Inst:
-                    emitInst(stmt.inst);
+                    JST_CHECK(emitInst(stmt.inst));
                     break;
                 case Stmt::Kind::If: {
                     const U32 thenLbl  = allocId();
@@ -517,7 +520,7 @@ class SpirvEmitter {
                         pushOp(fnBody, spv::OpSelectionMerge, {mergeLbl, 0});
                         pushOp(fnBody, spv::OpBranchConditional, {val(stmt.cond), thenLbl, mergeLbl});
                         pushOp(fnBody, spv::OpLabel, {thenLbl});
-                        emitBlock(stmt.thenBlock);
+                        JST_CHECK(emitBlock(stmt.thenBlock));
                         pushOp(fnBody, spv::OpBranch, {mergeLbl});
                         pushOp(fnBody, spv::OpLabel, {mergeLbl});
                     } else {
@@ -525,10 +528,10 @@ class SpirvEmitter {
                         pushOp(fnBody, spv::OpSelectionMerge, {mergeLbl, 0});
                         pushOp(fnBody, spv::OpBranchConditional, {val(stmt.cond), thenLbl, elseLbl});
                         pushOp(fnBody, spv::OpLabel, {thenLbl});
-                        emitBlock(stmt.thenBlock);
+                        JST_CHECK(emitBlock(stmt.thenBlock));
                         pushOp(fnBody, spv::OpBranch, {mergeLbl});
                         pushOp(fnBody, spv::OpLabel, {elseLbl});
-                        emitBlock(stmt.elseBlock);
+                        JST_CHECK(emitBlock(stmt.elseBlock));
                         pushOp(fnBody, spv::OpBranch, {mergeLbl});
                         pushOp(fnBody, spv::OpLabel, {mergeLbl});
                     }
@@ -541,11 +544,11 @@ class SpirvEmitter {
                     const U32 mergeLbl = allocId();
                     pushOp(fnBody, spv::OpBranch, {hdrLbl});
                     pushOp(fnBody, spv::OpLabel, {hdrLbl});
-                    emitBlock(stmt.condBlock);
+                    JST_CHECK(emitBlock(stmt.condBlock));
                     pushOp(fnBody, spv::OpLoopMerge, {mergeLbl, contLbl, 0});
                     pushOp(fnBody, spv::OpBranchConditional, {val(stmt.whileCond), bodyLbl, mergeLbl});
                     pushOp(fnBody, spv::OpLabel, {bodyLbl});
-                    emitBlock(stmt.bodyBlock);
+                    JST_CHECK(emitBlock(stmt.bodyBlock));
                     pushOp(fnBody, spv::OpBranch, {contLbl});
                     pushOp(fnBody, spv::OpLabel, {contLbl});
                     pushOp(fnBody, spv::OpBranch, {hdrLbl});
@@ -557,9 +560,11 @@ class SpirvEmitter {
                     break;
             }
         }
+
+        return Result::SUCCESS;
     }
 
-    void emitInst(const Inst& in) {
+    Result emitInst(const Inst& in) {
         U32 res = 0;
         switch (in.op) {
             case OpCode::ConstInt: {
@@ -904,11 +909,12 @@ class SpirvEmitter {
                 const U32 ptr = emitOp(spv::OpAccessChain, ptrT,
                                        {bufVarIds[in.paramIndex], getConstU32(0), idx32});
                 pushOp(fnBody, spv::OpStore, {ptr, val(in.args[1])});
-                return;
+                return Result::SUCCESS;
             }
             case OpCode::BufAtomicAdd: {
                 if (!IsIRInt(in.type) || IRTypeSize(in.type) != 4) {
-                    throw std::runtime_error("SPIR-V atomic-add requires 32-bit integer element type");
+                    JST_ERROR("[SAMURAI] SPIR-V atomic-add requires a 32-bit integer element type.");
+                    return Result::ERROR;
                 }
                 const U32 elemT = getType(in.type);
                 const U32 ptrT = getPtrType(spv::SCStorageBuffer, elemT);
@@ -938,7 +944,7 @@ class SpirvEmitter {
                 const U32 ptrT = getPtrType(spv::SCPhysicalStorageBuffer, elemT);
                 const U32 ptr = emitOp(spv::OpConvertUToPtr, ptrT, {addr});
                 pushOp(fnBody, spv::OpStore, {ptr, val(in.args[2]), spv::MemAligned, IRTypeAlign(vt)});
-                return;
+                return Result::SUCCESS;
             }
             case OpCode::SharedLoad: {
                 const U32 elemT = getType(in.type);
@@ -959,26 +965,29 @@ class SpirvEmitter {
                                       : emitOp(spv::OpUConvert, getType(IRType::U32), {val(in.args[0])});
                 const U32 ptr = emitOp(spv::OpAccessChain, ptrT, {sharedVarIds[in.paramIndex], idx32});
                 pushOp(fnBody, spv::OpStore, {ptr, val(in.args[1])});
-                return;
+                return Result::SUCCESS;
             }
             case OpCode::Barrier:
                 pushOp(fnBody, spv::OpControlBarrier,
                        {getConstU32(spv::ScopeWorkgroup),
                         getConstU32(spv::ScopeWorkgroup),
                         getConstU32(spv::SemAcquireReleaseWorkgroup)});
-                return;
+                return Result::SUCCESS;
             case OpCode::LocalLoad:
                 res = emitOp(spv::OpLoad, getType(in.type), {localVarIds[in.paramIndex]});
                 break;
             case OpCode::LocalStore:
                 pushOp(fnBody, spv::OpStore, {localVarIds[in.paramIndex], val(in.args[0])});
-                return;
+                return Result::SUCCESS;
             default:
-                throw std::runtime_error("Unhandled OpCode in Samurai SPIR-V lowering");
+                JST_ERROR("[SAMURAI] Unhandled OpCode ({}) in SPIR-V lowering.", static_cast<U32>(in.op));
+                return Result::ERROR;
         }
         if (in.id != kInvalidValue) {
             valId[in.id] = res;
         }
+
+        return Result::SUCCESS;
     }
 };
 
@@ -988,8 +997,9 @@ Result SpirvBackend::lower(const KernelIR& ir,
                            const Samurai::Options& /*options*/,
                            Samurai::Artifact& artifact) {
     SpirvEmitter emitter;
-    artifact.spirv = emitter.emit(ir);
+    JST_CHECK(emitter.emit(ir, artifact.spirv));
     artifact.ptx.clear();
+
     return Result::SUCCESS;
 }
 

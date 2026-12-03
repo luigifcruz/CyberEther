@@ -1,11 +1,13 @@
 #include "samurai/sexpr.hh"
 
 #include <cctype>
-#include <stdexcept>
+
+#include "jetstream/logger.hh"
+#include "jetstream/macros.hh"
 
 namespace Jetstream::detail::samurai {
 
-std::vector<SExpr> ParseSExprs(const std::string& source) {
+Result ParseSExprs(const std::string& source, std::vector<SExpr>& forms) {
     struct Token {
         std::string text;
         int line;
@@ -54,42 +56,49 @@ std::vector<SExpr> ParseSExprs(const std::string& source) {
     }
 
     std::size_t pos = 0;
-    auto parseOne = [&](auto& self) -> SExpr {
+    auto parseOne = [&](auto& self, SExpr& node) -> Result {
         if (pos >= tokens.size()) {
-            throw std::runtime_error("Unexpected EOF while parsing S-expression");
+            JST_ERROR("[SAMURAI] Unexpected EOF while parsing S-expression.");
+            return Result::ERROR;
         }
         const Token& tok = tokens[pos++];
         if (tok.text == "(") {
-            SExpr node;
             node.kind = SExpr::Kind::List;
             node.line = tok.line;
             node.col = tok.col;
             while (pos < tokens.size() && tokens[pos].text != ")") {
-                node.list.push_back(self(self));
+                SExpr child;
+                JST_CHECK(self(self, child));
+                node.list.push_back(std::move(child));
             }
             if (pos >= tokens.size()) {
-                throw std::runtime_error("Unclosed '(' at " + node.loc());
+                JST_ERROR("[SAMURAI] Unclosed '(' at {}.", node.loc());
+                return Result::ERROR;
             }
             ++pos;  // consume ')'
-            return node;
+
+            return Result::SUCCESS;
         }
         if (tok.text == ")") {
-            throw std::runtime_error("Unexpected ')' at line " +
-                                     std::to_string(tok.line) + ":" + std::to_string(tok.col));
+            JST_ERROR("[SAMURAI] Unexpected ')' at line {}:{}.", tok.line, tok.col);
+            return Result::ERROR;
         }
-        SExpr node;
         node.kind = SExpr::Kind::Atom;
         node.atom = tok.text;
         node.line = tok.line;
         node.col = tok.col;
-        return node;
+
+        return Result::SUCCESS;
     };
 
-    std::vector<SExpr> forms;
+    forms.clear();
     while (pos < tokens.size()) {
-        forms.push_back(parseOne(parseOne));
+        SExpr form;
+        JST_CHECK(parseOne(parseOne, form));
+        forms.push_back(std::move(form));
     }
-    return forms;
+
+    return Result::SUCCESS;
 }
 
 }  // namespace Jetstream::detail::samurai

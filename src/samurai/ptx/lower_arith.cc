@@ -8,7 +8,7 @@ bool LowerArith(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
 
     switch (in.op) {
         case OpCode::ConstInt:
-            out << "    mov" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id) << ", ";
+            out << "    mov" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id) << ", ";
             if (IsIRSigned(in.type)) {
                 out << static_cast<I64>(in.immU64);
             } else {
@@ -63,33 +63,33 @@ bool LowerArith(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
         }
 
         case OpCode::ScalarParam:
-            out << "    mov" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
+            out << "    mov" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
                 << ", %sp" << in.paramIndex << ";\n";
             return true;
 
         case OpCode::Add:
-            out << "    add" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
+            out << "    add" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
                 << ", " << ctx.reg(in.args[0]) << ", " << analysis.immOrReg(ctx, in.args[1]) << ";\n";
             return true;
 
         case OpCode::Sub:
-            out << "    sub" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
+            out << "    sub" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
                 << ", " << analysis.immOrReg(ctx, in.args[0]) << ", " << analysis.immOrReg(ctx, in.args[1]) << ";\n";
             return true;
 
         case OpCode::Mul:
             if (IsIRFloat(in.type)) {
-                out << "    mul" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
+                out << "    mul" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
                     << ", " << ctx.reg(in.args[0]) << ", " << ctx.reg(in.args[1]) << ";\n";
             } else {
-                out << "    mul.lo" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
+                out << "    mul.lo" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
                     << ", " << ctx.reg(in.args[0]) << ", " << analysis.immOrReg(ctx, in.args[1]) << ";\n";
             }
             return true;
 
         case OpCode::Div:
             if (IsIRFloat(in.type)) {
-                out << "    div.rn" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
+                out << "    div.rn" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
                     << ", " << ctx.reg(in.args[0]) << ", " << ctx.reg(in.args[1]) << ";\n";
             } else if (in.type == IRType::U64 && !analysis.isIntConst(in.args[1])) {
                 const U32 lbl = ctx.nextLabelId();
@@ -109,7 +109,7 @@ bool LowerArith(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
                     << "    div.u64 " << dReg << ", " << aReg << ", " << bReg << ";\n"
                     << "L_divdone_" << lbl << ":\n";
             } else {
-                out << "    div" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
+                out << "    div" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
                     << ", " << ctx.reg(in.args[0]) << ", " << analysis.immOrReg(ctx, in.args[1]) << ";\n";
             }
             return true;
@@ -133,13 +133,13 @@ bool LowerArith(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
                     << "    rem.u64 " << dReg << ", " << aReg << ", " << bReg << ";\n"
                     << "L_remdone_" << lbl << ":\n";
             } else {
-                out << "    rem" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
+                out << "    rem" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
                     << ", " << ctx.reg(in.args[0]) << ", " << analysis.immOrReg(ctx, in.args[1]) << ";\n";
             }
             return true;
 
         case OpCode::Neg:
-            out << "    neg" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
+            out << "    neg" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
                 << ", " << ctx.reg(in.args[0]) << ";\n";
             return true;
 
@@ -189,7 +189,7 @@ bool LowerArith(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
                 out << "    cvt.u32.u64 %tu0, " << amt << ";\n";
                 amt = "%tu0";
             }
-            out << "    shr" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
+            out << "    shr" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
                 << ", " << ctx.reg(in.args[0]) << ", " << amt << ";\n";
             return true;
         }
@@ -206,7 +206,7 @@ bool LowerArith(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
                               (in.op == OpCode::Lt) ? "lt" :
                               (in.op == OpCode::Le) ? "le" :
                               (in.op == OpCode::Gt) ? "gt" : "ge";
-            out << "    setp." << cmp << PtxContext::ArithSuffix(ot) << " " << ctx.reg(in.id)
+            out << "    setp." << cmp << ctx.arithSuffix(ot) << " " << ctx.reg(in.id)
                 << ", " << ctx.reg(in.args[0]) << ", " << analysis.immOrReg(ctx, in.args[1]) << ";\n";
             return true;
         }
@@ -221,8 +221,8 @@ bool LowerArith(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
         case OpCode::Cast: {
             const IRType src = ir.typeOf(in.args[0]);
             const IRType dst = in.type;
-            const std::string sfx = PtxContext::ArithSuffix(src);
-            const std::string dfx = PtxContext::ArithSuffix(dst);
+            const std::string sfx = ctx.arithSuffix(src);
+            const std::string dfx = ctx.arithSuffix(dst);
             if (sfx == dfx) {
                 if (dst == IRType::U8 && IRTypeSize(src) > 1) {
                     out << "    and.b32 " << ctx.reg(in.id) << ", " << ctx.reg(in.args[0]) << ", 255;\n";
@@ -268,7 +268,7 @@ bool LowerArith(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
             return true;
 
         case OpCode::VecExtract:
-            out << "    mov" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
+            out << "    mov" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
                 << ", %v" << in.args[0] << "_" << in.immU64 << ";\n";
             return true;
 

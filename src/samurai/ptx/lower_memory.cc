@@ -36,7 +36,7 @@ bool LowerMemory(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
                 out << "    ld.global" << cache << ".v2.u32 {"
                     << "%v" << in.id << "_0, %v" << in.id << "_1}, " << m << ";\n";
             } else {
-                out << "    ld.global" << cache << PtxContext::MemSuffix(in.type)
+                out << "    ld.global" << cache << ctx.memSuffix(in.type)
                     << " " << ctx.reg(in.id) << ", " << m << ";\n";
             }
             return true;
@@ -66,19 +66,16 @@ bool LowerMemory(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
             } else if (vt == IRType::U32x2) {
                 out << "    st.global.v2.u32 " << m << ", {%v" << in.args[1] << "_0, %v" << in.args[1] << "_1};\n";
             } else {
-                out << "    st.global" << PtxContext::MemSuffix(vt) << " " << m << ", " << ctx.reg(in.args[1]) << ";\n";
+                out << "    st.global" << ctx.memSuffix(vt) << " " << m << ", " << ctx.reg(in.args[1]) << ";\n";
             }
             return true;
         }
 
         case OpCode::BufAtomicAdd: {
             const U32 sz = IRTypeSize(in.type);
-            if (sz < 4) {
-                throw std::runtime_error("PTX atomic-add requires 32-bit or 64-bit element type");
-            }
             out << "    shl.b64 %td0, " << ctx.reg(in.args[0]) << ", " << std::countr_zero(sz) << ";\n";
             out << "    add.u64 %td1, %buf" << in.paramIndex << ", %td0;\n";
-            const std::string sfx = (in.type == IRType::I64) ? ".u64" : PtxContext::ArithSuffix(in.type);
+            const std::string sfx = (in.type == IRType::I64) ? ".u64" : ctx.arithSuffix(in.type);
             out << "    atom.global.add" << sfx << " " << ctx.reg(in.id)
                 << ", [%td1], " << ctx.reg(in.args[1]) << ";\n";
             return true;
@@ -95,7 +92,7 @@ bool LowerMemory(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
             if (in.type == IRType::F32x2) {
                 out << "    ld.global.v2.f32 {%v" << in.id << "_0, %v" << in.id << "_1}, [%td1];\n";
             } else {
-                out << "    ld.global" << PtxContext::MemSuffix(in.type) << " " << ctx.reg(in.id) << ", [%td1];\n";
+                out << "    ld.global" << ctx.memSuffix(in.type) << " " << ctx.reg(in.id) << ", [%td1];\n";
             }
             return true;
         }
@@ -112,7 +109,7 @@ bool LowerMemory(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
             if (vt == IRType::F32x2) {
                 out << "    st.global.v2.f32 [%td1], {%v" << in.args[2] << "_0, %v" << in.args[2] << "_1};\n";
             } else {
-                out << "    st.global" << PtxContext::MemSuffix(vt) << " [%td1], " << ctx.reg(in.args[2]) << ";\n";
+                out << "    st.global" << ctx.memSuffix(vt) << " [%td1], " << ctx.reg(in.args[2]) << ";\n";
             }
             return true;
         }
@@ -132,7 +129,7 @@ bool LowerMemory(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
                 out << "    shl.b32 %tu1, " << idx32 << ", " << std::countr_zero(sz) << ";\n";
                 out << "    add.u32 %tu2, %tu0, %tu1;\n";
             }
-            out << "    ld.shared" << PtxContext::MemSuffix(in.type) << " " << ctx.reg(in.id)
+            out << "    ld.shared" << ctx.memSuffix(in.type) << " " << ctx.reg(in.id)
                 << ", " << PtxAnalysis::MemOperand("%tu2", byteOff) << ";\n";
             return true;
         }
@@ -153,7 +150,7 @@ bool LowerMemory(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
                 out << "    shl.b32 %tu1, " << idx32 << ", " << std::countr_zero(sz) << ";\n";
                 out << "    add.u32 %tu2, %tu0, %tu1;\n";
             }
-            out << "    st.shared" << PtxContext::MemSuffix(vt) << " "
+            out << "    st.shared" << ctx.memSuffix(vt) << " "
                 << PtxAnalysis::MemOperand("%tu2", byteOff) << ", " << ctx.reg(in.args[1]) << ";\n";
             return true;
         }
@@ -166,7 +163,7 @@ bool LowerMemory(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
                         << ", %lv" << in.paramIndex << "_" << l << ";\n";
                 }
             } else {
-                out << "    mov" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
+                out << "    mov" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
                     << ", %lv" << in.paramIndex << ";\n";
             }
             return true;
@@ -180,7 +177,7 @@ bool LowerMemory(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
                         << ", %v" << in.args[0] << "_" << l << ";\n";
                 }
             } else {
-                out << "    mov" << PtxContext::ArithSuffix(vt) << " %lv" << in.paramIndex
+                out << "    mov" << ctx.arithSuffix(vt) << " %lv" << in.paramIndex
                     << ", " << ctx.reg(in.args[0]) << ";\n";
             }
             return true;

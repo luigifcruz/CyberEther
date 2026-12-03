@@ -8,9 +8,10 @@
 
 namespace Jetstream::detail::samurai {
 
-KernelIR CompileToIR(const std::string& source,
-                     const Samurai::SpecMap& specs,
-                     bool optimize = true);
+Result CompileToIR(const std::string& source,
+                   const Samurai::SpecMap& specs,
+                   bool optimize,
+                   KernelIR& ir);
 
 }  // namespace Jetstream::detail::samurai
 

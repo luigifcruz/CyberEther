@@ -7,7 +7,7 @@ bool LowerIntrinsic(PtxContext& ctx, const PtxAnalysis& /*analysis*/, const Inst
 
     switch (in.op) {
         case OpCode::Abs:
-            out << "    abs" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
+            out << "    abs" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
                 << ", " << ctx.reg(in.args[0]) << ";\n";
             return true;
 
@@ -19,25 +19,25 @@ bool LowerIntrinsic(PtxContext& ctx, const PtxAnalysis& /*analysis*/, const Inst
                         << ", %v" << in.args[0] << "_" << l << ";\n";
                 }
             } else {
-                out << "    sqrt.rn" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
+                out << "    sqrt.rn" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
                     << ", " << ctx.reg(in.args[0]) << ";\n";
             }
             return true;
 
         case OpCode::Rint: {
-            const std::string sfx = PtxContext::ArithSuffix(in.type);
+            const std::string sfx = ctx.arithSuffix(in.type);
             out << "    cvt.rni" << sfx << sfx << " " << ctx.reg(in.id)
                 << ", " << ctx.reg(in.args[0]) << ";\n";
             return true;
         }
 
         case OpCode::Max:
-            out << "    max" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
+            out << "    max" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
                 << ", " << ctx.reg(in.args[0]) << ", " << ctx.reg(in.args[1]) << ";\n";
             return true;
 
         case OpCode::Min:
-            out << "    min" << PtxContext::ArithSuffix(in.type) << " " << ctx.reg(in.id)
+            out << "    min" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
                 << ", " << ctx.reg(in.args[0]) << ", " << ctx.reg(in.args[1]) << ";\n";
             return true;
 
@@ -69,7 +69,7 @@ bool LowerIntrinsic(PtxContext& ctx, const PtxAnalysis& /*analysis*/, const Inst
 
         case OpCode::IsFinite: {
             const IRType ot = ctx.ir().typeOf(in.args[0]);
-            out << "    testp.finite" << PtxContext::ArithSuffix(ot) << " " << ctx.reg(in.id)
+            out << "    testp.finite" << ctx.arithSuffix(ot) << " " << ctx.reg(in.id)
                 << ", " << ctx.reg(in.args[0]) << ";\n";
             return true;
         }

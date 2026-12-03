@@ -1,22 +1,29 @@
 #include "samurai/ptx/context.hh"
 
 #include <bit>
+#include <charconv>
 #include <cstdio>
-#include <stdexcept>
+
+#include "jetstream/logger.hh"
 
 namespace Jetstream::detail::samurai::Ptx {
 
 namespace {
 
+constexpr U32 kDefaultSmVersion = 80;
+
 U32 ParseSmVersion(const std::string& arch) {
-    if (arch.rfind("sm_", 0) == 0 && arch.size() > 3) {
-        try {
-            return static_cast<U32>(std::stoul(arch.substr(3)));
-        } catch (...) {
-            return 80;
-        }
+    if (arch.rfind("sm_", 0) != 0 || arch.size() <= 3) {
+        return kDefaultSmVersion;
     }
-    return 80;
+    U32 version = 0;
+    const char* first = arch.data() + 3;
+    const char* last = arch.data() + arch.size();
+    const auto [end, error] = std::from_chars(first, last, version);
+    if (error != std::errc() || end == first) {
+        return kDefaultSmVersion;
+    }
+    return version;
 }
 
 }  // namespace
@@ -38,7 +45,7 @@ std::string PtxContext::reg(const ValueId id) const {
     return "%v" + std::to_string(id);
 }
 
-std::string PtxContext::RegType(const IRType t) {
+std::string PtxContext::regType(const IRType t) {
     switch (t) {
         case IRType::Bool: return ".pred";
         case IRType::I8:
@@ -52,8 +59,20 @@ std::string PtxContext::RegType(const IRType t) {
         case IRType::F32:  return ".f32";
         case IRType::F64:  return ".f64";
         default:
-            throw std::runtime_error("Unsupported PTX register type");
+            return unsupported("register", t);
     }
+}
+
+std::string PtxContext::unsupported(const char* kind, const IRType t) {
+    if (!unsupportedType) {
+        JST_ERROR("[SAMURAI] Unsupported PTX {} type ({}).", kind, static_cast<U32>(t));
+    }
+    unsupportedType = true;
+    return {};
+}
+
+Result PtxContext::status() const {
+    return unsupportedType ? Result::ERROR : Result::SUCCESS;
 }
 
 std::string PtxContext::ParamType(const IRType t) {
@@ -72,7 +91,7 @@ std::string PtxContext::ParamType(const IRType t) {
     }
 }
 
-std::string PtxContext::MemSuffix(const IRType t) {
+std::string PtxContext::memSuffix(const IRType t) {
     switch (t) {
         case IRType::I8:   return ".s8";
         case IRType::I16:  return ".s16";
@@ -85,11 +104,11 @@ std::string PtxContext::MemSuffix(const IRType t) {
         case IRType::F32:  return ".f32";
         case IRType::F64:  return ".f64";
         default:
-            throw std::runtime_error("Unsupported PTX memory suffix");
+            return unsupported("memory", t);
     }
 }
 
-std::string PtxContext::ArithSuffix(const IRType t) {
+std::string PtxContext::arithSuffix(const IRType t) {
     switch (t) {
         case IRType::Bool: return ".pred";
         case IRType::I8:
@@ -103,7 +122,7 @@ std::string PtxContext::ArithSuffix(const IRType t) {
         case IRType::F32:  return ".f32";
         case IRType::F64:  return ".f64";
         default:
-            throw std::runtime_error("Unsupported PTX arithmetic suffix");
+            return unsupported("arithmetic", t);
     }
 }
 

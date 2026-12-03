@@ -1,24 +1,32 @@
 #include "samurai/ptx/lower.hh"
 
-#include <stdexcept>
+#include "jetstream/logger.hh"
+#include "jetstream/macros.hh"
 
 namespace Jetstream::detail::samurai::Ptx {
 
-void LowerInst(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
-    if (LowerArith(ctx, analysis, in)) return;
-    if (LowerMemory(ctx, analysis, in)) return;
-    if (LowerWarp(ctx, analysis, in)) return;
-    if (LowerIntrinsic(ctx, analysis, in)) return;
-    throw std::runtime_error("Unhandled OpCode in Samurai PTX lowering");
+Result LowerInst(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
+    if (in.op == OpCode::BufAtomicAdd && IRTypeSize(in.type) < 4) {
+        JST_ERROR("[SAMURAI] PTX atomic-add requires a 32-bit or 64-bit element type.");
+        return Result::ERROR;
+    }
+    if (LowerArith(ctx, analysis, in) ||
+        LowerMemory(ctx, analysis, in) ||
+        LowerWarp(ctx, analysis, in) ||
+        LowerIntrinsic(ctx, analysis, in)) {
+        return ctx.status();
+    }
+    JST_ERROR("[SAMURAI] Unhandled OpCode ({}) in PTX lowering.", static_cast<U32>(in.op));
+    return Result::ERROR;
 }
 
-void LowerBlock(PtxContext& ctx, const PtxAnalysis& analysis, const Block& blk) {
+Result LowerBlock(PtxContext& ctx, const PtxAnalysis& analysis, const Block& blk) {
     auto& out = ctx.out();
 
     for (const auto& stmt : blk) {
         switch (stmt.kind) {
             case Stmt::Kind::Inst:
-                LowerInst(ctx, analysis, stmt.inst);
+                JST_CHECK(LowerInst(ctx, analysis, stmt.inst));
                 break;
 
             case Stmt::Kind::If: {
@@ -27,14 +35,14 @@ void LowerBlock(PtxContext& ctx, const PtxAnalysis& analysis, const Block& blk) 
                 const std::string endLbl  = "L_endif_" + std::to_string(lid);
                 if (stmt.elseBlock.empty()) {
                     out << "    @!" << ctx.reg(stmt.cond) << " bra " << endLbl << ";\n";
-                    LowerBlock(ctx, analysis, stmt.thenBlock);
+                    JST_CHECK(LowerBlock(ctx, analysis, stmt.thenBlock));
                     out << endLbl << ":\n";
                 } else {
                     out << "    @!" << ctx.reg(stmt.cond) << " bra " << elseLbl << ";\n";
-                    LowerBlock(ctx, analysis, stmt.thenBlock);
+                    JST_CHECK(LowerBlock(ctx, analysis, stmt.thenBlock));
                     out << "    bra " << endLbl << ";\n";
                     out << elseLbl << ":\n";
-                    LowerBlock(ctx, analysis, stmt.elseBlock);
+                    JST_CHECK(LowerBlock(ctx, analysis, stmt.elseBlock));
                     out << endLbl << ":\n";
                 }
                 break;
@@ -45,9 +53,9 @@ void LowerBlock(PtxContext& ctx, const PtxAnalysis& analysis, const Block& blk) 
                 const std::string topLbl = "L_loop_" + std::to_string(lid);
                 const std::string endLbl = "L_endloop_" + std::to_string(lid);
                 out << topLbl << ":\n";
-                LowerBlock(ctx, analysis, stmt.condBlock);
+                JST_CHECK(LowerBlock(ctx, analysis, stmt.condBlock));
                 out << "    @!" << ctx.reg(stmt.whileCond) << " bra " << endLbl << ";\n";
-                LowerBlock(ctx, analysis, stmt.bodyBlock);
+                JST_CHECK(LowerBlock(ctx, analysis, stmt.bodyBlock));
                 out << "    bra " << topLbl << ";\n";
                 out << endLbl << ":\n";
                 break;
@@ -58,6 +66,8 @@ void LowerBlock(PtxContext& ctx, const PtxAnalysis& analysis, const Block& blk) 
                 break;
         }
     }
+
+    return Result::SUCCESS;
 }
 
 }  // namespace Jetstream::detail::samurai::Ptx

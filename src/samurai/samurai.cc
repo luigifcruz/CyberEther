@@ -5,7 +5,6 @@
 #include <fstream>
 #include <mutex>
 #include <sstream>
-#include <stdexcept>
 #include <unordered_map>
 #include <vector>
 
@@ -136,75 +135,69 @@ Result Samurai::compile(const std::string& source,
         }
     }
 
-    try {
-        const detail::samurai::KernelIR ir = detail::samurai::CompileToIR(source, specs, options.optimize);
+    detail::samurai::KernelIR ir;
+    JST_CHECK(detail::samurai::CompileToIR(source, specs, options.optimize, ir));
 
-        auto backend = CreateBackend(options.target);
-        if (!backend) {
-            JST_ERROR("[SAMURAI] Unsupported compilation target.");
-            return Result::ERROR;
-        }
-
-        Artifact out;
-        out.kernelName = ir.name;
-        out.target = options.target;
-        out.workgroupSize = {ir.wgX, ir.wgY, ir.wgZ};
-        out.sharedMemoryBytes = ir.totalSharedBytes();
-        out.pushConstantBytes = ir.pushConstantBytes;
-        out.usesSubgroupOps = ir.usesShfl || ir.usesBallot;
-        out.usesPointerMemory = ir.usesPtrMemory;
-        out.hash = hash;
-
-        out.params.reserve(ir.bufParams.size() + ir.scalarParams.size());
-        for (const auto& bp : ir.bufParams) {
-            ParamLayout p;
-            p.name = bp.name;
-            p.dataType = bp.originalDataType;
-            p.isBuffer = true;
-            p.isMutable = bp.isMut;
-            p.binding = bp.binding;
-            p.cudaArgIndex = bp.cudaArgIndex;
-            out.params.push_back(std::move(p));
-        }
-        for (const auto& sp : ir.scalarParams) {
-            ParamLayout p;
-            p.name = sp.name;
-            p.dataType = sp.originalDataType;
-            p.isBuffer = false;
-            p.isMutable = false;
-            p.pushConstantOffset = sp.pushOffset;
-            p.cudaArgIndex = sp.cudaArgIndex;
-            out.params.push_back(std::move(p));
-        }
-
-        JST_CHECK(backend->lower(ir, options, out));
-
-        if (options.useCache) {
-            std::lock_guard<std::mutex> lock(pimpl->mutex);
-            auto& bucket = pimpl->cache[hash];
-            const bool exists = std::any_of(bucket.begin(), bucket.end(), [&](const auto& entry) {
-                return entry.target == options.target &&
-                       entry.arch == options.arch &&
-                       entry.optimize == options.optimize &&
-                       entry.source == source &&
-                       entry.specs == specs;
-            });
-            if (!exists) {
-                bucket.push_back({source, specs, options.target, options.arch, options.optimize, out});
-                ++pimpl->entryCount;
-            }
-            ++pimpl->misses;
-        }
-
-        artifact = std::move(out);
-        return Result::SUCCESS;
-    } catch (const std::exception& e) {
-        JST_ERROR("[SAMURAI] Compilation failed: {}", e.what());
-        return Result::ERROR;
-    } catch (...) {
-        JST_ERROR("[SAMURAI] Compilation failed with unknown error.");
+    auto backend = CreateBackend(options.target);
+    if (!backend) {
+        JST_ERROR("[SAMURAI] Unsupported compilation target.");
         return Result::ERROR;
     }
+
+    Artifact out;
+    out.kernelName = ir.name;
+    out.target = options.target;
+    out.workgroupSize = {ir.wgX, ir.wgY, ir.wgZ};
+    out.sharedMemoryBytes = ir.totalSharedBytes();
+    out.pushConstantBytes = ir.pushConstantBytes;
+    out.usesSubgroupOps = ir.usesShfl || ir.usesBallot;
+    out.usesPointerMemory = ir.usesPtrMemory;
+    out.hash = hash;
+
+    out.params.reserve(ir.bufParams.size() + ir.scalarParams.size());
+    for (const auto& bp : ir.bufParams) {
+        ParamLayout p;
+        p.name = bp.name;
+        p.dataType = bp.originalDataType;
+        p.isBuffer = true;
+        p.isMutable = bp.isMut;
+        p.binding = bp.binding;
+        p.cudaArgIndex = bp.cudaArgIndex;
+        out.params.push_back(std::move(p));
+    }
+    for (const auto& sp : ir.scalarParams) {
+        ParamLayout p;
+        p.name = sp.name;
+        p.dataType = sp.originalDataType;
+        p.isBuffer = false;
+        p.isMutable = false;
+        p.pushConstantOffset = sp.pushOffset;
+        p.cudaArgIndex = sp.cudaArgIndex;
+        out.params.push_back(std::move(p));
+    }
+
+    JST_CHECK(backend->lower(ir, options, out));
+
+    if (options.useCache) {
+        std::lock_guard<std::mutex> lock(pimpl->mutex);
+        auto& bucket = pimpl->cache[hash];
+        const bool exists = std::any_of(bucket.begin(), bucket.end(), [&](const auto& entry) {
+            return entry.target == options.target &&
+                   entry.arch == options.arch &&
+                   entry.optimize == options.optimize &&
+                   entry.source == source &&
+                   entry.specs == specs;
+        });
+        if (!exists) {
+            bucket.push_back({source, specs, options.target, options.arch, options.optimize, out});
+            ++pimpl->entryCount;
+        }
+        ++pimpl->misses;
+    }
+
+    artifact = std::move(out);
+
+    return Result::SUCCESS;
 }
 
 Result Samurai::compileFile(const std::string& path,

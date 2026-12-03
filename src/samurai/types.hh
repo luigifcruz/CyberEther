@@ -3,7 +3,6 @@
 
 #include <cstdint>
 #include <memory>
-#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -271,47 +270,82 @@ struct Type {
     }
 };
 
-// Helpers to extract typed values from Samurai::SpecValue.
-inline bool SpecAsBool(const Samurai::SpecValue& v) {
-    if (const auto* b = std::get_if<bool>(&v)) return *b;
-    if (const auto* u = std::get_if<U64>(&v)) return *u != 0;
-    if (const auto* i = std::get_if<I64>(&v)) return *i != 0;
-    throw std::runtime_error("SpecValue is not a bool");
+// Helpers to extract typed values from Samurai::SpecValue. Each returns false
+// when the value holds a different kind, and the caller reports the error.
+inline bool SpecAsBool(const Samurai::SpecValue& v, bool& out) {
+    if (const auto* b = std::get_if<bool>(&v)) {
+        out = *b;
+        return true;
+    }
+    if (const auto* u = std::get_if<U64>(&v)) {
+        out = *u != 0;
+        return true;
+    }
+    if (const auto* i = std::get_if<I64>(&v)) {
+        out = *i != 0;
+        return true;
+    }
+    return false;
 }
 
-inline I64 SpecAsI64(const Samurai::SpecValue& v) {
-    if (const auto* i = std::get_if<I64>(&v)) return *i;
-    if (const auto* u = std::get_if<U64>(&v)) return static_cast<I64>(*u);
-    if (const auto* b = std::get_if<bool>(&v)) return *b ? 1 : 0;
-    throw std::runtime_error("SpecValue is not an integer");
+inline bool SpecAsI64(const Samurai::SpecValue& v, I64& out) {
+    if (const auto* i = std::get_if<I64>(&v)) {
+        out = *i;
+        return true;
+    }
+    if (const auto* u = std::get_if<U64>(&v)) {
+        out = static_cast<I64>(*u);
+        return true;
+    }
+    if (const auto* b = std::get_if<bool>(&v)) {
+        out = *b ? 1 : 0;
+        return true;
+    }
+    return false;
 }
 
-inline U64 SpecAsU64(const Samurai::SpecValue& v) {
-    if (const auto* u = std::get_if<U64>(&v)) return *u;
-    if (const auto* i = std::get_if<I64>(&v)) return static_cast<U64>(*i);
-    if (const auto* b = std::get_if<bool>(&v)) return *b ? 1 : 0;
-    throw std::runtime_error("SpecValue is not an unsigned integer");
+inline bool SpecAsU64(const Samurai::SpecValue& v, U64& out) {
+    if (const auto* u = std::get_if<U64>(&v)) {
+        out = *u;
+        return true;
+    }
+    if (const auto* i = std::get_if<I64>(&v)) {
+        out = static_cast<U64>(*i);
+        return true;
+    }
+    if (const auto* b = std::get_if<bool>(&v)) {
+        out = *b ? 1 : 0;
+        return true;
+    }
+    return false;
 }
 
-inline F64 SpecAsF64(const Samurai::SpecValue& v) {
-    if (const auto* d = std::get_if<F64>(&v)) return *d;
-    if (const auto* i = std::get_if<I64>(&v)) return static_cast<F64>(*i);
-    if (const auto* u = std::get_if<U64>(&v)) return static_cast<F64>(*u);
-    throw std::runtime_error("SpecValue is not a float");
+inline bool SpecAsF64(const Samurai::SpecValue& v, F64& out) {
+    if (const auto* d = std::get_if<F64>(&v)) {
+        out = *d;
+        return true;
+    }
+    if (const auto* i = std::get_if<I64>(&v)) {
+        out = static_cast<F64>(*i);
+        return true;
+    }
+    if (const auto* u = std::get_if<U64>(&v)) {
+        out = static_cast<F64>(*u);
+        return true;
+    }
+    return false;
 }
 
-inline ValueType SpecAsValueType(const Samurai::SpecValue& v) {
+inline bool SpecAsValueType(const Samurai::SpecValue& v, ValueType& out) {
     if (const auto* dt = std::get_if<DataType>(&v)) {
-        return FromDataType(*dt);
+        out = FromDataType(*dt);
+        return true;
     }
-    throw std::runtime_error("SpecValue is not a DataType");
+    return false;
 }
 
-inline const std::vector<U64>& SpecAsU64Array(const Samurai::SpecValue& v) {
-    if (const auto* arr = std::get_if<std::vector<U64>>(&v)) {
-        return *arr;
-    }
-    throw std::runtime_error("SpecValue is not a U64 array");
+inline const std::vector<U64>* SpecAsU64Array(const Samurai::SpecValue& v) {
+    return std::get_if<std::vector<U64>>(&v);
 }
 
 }  // namespace Jetstream::detail::samurai

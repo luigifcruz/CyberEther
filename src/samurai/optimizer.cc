@@ -615,9 +615,11 @@ class Optimizer {
 
 }  // namespace
 
-void OptimizeIR(KernelIR& ir) {
+Result OptimizeIR(KernelIR& ir) {
     Optimizer opt;
     opt.run(ir);
+
+    return Result::SUCCESS;
 }
 
 }  // namespace Jetstream::detail::samurai

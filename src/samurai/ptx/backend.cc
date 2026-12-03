@@ -2,6 +2,7 @@
 
 #include <vector>
 
+#include "jetstream/macros.hh"
 #include "samurai/ptx/analysis.hh"
 #include "samurai/ptx/context.hh"
 #include "samurai/ptx/lower.hh"
@@ -67,7 +68,7 @@ void EmitDeclarations(PtxContext& ctx) {
         } else if (t == IRType::F32x2) {
             for (int l = 0; l < 2; ++l) out << "    .reg .f32 %v" << id << "_" << l << ";\n";
         } else {
-            out << "    .reg " << PtxContext::RegType(t) << " %v" << id << ";\n";
+            out << "    .reg " << ctx.regType(t) << " %v" << id << ";\n";
         }
     }
 
@@ -78,7 +79,7 @@ void EmitDeclarations(PtxContext& ctx) {
         } else if (t == IRType::F32x4) {
             for (int l = 0; l < 4; ++l) out << "    .reg .f32 %lv" << i << "_" << l << ";\n";
         } else {
-            out << "    .reg " << PtxContext::RegType(t) << " %lv" << i << ";\n";
+            out << "    .reg " << ctx.regType(t) << " %lv" << i << ";\n";
         }
     }
 
@@ -86,7 +87,7 @@ void EmitDeclarations(PtxContext& ctx) {
         out << "    .reg .u64 %buf" << i << ";\n";
     }
     for (U32 i = 0; i < ir.scalarParams.size(); ++i) {
-        out << "    .reg " << PtxContext::RegType(ir.scalarParams[i].type) << " %sp" << i << ";\n";
+        out << "    .reg " << ctx.regType(ir.scalarParams[i].type) << " %sp" << i << ";\n";
     }
 
     out << "    .reg .u32 %tu<16>;\n";
@@ -101,7 +102,7 @@ void EmitDeclarations(PtxContext& ctx) {
     }
     for (U32 i = 0; i < ir.scalarParams.size(); ++i) {
         const auto& sp = ir.scalarParams[i];
-        out << "    ld.param" << PtxContext::MemSuffix(sp.type) << " %sp" << i
+        out << "    ld.param" << ctx.memSuffix(sp.type) << " %sp" << i
             << ", [param_" << sp.cudaArgIndex << "];\n";
     }
     out << "\n";
@@ -117,13 +118,15 @@ Result PtxBackend::lower(const KernelIR& ir,
 
     EmitModuleHeader(ctx);
     EmitDeclarations(ctx);
-    LowerBlock(ctx, analysis, ir.body);
+    JST_CHECK(ctx.status());
+    JST_CHECK(LowerBlock(ctx, analysis, ir.body));
 
     ctx.out() << "    ret;\n";
     ctx.out() << "}\n";
 
     artifact.ptx = ctx.str();
     artifact.spirv.clear();
+
     return Result::SUCCESS;
 }
 

@@ -14,8 +14,8 @@ bool LowerWarp(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in);
 bool LowerIntrinsic(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in);
 
 // Control-flow and block dispatch.
-void LowerInst(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in);
-void LowerBlock(PtxContext& ctx, const PtxAnalysis& analysis, const Block& blk);
+Result LowerInst(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in);
+Result LowerBlock(PtxContext& ctx, const PtxAnalysis& analysis, const Block& blk);
 
 }  // namespace Jetstream::detail::samurai::Ptx
 

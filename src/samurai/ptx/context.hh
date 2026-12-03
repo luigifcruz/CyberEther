@@ -4,6 +4,7 @@
 #include <sstream>
 #include <string>
 
+#include "jetstream/types.hh"
 #include "samurai/ir.hh"
 
 namespace Jetstream::detail::samurai::Ptx {
@@ -25,10 +26,14 @@ class PtxContext {
 
     std::string reg(ValueId id) const;
 
-    static std::string RegType(IRType t);
+    // Type helpers for scalar IR types. An unsupported type is reported once,
+    // and status() returns ERROR from then on.
+    std::string regType(IRType t);
+    std::string memSuffix(IRType t);
+    std::string arithSuffix(IRType t);
+    Result status() const;
+
     static std::string ParamType(IRType t);
-    static std::string MemSuffix(IRType t);
-    static std::string ArithSuffix(IRType t);
     static std::string BitSuffix(IRType t);
     static std::string HexF32(F32 f);
     static std::string HexF64(F64 d);
@@ -40,6 +45,9 @@ class PtxContext {
     U32 smVer = 80;
     std::ostringstream stream;
     U32 labelCounter = 0;
+    bool unsupportedType = false;
+
+    std::string unsupported(const char* kind, IRType t);
 };
 
 }  // namespace Jetstream::detail::samurai::Ptx

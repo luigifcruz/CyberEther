@@ -5,7 +5,7 @@
 
 namespace Jetstream::detail::samurai {
 
-void OptimizeIR(KernelIR& ir);
+Result OptimizeIR(KernelIR& ir);
 
 }  // namespace Jetstream::detail::samurai
 
