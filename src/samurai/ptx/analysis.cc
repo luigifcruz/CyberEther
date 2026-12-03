@@ -2,11 +2,11 @@
 
 namespace Jetstream::detail::samurai::Ptx {
 
-PtxAnalysis::PtxAnalysis(const KernelIR& ir) {
+Analysis::Analysis(const KernelIR& ir) {
     collectBlock(ir.body);
 }
 
-void PtxAnalysis::collectBlock(const Block& blk) {
+void Analysis::collectBlock(const Block& blk) {
     for (const auto& s : blk) {
         if (s.kind == Stmt::Kind::Inst) {
             const auto& in = s.inst;
@@ -29,7 +29,7 @@ void PtxAnalysis::collectBlock(const Block& blk) {
     }
 }
 
-std::string PtxAnalysis::immOrReg(const PtxContext& ctx, const ValueId id) const {
+std::string Analysis::immOrReg(const Context& ctx, const ValueId id) const {
     if (const auto it = intConsts.find(id); it != intConsts.end()) {
         if (IsIRSigned(it->second.second)) {
             return std::to_string(static_cast<I64>(it->second.first));
@@ -39,7 +39,7 @@ std::string PtxAnalysis::immOrReg(const PtxContext& ctx, const ValueId id) const
     return ctx.reg(id);
 }
 
-std::pair<ValueId, I64> PtxAnalysis::splitAddrOffset(const ValueId idx, const U32 elemSize) const {
+std::pair<ValueId, I64> Analysis::splitAddrOffset(const ValueId idx, const U32 elemSize) const {
     if (const auto it = addImms.find(idx); it != addImms.end()) {
         const I64 bytes = it->second.second * static_cast<I64>(elemSize);
         if (bytes >= -32768 && bytes <= 32767) {
@@ -49,7 +49,7 @@ std::pair<ValueId, I64> PtxAnalysis::splitAddrOffset(const ValueId idx, const U3
     return {idx, 0};
 }
 
-std::string PtxAnalysis::MemOperand(const char* baseReg, const I64 byteOff) {
+std::string Analysis::MemOperand(const char* baseReg, const I64 byteOff) {
     if (byteOff == 0) {
         return std::string("[") + baseReg + "]";
     }

@@ -11,7 +11,7 @@ namespace Jetstream::detail::samurai::Ptx {
 
 namespace {
 
-void EmitModuleHeader(PtxContext& ctx) {
+void EmitModuleHeader(Context& ctx) {
     auto& out = ctx.out();
     const auto& ir = ctx.ir();
 
@@ -32,7 +32,7 @@ void EmitModuleHeader(PtxContext& ctx) {
 
     out << ".visible .entry " << ir.name << "(\n";
     for (std::size_t i = 0; i < args.size(); ++i) {
-        out << "    .param " << PtxContext::ParamType(args[i].type) << " param_" << i;
+        out << "    .param " << Context::ParamType(args[i].type) << " param_" << i;
         if (i + 1 < args.size()) {
             out << ",";
         }
@@ -43,7 +43,7 @@ void EmitModuleHeader(PtxContext& ctx) {
     out << "{\n";
 }
 
-void EmitDeclarations(PtxContext& ctx) {
+void EmitDeclarations(Context& ctx) {
     auto& out = ctx.out();
     const auto& ir = ctx.ir();
 
@@ -110,11 +110,11 @@ void EmitDeclarations(PtxContext& ctx) {
 
 }  // namespace
 
-Result PtxBackend::lower(const KernelIR& ir,
+Result Backend::lower(const KernelIR& ir,
                          const Samurai::Options& options,
                          Samurai::Artifact& artifact) {
-    PtxContext ctx(ir, options.arch);
-    PtxAnalysis analysis(ir);
+    Context ctx(ir, options.arch);
+    Analysis analysis(ir);
 
     EmitModuleHeader(ctx);
     EmitDeclarations(ctx);

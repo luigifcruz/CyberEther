@@ -1,11 +1,11 @@
-#ifndef JETSTREAM_SRC_SAMURAI_SPIRV_BACKEND_HH
-#define JETSTREAM_SRC_SAMURAI_SPIRV_BACKEND_HH
+#ifndef JETSTREAM_SAMURAI_SPIRV_BACKEND_HH
+#define JETSTREAM_SAMURAI_SPIRV_BACKEND_HH
 
 #include "samurai/backend.hh"
 
 namespace Jetstream::detail::samurai::Spirv {
 
-class SpirvBackend final : public Backend {
+class Backend final : public samurai::Backend {
  public:
     Result lower(const KernelIR& ir,
                  const Samurai::Options& options,
@@ -14,4 +14,4 @@ class SpirvBackend final : public Backend {
 
 }  // namespace Jetstream::detail::samurai::Spirv
 
-#endif  // JETSTREAM_SRC_SAMURAI_SPIRV_BACKEND_HH
+#endif  // JETSTREAM_SAMURAI_SPIRV_BACKEND_HH

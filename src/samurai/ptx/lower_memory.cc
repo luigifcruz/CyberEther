@@ -4,7 +4,7 @@
 
 namespace Jetstream::detail::samurai::Ptx {
 
-bool LowerMemory(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
+bool LowerMemory(Context& ctx, const Analysis& analysis, const Inst& in) {
     auto& out = ctx.out();
     const auto& ir = ctx.ir();
 
@@ -19,7 +19,7 @@ bool LowerMemory(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
                 out << "    shl.b64 %td0, " << ctx.reg(baseIdx) << ", " << std::countr_zero(sz) << ";\n";
                 out << "    add.u64 %td1, %buf" << in.paramIndex << ", %td0;\n";
             }
-            const std::string m = PtxAnalysis::MemOperand("%td1", byteOff);
+            const std::string m = Analysis::MemOperand("%td1", byteOff);
             const char* cache = (in.op == OpCode::BufLoadStreaming) ? ".cs" : "";
             if (in.type == IRType::U32x4) {
                 out << "    ld.global" << cache << ".v4.u32 {"
@@ -52,7 +52,7 @@ bool LowerMemory(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
                 out << "    shl.b64 %td0, " << ctx.reg(baseIdx) << ", " << std::countr_zero(sz) << ";\n";
                 out << "    add.u64 %td1, %buf" << in.paramIndex << ", %td0;\n";
             }
-            const std::string m = PtxAnalysis::MemOperand("%td1", byteOff);
+            const std::string m = Analysis::MemOperand("%td1", byteOff);
             if (vt == IRType::F32x4) {
                 out << "    st.global.v4.f32 " << m << ", {"
                     << "%v" << in.args[1] << "_0, %v" << in.args[1] << "_1, %v" << in.args[1] << "_2, %v" << in.args[1] << "_3"
@@ -130,7 +130,7 @@ bool LowerMemory(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
                 out << "    add.u32 %tu2, %tu0, %tu1;\n";
             }
             out << "    ld.shared" << ctx.memSuffix(in.type) << " " << ctx.reg(in.id)
-                << ", " << PtxAnalysis::MemOperand("%tu2", byteOff) << ";\n";
+                << ", " << Analysis::MemOperand("%tu2", byteOff) << ";\n";
             return true;
         }
 
@@ -151,7 +151,7 @@ bool LowerMemory(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
                 out << "    add.u32 %tu2, %tu0, %tu1;\n";
             }
             out << "    st.shared" << ctx.memSuffix(vt) << " "
-                << PtxAnalysis::MemOperand("%tu2", byteOff) << ", " << ctx.reg(in.args[1]) << ";\n";
+                << Analysis::MemOperand("%tu2", byteOff) << ", " << ctx.reg(in.args[1]) << ";\n";
             return true;
         }
 

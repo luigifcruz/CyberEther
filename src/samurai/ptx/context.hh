@@ -1,5 +1,5 @@
-#ifndef JETSTREAM_SRC_SAMURAI_PTX_CONTEXT_HH
-#define JETSTREAM_SRC_SAMURAI_PTX_CONTEXT_HH
+#ifndef JETSTREAM_SAMURAI_PTX_CONTEXT_HH
+#define JETSTREAM_SAMURAI_PTX_CONTEXT_HH
 
 #include <sstream>
 #include <string>
@@ -9,9 +9,9 @@
 
 namespace Jetstream::detail::samurai::Ptx {
 
-class PtxContext {
+class Context {
  public:
-    PtxContext(const KernelIR& ir, std::string targetArch);
+    Context(const KernelIR& ir, std::string targetArch);
 
     const KernelIR& ir() const { return kernelIr; }
     const std::string& targetArch() const { return arch; }
@@ -52,4 +52,4 @@ class PtxContext {
 
 }  // namespace Jetstream::detail::samurai::Ptx
 
-#endif  // JETSTREAM_SRC_SAMURAI_PTX_CONTEXT_HH
+#endif  // JETSTREAM_SAMURAI_PTX_CONTEXT_HH

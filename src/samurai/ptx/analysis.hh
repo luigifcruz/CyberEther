@@ -1,5 +1,5 @@
-#ifndef JETSTREAM_SRC_SAMURAI_PTX_ANALYSIS_HH
-#define JETSTREAM_SRC_SAMURAI_PTX_ANALYSIS_HH
+#ifndef JETSTREAM_SAMURAI_PTX_ANALYSIS_HH
+#define JETSTREAM_SAMURAI_PTX_ANALYSIS_HH
 
 #include <string>
 #include <unordered_map>
@@ -11,13 +11,13 @@
 namespace Jetstream::detail::samurai::Ptx {
 
 // Pre-lowering PTX analysis: immediate operand table and [%base + imm] addressing-mode splitting.
-class PtxAnalysis {
+class Analysis {
  public:
-    explicit PtxAnalysis(const KernelIR& ir);
+    explicit Analysis(const KernelIR& ir);
 
     bool isIntConst(ValueId id) const { return intConsts.contains(id); }
 
-    std::string immOrReg(const PtxContext& ctx, ValueId id) const;
+    std::string immOrReg(const Context& ctx, ValueId id) const;
 
     // Split an element index into (baseIdx, byteOffset) for PTX [%reg + imm] addressing.
     std::pair<ValueId, I64> splitAddrOffset(ValueId idx, U32 elemSize) const;
@@ -33,4 +33,4 @@ class PtxAnalysis {
 
 }  // namespace Jetstream::detail::samurai::Ptx
 
-#endif  // JETSTREAM_SRC_SAMURAI_PTX_ANALYSIS_HH
+#endif  // JETSTREAM_SAMURAI_PTX_ANALYSIS_HH

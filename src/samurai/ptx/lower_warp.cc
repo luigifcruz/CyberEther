@@ -2,7 +2,7 @@
 
 namespace Jetstream::detail::samurai::Ptx {
 
-bool LowerWarp(PtxContext& ctx, const PtxAnalysis& /*analysis*/, const Inst& in) {
+bool LowerWarp(Context& ctx, const Analysis& /*analysis*/, const Inst& in) {
     auto& out = ctx.out();
 
     switch (in.op) {

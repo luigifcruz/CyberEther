@@ -1,5 +1,5 @@
-#ifndef JETSTREAM_SRC_SAMURAI_TYPES_HH
-#define JETSTREAM_SRC_SAMURAI_TYPES_HH
+#ifndef JETSTREAM_SAMURAI_TYPES_HH
+#define JETSTREAM_SAMURAI_TYPES_HH
 
 #include <cstdint>
 #include <memory>
@@ -80,14 +80,7 @@ inline DataType ToDataType(const ValueType vt) {
 }
 
 inline bool IsComplex(const ValueType dt) {
-    switch (dt) {
-        case ValueType::CI8:  case ValueType::CI16: case ValueType::CI32: case ValueType::CI64:
-        case ValueType::CU8:  case ValueType::CU16: case ValueType::CU32: case ValueType::CU64:
-        case ValueType::CF32: case ValueType::CF64:
-            return true;
-        default:
-            return false;
-    }
+    return IsDataTypeComplex(ToDataType(dt));
 }
 
 inline ValueType ComplexScalar(const ValueType dt) {
@@ -140,75 +133,35 @@ inline bool IsInt(const ValueType dt) {
     return IsSignedInt(dt) || IsUnsignedInt(dt);
 }
 
-inline U32 ValueTypeSize(const ValueType dt) {
-    switch (dt) {
-        case ValueType::Void:   return 0;
-        case ValueType::Bool:
-        case ValueType::I8: case ValueType::U8: return 1;
-        case ValueType::I16: case ValueType::U16:
-        case ValueType::CI8: case ValueType::CU8: return 2;
-        case ValueType::I32: case ValueType::U32: case ValueType::F32:
-        case ValueType::CI16: case ValueType::CU16: return 4;
-        case ValueType::I64: case ValueType::U64: case ValueType::F64:
-        case ValueType::CI32: case ValueType::CU32: case ValueType::CF32:
-        case ValueType::U32x2: case ValueType::F32x2: return 8;
-        case ValueType::CI64: case ValueType::CU64: case ValueType::CF64:
-        case ValueType::U32x4: case ValueType::F32x4: case ValueType::CF32x2: return 16;
-    }
-    return 0;
-}
-
 inline std::string ValueTypeName(const ValueType dt) {
     switch (dt) {
         case ValueType::Void:   return "Void";
         case ValueType::Bool:   return "Bool";
-        case ValueType::I8:     return "I8";
-        case ValueType::I16:    return "I16";
-        case ValueType::I32:    return "I32";
-        case ValueType::I64:    return "I64";
-        case ValueType::U8:     return "U8";
-        case ValueType::U16:    return "U16";
-        case ValueType::U32:    return "U32";
-        case ValueType::U64:    return "U64";
-        case ValueType::F32:    return "F32";
-        case ValueType::F64:    return "F64";
-        case ValueType::CI8:    return "CI8";
-        case ValueType::CI16:   return "CI16";
-        case ValueType::CI32:   return "CI32";
-        case ValueType::CI64:   return "CI64";
-        case ValueType::CU8:    return "CU8";
-        case ValueType::CU16:   return "CU16";
-        case ValueType::CU32:   return "CU32";
-        case ValueType::CU64:   return "CU64";
-        case ValueType::CF32:   return "CF32";
-        case ValueType::CF64:   return "CF64";
         case ValueType::U32x2:  return "U32x2";
         case ValueType::U32x4:  return "U32x4";
         case ValueType::F32x2:  return "F32x2";
         case ValueType::F32x4:  return "F32x4";
         case ValueType::CF32x2: return "CF32x2";
+        default:                return std::string(DataTypeToName(ToDataType(dt)));
     }
-    return "Unknown";
 }
 
 inline bool ParseValueType(const std::string& s, ValueType& out) {
-    static const std::unordered_map<std::string, ValueType> kMap = {
+    static const std::unordered_map<std::string, ValueType> kExtraTypes = {
         {"Void", ValueType::Void}, {"Bool", ValueType::Bool},
-        {"I8", ValueType::I8}, {"I16", ValueType::I16}, {"I32", ValueType::I32}, {"I64", ValueType::I64},
-        {"U8", ValueType::U8}, {"U16", ValueType::U16}, {"U32", ValueType::U32}, {"U64", ValueType::U64},
-        {"F32", ValueType::F32}, {"F64", ValueType::F64},
-        {"CI8", ValueType::CI8}, {"CI16", ValueType::CI16}, {"CI32", ValueType::CI32}, {"CI64", ValueType::CI64},
-        {"CU8", ValueType::CU8}, {"CU16", ValueType::CU16}, {"CU32", ValueType::CU32}, {"CU64", ValueType::CU64},
-        {"CF32", ValueType::CF32}, {"CF64", ValueType::CF64},
         {"U32x2", ValueType::U32x2}, {"U32x4", ValueType::U32x4},
         {"F32x2", ValueType::F32x2}, {"F32x4", ValueType::F32x4},
         {"CF32x2", ValueType::CF32x2},
     };
-    const auto it = kMap.find(s);
-    if (it == kMap.end()) {
+    if (const auto it = kExtraTypes.find(s); it != kExtraTypes.end()) {
+        out = it->second;
+        return true;
+    }
+    const DataType dt = NameToDataType(s);
+    if (dt == DataType::None) {
         return false;
     }
-    out = it->second;
+    out = FromDataType(dt);
     return true;
 }
 
@@ -350,4 +303,4 @@ inline const std::vector<U64>* SpecAsU64Array(const Samurai::SpecValue& v) {
 
 }  // namespace Jetstream::detail::samurai
 
-#endif  // JETSTREAM_SRC_SAMURAI_TYPES_HH
+#endif  // JETSTREAM_SAMURAI_TYPES_HH

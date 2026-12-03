@@ -2,7 +2,6 @@
 
 #include <bit>
 #include <charconv>
-#include <cstdio>
 
 #include "jetstream/logger.hh"
 
@@ -28,7 +27,7 @@ U32 ParseSmVersion(const std::string& arch) {
 
 }  // namespace
 
-PtxContext::PtxContext(const KernelIR& ir, std::string targetArch)
+Context::Context(const KernelIR& ir, std::string targetArch)
     : kernelIr(ir),
       arch(targetArch.empty() ? "sm_80" : std::move(targetArch)) {
     smVer = ParseSmVersion(arch);
@@ -41,11 +40,11 @@ PtxContext::PtxContext(const KernelIR& ir, std::string targetArch)
     }
 }
 
-std::string PtxContext::reg(const ValueId id) const {
+std::string Context::reg(const ValueId id) const {
     return "%v" + std::to_string(id);
 }
 
-std::string PtxContext::regType(const IRType t) {
+std::string Context::regType(const IRType t) {
     switch (t) {
         case IRType::Bool: return ".pred";
         case IRType::I8:
@@ -63,7 +62,7 @@ std::string PtxContext::regType(const IRType t) {
     }
 }
 
-std::string PtxContext::unsupported(const char* kind, const IRType t) {
+std::string Context::unsupported(const char* kind, const IRType t) {
     if (!unsupportedType) {
         JST_ERROR("[SAMURAI] Unsupported PTX {} type ({}).", kind, static_cast<U32>(t));
     }
@@ -71,11 +70,11 @@ std::string PtxContext::unsupported(const char* kind, const IRType t) {
     return {};
 }
 
-Result PtxContext::status() const {
+Result Context::status() const {
     return unsupportedType ? Result::ERROR : Result::SUCCESS;
 }
 
-std::string PtxContext::ParamType(const IRType t) {
+std::string Context::ParamType(const IRType t) {
     switch (t) {
         case IRType::I8:   return ".s8";
         case IRType::I16:  return ".s16";
@@ -91,7 +90,7 @@ std::string PtxContext::ParamType(const IRType t) {
     }
 }
 
-std::string PtxContext::memSuffix(const IRType t) {
+std::string Context::memSuffix(const IRType t) {
     switch (t) {
         case IRType::I8:   return ".s8";
         case IRType::I16:  return ".s16";
@@ -108,7 +107,7 @@ std::string PtxContext::memSuffix(const IRType t) {
     }
 }
 
-std::string PtxContext::arithSuffix(const IRType t) {
+std::string Context::arithSuffix(const IRType t) {
     switch (t) {
         case IRType::Bool: return ".pred";
         case IRType::I8:
@@ -126,7 +125,7 @@ std::string PtxContext::arithSuffix(const IRType t) {
     }
 }
 
-std::string PtxContext::BitSuffix(const IRType t) {
+std::string Context::BitSuffix(const IRType t) {
     switch (IRTypeSize(t)) {
         case 1:
         case 2:
@@ -136,18 +135,12 @@ std::string PtxContext::BitSuffix(const IRType t) {
     }
 }
 
-std::string PtxContext::HexF32(const F32 f) {
-    const U32 bits = std::bit_cast<U32>(f);
-    char buf[32];
-    std::snprintf(buf, sizeof(buf), "0f%08X", bits);
-    return buf;
+std::string Context::HexF32(const F32 f) {
+    return jst::fmt::format("0f{:08X}", std::bit_cast<U32>(f));
 }
 
-std::string PtxContext::HexF64(const F64 d) {
-    const U64 bits = std::bit_cast<U64>(d);
-    char buf[32];
-    std::snprintf(buf, sizeof(buf), "0d%016llX", static_cast<unsigned long long>(bits));
-    return buf;
+std::string Context::HexF64(const F64 d) {
+    return jst::fmt::format("0d{:016X}", std::bit_cast<U64>(d));
 }
 
 }  // namespace Jetstream::detail::samurai::Ptx

@@ -1,5 +1,5 @@
-#ifndef JETSTREAM_SRC_SAMURAI_SEXPR_HH
-#define JETSTREAM_SRC_SAMURAI_SEXPR_HH
+#ifndef JETSTREAM_SAMURAI_SEXPR_HH
+#define JETSTREAM_SAMURAI_SEXPR_HH
 
 #include <string>
 #include <vector>
@@ -36,4 +36,4 @@ Result ParseSExprs(const std::string& source, std::vector<SExpr>& forms);
 
 }  // namespace Jetstream::detail::samurai
 
-#endif  // JETSTREAM_SRC_SAMURAI_SEXPR_HH
+#endif  // JETSTREAM_SAMURAI_SEXPR_HH

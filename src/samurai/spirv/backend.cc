@@ -170,7 +170,7 @@ constexpr U32 SemAcquireReleaseWorkgroup = 0x108;
 constexpr U32 SemNone = 0;
 }  // namespace spv
 
-class SpirvEmitter {
+class Emitter {
  public:
     Result emit(const KernelIR& ir, std::vector<U32>& mod) {
         kernelIr = &ir;
@@ -993,10 +993,10 @@ class SpirvEmitter {
 
 }  // namespace
 
-Result SpirvBackend::lower(const KernelIR& ir,
+Result Backend::lower(const KernelIR& ir,
                            const Samurai::Options& /*options*/,
                            Samurai::Artifact& artifact) {
-    SpirvEmitter emitter;
+    Emitter emitter;
     JST_CHECK(emitter.emit(ir, artifact.spirv));
     artifact.ptx.clear();
 

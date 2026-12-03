@@ -1,5 +1,5 @@
-#ifndef JETSTREAM_SRC_SAMURAI_FRONTEND_HH
-#define JETSTREAM_SRC_SAMURAI_FRONTEND_HH
+#ifndef JETSTREAM_SAMURAI_FRONTEND_HH
+#define JETSTREAM_SAMURAI_FRONTEND_HH
 
 #include <string>
 
@@ -15,4 +15,4 @@ Result CompileToIR(const std::string& source,
 
 }  // namespace Jetstream::detail::samurai
 
-#endif  // JETSTREAM_SRC_SAMURAI_FRONTEND_HH
+#endif  // JETSTREAM_SAMURAI_FRONTEND_HH

@@ -76,9 +76,9 @@ U64 ComputeCompileHash(const std::string& source,
 std::unique_ptr<detail::samurai::Backend> CreateBackend(const Samurai::Target target) {
     switch (target) {
         case Samurai::Target::PTX:
-            return std::make_unique<detail::samurai::Ptx::PtxBackend>();
+            return std::make_unique<detail::samurai::Ptx::Backend>();
         case Samurai::Target::SPIRV:
-            return std::make_unique<detail::samurai::Spirv::SpirvBackend>();
+            return std::make_unique<detail::samurai::Spirv::Backend>();
     }
     return nullptr;
 }

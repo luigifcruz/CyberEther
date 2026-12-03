@@ -2,7 +2,7 @@
 
 namespace Jetstream::detail::samurai::Ptx {
 
-bool LowerArith(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
+bool LowerArith(Context& ctx, const Analysis& analysis, const Inst& in) {
     auto& out = ctx.out();
     const auto& ir = ctx.ir();
 
@@ -20,10 +20,10 @@ bool LowerArith(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
         case OpCode::ConstFloat:
             if (in.type == IRType::F32) {
                 out << "    mov.f32 " << ctx.reg(in.id) << ", "
-                    << PtxContext::HexF32(static_cast<F32>(in.immF64)) << ";\n";
+                    << Context::HexF32(static_cast<F32>(in.immF64)) << ";\n";
             } else {
                 out << "    mov.f64 " << ctx.reg(in.id) << ", "
-                    << PtxContext::HexF64(in.immF64) << ";\n";
+                    << Context::HexF64(in.immF64) << ";\n";
             }
             return true;
 
@@ -144,17 +144,17 @@ bool LowerArith(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
             return true;
 
         case OpCode::BitAnd:
-            out << "    and" << PtxContext::BitSuffix(in.type) << " " << ctx.reg(in.id)
+            out << "    and" << Context::BitSuffix(in.type) << " " << ctx.reg(in.id)
                 << ", " << ctx.reg(in.args[0]) << ", " << analysis.immOrReg(ctx, in.args[1]) << ";\n";
             return true;
 
         case OpCode::BitOr:
-            out << "    or" << PtxContext::BitSuffix(in.type) << " " << ctx.reg(in.id)
+            out << "    or" << Context::BitSuffix(in.type) << " " << ctx.reg(in.id)
                 << ", " << ctx.reg(in.args[0]) << ", " << analysis.immOrReg(ctx, in.args[1]) << ";\n";
             return true;
 
         case OpCode::BitXor:
-            out << "    xor" << PtxContext::BitSuffix(in.type) << " " << ctx.reg(in.id)
+            out << "    xor" << Context::BitSuffix(in.type) << " " << ctx.reg(in.id)
                 << ", " << ctx.reg(in.args[0]) << ", " << analysis.immOrReg(ctx, in.args[1]) << ";\n";
             return true;
 
@@ -178,7 +178,7 @@ bool LowerArith(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
                 out << "    cvt.u32.u64 %tu0, " << amt << ";\n";
                 amt = "%tu0";
             }
-            out << "    shl" << PtxContext::BitSuffix(in.type) << " " << ctx.reg(in.id)
+            out << "    shl" << Context::BitSuffix(in.type) << " " << ctx.reg(in.id)
                 << ", " << ctx.reg(in.args[0]) << ", " << amt << ";\n";
             return true;
         }
@@ -212,7 +212,7 @@ bool LowerArith(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
         }
 
         case OpCode::Select:
-            out << "    selp" << PtxContext::BitSuffix(in.type) << " " << ctx.reg(in.id)
+            out << "    selp" << Context::BitSuffix(in.type) << " " << ctx.reg(in.id)
                 << ", " << analysis.immOrReg(ctx, in.args[1])
                 << ", " << analysis.immOrReg(ctx, in.args[2])
                 << ", " << ctx.reg(in.args[0]) << ";\n";
@@ -256,7 +256,7 @@ bool LowerArith(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
         }
 
         case OpCode::Bitcast:
-            out << "    mov" << PtxContext::BitSuffix(in.type) << " " << ctx.reg(in.id)
+            out << "    mov" << Context::BitSuffix(in.type) << " " << ctx.reg(in.id)
                 << ", " << ctx.reg(in.args[0]) << ";\n";
             return true;
 

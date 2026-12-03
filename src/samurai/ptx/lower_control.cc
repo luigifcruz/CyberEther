@@ -5,7 +5,7 @@
 
 namespace Jetstream::detail::samurai::Ptx {
 
-Result LowerInst(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
+Result LowerInst(Context& ctx, const Analysis& analysis, const Inst& in) {
     if (in.op == OpCode::BufAtomicAdd && IRTypeSize(in.type) < 4) {
         JST_ERROR("[SAMURAI] PTX atomic-add requires a 32-bit or 64-bit element type.");
         return Result::ERROR;
@@ -20,7 +20,7 @@ Result LowerInst(PtxContext& ctx, const PtxAnalysis& analysis, const Inst& in) {
     return Result::ERROR;
 }
 
-Result LowerBlock(PtxContext& ctx, const PtxAnalysis& analysis, const Block& blk) {
+Result LowerBlock(Context& ctx, const Analysis& analysis, const Block& blk) {
     auto& out = ctx.out();
 
     for (const auto& stmt : blk) {

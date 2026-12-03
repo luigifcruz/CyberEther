@@ -1,5 +1,5 @@
-#ifndef JETSTREAM_SRC_SAMURAI_IR_HH
-#define JETSTREAM_SRC_SAMURAI_IR_HH
+#ifndef JETSTREAM_SAMURAI_IR_HH
+#define JETSTREAM_SAMURAI_IR_HH
 
 #include <cstdint>
 #include <string>
@@ -262,4 +262,4 @@ struct KernelIR {
 
 }  // namespace Jetstream::detail::samurai
 
-#endif  // JETSTREAM_SRC_SAMURAI_IR_HH
+#endif  // JETSTREAM_SAMURAI_IR_HH
