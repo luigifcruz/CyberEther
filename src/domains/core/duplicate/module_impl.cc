@@ -42,17 +42,17 @@ Result DuplicateImpl::validate() {
     const auto& config = *candidate();
 
     if (config.outputDevice.empty()) {
-        JST_ERROR("[DUPLICATE] Output device is not specified.");
+        JST_ERROR("[MODULE_DUPLICATE] Output device is not specified.");
         return Result::ERROR;
     }
 
     if (!IsDeviceName(config.outputDevice)) {
-        JST_ERROR("[DUPLICATE] Invalid output device: {}.", config.outputDevice);
+        JST_ERROR("[MODULE_DUPLICATE] Invalid output device: {}.", config.outputDevice);
         return Result::ERROR;
     }
 
     if (!IsResidencyName(config.residency)) {
-        JST_ERROR("[DUPLICATE] Invalid memory residency: {}.", config.residency);
+        JST_ERROR("[MODULE_DUPLICATE] Invalid memory residency: {}.", config.residency);
         return Result::ERROR;
     }
 
@@ -62,7 +62,7 @@ Result DuplicateImpl::validate() {
         : configuredTargetDevice;
 
     if (!HasBufferBackend(candidateTargetDevice)) {
-        JST_ERROR("[DUPLICATE] Output device {} has no buffer backend in this build.",
+        JST_ERROR("[MODULE_DUPLICATE] Output device {} has no buffer backend in this build.",
                   candidateTargetDevice);
         return Result::ERROR;
     }
@@ -106,7 +106,7 @@ Result DuplicateImpl::create() {
             JST_CHECK(newStaging.create(input.device(), newOutput));
         }
     } catch (const std::exception& e) {
-        JST_ERROR("[DUPLICATE] Failed to construct staging buffer: {}.", e.what());
+        JST_ERROR("[MODULE_DUPLICATE] Failed to construct staging buffer: {}.", e.what());
         return Result::ERROR;
     } catch (const Result result) {
         return result;

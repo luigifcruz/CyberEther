@@ -62,7 +62,7 @@ TEST_CASE_METHOD(FlowgraphFixture,
     REQUIRE(block.interfaceConfigs.at(0).name == "outputDevice");
     REQUIRE(block.interfaceConfigs.at(1).name == "residency");
     REQUIRE(block.outputs.empty());
-    REQUIRE(block.diagnostic.find("[DUPLICATE]") != std::string::npos);
+    REQUIRE(block.diagnostic.find("[MODULE_DUPLICATE]") != std::string::npos);
 }
 
 TEST_CASE_METHOD(FlowgraphFixture,

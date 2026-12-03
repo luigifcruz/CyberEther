@@ -42,7 +42,7 @@ Result DuplicateImplNativeCpu::validate() {
 
     if (requiresHostAccessibleOutput &&
         StringToResidency(candidate()->residency) == Residency::Device) {
-        JST_ERROR("[DUPLICATE] {} output needs Shared or Host memory for a CPU input.",
+        JST_ERROR("[MODULE_DUPLICATE_NATIVE_CPU] {} output needs Shared or Host memory for a CPU input.",
                   validatedTargetDevice);
         validatedTargetDevice = previousTargetDevice;
         return Result::ERROR;

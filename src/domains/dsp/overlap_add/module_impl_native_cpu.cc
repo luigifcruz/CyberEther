@@ -84,6 +84,10 @@ Result OverlapAddImplNativeCpu::create() {
 
     JST_CHECK(OverlapAddImpl::create());
 
+    // Start from silence. GPU implementations track the first run in the kernel instead.
+
+    std::memset(previousOverlap.data(), 0, previousOverlap.sizeBytes());
+
     // Precompute row-major strides.
 
     const U64 rank = inputBuffer.rank();

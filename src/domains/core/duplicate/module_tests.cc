@@ -42,7 +42,7 @@ void RequireCpuDuplicateValidationError(const Modules::Duplicate& config) {
     REQUIRE(module->state() == Module::State::ERRORED);
     REQUIRE(module->interface()->outputs().empty());
     REQUIRE(module->outputs().empty());
-    REQUIRE(JST_LOG_LAST_ERROR().find("[DUPLICATE]") != std::string::npos);
+    REQUIRE(JST_LOG_LAST_ERROR().find("[MODULE_DUPLICATE") != std::string::npos);
 }
 
 template<typename T>

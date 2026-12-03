@@ -1,7 +1,5 @@
 #include "module_impl.hh"
 
-#include <cstring>
-
 #include <jetstream/memory/axis.hh>
 #include <jetstream/tools/numeric.hh>
 
@@ -129,11 +127,6 @@ Result OverlapAddImpl::create() {
     JST_CHECK(previousOverlap.create(inputBuffer.device(),
                                      inputBuffer.dtype(),
                                      validatedPreviousOverlapShape));
-
-    // Zero the previous overlap on CPU; GPU implementations track first-run state in-kernel.
-    if (inputBuffer.device() == DeviceType::CPU) {
-        std::memset(previousOverlap.data(), 0, previousOverlap.sizeBytes());
-    }
 
     outputs()["buffer"].produced(name(), "buffer", output);
 

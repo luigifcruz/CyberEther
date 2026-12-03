@@ -1,7 +1,6 @@
 #include "module_impl.hh"
 
 #include <cmath>
-#include <cstring>
 
 namespace Jetstream::Modules {
 
@@ -98,11 +97,6 @@ Result RrcFilterImpl::create() {
 
     // Allocate history buffer matching input dtype.
     JST_CHECK(history.create(input.device(), input.dtype(), {laneCount, taps - 1}));
-
-    // Zero the history buffer on CPU; GPU implementations track first-run state in-kernel.
-    if (input.device() == DeviceType::CPU) {
-        std::memset(history.data(), 0, history.size() * history.elementSize());
-    }
 
     // Generate initial RRC coefficients.
     JST_CHECK(generateCoefficients());
