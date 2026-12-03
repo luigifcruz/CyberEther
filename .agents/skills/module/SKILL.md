@@ -1,0 +1,547 @@
+---
+name: module
+description: >-
+  Create or change a CyberEther module, the compute unit a block runs. Covers module.hh config,
+  the shared module_impl.hh/.cc (validate/define/create/reconfigure, validated* fields, taints),
+  one backend file per target (module_impl_native_cpu.cc, module_impl_native_cuda.cc, ...),
+  Samurai ports (module_impl_samurai.cc, device-neutral kernels, constant uploads, no device calls,
+  no synchronization), surface and streaming modules, computeSubmit return codes, registration and
+  meson. Load for any module work.
+---
+
+# Module
+
+A module is one compute step with typed inputs and outputs. It is split into three parts:
+- a **config** (public);
+- a **shared impl** with the rules every backend agrees on;
+- **one file per backend** that does the math, plus at most one **Samurai port** that serves every GPU backend.
+
+The full contract is in `docs/module-contract.md`. This page is the shape and the house rules.
+
+## Where it lives
+
+| What | Path |
+|---|---|
+| Config | `include/jetstream/domains/<domain>/<name>/module.hh`, exactly one registered module type per folder |
+| Shared impl | `src/domains/<domain>/<name>/module_impl.hh`, `module_impl.cc` |
+| Backend | `src/domains/<domain>/<name>/module_impl_native_cpu.cc`, `module_impl_native_cuda.cc`, `module_impl_native_vulkan.cc`, `module_impl_native_metal.cc` |
+| Samurai port | `src/domains/<domain>/<name>/module_impl_samurai.cc` |
+| Private helpers | next to the module that owns them, as `common.hh`/`common.cc` (or a descriptive file such as `schedule.hh`) |
+| Benchmarks | `module_benchmarks.cc` |
+| Tests | `module_tests.cc` (required for every new module) |
+| Base classes | `include/jetstream/module.hh`, `include/jetstream/detail/module_impl.hh` |
+| Runtime contexts | `include/jetstream/runtime_context_native_{cpu,cuda,vulkan}.hh`, `runtime_context_samurai.hh` |
+| Samurai language | `include/jetstream/samurai.hh`, `tests/core/samurai/compiler.cc`, the `samurai` skill (the compiler itself) |
+
+## Shape
+
+### `module.hh`
+
+```cpp
+#ifndef JETSTREAM_DOMAINS_DSP_FOLD_MODULE_HH
+#define JETSTREAM_DOMAINS_DSP_FOLD_MODULE_HH
+
+#include "jetstream/module.hh"
+
+namespace Jetstream::Modules {
+
+struct Fold : public Module::Config {
+    U64 offset = 0;
+    U64 size = 0;
+
+    JST_MODULE_TYPE(fold);
+    JST_MODULE_PARAMS(offset, size);
+};
+
+}  // namespace Jetstream::Modules
+
+#endif  // JETSTREAM_DOMAINS_DSP_FOLD_MODULE_HH
+```
+
+A public config holds only fields and macros, with no helpers and no constants. It includes `"jetstream/module.hh"` (and `"jetstream/memory/types.hh"` when needed) in quotes, after any standard headers. Anything else goes in `module_impl.hh` or an anonymous namespace.
+
+### `module_impl.hh`
+
+```cpp
+struct FoldImpl : public Module::Impl, public DynamicConfig<Fold> {
+ public:
+    Result validate() override;
+    Result define() override;
+    Result create() override;
+
+ protected:
+    Tensor input;
+    Tensor output;
+
+    Index validatedResolvedAxis = 0;
+    U64 validatedDecimationFactor = 0;
+
+    Index resolvedAxis = 0;
+    U64 decimationFactor = 0;
+};
+```
+
+Order inside ` protected:`:
+1. tensors (`input`, `output`);
+2. `validated*` values computed by `validate()`;
+3. the applied state `create()` copies them into.
+
+Blank lines separate the groups.
+
+### `module_impl.cc` (shared)
+
+Abridged from `src/domains/dsp/fold/module_impl.cc`:
+
+```cpp
+Result FoldImpl::validate() {
+    validatedResolvedAxis = 0;
+    validatedDecimationFactor = 0;
+
+    const auto& config = *candidate();
+
+    if (config.size == 0) {
+        JST_ERROR("[MODULE_FOLD] Size cannot be zero.");
+        return Result::ERROR;
+    }
+
+    if (!inputs().contains("buffer")) {
+        return Result::SUCCESS;
+    }
+
+    const Tensor& inputTensor = inputs().at("buffer").tensor;
+    if (!inputTensor.validShape() || inputTensor.size() == 0) {
+        return Result::SUCCESS;
+    }
+
+    SignalAxes axes;
+    if (ResolveSignalAxes(inputTensor, axes) != Result::SUCCESS) {
+        JST_ERROR("[MODULE_FOLD] Input must contain valid signal axis metadata.");
+        return Result::ERROR;
+    }
+
+    const U64 axisSize = inputTensor.shape(*axes.sample);
+    if (axisSize % config.size != 0) {
+        JST_ERROR("[MODULE_FOLD] Size ({}) is not a divisor of the input shape ({}).",
+                  config.size, axisSize);
+        return Result::ERROR;
+    }
+
+    validatedResolvedAxis = *axes.sample;
+    validatedDecimationFactor = axisSize / config.size;
+
+    return Result::SUCCESS;
+}
+
+Result FoldImpl::define() {
+    JST_CHECK(defineTaint(Module::Taint::STATELESS));
+
+    JST_CHECK(defineInterfaceInput("buffer"));
+    JST_CHECK(defineInterfaceOutput("buffer"));
+
+    return Result::SUCCESS;
+}
+
+Result FoldImpl::create() {
+    input = inputs().at("buffer").tensor;
+    resolvedAxis = validatedResolvedAxis;
+    decimationFactor = validatedDecimationFactor;
+
+    auto outputShape = input.shape();
+    outputShape[resolvedAxis] = size;
+
+    JST_CHECK(output.create(input.device(), input.dtype(), outputShape));
+    JST_CHECK(output.propagateAttributes(input));
+
+    outputs()["buffer"].produced(name(), "buffer", output);
+
+    return Result::SUCCESS;
+}
+```
+
+### `module_impl_native_cpu.cc` (backend)
+
+```cpp
+#include <algorithm>
+
+#include <jetstream/runtime_context_native_cpu.hh>
+#include <jetstream/scheduler_context.hh>
+#include <jetstream/module_context.hh>
+#include <jetstream/registry.hh>
+
+#include "module_impl.hh"
+
+namespace Jetstream::Modules {
+
+struct FoldImplNativeCpu : public FoldImpl,
+                           public NativeCpuRuntimeContext,
+                           public Scheduler::Context {
+ public:
+    Result validate() final;
+    Result create() final;
+
+    Result computeSubmit() override;
+
+ private:
+    Result kernelCF32();
+    Result kernelF32();
+
+    std::function<Result()> kernel;
+};
+
+Result FoldImplNativeCpu::validate() {
+    JST_CHECK(FoldImpl::validate());
+
+    if (!inputs().contains("buffer")) {
+        return Result::SUCCESS;
+    }
+
+    const Tensor& inputTensor = inputs().at("buffer").tensor;
+    if (!inputTensor.validShape() || inputTensor.size() == 0) {
+        return Result::SUCCESS;
+    }
+
+    if (inputTensor.dtype() != DataType::CF32 &&
+        inputTensor.dtype() != DataType::F32) {
+        JST_ERROR("[MODULE_FOLD_NATIVE_CPU] Unsupported input data type: {}.",
+                  inputTensor.dtype());
+        return Result::ERROR;
+    }
+
+    return Result::SUCCESS;
+}
+
+// create(), computeSubmit(), kernels ...
+
+JST_REGISTER_MODULE(FoldImplNativeCpu, DeviceType::CPU, RuntimeType::NATIVE, "generic");
+
+}  // namespace Jetstream::Modules
+```
+
+Each backend derives from the shared impl, its runtime context and `Scheduler::Context`, and overrides that context's hooks:
+
+| Context | Hooks |
+|---|---|
+| `NativeCpuRuntimeContext` | `computeInitialize()`, `computeSubmit()`, `computeDeinitialize()` |
+| `NativeCudaRuntimeContext` | `computeSubmit(const cudaStream_t& stream)`, kernels via `createKernel`/`scheduleKernel`/`destroyKernel` |
+| `NativeVulkanRuntimeContext` | `computeSubmit(const VkCommandBuffer& commandBuffer)` |
+| `SamuraiRuntimeContext<D>` | derives from `Native<D>RuntimeContext`, so the hook is that runtime's typed one, spelled `computeSubmit(const Handle& handle)`. Kernels via `createKernel`/`scheduleKernel`/`destroyKernel` |
+
+### `module_impl_samurai.cc` (Samurai port)
+
+A Samurai port is one file that serves every GPU backend. It holds:
+- a kernel written in Samurai's S-expression language;
+- compile-time values, passed as **specs**;
+- run-time values, passed as **scalars**.
+
+The runtime compiles it to PTX or SPIR-V. **The file knows nothing about the device it runs on.** No CUDA, Vulkan or Metal call ever appears in it.
+
+The port is a class template over the device. `SamuraiRuntimeContext<D>` derives from that device's native context (`NativeCudaRuntimeContext` for CUDA, `NativeVulkanRuntimeContext` for Vulkan) and names the device's submit handle as `Handle` (`cudaStream_t`, `VkCommandBuffer`). The runtime only ever casts to its own native context, and the port passes the typed handle through without knowing what it is.
+
+```cpp
+#include <jetstream/module_context.hh>
+#include <jetstream/registry.hh>
+#include <jetstream/runtime_context_samurai.hh>
+#include <jetstream/scheduler_context.hh>
+
+#include <limits>
+#include <vector>
+
+#include "module_impl.hh"
+
+namespace Jetstream::Modules {
+
+namespace {
+
+constexpr U64 kThreadsPerBlock = 256;
+constexpr const char* kMultiplyKernelName = "multiply_kernel";
+constexpr const char* kMultiplyKernelSource = R"samurai(
+(kernel multiply_kernel
+  (workgroup 256 1 1)
+  (spec (N U64) (RANK U64) (CONTIGUOUS Bool) (T Type)
+        (SHAPE (Array U64)) (STRIDE_A (Array U64)) (STRIDE_B (Array U64)))
+  (params
+    (a       (Buf T))
+    (b       (Buf T))
+    (out     (MutBuf T))
+    (offsetA U64)
+    (offsetB U64))
+  (let ((idx gid.x))
+    (when (< idx N)
+      (when-const (== CONTIGUOUS 1)
+        (store out idx (* (load a (+ offsetA idx)) (load b (+ offsetB idx)))))
+      (when-const (== CONTIGUOUS 0)
+        (let ((rem idx)
+              (ia offsetA)
+              (ib offsetB))
+          (unroll (axis (- RANK 1) -1 -1)
+            (let ((dim (at SHAPE axis))
+                  (coord (% rem dim)))
+              (set! rem (/ rem dim))
+              (+= ia (* coord (at STRIDE_A axis)))
+              (+= ib (* coord (at STRIDE_B axis)))))
+          (store out idx (* (load a ia) (load b ib))))))))
+)samurai";
+
+struct MultiplyScalars {
+    U64 offsetA;
+    U64 offsetB;
+};
+
+}  // namespace
+
+template<DeviceType D>
+struct MultiplyImplSamurai : public MultiplyImpl,
+                             public SamuraiRuntimeContext<D>,
+                             public Scheduler::Context {
+ public:
+    using Handle = typename SamuraiRuntimeContext<D>::Handle;
+
+    Result validate() final;
+    Result create() final;
+
+    Result computeInitialize() override;
+    Result computeSubmit(const Handle& handle) override;
+    Result computeDeinitialize() override;
+
+ private:
+    bool kernelCreated = false;
+    Samurai::SpecMap specs;
+};
+
+template<DeviceType D>
+Result MultiplyImplSamurai<D>::create() {
+    JST_CHECK(MultiplyImpl::create());
+
+    const bool bothContiguous = a.contiguous() && b.contiguous() &&
+                                a.shape() == c.shape() && b.shape() == c.shape();
+    specs = {
+        {"N", c.size()},
+        {"RANK", static_cast<U64>(c.rank())},
+        {"CONTIGUOUS", bothContiguous},
+        {"T", c.dtype()},
+        {"SHAPE", std::vector<U64>(c.shape().begin(), c.shape().end())},
+        {"STRIDE_A", std::vector<U64>(a.stride().begin(), a.stride().end())},
+        {"STRIDE_B", std::vector<U64>(b.stride().begin(), b.stride().end())},
+    };
+
+    return Result::SUCCESS;
+}
+
+template<DeviceType D>
+Result MultiplyImplSamurai<D>::computeInitialize() {
+    JST_CHECK(this->createKernel(kMultiplyKernelName, kMultiplyKernelSource, specs));
+    kernelCreated = true;
+
+    return Result::SUCCESS;
+}
+
+template<DeviceType D>
+Result MultiplyImplSamurai<D>::computeSubmit(const Handle& handle) {
+    const U64 elementCount = c.size();
+    if (elementCount == 0) {
+        return Result::SUCCESS;
+    }
+
+    const MultiplyScalars scalars{a.offset(), b.offset()};
+    const Extent3D<U64> grid = {
+        (elementCount + kThreadsPerBlock - 1) / kThreadsPerBlock,
+        1,
+        1,
+    };
+
+    return this->scheduleKernel(kMultiplyKernelName, handle, grid, {&a, &b, &c},
+                                &scalars, sizeof(scalars));
+}
+
+template<DeviceType D>
+Result MultiplyImplSamurai<D>::computeDeinitialize() {
+    if (kernelCreated) {
+        JST_CHECK(this->destroyKernel(kMultiplyKernelName));
+    }
+    kernelCreated = false;
+
+    return Result::SUCCESS;
+}
+
+#ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
+JST_REGISTER_MODULE(MultiplyImplSamurai<DeviceType::CUDA>, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+#endif
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+JST_REGISTER_MODULE(MultiplyImplSamurai<DeviceType::Vulkan>, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+#endif
+
+}  // namespace Jetstream::Modules
+```
+
+```meson
+if cfg_lst.get('JETSTREAM_SAMURAI_AVAILABLE', false)
+    src_lst += files(['module_impl_samurai.cc'])
+endif
+```
+
+`JETSTREAM_SAMURAI_AVAILABLE` is set by `src/samurai/meson.build` when CUDA or Vulkan is available. The per-device `#ifdef` around each registration line is the one place a port names a device.
+
+#### Constant tables
+
+There is exactly one way to get host data into a port: a constant table, built once in `create()`. Build it on a CPU tensor, then copy it into a `Shared` tensor:
+
+```cpp
+Tensor offsetsCpu;
+JST_CHECK(offsetsCpu.create(DeviceType::CPU, DataType::U64, offsetsShape));
+// fill offsetsCpu.data<U64>() ...
+
+Buffer::Config tableConfig{};
+tableConfig.residency = Residency::Shared;
+JST_CHECK(offsetsTensor.create(this->device(), DataType::U64, offsetsShape, tableConfig));
+JST_CHECK(offsetsTensor.copyFrom(offsetsCpu));
+```
+
+Nothing is uploaded from the host inside `computeSubmit`. A value that changes every frame is computed in the kernel from inputs and scalars. For example, `phase_correction` computes its phase inside the kernel from a phase and an increment passed as scalars. It does not upload a phase table.
+
+### Surface modules (views)
+
+A module that draws declares `Taint::SURFACE` and owns its render resources, like `src/domains/visualization/constellation`:
+
+```cpp
+JST_CHECK(defineTaint(Module::Taint::SURFACE));
+```
+
+```cpp
+ protected:
+    std::shared_ptr<Render::Surface> renderSurface;
+
+    Result createPresent();
+    Result destroyPresent();
+    Result present();
+```
+
+Copy `constellation` or `frame` for the full shape: present resources, surface interaction state and theme.
+
+### Streaming sources
+
+A module that receives from hardware or a network reads on a background thread into a `Tools::CircularBuffer`, as `src/domains/io/udp_receiver` does.
+- Readouts come from `Tools::Snapshot<T>` members (`bufferFill`, `throughputMBs`).
+- `hasPendingCompute()` answers immediately with `SUCCESS` or `TIMEOUT`.
+- The thread calls `Scheduler::Context::NotifyPendingCompute()` after pushing a batch.
+
+## Names
+
+| Thing | Form | Example |
+|---|---|---|
+| Type (folder, `JST_MODULE_TYPE`) | snake_case, the same as the folder | `phase_correction` |
+| Config | PascalCase in `Jetstream::Modules` | `Modules::PhaseCorrection` |
+| Shared impl | `<Config>Impl` | `PhaseCorrectionImpl` |
+| Backend impl | `<Config>ImplNative<Device>` | `FoldImplNativeCpu`, `MultiplyImplNativeCuda` |
+| Samurai port | `<Config>ImplSamurai<D>`, a template over `DeviceType` | `MultiplyImplSamurai<DeviceType::CUDA>` |
+| Backend file | `module_impl_native_<device>.cc` | `module_impl_native_cuda.cc` |
+| Samurai file | `module_impl_samurai.cc` | |
+| Validated values | `validated<Field>` | `validatedDecimationFactor` |
+| Config fields | camelCase nouns, counts as `<thing>Count`, no `num` prefix | `inputCount`, `fftSize`, `sampleRate` |
+| Kernel constants | `k<Name>KernelName`, `k<Name>KernelSource`, the same in CUDA and Samurai files | `kMultiplyKernelName` |
+| Kernel name | the CUDA sibling's kernel name when one exists, otherwise `<name>_kernel` | `"multiply_kernel"`, `"duplicate_strided"`, `"lineplot_update"` |
+| Samurai spec keys | UPPER_CASE | `N`, `RANK`, `CONTIGUOUS`, `T`, `SHAPE`, `STRIDE_A` |
+| Samurai scalar struct | `<Config>Scalars`, fields in kernel `params` order | `MultiplyScalars` |
+| Host staging tensor, device table | `<thing>Cpu`, `<thing>Tensor` | `offsetsCpu`, `offsetsTensor` |
+| Created flag | `kernelCreated`, or one flag per kernel | |
+| Tags | `[MODULE_<TYPE>]` in shared code, and the file suffix in other files | `[MODULE_FOLD]`, `[MODULE_FOLD_NATIVE_CPU]`, `[MODULE_FOLD_SAMURAI]` |
+
+The tag uses the type the code registers, not the folder it happens to sit in. With one type per folder, the two are the same.
+
+## Rules
+
+- **One module type per folder.** Each `<domain>/<name>/module.hh` declares exactly one `JST_MODULE_TYPE`, equal to `<name>`. Helpers go in the folder of the module that owns them, never in a helper-only folder under `src/domains/<domain>/`.
+- **Validation ownership.**
+  - Shared `validate()` checks config ranges, axes, rank and derived sizes.
+  - Backend `validate() final` calls the shared one first, tolerates an invalid or empty input, then checks dtypes, device limits and representable sizes. A value narrowed to a smaller type for a kernel (`U64` to `U32`) is checked here first.
+  - `create()` validates nothing. It consumes `validated*` values.
+- **Validate from `candidate()`.** Tolerate a missing or empty input by returning `SUCCESS`, so the framework emits the standard error.
+- **One check per `JST_ERROR`.** Each message names the setting and the value. Never join unrelated conditions behind one generic message.
+- **No device in shared code.** The shared `module_impl.cc`:
+  - never branches on `DeviceType`;
+  - never checks `tensor.device()` against a specific device;
+  - never allocates on a fixed device;
+  - never includes a device header.
+
+  If a step only works on one device, it lives in that device's backend file, or the block pins the child module's target.
+- **Accept the views the framework allows.** If the module accepts strided or offset inputs (`DISCONTIGUOUS`, slices, broadcasts), every backend handles strides and offsets. Do not reject a valid view in shared code to make one backend simpler.
+- **Attributes in `create()`.** `propagateAttributes()` and `setDerivedAttribute()` run in `create()`, never in `computeSubmit()`.
+- **Shapes are fixed** from `create()` until `RECREATE`.
+- **`computeSubmit()` return codes:**
+  - `SUCCESS`: a new frame;
+  - `SKIP`: nothing to emit this cycle;
+  - `YIELD`/`TIMEOUT`: not ready;
+  - `ERROR`: failure.
+
+  Never block on external timing. Sources read on a background thread into a ring buffer.
+- **`reconfigure()`** applies cheap edits in place and returns `SUCCESS`, or returns `Result::RECREATE`. When in doubt, recreate.
+- **Taints** are declared in `define()`. They are the only way to relax the framework checks (`DISCONTIGUOUS`, `CROSS_DEVICE`). Use `STATELESS` and `STATIC_OUTPUT` only when strictly true.
+- **One registration line per target,** at the end of the backend file. Hand-written kernels are `"generic"`, and Samurai ports are `"samurai"`.
+- **meson:**
+  - sources go in the block's `files([...])` list;
+  - a conditional backend is one line, `src_lst += files(['module_impl_native_cuda.cc'])`, inside its availability `if`;
+  - a module with an optional dependency follows `io/audio`: gate on the loader flag, set `JETSTREAM_MODULE_<NAME>_AVAILABLE` (and `..._<DEVICE>_AVAILABLE`), and add `sum_lst += {'<Name>': ['CPU']}`;
+  - blocks that need the module gate on that flag, never on raw OS checks.
+- **Readout state** is exposed as `getX()` getters on the shared impl, backed by a `Tools::Snapshot<T>` when a background thread writes it.
+
+### Samurai port
+
+- **No device API.** The port has:
+  - no `cuda*` or `vk*` call, and no `#include <cuda*.h>` or `<vulkan/...>`;
+  - no `Backend::State<D>()` access;
+  - no `DeviceType` branch.
+
+  The one exception is the per-device `#ifdef` around each registration line. If the port needs something device-specific, the `SamuraiRuntimeContext<D>` or the backend must provide it. Add it there, not in the module.
+- **No synchronization.** Never call `cudaStreamSynchronize`, a blocking `cudaMemcpy`, `vkQueueWaitIdle` or a fence wait. The runtime is the only place that waits.
+- **Constant tables are the only upload.** Build them once in `create()` with `Shared` + `copyFrom`. There are no host copies in `computeSubmit`, no `cudaMemcpy*`, no `detail::CopyTensorToDevice`, and no hand-mapped pointer. Per-frame values come from scalars and are computed in the kernel.
+- **Kernel source is one raw string constant.** It is wrapped in `R"samurai( ... )samurai"`, and everything that varies goes in `(spec ...)`. Do not build source with string concatenation, `fmt`, or a `Build...Source()` function.
+
+  **The one exception** is `BuildMixedRadixSharedFftSource()` in `fft`. It generates a fully unrolled shared-memory FFT for each length. A spec-driven version produced bit-identical output but 0–15% more SASS: locals are zero-initialized, and a guard has to wrap each unrolled iteration. Leave this generator as it is, do not copy it into a new port, and do not add a second exception without asking the user.
+- **Kernel names follow the table.** The `(kernel name ...)` in the source matches the `k<Name>KernelName` constant.
+- **Inputs are read one way:** through the member tensors the shared impl captured in `create()` (`input`, `a`, `b`), like the CUDA siblings. Do not re-fetch `inputs().at(...)` in `computeSubmit`.
+- **`validate() final`** calls the shared `validate()` first, then checks dtypes, grid limits and scalar widths, like `module_impl_native_cuda.cc`. Grid limits come from `this->maxGridSize()`, never a hard-coded constant.
+- **Specs are built in `create()`.** The kernel is created in `computeInitialize()` and destroyed in `computeDeinitialize()` behind `kernelCreated`.
+- **The handle is passed through.** `computeSubmit(const Handle& handle)` hands `handle` to `scheduleKernel` untouched.
+- **Template bases need `this->`.** Members of `SamuraiRuntimeContext<D>` are reached as `this->createKernel`, `this->scheduleKernel`, `this->device()`.
+- **Comments** are allowed in the kernel source when the math needs them. The C++ around it follows the `conventions` skill.
+- **Size.** A port that needs many kernels may grow long. Keep its helpers in its anonymous namespace.
+
+## Mistakes already made
+
+| Done | Do instead |
+|---|---|
+| Shared `rrc_filter` and `overlap_add` `module_impl.cc` branched on `DeviceType` | Device paths in backend files |
+| A shared `module_impl.cc` required `pc.device() != DeviceType::CPU`, and another allocated on `DeviceType::CPU` | Pin the child module's target in the block |
+| Three shared `module_impl.cc` files checked dtypes | Dtype checks in each backend's `validate() final` |
+| A module validated four tensors in one `if` with one message, "Invalid 'input' or 'mask' tensor." | One check and one message per rule |
+| One `module.hh` declared two module types, and another declared three, none named after its folder | One type per folder, named after the folder |
+| A helper-only folder under `src/domains/dsp/` held helpers shared by four modules | Helpers in the owning module's folder |
+| `[RECEIVER]` in a module's CPU backend | `[MODULE_<TYPE>_NATIVE_CPU]` |
+| `numTaps`, `numChannels` | `tapCount`, `channelCount` |
+| A module rejected nonzero-offset views in shared code | Handle the offset in every backend |
+| A Samurai port narrowed `U64` row counts and offsets to `U32` without checking | Check representable widths in `validate() final` |
+| Hand-written `XImplNativeVulkan` registered under `"samurai"` | `"generic"` |
+| Multi-line meson entry for a single conditional source (12 Samurai ports) | One line |
+| No blank line before the final return (79 of 110 functions in Samurai ports) | Blank line |
+| Samurai ports gated in meson on "CUDA or Vulkan" | `JETSTREAM_SAMURAI_AVAILABLE` |
+| Samurai ports named `module_impl_native_samurai.cc` and `XImplNativeSamurai`, putting a provider in the device slot | `module_impl_samurai.cc`, `XImplSamurai<D>` |
+| `SamuraiRuntimeContext::computeSubmit(void* submitContext)` | `SamuraiRuntimeContext<D>` with the device's typed `Handle` |
+| Samurai: `rational_resampler`, `phase_correction`, `rrc_filter` called `cudaMemcpy`/`cudaMemcpyAsync` | Constant tables in `create()`; per-frame values computed in the kernel from scalars |
+| Samurai: `fft` called `vkGetPhysicalDeviceProperties` | A query on `SamuraiRuntimeContext<D>`, backed by the backend's cached properties |
+| Samurai: uploads done three ways (`cudaMemcpy`, `detail::CopyTensorToDevice`, `Shared` + `copyFrom`) | `Shared` + `copyFrom` in `create()` only |
+| Samurai: `signal_view` picked residency with `device() == DeviceType::Vulkan ? Shared : Host` | One residency for every device |
+| Samurai: source built three ways (raw constant, concatenation in `cast`, `remove_indices`, `BuildDuplicateSamuraiSource()`) | One raw constant plus specs (`fft`'s mixed-radix generator is the documented exception) |
+| Samurai: `kKernelName` constants and `"<type>_samurai"` kernel names, while the CUDA siblings use `k<Name>KernelName` and `"<type>_kernel"` | The CUDA sibling's constant and kernel name |
+| Samurai: inputs read through members in some ports and `inputs().at()` in `computeSubmit` in others | Members |
+| `duplicate` logs `[DUPLICATE]` in every file (its block test asserts it), and `[DUPLICATE_SAMURAI]` in the port | `[MODULE_DUPLICATE]`, `[MODULE_DUPLICATE_NATIVE_CPU]`, `[MODULE_DUPLICATE_NATIVE_CUDA]`, `[MODULE_DUPLICATE_SAMURAI]`, with the test updated |
+
+## Checklist
+
+- [ ] One module type per folder, named after the folder. `module.hh` has only fields and macros.
+- [ ] Shared impl: tensors, then `validated*`, then applied state. `validate` reads `candidate()`, and `create` consumes validated values.
+- [ ] No `DeviceType`, fixed-device allocation, device header or dtype check in shared code.
+- [ ] One backend file per target, named `<Config>ImplNative<Device>`, with `validate() final` calling the shared one first.
+- [ ] Samurai port: `module_impl_samurai.cc`, `<Config>ImplSamurai<D>` over `SamuraiRuntimeContext<D>`, gated on `JETSTREAM_SAMURAI_AVAILABLE`.
+- [ ] Samurai port: no device API or synchronization, constant tables only, one raw source plus specs per kernel, inputs from members, the typed handle passed through.
+- [ ] Tags match the type and the file.
+- [ ] Registration and meson lines match the siblings.
+- [ ] `module_tests.cc` exists and loops over every implementation, with the provider in the section name (see the `testing` skill).

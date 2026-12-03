@@ -100,6 +100,5 @@ replay_pid*
 AI.md
 CLAUDE.md
 .audit-commits
-.agents
 .ruff_cache
 .claude
