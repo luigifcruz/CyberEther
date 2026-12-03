@@ -264,6 +264,7 @@ Result SignalGeneratorImplSamurai<D>::create() {
         {"IS_COMPLEX", signal.dtype() == DataType::CF32},
         {"T", signal.dtype()},
     };
+
     return Result::SUCCESS;
 }
 
@@ -290,6 +291,7 @@ Result SignalGeneratorImplSamurai<D>::reconfigure() {
     if (signalType == "chirp") {
         chirpTime = chirpFraction * chirpDuration;
     }
+
     return Result::SUCCESS;
 }
 
@@ -297,6 +299,7 @@ template<DeviceType D>
 Result SignalGeneratorImplSamurai<D>::computeInitialize() {
     JST_CHECK(this->createKernel(kSignalGeneratorKernelName, kSignalGeneratorKernelSource, specs));
     kernelCreated = true;
+
     return Result::SUCCESS;
 }
 
@@ -393,6 +396,7 @@ Result SignalGeneratorImplSamurai<D>::computeDeinitialize() {
         JST_CHECK(this->destroyKernel(kSignalGeneratorKernelName));
     }
     kernelCreated = false;
+
     return Result::SUCCESS;
 }
 

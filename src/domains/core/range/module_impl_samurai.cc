@@ -101,6 +101,7 @@ Result RangeImplSamurai<D>::create() {
         {"SHAPE", std::vector<U64>(input.shape().begin(), input.shape().end())},
         {"STRIDE", std::vector<U64>(input.stride().begin(), input.stride().end())},
     };
+
     return Result::SUCCESS;
 }
 
@@ -108,6 +109,7 @@ template<DeviceType D>
 Result RangeImplSamurai<D>::computeInitialize() {
     JST_CHECK(this->createKernel(kRangeKernelName, kRangeKernelSource, specs));
     kernelCreated = true;
+
     return Result::SUCCESS;
 }
 
@@ -134,6 +136,7 @@ Result RangeImplSamurai<D>::computeDeinitialize() {
         JST_CHECK(this->destroyKernel(kRangeKernelName));
     }
     kernelCreated = false;
+
     return Result::SUCCESS;
 }
 

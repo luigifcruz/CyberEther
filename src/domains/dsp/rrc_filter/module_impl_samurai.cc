@@ -329,6 +329,7 @@ Result RrcFilterImplSamurai<D>::create() {
         {"LANE_SHAPE", std::move(laneShape)},
         {"IN_LANE_STRIDES", std::move(inLaneStrides)},
     };
+
     return Result::SUCCESS;
 }
 
@@ -341,6 +342,7 @@ Result RrcFilterImplSamurai<D>::computeInitialize() {
         return histRes;
     }
     kernelsCreated = true;
+
     return Result::SUCCESS;
 }
 
@@ -386,6 +388,7 @@ Result RrcFilterImplSamurai<D>::computeSubmit(const Handle& handle) {
 
     firstRun = false;
     historyParity = !historyParity;
+
     return Result::SUCCESS;
 }
 
@@ -396,6 +399,7 @@ Result RrcFilterImplSamurai<D>::computeDeinitialize() {
         JST_CHECK(this->destroyKernel(kHistoryKernelName));
     }
     kernelsCreated = false;
+
     return Result::SUCCESS;
 }
 

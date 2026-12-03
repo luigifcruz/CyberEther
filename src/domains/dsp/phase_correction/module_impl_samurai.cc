@@ -156,6 +156,7 @@ Result PhaseCorrectionImplSamurai<D>::create() {
         {"SHAPE", std::vector<U64>(output.shape().begin(), output.shape().end())},
         {"STRIDE_IN", std::vector<U64>(input.stride().begin(), input.stride().end())},
     };
+
     return Result::SUCCESS;
 }
 
@@ -163,6 +164,7 @@ template<DeviceType D>
 Result PhaseCorrectionImplSamurai<D>::computeInitialize() {
     JST_CHECK(this->createKernel(kPhaseCorrectionKernelName, kPhaseCorrectionKernelSource, specs));
     kernelCreated = true;
+
     return Result::SUCCESS;
 }
 
@@ -193,6 +195,7 @@ Result PhaseCorrectionImplSamurai<D>::computeDeinitialize() {
         JST_CHECK(this->destroyKernel(kPhaseCorrectionKernelName));
     }
     kernelCreated = false;
+
     return Result::SUCCESS;
 }
 

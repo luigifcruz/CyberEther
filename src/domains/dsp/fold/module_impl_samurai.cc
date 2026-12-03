@@ -192,6 +192,7 @@ Result FoldImplSamurai<D>::create() {
         {"IN_STRIDES", std::move(inStrides)},
         {"OUT_STRIDES", std::move(outStrides)},
     };
+
     return Result::SUCCESS;
 }
 
@@ -199,6 +200,7 @@ template<DeviceType D>
 Result FoldImplSamurai<D>::computeInitialize() {
     JST_CHECK(this->createKernel(kFoldKernelName, kFoldKernelSource, specs));
     kernelCreated = true;
+
     return Result::SUCCESS;
 }
 
@@ -229,6 +231,7 @@ Result FoldImplSamurai<D>::computeDeinitialize() {
         JST_CHECK(this->destroyKernel(kFoldKernelName));
     }
     kernelCreated = false;
+
     return Result::SUCCESS;
 }
 

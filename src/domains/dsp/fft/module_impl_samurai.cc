@@ -1526,6 +1526,7 @@ Result FftImplSamurai<D>::runPow2Fft(const Handle& handle,
     if (curSrc != dst) {
         JST_CHECK(dst->copyFrom(*curSrc, handle));
     }
+
     return Result::SUCCESS;
 }
 

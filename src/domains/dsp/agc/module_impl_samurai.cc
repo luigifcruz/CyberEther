@@ -352,6 +352,7 @@ Result AgcImplSamurai<D>::ensureGainBuffers(const U64 neededTiles) {
     JST_CHECK(rawGains.create(input.device(), DataType::CF32, {neededTiles}));
     JST_CHECK(smoothGains.create(input.device(), DataType::CF32, {neededTiles}));
     gainCapacity = neededTiles;
+
     return Result::SUCCESS;
 }
 
@@ -409,6 +410,7 @@ Result AgcImplSamurai<D>::create() {
         {"IN_LANE_STRIDES", std::move(inLaneStrides)},
         {"OUT_LANE_STRIDES", std::move(outLaneStrides)},
     };
+
     return Result::SUCCESS;
 }
 
@@ -419,6 +421,7 @@ Result AgcImplSamurai<D>::reconfigure() {
         const U64 tileCount = 1 + (sampleCount - 1) / tileSize;
         JST_CHECK(ensureGainBuffers(laneCount * tileCount));
     }
+
     return Result::SUCCESS;
 }
 
@@ -438,6 +441,7 @@ Result AgcImplSamurai<D>::computeInitialize() {
     }
 
     kernelsCreated = true;
+
     return Result::SUCCESS;
 }
 
@@ -511,6 +515,7 @@ Result AgcImplSamurai<D>::computeDeinitialize() {
         JST_CHECK(this->destroyKernel(kApplyKernelName));
     }
     kernelsCreated = false;
+
     return Result::SUCCESS;
 }
 

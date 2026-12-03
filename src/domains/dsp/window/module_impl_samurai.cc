@@ -58,6 +58,7 @@ Result WindowImplSamurai<D>::create() {
         {"N", n},
         {"INV_DENOM", invDenom},
     };
+
     return Result::SUCCESS;
 }
 
@@ -65,6 +66,7 @@ template<DeviceType D>
 Result WindowImplSamurai<D>::computeInitialize() {
     JST_CHECK(this->createKernel(kWindowKernelName, kWindowKernelSource, specs));
     kernelCreated = true;
+
     return Result::SUCCESS;
 }
 
@@ -88,6 +90,7 @@ Result WindowImplSamurai<D>::computeDeinitialize() {
         JST_CHECK(this->destroyKernel(kWindowKernelName));
     }
     kernelCreated = false;
+
     return Result::SUCCESS;
 }
 

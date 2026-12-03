@@ -73,6 +73,7 @@ Result OnesTensorImplSamurai<D>::create() {
         {"N", output.size()},
         {"T", output.dtype()},
     };
+
     return Result::SUCCESS;
 }
 
@@ -80,6 +81,7 @@ template<DeviceType D>
 Result OnesTensorImplSamurai<D>::computeInitialize() {
     JST_CHECK(this->createKernel(kOnesTensorKernelName, kOnesTensorKernelSource, specs));
     kernelCreated = true;
+
     return Result::SUCCESS;
 }
 
@@ -104,6 +106,7 @@ Result OnesTensorImplSamurai<D>::computeDeinitialize() {
         JST_CHECK(this->destroyKernel(kOnesTensorKernelName));
     }
     kernelCreated = false;
+
     return Result::SUCCESS;
 }
 

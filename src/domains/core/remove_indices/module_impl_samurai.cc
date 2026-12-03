@@ -172,6 +172,7 @@ template<DeviceType D>
 Result RemoveIndicesImplSamurai<D>::computeInitialize() {
     JST_CHECK(this->createKernel(kRemoveIndicesKernelName, kRemoveIndicesKernelSource, specs));
     kernelCreated = true;
+
     return Result::SUCCESS;
 }
 
@@ -197,6 +198,7 @@ Result RemoveIndicesImplSamurai<D>::computeDeinitialize() {
         JST_CHECK(this->destroyKernel(kRemoveIndicesKernelName));
     }
     kernelCreated = false;
+
     return Result::SUCCESS;
 }
 

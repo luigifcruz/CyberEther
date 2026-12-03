@@ -235,6 +235,7 @@ Result ArithmeticImplSamurai<D>::create() {
         {"OUT_SHAPE", std::move(outShape)},
         {"IN_STRIDE", std::vector<U64>(input.stride().begin(), input.stride().end())},
     };
+
     return Result::SUCCESS;
 }
 
@@ -246,6 +247,7 @@ Result ArithmeticImplSamurai<D>::computeInitialize() {
         JST_CHECK(this->createKernel(kArithmeticKernelName, kArithmeticKernelSource, specs));
     }
     kernelCreated = true;
+
     return Result::SUCCESS;
 }
 
@@ -278,6 +280,7 @@ Result ArithmeticImplSamurai<D>::computeDeinitialize() {
         JST_CHECK(this->destroyKernel(useWorkgroupReduce ? kArithmeticReduceKernelName : kArithmeticKernelName));
     }
     kernelCreated = false;
+
     return Result::SUCCESS;
 }
 

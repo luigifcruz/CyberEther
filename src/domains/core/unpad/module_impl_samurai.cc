@@ -111,6 +111,7 @@ Result UnpadImplSamurai<D>::create() {
         {"INNER", innerSize},
         {"T", input.dtype()},
     };
+
     return Result::SUCCESS;
 }
 
@@ -118,6 +119,7 @@ template<DeviceType D>
 Result UnpadImplSamurai<D>::computeInitialize() {
     JST_CHECK(this->createKernel(kUnpadKernelName, kUnpadKernelSource, specs));
     kernelCreated = true;
+
     return Result::SUCCESS;
 }
 
@@ -148,6 +150,7 @@ Result UnpadImplSamurai<D>::computeDeinitialize() {
         JST_CHECK(this->destroyKernel(kUnpadKernelName));
     }
     kernelCreated = false;
+
     return Result::SUCCESS;
 }
 

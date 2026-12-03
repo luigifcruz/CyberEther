@@ -214,6 +214,7 @@ Result OverlapAddImplSamurai<D>::create() {
         {"OVL_STRIDES", std::move(ovlStrides)},
         {"PREV_STRIDES", std::move(prevStrides)},
     };
+
     return Result::SUCCESS;
 }
 
@@ -226,6 +227,7 @@ Result OverlapAddImplSamurai<D>::computeInitialize() {
         return saveRes;
     }
     kernelsCreated = true;
+
     return Result::SUCCESS;
 }
 
@@ -265,6 +267,7 @@ Result OverlapAddImplSamurai<D>::computeSubmit(const Handle& handle) {
     }
 
     firstRun = false;
+
     return Result::SUCCESS;
 }
 
@@ -275,6 +278,7 @@ Result OverlapAddImplSamurai<D>::computeDeinitialize() {
         JST_CHECK(this->destroyKernel(kSaveKernelName));
     }
     kernelsCreated = false;
+
     return Result::SUCCESS;
 }
 

@@ -110,6 +110,7 @@ Result PadImplSamurai<D>::create() {
         {"IS_COMPLEX", input.dtype() == DataType::CF32},
         {"T", input.dtype()},
     };
+
     return Result::SUCCESS;
 }
 
@@ -117,6 +118,7 @@ template<DeviceType D>
 Result PadImplSamurai<D>::computeInitialize() {
     JST_CHECK(this->createKernel(kPadKernelName, kPadKernelSource, specs));
     kernelCreated = true;
+
     return Result::SUCCESS;
 }
 
@@ -143,6 +145,7 @@ Result PadImplSamurai<D>::computeDeinitialize() {
         JST_CHECK(this->destroyKernel(kPadKernelName));
     }
     kernelCreated = false;
+
     return Result::SUCCESS;
 }
 

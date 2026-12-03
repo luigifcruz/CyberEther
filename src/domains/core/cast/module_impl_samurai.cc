@@ -266,6 +266,7 @@ Result CastImplSamurai<D>::computeInitialize() {
 
     JST_CHECK(this->createKernel(kCastKernelName, kCastKernelSource, specs));
     kernelCreated = true;
+
     return Result::SUCCESS;
 }
 
@@ -291,6 +292,7 @@ Result CastImplSamurai<D>::computeDeinitialize() {
         JST_CHECK(this->destroyKernel(kCastKernelName));
     }
     kernelCreated = false;
+
     return Result::SUCCESS;
 }
 

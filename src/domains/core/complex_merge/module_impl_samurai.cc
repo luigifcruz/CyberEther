@@ -114,6 +114,7 @@ Result ComplexMergeImplSamurai<D>::create() {
         {"STRIDE_A", std::vector<U64>(inputA.stride().begin(), inputA.stride().end())},
         {"STRIDE_B", std::vector<U64>(inputB.stride().begin(), inputB.stride().end())},
     };
+
     return Result::SUCCESS;
 }
 
@@ -121,6 +122,7 @@ template<DeviceType D>
 Result ComplexMergeImplSamurai<D>::computeInitialize() {
     JST_CHECK(this->createKernel(kComplexMergeKernelName, kComplexMergeKernelSource, specs));
     kernelCreated = true;
+
     return Result::SUCCESS;
 }
 
@@ -147,6 +149,7 @@ Result ComplexMergeImplSamurai<D>::computeDeinitialize() {
         JST_CHECK(this->destroyKernel(kComplexMergeKernelName));
     }
     kernelCreated = false;
+
     return Result::SUCCESS;
 }
 

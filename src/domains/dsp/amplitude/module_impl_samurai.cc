@@ -155,6 +155,7 @@ Result AmplitudeImplSamurai<D>::create() {
         {"SHAPE", std::vector<U64>(input.shape().begin(), input.shape().end())},
         {"STRIDE", std::vector<U64>(input.stride().begin(), input.stride().end())},
     };
+
     return Result::SUCCESS;
 }
 
@@ -162,6 +163,7 @@ template<DeviceType D>
 Result AmplitudeImplSamurai<D>::computeInitialize() {
     JST_CHECK(this->createKernel(kAmplitudeKernelName, kAmplitudeKernelSource, specs));
     kernelCreated = true;
+
     return Result::SUCCESS;
 }
 
@@ -188,6 +190,7 @@ Result AmplitudeImplSamurai<D>::computeDeinitialize() {
         JST_CHECK(this->destroyKernel(kAmplitudeKernelName));
     }
     kernelCreated = false;
+
     return Result::SUCCESS;
 }
 

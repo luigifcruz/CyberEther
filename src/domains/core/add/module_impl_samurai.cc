@@ -115,6 +115,7 @@ Result AddImplSamurai<D>::create() {
         {"STRIDE_A", std::vector<U64>(a.stride().begin(), a.stride().end())},
         {"STRIDE_B", std::vector<U64>(b.stride().begin(), b.stride().end())},
     };
+
     return Result::SUCCESS;
 }
 
@@ -122,6 +123,7 @@ template<DeviceType D>
 Result AddImplSamurai<D>::computeInitialize() {
     JST_CHECK(this->createKernel(kAddKernelName, kAddKernelSource, specs));
     kernelCreated = true;
+
     return Result::SUCCESS;
 }
 
@@ -148,6 +150,7 @@ Result AddImplSamurai<D>::computeDeinitialize() {
         JST_CHECK(this->destroyKernel(kAddKernelName));
     }
     kernelCreated = false;
+
     return Result::SUCCESS;
 }
 

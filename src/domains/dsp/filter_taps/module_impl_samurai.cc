@@ -117,6 +117,7 @@ Result FilterTapsImplSamurai<D>::create() {
         {"N", coeffs.size()},
         {"TAPS", taps},
     };
+
     return Result::SUCCESS;
 }
 
@@ -124,6 +125,7 @@ template<DeviceType D>
 Result FilterTapsImplSamurai<D>::computeInitialize() {
     JST_CHECK(this->createKernel(kFilterTapsKernelName, kFilterTapsKernelSource, specs));
     kernelCreated = true;
+
     return Result::SUCCESS;
 }
 
@@ -152,6 +154,7 @@ Result FilterTapsImplSamurai<D>::computeDeinitialize() {
         JST_CHECK(this->destroyKernel(kFilterTapsKernelName));
     }
     kernelCreated = false;
+
     return Result::SUCCESS;
 }
 

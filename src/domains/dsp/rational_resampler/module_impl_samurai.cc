@@ -436,6 +436,7 @@ Result RationalResamplerImplSamurai<D>::computeInitialize() {
     }
 
     kernelsCreated = true;
+
     return Result::SUCCESS;
 }
 
@@ -528,6 +529,7 @@ Result RationalResamplerImplSamurai<D>::computeSubmit(const Handle& handle) {
     }
 
     pendingCount = remaining;
+
     return Result::SUCCESS;
 }
 
@@ -540,6 +542,7 @@ Result RationalResamplerImplSamurai<D>::computeDeinitialize() {
         JST_CHECK(this->destroyKernel(kShiftKernelName));
     }
     kernelsCreated = false;
+
     return Result::SUCCESS;
 }
 

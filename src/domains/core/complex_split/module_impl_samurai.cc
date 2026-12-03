@@ -131,6 +131,7 @@ Result ComplexSplitImplSamurai<D>::create() {
         {"SHAPE", std::vector<U64>(outputA.shape().begin(), outputA.shape().end())},
         {"STRIDE_IN", std::vector<U64>(input.stride().begin(), input.stride().end())},
     };
+
     return Result::SUCCESS;
 }
 
@@ -138,6 +139,7 @@ template<DeviceType D>
 Result ComplexSplitImplSamurai<D>::computeInitialize() {
     JST_CHECK(this->createKernel(kComplexSplitKernelName, kComplexSplitKernelSource, specs));
     kernelCreated = true;
+
     return Result::SUCCESS;
 }
 
@@ -164,6 +166,7 @@ Result ComplexSplitImplSamurai<D>::computeDeinitialize() {
         JST_CHECK(this->destroyKernel(kComplexSplitKernelName));
     }
     kernelCreated = false;
+
     return Result::SUCCESS;
 }
 

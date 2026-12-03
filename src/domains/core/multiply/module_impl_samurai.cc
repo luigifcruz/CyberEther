@@ -114,6 +114,7 @@ Result MultiplyImplSamurai<D>::create() {
         {"STRIDE_A", std::vector<U64>(a.stride().begin(), a.stride().end())},
         {"STRIDE_B", std::vector<U64>(b.stride().begin(), b.stride().end())},
     };
+
     return Result::SUCCESS;
 }
 
@@ -121,6 +122,7 @@ template<DeviceType D>
 Result MultiplyImplSamurai<D>::computeInitialize() {
     JST_CHECK(this->createKernel(kMultiplyKernelName, kMultiplyKernelSource, specs));
     kernelCreated = true;
+
     return Result::SUCCESS;
 }
 
@@ -147,6 +149,7 @@ Result MultiplyImplSamurai<D>::computeDeinitialize() {
         JST_CHECK(this->destroyKernel(kMultiplyKernelName));
     }
     kernelCreated = false;
+
     return Result::SUCCESS;
 }
 

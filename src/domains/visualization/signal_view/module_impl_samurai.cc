@@ -348,6 +348,7 @@ Result SignalViewImplSamurai<D>::computeInitialize() {
         JST_CHECK(this->createKernel(kWaterfallAverageKernelName, kWaterfallAverageKernelSource));
         waterfallAverageKernelCreated = true;
     }
+
     return Result::SUCCESS;
 }
 
@@ -457,6 +458,7 @@ Result SignalViewImplSamurai<D>::computeSubmit(const Handle& handle) {
         updateSignalPointsFlag = true;
         if (updateMaxHold) { updateHoldPointsFlag = true; }
     }
+
     return Result::SUCCESS;
 }
 

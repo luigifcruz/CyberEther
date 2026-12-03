@@ -117,16 +117,17 @@ Result DuplicateImplSamurai<D>::validate() {
         if (StringToResidency(candidate()->residency) == Residency::Device) {
             return Result::SUCCESS;
         }
-        JST_ERROR("[DUPLICATE_SAMURAI] Vulkan-to-CUDA duplicate requires residency='device' (got '{}').",
+        JST_ERROR("[MODULE_DUPLICATE_SAMURAI] Vulkan-to-CUDA duplicate requires residency='device' (got '{}').",
                   candidate()->residency);
         validatedTargetDevice = previousTargetDevice;
         return Result::ERROR;
     }
 #endif
 
-    JST_ERROR("[DUPLICATE_SAMURAI] Cannot map {} output to a {} input.",
+    JST_ERROR("[MODULE_DUPLICATE_SAMURAI] Cannot map {} output to a {} input.",
               validatedTargetDevice, device());
     validatedTargetDevice = previousTargetDevice;
+
     return Result::ERROR;
 }
 
@@ -238,6 +239,7 @@ Result DuplicateImplSamurai<D>::computeDeinitialize() {
         JST_CHECK(this->destroyKernel(kDuplicateStridedKernelName));
     }
     kernelCreated = false;
+
     return Result::SUCCESS;
 }
 
