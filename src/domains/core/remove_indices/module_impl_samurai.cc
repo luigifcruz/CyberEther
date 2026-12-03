@@ -21,85 +21,51 @@ U64 CopyWordSize(const Tensor& tensor) {
     return std::min(tensor.elementSize(), static_cast<U64>(sizeof(U64)));
 }
 
-const char* WordTypeName(const U64 wordSize) {
+DataType WordType(const U64 wordSize) {
     switch (wordSize) {
-        case 1: return "U8";
-        case 2: return "U16";
-        case 4: return "U32";
-        default: return "U64";
+        case 1: return DataType::U8;
+        case 2: return DataType::U16;
+        case 4: return DataType::U32;
+        default: return DataType::U64;
     }
 }
 
-std::string BuildRemoveIndicesSamuraiSource(const Tensor& input,
-                                            const Tensor& output,
-                                            const Index axis) {
-    const U64 wordSize = CopyWordSize(input);
-    const char* wordType = WordTypeName(wordSize);
-    const U64 wordCount = output.sizeBytes() / wordSize;
-    const U64 wordsPerElement = input.elementSize() / wordSize;
-
-    std::string body;
-    if (input.contiguous()) {
-        const U64 innerWords = output.stride(axis) * wordsPerElement;
-        const U64 inputAxisSize = input.shape(axis);
-        const U64 outputAxisSize = output.shape(axis);
-        const U64 outerStride = innerWords * outputAxisSize;
-        body = jst::fmt::format(
-            "      (let ((inner (% idx {0}u64))\n"
-            "            (axisIdx (% (/ idx {0}u64) {1}u64))\n"
-            "            (outer (/ idx {2}u64))\n"
-            "            (srcIdx (+ inputOffsetWords (+ (* (+ (* outer {3}u64) (load keptIndices axisIdx)) {0}u64) inner))))\n"
-            "        (store output idx (load input srcIdx)))\n",
-            innerWords, outputAxisSize, outerStride, inputAxisSize
-        );
-    } else {
-        body += jst::fmt::format(
-            "      (let ((remaining (/ idx {0}u64))\n"
-            "            (sourceElem 0u64))\n",
-            wordsPerElement
-        );
-        for (Index ax = input.rank(); ax > 0; --ax) {
-            const Index cur = ax - 1;
-            const U64 dim = output.shape(cur);
-            const U64 inStride = input.stride(cur);
-            if (cur == axis) {
-                body += jst::fmt::format(
-                    "        (let ((coord (% remaining {0}u64)))\n"
-                    "          (set! remaining (/ remaining {0}u64))\n"
-                    "          (+= sourceElem (* (load keptIndices coord) {1}u64)))\n",
-                    dim, inStride
-                );
-            } else {
-                body += jst::fmt::format(
-                    "        (let ((coord (% remaining {0}u64)))\n"
-                    "          (set! remaining (/ remaining {0}u64))\n"
-                    "          (+= sourceElem (* coord {1}u64)))\n",
-                    dim, inStride
-                );
-            }
-        }
-        body += jst::fmt::format(
-            "        (let ((srcIdx (+ inputOffsetWords (+ (* sourceElem {0}u64) (% idx {0}u64)))))\n"
-            "          (store output idx (load input srcIdx))))\n",
-            wordsPerElement
-        );
-    }
-
-    return jst::fmt::format(
-        "(kernel remove_indices_kernel\n"
-        "  (workgroup 256 1 1)\n"
-        "  (params\n"
-        "    (input            (Buf {0}))\n"
-        "    (output           (MutBuf {0}))\n"
-        "    (keptIndices      (Buf U64))\n"
-        "    (inputOffsetWords U64))\n"
-        "  (let ((idx gid.x))\n"
-        "    (when (< idx {1}u64)\n"
-        "{2}"
-        "    )))\n",
-        wordType, wordCount, body
-    );
-}
+constexpr const char* kRemoveIndicesKernelSource = R"samurai(
+(kernel remove_indices_kernel
+  (workgroup 256 1 1)
+  (spec (N U64) (W Type) (CONTIGUOUS Bool) (RANK U64) (AXIS U64)
+        (WORDS_PER_ELEMENT U64) (INNER_WORDS U64) (INPUT_AXIS_SIZE U64)
+        (OUTPUT_AXIS_SIZE U64) (OUTER_STRIDE U64)
+        (SHAPE (Array U64)) (STRIDE_IN (Array U64)))
+  (params
+    (input            (Buf W))
+    (output           (MutBuf W))
+    (keptIndices      (Buf U64))
+    (inputOffsetWords U64))
+  (let ((idx gid.x))
+    (when (< idx N)
+      (when-const (== CONTIGUOUS 1)
+        (let ((inner (% idx INNER_WORDS))
+              (axisIdx (% (/ idx INNER_WORDS) OUTPUT_AXIS_SIZE))
+              (outer (/ idx OUTER_STRIDE))
+              (row (+ (* outer INPUT_AXIS_SIZE) (load keptIndices axisIdx)))
+              (srcIdx (+ inputOffsetWords (+ (* row INNER_WORDS) inner))))
+          (store output idx (load input srcIdx))))
+      (when-const (== CONTIGUOUS 0)
+        (let ((remaining (/ idx WORDS_PER_ELEMENT))
+              (sourceElem 0u64))
+          (unroll (axis (- RANK 1) -1 -1)
+            (let ((dim (at SHAPE axis))
+                  (coord (% remaining dim)))
+              (set! remaining (/ remaining dim))
+              (when-const (== axis AXIS)
+                (+= sourceElem (* (load keptIndices coord) (at STRIDE_IN axis))))
+              (when-const (!= axis AXIS)
+                (+= sourceElem (* coord (at STRIDE_IN axis))))))
+          (let ((srcIdx (+ inputOffsetWords
+                           (+ (* sourceElem WORDS_PER_ELEMENT) (% idx WORDS_PER_ELEMENT)))))
+            (store output idx (load input srcIdx))))))))
+)samurai";
 
 }  // namespace
 
@@ -120,7 +86,7 @@ struct RemoveIndicesImplSamurai : public RemoveIndicesImpl,
     bool kernelCreated = false;
     Tensor indicesTensor;
     U64 wordCount = 0;
-    std::string kernelSource;
+    Samurai::SpecMap specs;
 };
 
 template<DeviceType D>
@@ -167,14 +133,12 @@ Result RemoveIndicesImplSamurai<D>::validate() {
 template<DeviceType D>
 Result RemoveIndicesImplSamurai<D>::create() {
     JST_CHECK(RemoveIndicesImpl::create());
-    const U64 wordSize = CopyWordSize(input);
-    wordCount = output.sizeBytes() / wordSize;
-    kernelSource = BuildRemoveIndicesSamuraiSource(input, output, resolvedAxis);
-    return Result::SUCCESS;
-}
 
-template<DeviceType D>
-Result RemoveIndicesImplSamurai<D>::computeInitialize() {
+    const U64 wordSize = CopyWordSize(input);
+    const U64 wordsPerElement = input.elementSize() / wordSize;
+    const U64 innerWords = output.stride(resolvedAxis) * wordsPerElement;
+    wordCount = output.sizeBytes() / wordSize;
+
     Tensor indicesCpu;
     JST_CHECK(indicesCpu.create(DeviceType::CPU, DataType::U64,
                                 {static_cast<U64>(keptIndices.size())}));
@@ -186,7 +150,27 @@ Result RemoveIndicesImplSamurai<D>::computeInitialize() {
                                    {static_cast<U64>(keptIndices.size())}, metadataConfig));
     JST_CHECK(indicesTensor.copyFrom(indicesCpu));
 
-    JST_CHECK(this->createKernel(kRemoveIndicesKernelName, kernelSource));
+    specs = {
+        {"N", wordCount},
+        {"W", WordType(wordSize)},
+        {"CONTIGUOUS", input.contiguous()},
+        {"RANK", static_cast<U64>(input.rank())},
+        {"AXIS", static_cast<U64>(resolvedAxis)},
+        {"WORDS_PER_ELEMENT", wordsPerElement},
+        {"INNER_WORDS", innerWords},
+        {"INPUT_AXIS_SIZE", input.shape(resolvedAxis)},
+        {"OUTPUT_AXIS_SIZE", output.shape(resolvedAxis)},
+        {"OUTER_STRIDE", innerWords * output.shape(resolvedAxis)},
+        {"SHAPE", std::vector<U64>(output.shape().begin(), output.shape().end())},
+        {"STRIDE_IN", std::vector<U64>(input.stride().begin(), input.stride().end())},
+    };
+
+    return Result::SUCCESS;
+}
+
+template<DeviceType D>
+Result RemoveIndicesImplSamurai<D>::computeInitialize() {
+    JST_CHECK(this->createKernel(kRemoveIndicesKernelName, kRemoveIndicesKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
@@ -213,7 +197,6 @@ Result RemoveIndicesImplSamurai<D>::computeDeinitialize() {
         JST_CHECK(this->destroyKernel(kRemoveIndicesKernelName));
     }
     kernelCreated = false;
-    indicesTensor = {};
     return Result::SUCCESS;
 }
 

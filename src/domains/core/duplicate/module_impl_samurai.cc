@@ -26,23 +26,22 @@ U64 SelectWordSize(const Tensor& input) {
     return 1;
 }
 
-const char* WordTypeName(const U64 wordSize) {
+DataType WordType(const U64 wordSize) {
     switch (wordSize) {
-        case 1: return "U8";
-        case 2: return "U16";
-        case 4: return "U32";
-        default: return "U64";
+        case 1: return DataType::U8;
+        case 2: return DataType::U16;
+        case 4: return DataType::U32;
+        default: return DataType::U64;
     }
 }
 
-std::string BuildDuplicateSamuraiSource(const U64 wordSize) {
-    const char* wordType = WordTypeName(wordSize);
-    return jst::fmt::format(R"samurai(
+constexpr const char* kDuplicateStridedKernelSource = R"samurai(
 (kernel duplicate_strided
   (workgroup 256 1 1)
+  (spec (W Type))
   (params
-    (input           (Buf {0}))
-    (output          (MutBuf {0}))
+    (input           (Buf W))
+    (output          (MutBuf W))
     (elementCount    U64)
     (wordsPerElement U64)
     (offsetWords     U64)
@@ -63,8 +62,7 @@ std::string BuildDuplicateSamuraiSource(const U64 wordSize) {
               (dstBase (* idx wordsPerElement)))
           (for (w 0u64 wordsPerElement)
             (store output (+ dstBase w) (load input (+ srcBase w)))))))))
-)samurai", wordType);
-}
+)samurai";
 
 struct DuplicateScalars {
     U64 elementCount;
@@ -94,6 +92,9 @@ struct DuplicateImplSamurai : public DuplicateImpl,
     U64 wordSize = 1;
     Tensor shapeTensor;
     Tensor strideTensor;
+    Samurai::SpecMap specs;
+
+    Result createTables();
 };
 
 template<DeviceType D>
@@ -148,14 +149,16 @@ Result DuplicateImplSamurai<D>::create() {
         output = std::move(newOutput);
 
         outputs()["buffer"].produced(name(), "buffer", output);
-        return Result::SUCCESS;
+        return createTables();
     }
 
-    return DuplicateImpl::create();
+    JST_CHECK(DuplicateImpl::create());
+
+    return createTables();
 }
 
 template<DeviceType D>
-Result DuplicateImplSamurai<D>::computeInitialize() {
+Result DuplicateImplSamurai<D>::createTables() {
     requiresKernel = !(input.contiguous() && input.sizeBytes() == input.buffer().sizeBytes());
 
     if (!requiresKernel) {
@@ -183,7 +186,20 @@ Result DuplicateImplSamurai<D>::computeInitialize() {
     JST_CHECK(strideTensor.copyFrom(strideCpu));
 
     wordSize = SelectWordSize(input);
-    JST_CHECK(this->createKernel(kDuplicateStridedKernelName, BuildDuplicateSamuraiSource(wordSize)));
+    specs = {
+        {"W", WordType(wordSize)},
+    };
+
+    return Result::SUCCESS;
+}
+
+template<DeviceType D>
+Result DuplicateImplSamurai<D>::computeInitialize() {
+    if (!requiresKernel) {
+        return Result::SUCCESS;
+    }
+
+    JST_CHECK(this->createKernel(kDuplicateStridedKernelName, kDuplicateStridedKernelSource, specs));
     kernelCreated = true;
 
     return Result::SUCCESS;
@@ -222,8 +238,6 @@ Result DuplicateImplSamurai<D>::computeDeinitialize() {
         JST_CHECK(this->destroyKernel(kDuplicateStridedKernelName));
     }
     kernelCreated = false;
-    shapeTensor = {};
-    strideTensor = {};
     return Result::SUCCESS;
 }
 

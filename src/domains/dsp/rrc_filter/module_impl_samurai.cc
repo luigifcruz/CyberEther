@@ -158,7 +158,9 @@ constexpr const char* kHistoryKernelSource = R"samurai(
             (if (== firstRun 0u32)
               (let ((oldPos (+ hPos STREAM_LEN)))
                 (store histOut idx (load histIn (+ (* lane HIST_LEN) oldPos))))
-              (begin-zero))))))))
+              (let ()
+                (when-const (== IS_COMPLEX 0) (store histOut idx 0.0f))
+                (when-const (== IS_COMPLEX 1) (store histOut idx (cf32 0.0f 0.0f)))))))))))
 )samurai";
 
 struct RrcScalars {
@@ -332,16 +334,8 @@ Result RrcFilterImplSamurai<D>::create() {
 
 template<DeviceType D>
 Result RrcFilterImplSamurai<D>::computeInitialize() {
-    // Patch placeholder zero store cleanly via valid Samurai source.
-    std::string histSrc = kHistoryKernelSource;
-    const std::string zeroStmt =
-        "(when-const (== IS_COMPLEX 0) (store histOut idx 0.0f))"
-        "(when-const (== IS_COMPLEX 1) (store histOut idx (cf32 0.0f 0.0f)))";
-    const auto pos = histSrc.find("(begin-zero)");
-    histSrc.replace(pos, 12, zeroStmt);
-
     JST_CHECK(this->createKernel(kFilterKernelName, kFilterKernelSource, filterSpecs));
-    const Result histRes = this->createKernel(kHistoryKernelName, histSrc, historySpecs);
+    const Result histRes = this->createKernel(kHistoryKernelName, kHistoryKernelSource, historySpecs);
     if (histRes != Result::SUCCESS) {
         this->destroyKernel(kFilterKernelName);
         return histRes;

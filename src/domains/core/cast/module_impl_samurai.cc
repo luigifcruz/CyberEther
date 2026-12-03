@@ -16,265 +16,151 @@ namespace {
 constexpr U64 kThreadsPerBlock = 256;
 constexpr const char* kCastKernelName = "cast_kernel";
 
-const char* SamuraiScalarType(const DataType& dtype) {
+constexpr U64 kModeFloatToFloat = 0;
+constexpr U64 kModeIntegerToFloat = 1;
+constexpr U64 kModeFloatToInteger = 2;
+constexpr U64 kModeIntegerToInteger = 3;
+
+// One component of a cast. Integer samples are decoded to signed I64 levels, scaled
+// to or from floating point with saturation, and re-biased for unsigned outputs.
+constexpr const char* kCastKernelSource = R"samurai(
+(kernel cast_kernel
+  (workgroup 256 1 1)
+  (spec (N U64) (RANK U64) (CONTIGUOUS Bool)
+        (SHAPE (Array U64)) (STRIDE (Array U64))
+        (IN Type) (OUT Type) (WORK Type)
+        (IN_COMPONENTS U64) (OUT_COMPONENTS U64) (MODE U64)
+        (IN_UNSIGNED Bool) (OUT_INTEGER Bool) (OUT_UNSIGNED Bool) (OUT_64 Bool)
+        (IN_BIAS U64) (OUT_BIAS U64) (INV_SCALE F64) (GAIN F64)
+        (OUT_MAX I64) (SHIFT_UP Bool) (MUL I64) (RSHIFT I64) (RDIV I64) (HALF I64))
+  (params
+    (input       (Buf IN))
+    (output      (MutBuf OUT))
+    (inputOffset U64))
+  (let ((idx gid.x))
+    (when (< idx N)
+      (let ((srcIdx (+ inputOffset idx)))
+        (when-const (== CONTIGUOUS 0)
+          (let ((rem idx)
+                (acc inputOffset))
+            (unroll (axis (- RANK 1) -1 -1)
+              (let ((dim (at SHAPE axis))
+                    (coord (% rem dim)))
+                (set! rem (/ rem dim))
+                (+= acc (* coord (at STRIDE axis)))))
+            (set! srcIdx acc)))
+        (unroll (c 0 IN_COMPONENTS)
+          (let ((inVal (load input (+ (* srcIdx IN_COMPONENTS) c)))
+                (decoded (cast I64 0u64))
+                (q (cast I64 0u64))
+                (outVal (cast OUT 0u64)))
+            (when-const (== MODE 1)
+              (when-const IN_UNSIGNED
+                (set! decoded (cast I64 (- (cast U64 inVal) IN_BIAS))))
+              (when-const (== IN_UNSIGNED 0)
+                (set! decoded (cast I64 inVal))))
+            (when-const (== MODE 3)
+              (when-const IN_UNSIGNED
+                (set! decoded (cast I64 (- (cast U64 inVal) IN_BIAS))))
+              (when-const (== IN_UNSIGNED 0)
+                (set! decoded (cast I64 inVal))))
+            (when-const (== MODE 0)
+              (set! outVal (cast OUT inVal)))
+            (when-const (== MODE 1)
+              (set! outVal (* (cast OUT decoded) (cast OUT INV_SCALE))))
+            (when-const (== MODE 2)
+              (let ((zero (cast WORK 0u64))
+                    (gain (cast WORK GAIN))
+                    (negGain (- zero gain))
+                    (raw (cast WORK inVal))
+                    (level (select (!= raw raw) zero raw))
+                    (prod (* level gain)))
+                (when-const OUT_64
+                  (let ((hi (>= prod gain))
+                        (lo (<= prod negGain))
+                        (satF (select hi 4611686018427387904.0 -4611686018427387904.0))
+                        (satHalf (cast I64 satF))
+                        (satVal (+ satHalf (select hi (- satHalf (cast I64 1)) satHalf)))
+                        (inRange (and (not hi) (not lo)))
+                        (scaled (rint (select inRange prod zero))))
+                    (set! q (select inRange (cast I64 scaled) satVal))))
+                (when-const (== OUT_64 0)
+                  (let ((inRange (and (< prod gain) (> prod negGain)))
+                        (scaled (rint (select inRange prod zero)))
+                        (minLevel (- (- (cast I64 0) OUT_MAX) (cast I64 1))))
+                    (set! q (select (or (>= prod gain) (>= scaled gain))
+                              OUT_MAX
+                              (select (or (<= prod negGain) (< scaled negGain))
+                                minLevel
+                                (cast I64 scaled))))))))
+            (when-const (== MODE 3)
+              (when-const SHIFT_UP
+                (set! q (* decoded MUL)))
+              (when-const (== SHIFT_UP 0)
+                (let ((q0 (>> decoded RSHIFT))
+                      (remainder (- decoded (* q0 RDIV)))
+                      (up (or (> remainder HALF)
+                              (and (== remainder HALF)
+                                   (!= (& q0 (cast I64 1)) (cast I64 0)))))
+                      (q1 (select up (+ q0 (cast I64 1)) q0)))
+                  (set! q (select (< q1 OUT_MAX) q1 OUT_MAX)))))
+            (when-const OUT_INTEGER
+              (when-const OUT_UNSIGNED
+                (set! outVal (cast OUT (+ (cast U64 q) OUT_BIAS))))
+              (when-const (== OUT_UNSIGNED 0)
+                (set! outVal (cast OUT q))))
+            (store output (+ (* idx OUT_COMPONENTS) c) outVal)))
+        (when-const (> OUT_COMPONENTS IN_COMPONENTS)
+          (let ((zeroIm (cast OUT 0u64)))
+            (when-const OUT_UNSIGNED
+              (set! zeroIm (cast OUT OUT_BIAS)))
+            (store output (+ (* idx 2u64) 1u64) zeroIm)))))))
+)samurai";
+
+DataType ComponentType(const DataType& dtype) {
     switch (dtype) {
-        case DataType::F32:
-        case DataType::CF32:
-            return "F32";
-        case DataType::F64:
-        case DataType::CF64:
-            return "F64";
-        case DataType::I8:
-        case DataType::CI8:
-            return "I8";
-        case DataType::U8:
-        case DataType::CU8:
-            return "U8";
-        case DataType::I16:
-        case DataType::CI16:
-            return "I16";
-        case DataType::U16:
-        case DataType::CU16:
-            return "U16";
-        case DataType::I32:
-        case DataType::CI32:
-            return "I32";
-        case DataType::U32:
-        case DataType::CU32:
-            return "U32";
-        case DataType::I64:
-        case DataType::CI64:
-            return "I64";
-        case DataType::U64:
-        case DataType::CU64:
-            return "U64";
-        default:
-            return nullptr;
+        case DataType::CF32: return DataType::F32;
+        case DataType::CF64: return DataType::F64;
+        case DataType::CI8:  return DataType::I8;
+        case DataType::CU8:  return DataType::U8;
+        case DataType::CI16: return DataType::I16;
+        case DataType::CU16: return DataType::U16;
+        case DataType::CI32: return DataType::I32;
+        case DataType::CU32: return DataType::U32;
+        case DataType::CI64: return DataType::I64;
+        case DataType::CU64: return DataType::U64;
+        default:             return dtype;
     }
 }
 
 bool NeedsDoubleWork(const DataType& dtype) {
-    switch (dtype) {
+    switch (ComponentType(dtype)) {
         case DataType::F64:
-        case DataType::CF64:
         case DataType::I32:
-        case DataType::CI32:
         case DataType::U32:
-        case DataType::CU32:
         case DataType::I64:
-        case DataType::CI64:
         case DataType::U64:
-        case DataType::CU64:
             return true;
         default:
             return false;
     }
 }
 
-std::string MakeFloatLiteral(const F64 value, const bool doublePrecision) {
-    std::string literal = jst::fmt::format("{:.17g}", value);
-    if (literal.find_first_of(".eE") == std::string::npos) {
-        literal += ".0";
-    }
-    return doublePrecision ? literal : (literal + "f");
-}
-
-std::string EmitDecodeExpr(const std::string& valExpr, const CastImpl::Scale& inputScale) {
-    if (inputScale.isUnsigned) {
-        return jst::fmt::format(
-            "(cast I64 (- (cast U64 {0}) (<< 1u64 {1}u64)))",
-            valExpr, inputScale.bits - 1
-        );
-    }
-    return jst::fmt::format("(cast I64 {0})", valExpr);
-}
-
-std::string EmitEncodeExpr(const std::string& valExpr,
-                           const char* outScalar,
-                           const CastImpl::Scale& outputScale) {
-    if (outputScale.isUnsigned) {
-        return jst::fmt::format(
-            "(cast {0} (+ (cast U64 {1}) (<< 1u64 {2}u64)))",
-            outScalar, valExpr, outputScale.bits - 1
-        );
-    }
-    return jst::fmt::format("(cast {0} {1})", outScalar, valExpr);
-}
-
-std::string EmitConvertScalarBindings(const std::string& inVar,
-                                      const std::string& outVar,
-                                      const DataType& inputDtype,
-                                      const DataType& outputDtype,
-                                      const CastImpl::Scale& inputScale,
-                                      const CastImpl::Scale& outputScale) {
-    const char* outScalar = SamuraiScalarType(outputDtype);
-    const bool doubleWork = NeedsDoubleWork(inputDtype) || NeedsDoubleWork(outputDtype);
-    const bool doubleOut = (outputDtype == DataType::F64 || outputDtype == DataType::CF64);
-    const char* workType = doubleWork ? "F64" : "F32";
-
+U64 CastMode(const CastImpl::Scale& inputScale, const CastImpl::Scale& outputScale) {
     if (!inputScale.integer && !outputScale.integer) {
-        return jst::fmt::format("({0} (cast {1} {2}))", outVar, outScalar, inVar);
+        return kModeFloatToFloat;
     }
-
     if (!outputScale.integer) {
-        const std::string invScale = MakeFloatLiteral(1.0 / inputScale.fullScale, doubleOut);
-        return jst::fmt::format(
-            "({0} (* (cast {1} {2}) {3}))",
-            outVar, outScalar, EmitDecodeExpr(inVar, inputScale), invScale
-        );
+        return kModeIntegerToFloat;
     }
-
     if (!inputScale.integer) {
-        const I64 outputMax = std::numeric_limits<I64>::max() >> (64 - outputScale.bits);
-        const std::string gain = MakeFloatLiteral(outputScale.fullScale, doubleWork);
-        const std::string negGain = MakeFloatLiteral(-outputScale.fullScale, doubleWork);
-        const std::string zero = doubleWork ? "0.0" : "0.0f";
-        const std::string p = outVar;
-        if (outputScale.bits == 64) {
-            return jst::fmt::format(
-                "({0}_raw (cast {1} {2}))\n"
-                "            ({0}_lvl (select (!= {0}_raw {0}_raw) {3} {0}_raw))\n"
-                "            ({0}_prod (* {0}_lvl {4}))\n"
-                "            ({0}_hi (>= {0}_prod {4}))\n"
-                "            ({0}_lo (<= {0}_prod {6}))\n"
-                "            ({0}_satF (select {0}_hi 4611686018427387904.0 -4611686018427387904.0))\n"
-                "            ({0}_satHalf (cast I64 {0}_satF))\n"
-                "            ({0}_satVal (+ {0}_satHalf (select {0}_hi (- {0}_satHalf (cast I64 1)) {0}_satHalf)))\n"
-                "            ({0}_inRange (and (not {0}_hi) (not {0}_lo)))\n"
-                "            ({0}_scl (rint (select {0}_inRange {0}_prod {3})))\n"
-                "            ({0}_q (select {0}_inRange (cast I64 {0}_scl) {0}_satVal))\n"
-                "            ({0} {7})",
-                p, workType, inVar, zero, gain, outputMax, negGain,
-                EmitEncodeExpr(p + "_q", outScalar, outputScale)
-            );
-        }
-        return jst::fmt::format(
-            "({0}_raw (cast {1} {2}))\n"
-            "            ({0}_lvl (select (!= {0}_raw {0}_raw) {3} {0}_raw))\n"
-            "            ({0}_prod (* {0}_lvl {4}))\n"
-            "            ({0}_inRange (and (< {0}_prod {4}) (> {0}_prod {6})))\n"
-            "            ({0}_scl (rint (select {0}_inRange {0}_prod {3})))\n"
-            "            ({0}_min (- (cast I64 -{5}) (cast I64 1)))\n"
-            "            ({0}_q (select (or (>= {0}_prod {4}) (>= {0}_scl {4}))\n"
-            "                     (cast I64 {5})\n"
-            "                     (select (or (<= {0}_prod {6}) (< {0}_scl {6}))\n"
-            "                       {0}_min\n"
-            "                       (cast I64 {0}_scl))))\n"
-            "            ({0} {7})",
-            p, workType, inVar, zero, gain, outputMax, negGain,
-            EmitEncodeExpr(p + "_q", outScalar, outputScale)
-        );
+        return kModeFloatToInteger;
     }
-
-    const I64 shift = static_cast<I64>(outputScale.bits) - static_cast<I64>(inputScale.bits);
-    const std::string p = outVar;
-    if (shift >= 0) {
-        return jst::fmt::format(
-            "({0}_q (* {1} (cast I64 {2})))\n"
-            "            ({0} {3})",
-            p, EmitDecodeExpr(inVar, inputScale), I64{1} << shift,
-            EmitEncodeExpr(p + "_q", outScalar, outputScale)
-        );
-    }
-
-    const I64 outputMax = std::numeric_limits<I64>::max() >> (64 - outputScale.bits);
-    const I64 rshift = -shift;
-    return jst::fmt::format(
-        "({0}_lvl {1})\n"
-        "            ({0}_q0 (>> {0}_lvl (cast I64 {2})))\n"
-        "            ({0}_rem (- {0}_lvl (* {0}_q0 (cast I64 {3}))))\n"
-        "            ({0}_half (cast I64 {4}))\n"
-        "            ({0}_up (or (> {0}_rem {0}_half)\n"
-        "                        (and (== {0}_rem {0}_half)\n"
-        "                             (!= (& {0}_q0 (cast I64 1)) (cast I64 0)))))\n"
-        "            ({0}_q1 (select {0}_up (+ {0}_q0 (cast I64 1)) {0}_q0))\n"
-        "            ({0}_q (select (< {0}_q1 (cast I64 {5})) {0}_q1 (cast I64 {5})))\n"
-        "            ({0} {6})",
-        p, EmitDecodeExpr(inVar, inputScale), rshift, I64{1} << rshift,
-        I64{1} << (rshift - 1), outputMax,
-        EmitEncodeExpr(p + "_q", outScalar, outputScale)
-    );
+    return kModeIntegerToInteger;
 }
 
-std::string BuildCastSamuraiSource(const Tensor& input,
-                                   const DataType& outputDtype,
-                                   const CastImpl::Scale& inputScale,
-                                   const CastImpl::Scale& outputScale) {
-    const char* inScalar = SamuraiScalarType(input.dtype());
-    const char* outScalar = SamuraiScalarType(outputDtype);
-    const bool inputComplex = IsDataTypeComplex(input.dtype());
-    const bool outputComplex = IsDataTypeComplex(outputDtype);
-
-    std::string indexSetup;
-    if (!input.contiguous()) {
-        indexSetup += "        (let ((rem idx)\n"
-                      "              (acc inputOffset))\n";
-        for (Index ax = input.rank(); ax > 0; --ax) {
-            const Index cur = ax - 1;
-            indexSetup += jst::fmt::format(
-                "          (let ((coord (% rem {0}u64)))\n"
-                "            (set! rem (/ rem {0}u64))\n"
-                "            (+= acc (* coord {1}u64)))\n",
-                input.shape(cur), input.stride(cur)
-            );
-        }
-        indexSetup += "          (set! srcIdx acc))\n";
-    }
-
-    std::string convertAndStore;
-    if (inputComplex) {
-        const std::string convRe = EmitConvertScalarBindings(
-            "inRe", "outRe", input.dtype(), outputDtype, inputScale, outputScale);
-        const std::string convIm = EmitConvertScalarBindings(
-            "inIm", "outIm", input.dtype(), outputDtype, inputScale, outputScale);
-        convertAndStore = jst::fmt::format(
-            "        (let ((inRe (load input (* srcIdx 2u64)))\n"
-            "              (inIm (load input (+ (* srcIdx 2u64) 1u64)))\n"
-            "              {0}\n"
-            "              {1})\n"
-            "          (store output (* idx 2u64) outRe)\n"
-            "          (store output (+ (* idx 2u64) 1u64) outIm))\n",
-            convRe, convIm
-        );
-    } else if (outputComplex) {
-        const std::string convRe = EmitConvertScalarBindings(
-            "inVal", "outRe", input.dtype(), outputDtype, inputScale, outputScale);
-        const std::string zeroIm = outputScale.integer
-            ? EmitEncodeExpr("(cast I64 0)", outScalar, outputScale)
-            : jst::fmt::format("(cast {0} 0.0f)", outScalar);
-        convertAndStore = jst::fmt::format(
-            "        (let ((inVal (load input srcIdx))\n"
-            "              {0})\n"
-            "          (store output (* idx 2u64) outRe)\n"
-            "          (store output (+ (* idx 2u64) 1u64) {1}))\n",
-            convRe, zeroIm
-        );
-    } else {
-        const std::string convVal = EmitConvertScalarBindings(
-            "inVal", "outVal", input.dtype(), outputDtype, inputScale, outputScale);
-        convertAndStore = jst::fmt::format(
-            "        (let ((inVal (load input srcIdx))\n"
-            "              {0})\n"
-            "          (store output idx outVal))\n",
-            convVal
-        );
-    }
-
-    return jst::fmt::format(
-        "(kernel cast_kernel\n"
-        "  (workgroup 256 1 1)\n"
-        "  (params\n"
-        "    (input       (Buf {0}))\n"
-        "    (output      (MutBuf {1}))\n"
-        "    (inputOffset U64))\n"
-        "  (let ((idx gid.x))\n"
-        "    (when (< idx {2}u64)\n"
-        "      (let ((srcIdx (+ inputOffset idx)))\n"
-        "{3}"
-        "{4}"
-        "      ))))\n",
-        inScalar, outScalar, input.size(), indexSetup, convertAndStore
-    );
+U64 IntegerBias(const CastImpl::Scale& scale) {
+    return scale.integer && scale.isUnsigned ? (U64{1} << (scale.bits - 1)) : 0;
 }
 
 }  // namespace
@@ -294,7 +180,7 @@ struct CastImplSamurai : public CastImpl,
 
  private:
     bool kernelCreated = false;
-    std::string kernelSource;
+    Samurai::SpecMap specs;
 };
 
 template<DeviceType D>
@@ -332,7 +218,43 @@ Result CastImplSamurai<D>::create() {
         return Result::SUCCESS;
     }
 
-    kernelSource = BuildCastSamuraiSource(input, outputDtype, inputScale, outputScale);
+    const U64 mode = CastMode(inputScale, outputScale);
+    const bool doubleWork = NeedsDoubleWork(input.dtype()) || NeedsDoubleWork(outputDtype);
+    const I64 outputMax = outputScale.integer
+        ? std::numeric_limits<I64>::max() >> (64 - outputScale.bits)
+        : 0;
+    const I64 shift = static_cast<I64>(outputScale.bits) - static_cast<I64>(inputScale.bits);
+    const bool shiftUp = shift >= 0;
+    const I64 rshift = (mode == kModeIntegerToInteger && !shiftUp) ? -shift : 0;
+
+    specs = {
+        {"N", output.size()},
+        {"RANK", static_cast<U64>(input.rank())},
+        {"CONTIGUOUS", input.contiguous()},
+        {"SHAPE", std::vector<U64>(input.shape().begin(), input.shape().end())},
+        {"STRIDE", std::vector<U64>(input.stride().begin(), input.stride().end())},
+        {"IN", ComponentType(input.dtype())},
+        {"OUT", ComponentType(outputDtype)},
+        {"WORK", doubleWork ? DataType::F64 : DataType::F32},
+        {"IN_COMPONENTS", static_cast<U64>(IsDataTypeComplex(input.dtype()) ? 2 : 1)},
+        {"OUT_COMPONENTS", static_cast<U64>(IsDataTypeComplex(outputDtype) ? 2 : 1)},
+        {"MODE", mode},
+        {"IN_UNSIGNED", inputScale.integer && inputScale.isUnsigned},
+        {"OUT_INTEGER", outputScale.integer},
+        {"OUT_UNSIGNED", outputScale.integer && outputScale.isUnsigned},
+        {"OUT_64", outputScale.integer && outputScale.bits == 64},
+        {"IN_BIAS", IntegerBias(inputScale)},
+        {"OUT_BIAS", IntegerBias(outputScale)},
+        {"INV_SCALE", inputScale.integer ? 1.0 / inputScale.fullScale : 1.0},
+        {"GAIN", outputScale.integer ? outputScale.fullScale : 1.0},
+        {"OUT_MAX", outputMax},
+        {"SHIFT_UP", shiftUp},
+        {"MUL", (mode == kModeIntegerToInteger && shiftUp) ? (I64{1} << shift) : I64{1}},
+        {"RSHIFT", rshift},
+        {"RDIV", I64{1} << rshift},
+        {"HALF", rshift > 0 ? (I64{1} << (rshift - 1)) : I64{0}},
+    };
+
     return Result::SUCCESS;
 }
 
@@ -342,7 +264,7 @@ Result CastImplSamurai<D>::computeInitialize() {
         return Result::SUCCESS;
     }
 
-    JST_CHECK(this->createKernel(kCastKernelName, kernelSource));
+    JST_CHECK(this->createKernel(kCastKernelName, kCastKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }

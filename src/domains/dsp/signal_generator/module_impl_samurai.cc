@@ -163,8 +163,12 @@ constexpr const char* kSignalGeneratorKernelSource = R"samurai(
             (let ((vI dcOffset)
                   (vQ 0.0f))
               (if (== noiseClampInf 1u32)
-                (begin-clamp)
-                (begin-normal))
+                (let ()
+                  (set! vI (select (> gI 0.0f) maxF (select (< gI 0.0f) (- maxF) dcOffset)))
+                  (set! vQ (select (> gQ 0.0f) maxF (select (< gQ 0.0f) (- maxF) 0.0f))))
+                (let ()
+                  (set! vI (min maxF (max (- maxF) (+ (* noiseScale gI) dcOffset))))
+                  (set! vQ (min maxF (max (- maxF) (* noiseScale gQ))))))
               (store out idx (cf32 vI vQ)))))))))
 )samurai";
 
@@ -291,19 +295,7 @@ Result SignalGeneratorImplSamurai<D>::reconfigure() {
 
 template<DeviceType D>
 Result SignalGeneratorImplSamurai<D>::computeInitialize() {
-    std::string src = kSignalGeneratorKernelSource;
-    const std::string clampStmt =
-        "(let ()"
-        "  (set! vI (select (> gI 0.0f) maxF (select (< gI 0.0f) (- maxF) dcOffset)))"
-        "  (set! vQ (select (> gQ 0.0f) maxF (select (< gQ 0.0f) (- maxF) 0.0f))))";
-    const std::string normalStmt =
-        "(let ()"
-        "  (set! vI (min maxF (max (- maxF) (+ (* noiseScale gI) dcOffset))))"
-        "  (set! vQ (min maxF (max (- maxF) (* noiseScale gQ)))))";
-    src.replace(src.find("(begin-clamp)"), 13, clampStmt);
-    src.replace(src.find("(begin-normal)"), 14, normalStmt);
-
-    JST_CHECK(this->createKernel(kSignalGeneratorKernelName, src, specs));
+    JST_CHECK(this->createKernel(kSignalGeneratorKernelName, kSignalGeneratorKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }

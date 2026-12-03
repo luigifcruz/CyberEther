@@ -6,8 +6,10 @@
 #include <jetstream/scheduler_context.hh>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
+#include <tuple>
 #include <vector>
 
 #include "module_impl.hh"
@@ -142,7 +144,9 @@ constexpr const char* kHistoryKernelSource = R"samurai(
             (if (== firstRun 0u32)
               (let ((oldPos (+ hPos STREAM_LEN)))
                 (store histOut idx (load histIn (+ (* lane HIST_LEN) oldPos))))
-              (begin-zero))))))))
+              (let ()
+                (when-const (== IS_COMPLEX 0) (store histOut idx 0.0f))
+                (when-const (== IS_COMPLEX 1) (store histOut idx (cf32 0.0f 0.0f)))))))))))
 )samurai";
 
 constexpr const char* kEmitKernelSource = R"samurai(
@@ -414,26 +418,21 @@ Result RationalResamplerImplSamurai<D>::create() {
 
 template<DeviceType D>
 Result RationalResamplerImplSamurai<D>::computeInitialize() {
-    auto cleanup = [&]() {
-        this->destroyKernel(kProduceKernelName);
-        this->destroyKernel(kHistoryKernelName);
-        this->destroyKernel(kEmitKernelName);
-        this->destroyKernel(kShiftKernelName);
-    };
+    const std::array<std::tuple<const char*, const char*, const Samurai::SpecMap*>, 4> kernels = {{
+        {kProduceKernelName, kProduceKernelSource, &produceSpecs},
+        {kHistoryKernelName, kHistoryKernelSource, &historySpecs},
+        {kEmitKernelName, kEmitKernelSource, &emitSpecs},
+        {kShiftKernelName, kShiftKernelSource, &shiftSpecs},
+    }};
 
-    std::string histSrc = kHistoryKernelSource;
-    const std::string zeroStmt =
-        "(when-const (== IS_COMPLEX 0) (store histOut idx 0.0f))"
-        "(when-const (== IS_COMPLEX 1) (store histOut idx (cf32 0.0f 0.0f)))";
-    const auto pos = histSrc.find("(begin-zero)");
-    histSrc.replace(pos, 12, zeroStmt);
-
-    JST_CHECK(this->createKernel(kProduceKernelName, kProduceKernelSource, produceSpecs));
-    if (this->createKernel(kHistoryKernelName, histSrc, historySpecs) != Result::SUCCESS ||
-                           this->createKernel(kEmitKernelName, kEmitKernelSource, emitSpecs) != Result::SUCCESS ||
-                           this->createKernel(kShiftKernelName, kShiftKernelSource, shiftSpecs) != Result::SUCCESS) {
-        cleanup();
-        return Result::ERROR;
+    for (U64 index = 0; index < kernels.size(); ++index) {
+        const auto& [name, source, kernelSpecs] = kernels[index];
+        if (this->createKernel(name, source, *kernelSpecs) != Result::SUCCESS) {
+            for (U64 created = 0; created < index; ++created) {
+                JST_CHECK(this->destroyKernel(std::get<0>(kernels[created])));
+            }
+            return Result::ERROR;
+        }
     }
 
     kernelsCreated = true;
