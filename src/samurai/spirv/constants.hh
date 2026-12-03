@@ -140,6 +140,7 @@ inline constexpr U32 DecBuiltIn = 11;
 inline constexpr U32 DecBinding = 33;
 inline constexpr U32 DecDescriptorSet = 34;
 inline constexpr U32 DecOffset = 35;
+inline constexpr U32 DecNoContraction = 42;
 
 inline constexpr U32 BIWorkgroupId = 26;
 inline constexpr U32 BILocalInvocationId = 27;

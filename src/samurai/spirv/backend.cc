@@ -348,6 +348,9 @@ class Emitter {
         std::vector<U32> ops = {resType, id};
         ops.insert(ops.end(), args.begin(), args.end());
         pushOp(fnBody, op, ops);
+        if (op == spv::OpFAdd || op == spv::OpFSub || op == spv::OpFMul) {
+            pushOp(decs, spv::OpDecorate, {id, spv::DecNoContraction});
+        }
         return id;
     }
 
