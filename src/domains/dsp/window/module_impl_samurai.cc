@@ -39,6 +39,7 @@ struct WindowImplSamurai : public WindowImpl,
  public:
     using Handle = typename SamuraiRuntimeContext<D>::Handle;
 
+    Result validate() final;
     Result create() final;
     Result computeInitialize() override;
     Result computeSubmit(const Handle& handle) override;
@@ -48,6 +49,20 @@ struct WindowImplSamurai : public WindowImpl,
     bool kernelCreated = false;
     Samurai::SpecMap specs;
 };
+
+template<DeviceType D>
+Result WindowImplSamurai<D>::validate() {
+    JST_CHECK(WindowImpl::validate());
+
+    const U64 size = candidate()->size;
+    const U64 blockCount = size / kThreadsPerBlock + (size % kThreadsPerBlock != 0);
+    if (blockCount > this->maxGridSize().x) {
+        JST_ERROR("[MODULE_WINDOW_SAMURAI] Window size exceeds device grid limit.");
+        return Result::ERROR;
+    }
+
+    return Result::SUCCESS;
+}
 
 template<DeviceType D>
 Result WindowImplSamurai<D>::create() {

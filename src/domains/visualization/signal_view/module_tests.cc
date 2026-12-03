@@ -3001,6 +3001,71 @@ TEST_CASE("Signal View preserves waterfall history across runtime rebuilds",
     }
 }
 
+TEST_CASE("Signal View copies every waterfall row after averaging is disabled",
+          "[modules][signal_view][waterfall][reconfigure]") {
+    const auto implementations = Registry::ListAvailableModules("signal_view");
+    REQUIRE(!implementations.empty());
+
+    constexpr U64 rows = 3;
+    constexpr U64 bins = 256;
+
+    for (const auto& implementation : implementations) {
+        DYNAMIC_SECTION("Device: " << implementation.device
+                        << " Runtime: " << implementation.runtime << " Provider: " << implementation.provider) {
+            Tensor input;
+            REQUIRE(input.create(implementation.device, DataType::F32, {rows, bins},
+                                  {.residency = Residency::Shared}) ==
+                    Result::SUCCESS);
+            REQUIRE(SetSignalAxes(input, {
+                .sample = Index{1},
+                .batch = Index{0},
+            }) == Result::SUCCESS);
+            TensorMap inputs;
+            inputs["signal"].requested("test", "signal");
+            inputs["signal"].tensor = input;
+
+            std::shared_ptr<Module> module;
+            REQUIRE(Registry::BuildModule("signal_view",
+                                          implementation.device,
+                                          implementation.runtime,
+                                          implementation.provider,
+                                          module) == Result::SUCCESS);
+            Modules::SignalView config;
+            config.mode = "waterfall";
+            config.waterfallHeight = 8;
+            config.waterfallAveraging = 2;
+            REQUIRE(module->create("test", config, inputs) == Result::SUCCESS);
+
+            Runtime runtime("signal_view", implementation.device,
+                            implementation.runtime);
+            REQUIRE(runtime.create({{"signal_view", module}}) == Result::SUCCESS);
+
+            Parser::Map edit;
+            edit["waterfallAveraging"] = U64{1};
+            REQUIRE(module->reconfigure(edit) == Result::SUCCESS);
+
+            for (U64 row = 0; row < rows; ++row) {
+                std::fill_n(input.data<F32>() + row * bins, bins, static_cast<F32>(row + 1));
+            }
+            std::unordered_set<std::string> skipped;
+            std::unordered_set<std::string> stalled;
+            std::unordered_set<std::string> failed;
+            REQUIRE(runtime.compute({}, skipped, stalled, failed) == Result::SUCCESS);
+
+            const auto history = ReadWaterfallBins(module);
+            for (U64 row = 0; row < rows; ++row) {
+                for (U64 bin = 0; bin < bins; ++bin) {
+                    CAPTURE(row, bin);
+                    REQUIRE(history[row * bins + bin] == static_cast<F32>(row + 1));
+                }
+            }
+
+            REQUIRE(runtime.destroy() == Result::SUCCESS);
+            REQUIRE(module->destroy() == Result::SUCCESS);
+        }
+    }
+}
+
 TEST_CASE("Signal View reconfigure preserves applied waterfall state",
           "[modules][signal_view][waterfall][reconfigure]") {
     const auto implementations = Registry::ListAvailableModules("signal_view");

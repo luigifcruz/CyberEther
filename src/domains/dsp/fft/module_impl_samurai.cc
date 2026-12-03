@@ -1161,7 +1161,11 @@ Result FftImplSamurai<D>::validate() {
         }
         const U64 gridBlocks = scratchElems / kThreadsPerBlock +
                                (scratchElems % kThreadsPerBlock != 0);
-        if (batches > maxGridSizeX || (!isMixedRadix && gridBlocks > maxGridSizeX)) {
+        const bool isMixedRadixDirect = isMixedRadix &&
+                                        inputTensor.dtype() == DataType::CF32 &&
+                                        inputTensor.contiguous() &&
+                                        validatedResolvedAxis == inputTensor.rank() - 1;
+        if (batches > maxGridSizeX || (!isMixedRadixDirect && gridBlocks > maxGridSizeX)) {
             JST_ERROR("[MODULE_FFT_SAMURAI] Transform grid exceeds device limits.");
             return Result::ERROR;
         }

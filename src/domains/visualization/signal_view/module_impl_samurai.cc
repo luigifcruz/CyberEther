@@ -262,7 +262,11 @@ Result SignalViewImplSamurai<D>::validate() {
         validatedWaterfallGridSize =
             workItems / kThreadsPerBlock +
             (workItems % kThreadsPerBlock != 0);
-        if (validatedWaterfallGridSize > this->maxGridSize().x) {
+        const U64 averageGridSize = validatedNumberOfElements / kThreadsPerBlock +
+                                    (validatedNumberOfElements % kThreadsPerBlock != 0);
+        const U64 selectedGridSize = candidate()->waterfallAveraging > 1 ? averageGridSize :
+                                                                           validatedWaterfallGridSize;
+        if (selectedGridSize > this->maxGridSize().x) {
             JST_ERROR("[MODULE_SIGNAL_VIEW_SAMURAI] Waterfall size exceeds device grid limit.");
             return Result::ERROR;
         }

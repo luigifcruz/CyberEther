@@ -102,6 +102,20 @@ Result DuplicateImplSamurai<D>::validate() {
     const auto previousTargetDevice = validatedTargetDevice;
     JST_CHECK(DuplicateImpl::validate());
 
+    if (inputs().contains("buffer")) {
+        const Tensor& inputTensor = inputs().at("buffer").tensor;
+        const bool needsKernel = inputTensor.validShape() && inputTensor.size() > 0 &&
+                                 !(inputTensor.contiguous() &&
+                                   inputTensor.sizeBytes() == inputTensor.buffer().sizeBytes());
+        const U64 blockCount = inputTensor.size() / kThreadsPerBlock +
+                               (inputTensor.size() % kThreadsPerBlock != 0);
+        if (needsKernel && blockCount > this->maxGridSize().x) {
+            JST_ERROR("[MODULE_DUPLICATE_SAMURAI] Tensor size exceeds device grid limit.");
+            validatedTargetDevice = previousTargetDevice;
+            return Result::ERROR;
+        }
+    }
+
     if (validatedTargetDevice == DeviceType::CPU ||
         validatedTargetDevice == device()) {
         return Result::SUCCESS;

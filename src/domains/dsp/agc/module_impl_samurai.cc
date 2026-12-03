@@ -341,6 +341,15 @@ Result AgcImplSamurai<D>::validate() {
         return Result::ERROR;
     }
 
+    if (validatedSignalAxes.sample) {
+        const U64 samples = inputTensor.shape(*validatedSignalAxes.sample);
+        const U64 tiles = (inputTensor.size() / samples) * (1 + (samples - 1) / candidate()->tileSize);
+        if (tiles > this->maxGridSize().x) {
+            JST_ERROR("[MODULE_AGC_SAMURAI] Tile count exceeds device grid limit.");
+            return Result::ERROR;
+        }
+    }
+
     return Result::SUCCESS;
 }
 

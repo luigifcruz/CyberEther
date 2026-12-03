@@ -254,6 +254,13 @@ Result RrcFilterImplSamurai<D>::validate() {
         return Result::ERROR;
     }
 
+    const U64 historyBlockCount = histElems / kThreadsPerBlock +
+                                  (histElems % kThreadsPerBlock != 0);
+    if (historyBlockCount > this->maxGridSize().x) {
+        JST_ERROR("[MODULE_RRC_FILTER_SAMURAI] History size exceeds device grid limit.");
+        return Result::ERROR;
+    }
+
     return Result::SUCCESS;
 }
 

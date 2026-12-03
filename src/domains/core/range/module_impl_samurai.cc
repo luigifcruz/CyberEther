@@ -87,6 +87,13 @@ Result RangeImplSamurai<D>::validate() {
         return Result::ERROR;
     }
 
+    const U64 blockCount = inputTensor.size() / kThreadsPerBlock +
+                           (inputTensor.size() % kThreadsPerBlock != 0);
+    if (blockCount > this->maxGridSize().x) {
+        JST_ERROR("[MODULE_RANGE_SAMURAI] Tensor size exceeds device grid limit.");
+        return Result::ERROR;
+    }
+
     return Result::SUCCESS;
 }
 
