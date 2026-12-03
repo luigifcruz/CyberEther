@@ -5,6 +5,7 @@
 #include "jetstream/registry.hh"
 #include "jetstream/domains/dsp/signal_generator/module.hh"
 
+#include <algorithm>
 #include <any>
 #include <cmath>
 #include <limits>
@@ -280,6 +281,62 @@ TEST_CASE("Signal Generator - Signed CF32 chirp follows coherent phase",
             REQUIRE_THAT(descendingCtx.output("signal").at<CF32>(1).imag(),
                          Catch::Matchers::WithinAbs(
                              static_cast<F32>(std::sin(firstStepAngle)), 1e-4f));
+        }
+    }
+}
+
+TEST_CASE("Signal Generator - Long CF32 chirp keeps phase across buffers",
+          "[modules][signal_generator][chirp][CF32][state]") {
+    const auto implementations = Registry::ListAvailableModules("signal_generator");
+    REQUIRE(!implementations.empty());
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            Modules::SignalGenerator config;
+            config.signalType = "chirp";
+            config.signalDataType = "CF32";
+            config.sampleRate = 10e6;
+            config.chirpStartFreq = -4e6;
+            config.chirpEndFreq = 3e6;
+            config.chirpDuration = 0.02;
+            config.amplitude = 1.0;
+            config.bufferSize = 131072;
+
+            TestContext ctx("signal_generator", impl.device, impl.runtime,
+                            impl.provider);
+            ctx.setConfig(config);
+            REQUIRE(ctx.start() == Result::SUCCESS);
+
+            const F64 chirpRate = (config.chirpEndFreq - config.chirpStartFreq) /
+                                  config.chirpDuration;
+            const F64 cyclesPerSweep = 0.5 *
+                (config.chirpStartFreq + config.chirpEndFreq) *
+                config.chirpDuration;
+            for (U64 buffer = 0; buffer < 2; ++buffer) {
+                REQUIRE(ctx.compute() == Result::SUCCESS);
+                const auto& output = ctx.output("signal");
+
+                F64 maxError = 0.0;
+                for (U64 sample = 0; sample < config.bufferSize; ++sample) {
+                    const F64 time = static_cast<F64>(buffer * config.bufferSize + sample) /
+                                     config.sampleRate;
+                    const F64 sweep = std::floor(time / config.chirpDuration);
+                    const F64 localTime = time - sweep * config.chirpDuration;
+                    const F64 cycles = sweep * cyclesPerSweep +
+                        config.chirpStartFreq * localTime +
+                        0.5 * chirpRate * localTime * localTime;
+                    const F64 angle = 2.0 * JST_PI * (cycles - std::floor(cycles));
+                    const auto value = output.at<CF32>(sample);
+                    const F64 error = std::hypot(value.real() - std::cos(angle),
+                                                 value.imag() - std::sin(angle));
+                    maxError = std::isfinite(error) ? std::max(maxError, error) :
+                                                      std::numeric_limits<F64>::infinity();
+                }
+                CAPTURE(buffer);
+                REQUIRE(maxError < 1e-3);
+            }
         }
     }
 }

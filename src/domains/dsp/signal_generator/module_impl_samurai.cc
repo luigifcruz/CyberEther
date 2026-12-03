@@ -21,6 +21,23 @@ constexpr const char* kSignalGeneratorKernelName = "signal_generator_kernel";
 // Waveform codes:
 // 0 = sine, 1 = cosine, 2 = square, 3 = sawtooth, 4 = triangle, 5 = noise, 6 = dc, 7 = chirp.
 constexpr const char* kSignalGeneratorKernelSource = R"samurai(
+(fn add-ds ((x CF32) (y CF32)) CF32
+  (let ((s (+ x.re y.re))
+        (v (- s x.re))
+        (e (+ (- x.re (- s v)) (- y.re v) x.im y.im))
+        (hi (+ s e)))
+    (cf32 hi (+ (- s hi) e))))
+(fn mul-ds ((x CF32) (y CF32)) CF32
+  (let ((cx (* x.re 4097.0f))
+        (cy (* y.re 4097.0f))
+        (xh (- cx (- cx x.re)))
+        (yh (- cy (- cy y.re)))
+        (xl (- x.re xh))
+        (yl (- y.re yh))
+        (p (* x.re y.re))
+        (e (+ (- (* xh yh) p) (* xh yl) (* xl yh) (* xl yl) (* x.re y.im) (* x.im y.re)))
+        (hi (+ p e)))
+    (cf32 hi (+ (- p hi) e))))
 (kernel signal_generator_kernel
   (workgroup 256 1 1)
   (spec (N U64) (WAVE U64) (IS_COMPLEX Bool) (T Type))
@@ -42,7 +59,13 @@ constexpr const char* kSignalGeneratorKernelSource = R"samurai(
     (cyclesPerPeriod F32)
     (baseCycles      F32)
     (freqBlockHi     F32)
-    (freqBlockLo     F32))
+    (freqBlockLo     F32)
+    (timeLo          F32)
+    (dtLo            F32)
+    (durLo           F32)
+    (f0Lo            F32)
+    (rateLo          F32)
+    (periodLo        F32))
   (let ((idx gid.x))
     (when (< idx N)
       (when-const (== WAVE 6)
@@ -92,41 +115,31 @@ constexpr const char* kSignalGeneratorKernelSource = R"samurai(
               (when-const (== IS_COMPLEX 0) (store out idx v))
               (when-const (== IS_COMPLEX 1) (store out idx (cf32 v 0.0f)))))))
       (when-const (== WAVE 7)
-        (let ((idxLo (cast F32 (& idx 65535u64)))
-              (idxHi (cast F32 (>> idx 16u64)))
-              (fi (+ (* idxHi 65536.0f) idxLo))
-              (elapsed (* fi dt))
-              (totalT (+ chirpTime0 elapsed))
-              (pRatio (/ totalT chirpDur))
-              (pR (rint pRatio))
-              (periods (select (> pR pRatio) (- pR 1.0f) pR))
-              (remT (- totalT (* periods chirpDur)))
-              (bHi (* idxHi freqBlockHi))
-              (bLo (* idxHi freqBlockLo))
-              (bHiR (rint bHi))
-              (bHiF (select (> bHiR bHi) (- bHiR 1.0f) bHiR))
-              (linHi (* idxLo freqHi))
-              (linLo (* idxLo freqLo))
-              (linHiR (rint linHi))
-              (linHiF (select (> linHiR linHi) (- linHiR 1.0f) linHiR))
-              (quadCyc (* 0.5f (* chirpRate (* elapsed elapsed))))
-              (quadR (rint quadCyc))
-              (quadF (select (> quadR quadCyc) (- quadR 1.0f) quadR))
-              (rawNoWrap (+ phaseCycles0 (- bHi bHiF) bLo (- linHi linHiF) linLo (- quadCyc quadF)))
-              (segCyc (* (+ chirpF0 (* 0.5f (* chirpRate remT))) remT))
-              (segR (rint segCyc))
-              (segF (select (> segR segCyc) (- segR 1.0f) segR))
-              (rawWrap (+ baseCycles (* (- periods 1.0f) cyclesPerPeriod) (- segCyc segF)))
-              (raw (select (< periods 1.0f) rawNoWrap rawWrap))
-              (rawR (rint raw))
-              (rawF (select (> rawR raw) (- rawR 1.0f) rawR))
-              (cyc (- raw rawF))
-              (ang (* 6.283185307179586f cyc)))
-          (when-const (== IS_COMPLEX 0)
-            (store out idx (+ (* amplitude (cos ang)) dcOffset)))
-          (when-const (== IS_COMPLEX 1)
-            (store out idx (cf32 (+ (* amplitude (cos ang)) dcOffset)
-                                 (* amplitude (sin ang)))))))
+        (let ((n (add-ds (cf32 (cast F32 (& idx 65535u64)) 0.0f)
+                         (cf32 (* (cast F32 (>> idx 16u64)) 65536.0f) 0.0f)))
+              (total (add-ds (cf32 chirpTime0 timeLo) (mul-ds n (cf32 dt dtLo))))
+              (ratio (/ total.re chirpDur))
+              (near (rint ratio))
+              (periods (select (> near ratio) (- near 1.0f) near))
+              (dur (cf32 chirpDur durLo))
+              (remT (add-ds total (mul-ds (cf32 (- periods) 0.0f) dur))))
+          (when (< remT.re 0.0f)
+            (set! periods (- periods 1.0f))
+            (set! remT (add-ds remT dur)))
+          (when (or (> remT.re chirpDur) (and (== remT.re chirpDur) (>= remT.im durLo)))
+            (set! periods (+ periods 1.0f))
+            (set! remT (add-ds remT (cf32 (- chirpDur) (- durLo)))))
+          (let ((f0 (cf32 chirpF0 f0Lo))
+                (seg (mul-ds remT (add-ds f0 (mul-ds remT (cf32 chirpRate rateLo)))))
+                (wrapped (mul-ds (cf32 (- periods 1.0f) 0.0f) (cf32 cyclesPerPeriod periodLo)))
+                (raw (+ baseCycles (- seg.re (rint seg.re)) seg.im (- wrapped.re (rint wrapped.re)) wrapped.im))
+                (cyc (- raw (rint raw)))
+                (ang (* 6.283185307179586f cyc)))
+            (when-const (== IS_COMPLEX 0)
+              (store out idx (+ (* amplitude (cos ang)) dcOffset)))
+            (when-const (== IS_COMPLEX 1)
+              (store out idx (cf32 (+ (* amplitude (cos ang)) dcOffset)
+                                   (* amplitude (sin ang))))))))
       (when-const (== WAVE 5)
         (let ((maxF 3.402823466e+38f)
               (st0 (^ (+ (* (cast U32 idx) 747796405u32) 2891336453u32) seed))
@@ -190,6 +203,12 @@ struct SignalGenScalars {
     F32 baseCycles;
     F32 freqBlockHi;
     F32 freqBlockLo;
+    F32 timeLo;
+    F32 dtLo;
+    F32 durLo;
+    F32 f0Lo;
+    F32 rateLo;
+    F32 periodLo;
 };
 
 F64 WrapPhase(const F64 value, const F64 period) {
@@ -342,6 +361,9 @@ Result SignalGeneratorImplSamurai<D>::computeSubmit(const Handle& handle) {
 
     noiseSeed = noiseSeed * 1664525u + 1013904223u;
 
+    const auto low = [](F64 value) -> F32 {
+        return static_cast<F32>(value - static_cast<F64>(static_cast<F32>(value)));
+    };
     const SignalGenScalars scalars{
         static_cast<F32>(amplitude),
         static_cast<F32>(dcOffset),
@@ -355,11 +377,17 @@ Result SignalGeneratorImplSamurai<D>::computeSubmit(const Handle& handle) {
         static_cast<F32>(dtVal),
         static_cast<F32>(chirpDuration),
         static_cast<F32>(chirpStartFreq),
-        static_cast<F32>(chirpRateVal),
+        static_cast<F32>(0.5 * chirpRateVal),
         static_cast<F32>(cycPerPeriodFrac),
         static_cast<F32>(afterWrapFrac),
         freqBlockHi,
         freqBlockLo,
+        low(chirpTime),
+        low(dtVal),
+        low(chirpDuration),
+        low(chirpStartFreq),
+        low(0.5 * chirpRateVal),
+        low(cycPerPeriodFrac),
     };
 
     const Extent3D<U64> grid = {
