@@ -28,6 +28,7 @@ CyberEther builds a flowgraph of **blocks**. Each block owns one or more **modul
 | Default compositor | `include/jetstream/compositor.hh` | `src/compositor/default/` | `compositor` |
 | Viewports (window, headless, iOS, capture) | `include/jetstream/viewport/` | `src/viewport/` | `viewport` |
 | Agent tools | `include/jetstream/agent/` | `src/agent/` | `core` |
+| Out-of-tree plugins | `examples/plugins/blueprint/include/` | `examples/plugins/blueprint/src/` | `plugin` |
 | Tests | | `tests/`, `src/domains/**/{module,block}_tests.cc` | `testing` |
 
 Domains are `core`, `dsp`, `io`, `ml` and `visualization`. A new block or module goes in the domain where its siblings live. Its public header and private sources share the same `<domain>/<name>` path.
