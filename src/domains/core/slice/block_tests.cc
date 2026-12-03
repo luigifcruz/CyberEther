@@ -64,7 +64,7 @@ TEST_CASE_METHOD(FlowgraphFixture, "Slice block keeps contiguous copies on Vulka
                  "[modules][slice][block][Vulkan]") {
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
     REQUIRE_FALSE(Registry::ListAvailableModules("window", DeviceType::Vulkan, RuntimeType::NATIVE, "samurai").empty());
-    REQUIRE_FALSE(Registry::ListAvailableModules("slice", DeviceType::Vulkan, RuntimeType::NATIVE, "samurai").empty());
+    REQUIRE_FALSE(Registry::ListAvailableModules("slice", DeviceType::Vulkan, RuntimeType::NATIVE, "generic").empty());
     REQUIRE_FALSE(Registry::ListAvailableModules("duplicate", DeviceType::Vulkan, RuntimeType::NATIVE, "samurai").empty());
 
     Blocks::Window source;

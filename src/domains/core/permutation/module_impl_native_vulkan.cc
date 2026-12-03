@@ -18,6 +18,6 @@ Result PermutationImplNativeVulkan::computeSubmit(const VkCommandBuffer&) {
     return Result::SUCCESS;
 }
 
-JST_REGISTER_MODULE(PermutationImplNativeVulkan, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(PermutationImplNativeVulkan, DeviceType::Vulkan, RuntimeType::NATIVE, "generic");
 
 }  // namespace Jetstream::Modules

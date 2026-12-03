@@ -44,7 +44,7 @@ TEST_CASE("Signal attributes module updates output attributes without copying st
     REQUIRE_FALSE(Registry::ListAvailableModules("signal_attributes",
                                                  DeviceType::Vulkan,
                                                  RuntimeType::NATIVE,
-                                                 "samurai").empty());
+                                                 "generic").empty());
 #endif
 
     for (const auto& implementation : implementations) {

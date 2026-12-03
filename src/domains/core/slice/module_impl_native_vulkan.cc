@@ -18,6 +18,6 @@ Result SliceImplNativeVulkan::computeSubmit(const VkCommandBuffer&) {
     return Result::SUCCESS;
 }
 
-JST_REGISTER_MODULE(SliceImplNativeVulkan, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(SliceImplNativeVulkan, DeviceType::Vulkan, RuntimeType::NATIVE, "generic");
 
 }  // namespace Jetstream::Modules

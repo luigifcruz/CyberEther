@@ -132,8 +132,8 @@ TEST_CASE_METHOD(FlowgraphFixture, "Permutation block keeps contiguous copies on
                  "[modules][permutation][block][Vulkan]") {
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
     REQUIRE_FALSE(Registry::ListAvailableModules("window", DeviceType::Vulkan, RuntimeType::NATIVE, "samurai").empty());
-    REQUIRE_FALSE(Registry::ListAvailableModules("expand_dims", DeviceType::Vulkan, RuntimeType::NATIVE, "samurai").empty());
-    REQUIRE_FALSE(Registry::ListAvailableModules("permutation", DeviceType::Vulkan, RuntimeType::NATIVE, "samurai").empty());
+    REQUIRE_FALSE(Registry::ListAvailableModules("expand_dims", DeviceType::Vulkan, RuntimeType::NATIVE, "generic").empty());
+    REQUIRE_FALSE(Registry::ListAvailableModules("permutation", DeviceType::Vulkan, RuntimeType::NATIVE, "generic").empty());
     REQUIRE_FALSE(Registry::ListAvailableModules("duplicate", DeviceType::Vulkan, RuntimeType::NATIVE, "samurai").empty());
 
     Blocks::Window source;

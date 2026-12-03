@@ -1,14 +1,14 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include "compositor/default/presenters/flowgraph/editor/picker.hh"
+
+#include "jetstream/registry.hh"
+
 #include <algorithm>
 #include <memory>
 #include <set>
 #include <string>
 #include <vector>
-
-#include "jetstream/registry.hh"
-
-#include "compositor/default/presenters/flowgraph/editor/picker.hh"
 
 using namespace Jetstream;
 
@@ -51,11 +51,11 @@ struct ScopedTestRegistration {
 
 }  // namespace
 
-TEST_CASE("FlowgraphCatalogPresenter enumerates providers and runtimes unambiguously",
-          "[compositor][flowgraph][picker]") {
-    const std::string kType = "__picker_provider_test_block__";
+TEST_CASE("Picker labels every provider and runtime and prefers native generic targets",
+          "[core][compositor][picker]") {
+    const std::string kProviderBlock = "__picker_provider_test_block__";
     // Intentionally register non-generic provider before generic to verify deterministic ordering.
-    ScopedTestRegistration reg(kType, {
+    ScopedTestRegistration reg(kProviderBlock, {
         {DeviceType::CUDA, RuntimeType::NATIVE, "samurai"},
         {DeviceType::CUDA, RuntimeType::NATIVE, "generic"},
         {DeviceType::CPU, RuntimeType::PYTHON, "generic"},
@@ -64,8 +64,8 @@ TEST_CASE("FlowgraphCatalogPresenter enumerates providers and runtimes unambiguo
 
     FlowgraphCatalogPresenter presenter;
 
-    SECTION("buildDeviceOptions produces distinct labels and selects exactly one tuple") {
-        const auto options = presenter.buildDeviceOptions(kType,
+    SECTION("Device options have distinct labels and select only the current target") {
+        const auto options = presenter.buildDeviceOptions(kProviderBlock,
                                                           DeviceType::CUDA,
                                                           RuntimeType::NATIVE,
                                                           "samurai");
@@ -97,10 +97,10 @@ TEST_CASE("FlowgraphCatalogPresenter enumerates providers and runtimes unambiguo
         REQUIRE(selectedCount == 1);
     }
 
-    SECTION("buildBlockCatalog prefers Native + generic per device regardless of registration order") {
+    SECTION("The catalog defaults each device to its native generic target") {
         const auto catalog = presenter.buildBlockCatalog();
         const auto it = std::find_if(catalog.begin(), catalog.end(), [&](const auto& opt) {
-            return opt.type == kType;
+            return opt.type == kProviderBlock;
         });
         REQUIRE(it != catalog.end());
         REQUIRE(it->devices.size() == 2);
@@ -113,17 +113,17 @@ TEST_CASE("FlowgraphCatalogPresenter enumerates providers and runtimes unambiguo
     }
 }
 
-TEST_CASE("FlowgraphCatalogPresenter disambiguates when both runtime and provider vary on one device",
-          "[compositor][flowgraph][picker]") {
-    const std::string kType = "__picker_mixed_runtime_provider_test_block__";
-    ScopedTestRegistration reg(kType, {
+TEST_CASE("Picker labels runtime and provider when both vary on one device",
+          "[core][compositor][picker]") {
+    const std::string kMixedBlock = "__picker_mixed_runtime_provider_test_block__";
+    ScopedTestRegistration reg(kMixedBlock, {
         {DeviceType::CPU, RuntimeType::NATIVE, "generic"},
         {DeviceType::CPU, RuntimeType::PYTHON, "generic"},
         {DeviceType::CPU, RuntimeType::NATIVE, "samurai"},
     });
 
     FlowgraphCatalogPresenter presenter;
-    const auto options = presenter.buildDeviceOptions(kType,
+    const auto options = presenter.buildDeviceOptions(kMixedBlock,
                                                       DeviceType::CPU,
                                                       RuntimeType::PYTHON,
                                                       "generic");

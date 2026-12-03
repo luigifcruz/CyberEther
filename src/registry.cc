@@ -58,27 +58,72 @@ bool MatchesTarget(const Registry::ModuleRegistration& module,
            module.provider == provider;
 }
 
-bool ProvidesUnconditionalRequirements(const Registry::BlockRegistration& block,
-                                       const std::vector<Registry::ModuleRegistration>& modules,
-                                       const DeviceType device,
-                                       const RuntimeType runtime,
-                                       const ProviderType& provider) {
+bool ResolveModuleProvider(const std::vector<Registry::ModuleRegistration>& modules,
+                           const std::string& type,
+                           const DeviceType device,
+                           const RuntimeType runtime,
+                           const ProviderType& provider,
+                           ProviderType& resolved) {
+    for (const auto& candidate : {provider, ProviderType("generic")}) {
+        const auto available = std::find_if(
+            modules.begin(), modules.end(), [&](const auto& module) {
+                return module.type == type && MatchesTarget(module, device, runtime, candidate);
+            });
+        if (available != modules.end()) {
+            resolved = candidate;
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool ProvidesRequirements(const Registry::BlockRegistration& block,
+                          const std::vector<Registry::ModuleRegistration>& modules,
+                          const Registry::BlockTarget& target,
+                          const bool includeConditional) {
     for (const auto& requirement : block.moduleRequirements) {
-        if (requirement.conditional) {
+        if (requirement.conditional && !includeConditional) {
             continue;
         }
 
-        const auto available = std::find_if(
-            modules.begin(), modules.end(), [&](const auto& module) {
-                return module.type == requirement.type &&
-                       MatchesTarget(module, device, runtime, provider);
-            });
-        if (available == modules.end()) {
+        ProviderType resolved;
+        if (!ResolveModuleProvider(modules, requirement.type, target.device,
+                                   target.runtime, target.provider, resolved)) {
             return false;
         }
     }
 
     return true;
+}
+
+bool IsPreferredTarget(const Registry::BlockRegistration& block,
+                       const std::vector<Registry::ModuleRegistration>& modules,
+                       const Registry::BlockTarget& lhs,
+                       const Registry::BlockTarget& rhs) {
+    const bool lhsNative = lhs.runtime == RuntimeType::NATIVE;
+    const bool rhsNative = rhs.runtime == RuntimeType::NATIVE;
+    if (lhsNative != rhsNative) {
+        return lhsNative;
+    }
+
+    const bool lhsComplete = ProvidesRequirements(block, modules, lhs, true);
+    const bool rhsComplete = ProvidesRequirements(block, modules, rhs, true);
+    if (lhsComplete != rhsComplete) {
+        return lhsComplete;
+    }
+
+    const bool lhsGeneric = lhs.provider == "generic";
+    const bool rhsGeneric = rhs.provider == "generic";
+    if (lhsGeneric != rhsGeneric) {
+        return lhsGeneric;
+    }
+
+    if (lhs.runtime != rhs.runtime) {
+        return static_cast<U8>(lhs.runtime) < static_cast<U8>(rhs.runtime);
+    }
+
+    return lhs.provider < rhs.provider;
 }
 
 }  // namespace
@@ -127,6 +172,13 @@ struct Registry::Impl {
                        std::shared_ptr<Module>& module,
                        const std::shared_ptr<Flowgraph::Environment>& environment,
                        const std::shared_ptr<Flowgraph::View>& view);
+    Result buildBlockModule(const std::string& type,
+                            const DeviceType& device,
+                            const RuntimeType& runtime,
+                            const ProviderType& provider,
+                            std::shared_ptr<Module>& module,
+                            const std::shared_ptr<Flowgraph::Environment>& environment,
+                            const std::shared_ptr<Flowgraph::View>& view);
     Result buildBlock(const std::string& type, std::shared_ptr<Block>& block);
 
     std::mutex pendingRegistrationMutex;
@@ -459,42 +511,46 @@ std::vector<Registry::BlockTarget> Registry::Impl::listBlockTargets(const std::s
         }
     };
 
-    const auto unconditional = std::find_if(block->moduleRequirements.begin(),
-                                             block->moduleRequirements.end(),
-                                             [](const auto& requirement) {
-                                                 return !requirement.conditional;
-                                             });
-    if (block->moduleRequirements.empty()) {
+    const bool hasUnconditional = std::any_of(block->moduleRequirements.begin(),
+                                              block->moduleRequirements.end(),
+                                              [](const auto& requirement) {
+                                                  return !requirement.conditional;
+                                              });
+    if (!hasUnconditional) {
         addTarget(DeviceType::CPU, RuntimeType::NATIVE, "generic");
-    } else if (unconditional != block->moduleRequirements.end()) {
-        for (const auto& module : modules) {
-            if (module.type == unconditional->type) {
-                addTarget(module.device, module.runtime, module.provider);
-            }
-        }
-    } else {
-        addTarget(DeviceType::CPU, RuntimeType::NATIVE, "generic");
-        for (const auto& module : modules) {
-            const auto required = std::find_if(block->moduleRequirements.begin(),
-                                               block->moduleRequirements.end(),
-                                               [&](const auto& requirement) {
-                                                   return requirement.type == module.type;
-                                               });
-            if (required != block->moduleRequirements.end()) {
-                addTarget(module.device, module.runtime, module.provider);
-            }
+    }
+    for (const auto& module : modules) {
+        const auto required = std::find_if(block->moduleRequirements.begin(),
+                                           block->moduleRequirements.end(),
+                                           [&](const auto& requirement) {
+                                               return requirement.type == module.type;
+                                           });
+        if (required != block->moduleRequirements.end()) {
+            addTarget(module.device, module.runtime, module.provider);
         }
     }
 
     targets.erase(
         std::remove_if(targets.begin(), targets.end(), [&](const auto& target) {
-            return !ProvidesUnconditionalRequirements(*block,
-                                                      modules,
-                                                      target.device,
-                                                      target.runtime,
-                                                      target.provider);
+            return !ProvidesRequirements(*block, modules, target, false);
         }),
         targets.end());
+
+    std::vector<DeviceType> deviceOrder;
+    for (const auto& target : targets) {
+        if (std::find(deviceOrder.begin(), deviceOrder.end(), target.device) == deviceOrder.end()) {
+            deviceOrder.push_back(target.device);
+        }
+    }
+    const auto deviceRank = [&](const DeviceType device) {
+        return std::find(deviceOrder.begin(), deviceOrder.end(), device) - deviceOrder.begin();
+    };
+    std::stable_sort(targets.begin(), targets.end(), [&](const auto& lhs, const auto& rhs) {
+        if (lhs.device != rhs.device) {
+            return deviceRank(lhs.device) < deviceRank(rhs.device);
+        }
+        return IsPreferredTarget(*block, modules, lhs, rhs);
+    });
 
     return targets;
 }
@@ -555,6 +611,22 @@ Result Registry::Impl::buildModule(const std::string& type,
     }
 
     return InvokeFactory("Module", module, [&]() { return factory(environment, view); });
+}
+
+Result Registry::Impl::buildBlockModule(const std::string& type,
+                                        const DeviceType& device,
+                                        const RuntimeType& runtime,
+                                        const ProviderType& provider,
+                                        std::shared_ptr<Module>& module,
+                                        const std::shared_ptr<Flowgraph::Environment>& environment,
+                                        const std::shared_ptr<Flowgraph::View>& view) {
+    ProviderType resolved = provider;
+    {
+        std::lock_guard<std::mutex> guard(registrationsMutex);
+        ResolveModuleProvider(modules, type, device, runtime, provider, resolved);
+    }
+
+    return buildModule(type, device, runtime, resolved, module, environment, view);
 }
 
 Result Registry::Impl::buildBlock(const std::string& type, std::shared_ptr<Block>& block) {
@@ -682,6 +754,18 @@ Result Registry::BuildModule(const std::string& type,
                              const std::shared_ptr<Flowgraph::View>& view) {
     JST_CHECK(registry().drainStaticRegistrations());
     JST_CHECK(registry().buildModule(type, device, runtime, provider, module, environment, view));
+    return Result::SUCCESS;
+}
+
+Result Registry::BuildBlockModule(const std::string& type,
+                                  const DeviceType& device,
+                                  const RuntimeType& runtime,
+                                  const ProviderType& provider,
+                                  std::shared_ptr<Module>& module,
+                                  const std::shared_ptr<Flowgraph::Environment>& environment,
+                                  const std::shared_ptr<Flowgraph::View>& view) {
+    JST_CHECK(registry().drainStaticRegistrations());
+    JST_CHECK(registry().buildBlockModule(type, device, runtime, provider, module, environment, view));
     return Result::SUCCESS;
 }
 

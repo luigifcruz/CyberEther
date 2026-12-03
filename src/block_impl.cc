@@ -49,13 +49,13 @@ Result Block::Impl::moduleCreate(const std::string name,
     // Build module from registry.
 
     std::shared_ptr<Module> module;
-    JST_CHECK(Registry::BuildModule(config->type(),
-                                    _device,
-                                    _runtime,
-                                    _provider,
-                                    module,
-                                    _context->impl->environment,
-                                    _context->impl->view));
+    JST_CHECK(Registry::BuildBlockModule(config->type(),
+                                         _device,
+                                         _runtime,
+                                         _provider,
+                                         module,
+                                         _context->impl->environment,
+                                         _context->impl->view));
     module->impl->_configChangesPending = _configChangesPending;
     // Clone input tensors to give each module an independent layout.
 

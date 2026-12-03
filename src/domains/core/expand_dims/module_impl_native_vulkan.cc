@@ -18,6 +18,6 @@ Result ExpandDimsImplNativeVulkan::computeSubmit(const VkCommandBuffer&) {
     return Result::SUCCESS;
 }
 
-JST_REGISTER_MODULE(ExpandDimsImplNativeVulkan, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(ExpandDimsImplNativeVulkan, DeviceType::Vulkan, RuntimeType::NATIVE, "generic");
 
 }  // namespace Jetstream::Modules

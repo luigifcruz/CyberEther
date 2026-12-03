@@ -60,7 +60,7 @@ TEST_CASE_METHOD(FlowgraphFixture, "Reshape block keeps contiguous copies on Vul
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
     REQUIRE_FALSE(Registry::ListAvailableModules("window", DeviceType::Vulkan, RuntimeType::NATIVE, "samurai").empty());
     REQUIRE_FALSE(Registry::ListAvailableModules("duplicate", DeviceType::Vulkan, RuntimeType::NATIVE, "samurai").empty());
-    REQUIRE_FALSE(Registry::ListAvailableModules("reshape", DeviceType::Vulkan, RuntimeType::NATIVE, "samurai").empty());
+    REQUIRE_FALSE(Registry::ListAvailableModules("reshape", DeviceType::Vulkan, RuntimeType::NATIVE, "generic").empty());
 
     Blocks::Window source;
     source.size = 8;

@@ -108,6 +108,13 @@ class JETSTREAM_API Registry {
                                std::shared_ptr<Module>& module,
                                const std::shared_ptr<Flowgraph::Environment>& environment = nullptr,
                                const std::shared_ptr<Flowgraph::View>& view = nullptr);
+    static Result BuildBlockModule(const std::string& type,
+                                   const DeviceType& device,
+                                   const RuntimeType& runtime,
+                                   const ProviderType& provider,
+                                   std::shared_ptr<Module>& module,
+                                   const std::shared_ptr<Flowgraph::Environment>& environment = nullptr,
+                                   const std::shared_ptr<Flowgraph::View>& view = nullptr);
     static Result BuildBlock(const std::string& type, std::shared_ptr<Block>& block);
 
  private:

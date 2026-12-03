@@ -18,6 +18,6 @@ Result FlattenImplNativeVulkan::computeSubmit(const VkCommandBuffer&) {
     return Result::SUCCESS;
 }
 
-JST_REGISTER_MODULE(FlattenImplNativeVulkan, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(FlattenImplNativeVulkan, DeviceType::Vulkan, RuntimeType::NATIVE, "generic");
 
 }  // namespace Jetstream::Modules
