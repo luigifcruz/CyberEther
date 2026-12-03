@@ -275,21 +275,6 @@ class Optimizer {
             } else if (in.op == OpCode::Gt || in.op == OpCode::Ge ||
                        in.op == OpCode::Lt || in.op == OpCode::Le) {
                 cmps[in.id] = {in.op, in.args[0], in.args[1]};
-            } else if (in.op == OpCode::Select && IsIRFloat(in.type)) {
-                if (const auto cit = cmps.find(in.args[0]); cit != cmps.end()) {
-                    const auto& c = cit->second;
-                    const ValueId tVal = in.args[1];
-                    const ValueId fVal = in.args[2];
-                    if (((c.op == OpCode::Gt || c.op == OpCode::Ge) && c.a == tVal && c.b == fVal) ||
-                        ((c.op == OpCode::Lt || c.op == OpCode::Le) && c.a == fVal && c.b == tVal)) {
-                        in.op = OpCode::Max;
-                        in.args = {tVal, fVal};
-                    } else if (((c.op == OpCode::Lt || c.op == OpCode::Le) && c.a == tVal && c.b == fVal) ||
-                               ((c.op == OpCode::Gt || c.op == OpCode::Ge) && c.a == fVal && c.b == tVal)) {
-                        in.op = OpCode::Min;
-                        in.args = {tVal, fVal};
-                    }
-                }
             }
 
             if (in.op == OpCode::Add && IsIRInt(in.type)) {
