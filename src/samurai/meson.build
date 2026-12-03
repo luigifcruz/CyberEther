@@ -1,9 +1,13 @@
-subdir('ptx')
-subdir('spirv')
+if cfg_lst.get('JETSTREAM_BACKEND_CUDA_AVAILABLE', false) or cfg_lst.get('JETSTREAM_BACKEND_VULKAN_AVAILABLE', false)
+    cfg_lst.set('JETSTREAM_SAMURAI_AVAILABLE', true)
 
-src_lst += files([
-    'samurai.cc',
-    'sexpr.cc',
-    'frontend.cc',
-    'optimizer.cc',
-])
+    subdir('ptx')
+    subdir('spirv')
+
+    src_lst += files([
+        'samurai.cc',
+        'sexpr.cc',
+        'frontend.cc',
+        'optimizer.cc',
+    ])
+endif

@@ -11,6 +11,8 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "samurai/spirv/constants.hh"
+
 namespace Jetstream {
 
 struct NativeVulkanRuntimeContext::Impl {
@@ -33,7 +35,11 @@ struct NativeVulkanRuntimeContext::Impl {
 
 namespace {
 
+namespace spv = detail::samurai::Spirv::spv;
+
 constexpr U32 kSetsPerDescriptorPool = 32;
+constexpr U32 kSubgroupNativeIntWidth = 32;
+constexpr U32 kHalfFloatWidth = 16;
 
 bool BindingsEqual(const std::vector<NativeVulkanRuntimeContext::BufferBinding>& a,
                    const std::vector<NativeVulkanRuntimeContext::BufferBinding>& b) {
@@ -192,35 +198,35 @@ Result NativeVulkanRuntimeContext::createKernelFromSpirv(const std::string& name
     bool needsSubgroupExtended = false;
     bool needsPtrAddr = false;
     std::unordered_set<U32> extendedTypes;
-    if (spirv.size() >= 5 && spirv[0] == 0x07230203u) {
-        std::size_t idx = 5;
+    if (spirv.size() >= spv::HeaderWordCount && spirv[0] == spv::MagicNumber) {
+        std::size_t idx = spv::HeaderWordCount;
         while (idx < spirv.size()) {
             const U32 word = spirv[idx];
-            const U32 wc = word >> 16;
-            const U32 op = word & 0xFFFFu;
+            const U32 wc = word >> spv::WordCountShift;
+            const U32 op = word & spv::OpCodeMask;
             if (wc == 0 || idx + wc > spirv.size()) {
                 break;
             }
-            if (op == 17u && wc >= 2) {  // OpCapability
+            if (op == spv::OpCapability && wc >= 2) {
                 switch (spirv[idx + 1]) {
-                    case 10u: needsFloat64 = true; break;          // Float64
-                    case 11u: needsInt64 = true; break;            // Int64
-                    case 22u: needsInt16 = true; break;            // Int16
-                    case 39u: needsInt8 = true; break;             // Int8
-                    case 61u: needsSubgroupBasic = true; break;    // GroupNonUniform
-                    case 64u: needsSubgroupBallot = true; break;   // GroupNonUniformBallot
-                    case 65u: needsSubgroupShuffle = true; break;  // GroupNonUniformShuffle
-                    case 4433u: needsBuf16 = true; break;          // StorageBuffer16BitAccess
-                    case 4435u: needsPushConst16 = true; break;    // StoragePushConstant16
-                    case 4448u: needsBuf8 = true; break;           // StorageBuffer8BitAccess
-                    case 4450u: needsPushConst8 = true; break;     // StoragePushConstant8
-                    case 5347u: needsPtrAddr = true; break;        // PhysicalStorageBufferAddresses
+                    case spv::CapFloat64: needsFloat64 = true; break;
+                    case spv::CapInt64: needsInt64 = true; break;
+                    case spv::CapInt16: needsInt16 = true; break;
+                    case spv::CapInt8: needsInt8 = true; break;
+                    case spv::CapGroupNonUniform: needsSubgroupBasic = true; break;
+                    case spv::CapGroupNonUniformBallot: needsSubgroupBallot = true; break;
+                    case spv::CapGroupNonUniformShuffle: needsSubgroupShuffle = true; break;
+                    case spv::CapStorageBuffer16BitAccess: needsBuf16 = true; break;
+                    case spv::CapStoragePushConstant16: needsPushConst16 = true; break;
+                    case spv::CapStorageBuffer8BitAccess: needsBuf8 = true; break;
+                    case spv::CapStoragePushConstant8: needsPushConst8 = true; break;
+                    case spv::CapPhysicalStorageBufferAddresses: needsPtrAddr = true; break;
                     default: break;
                 }
-            } else if (((op == 21u && spirv[idx + 2] != 32u) ||
-                        (op == 22u && spirv[idx + 2] == 16u)) && wc >= 3) {  // Extended subgroup types: I8/I16/I64, F16
+            } else if (((op == spv::OpTypeInt && spirv[idx + 2] != kSubgroupNativeIntWidth) ||
+                        (op == spv::OpTypeFloat && spirv[idx + 2] == kHalfFloatWidth)) && wc >= 3) {
                 extendedTypes.insert(spirv[idx + 1]);
-            } else if (op == 345u && wc >= 3 && extendedTypes.contains(spirv[idx + 1])) {  // OpGroupNonUniformShuffle
+            } else if (op == spv::OpGroupNonUniformShuffle && wc >= 3 && extendedTypes.contains(spirv[idx + 1])) {
                 needsSubgroupExtended = true;
             }
             idx += wc;

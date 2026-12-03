@@ -1,4 +1,5 @@
 #include "samurai/spirv/backend.hh"
+#include "samurai/spirv/constants.hh"
 
 #include <bit>
 #include <cstdint>
@@ -12,163 +13,6 @@
 namespace Jetstream::detail::samurai::Spirv {
 
 namespace {
-
-namespace spv {
-constexpr U32 MagicNumber = 0x07230203u;
-constexpr U32 Version15   = 0x00010500u;
-
-constexpr U16 OpExtension = 10;
-constexpr U16 OpExtInstImport = 11;
-constexpr U16 OpExtInst = 12;
-constexpr U16 OpMemoryModel = 14;
-constexpr U16 OpEntryPoint = 15;
-constexpr U16 OpExecutionMode = 16;
-constexpr U16 OpCapability = 17;
-constexpr U16 OpTypeVoid = 19;
-constexpr U16 OpTypeBool = 20;
-constexpr U16 OpTypeInt = 21;
-constexpr U16 OpTypeFloat = 22;
-constexpr U16 OpTypeVector = 23;
-constexpr U16 OpTypeArray = 28;
-constexpr U16 OpTypeRuntimeArray = 29;
-constexpr U16 OpTypeStruct = 30;
-constexpr U16 OpTypePointer = 32;
-constexpr U16 OpTypeFunction = 33;
-constexpr U16 OpConstantTrue = 41;
-constexpr U16 OpConstantFalse = 42;
-constexpr U16 OpConstant = 43;
-constexpr U16 OpFunction = 54;
-constexpr U16 OpFunctionEnd = 56;
-constexpr U16 OpVariable = 59;
-constexpr U16 OpLoad = 61;
-constexpr U16 OpStore = 62;
-constexpr U16 OpAccessChain = 65;
-constexpr U16 OpDecorate = 71;
-constexpr U16 OpMemberDecorate = 72;
-constexpr U16 OpCompositeConstruct = 80;
-constexpr U16 OpCompositeExtract = 81;
-constexpr U16 OpConvertFToU = 109;
-constexpr U16 OpConvertFToS = 110;
-constexpr U16 OpConvertSToF = 111;
-constexpr U16 OpConvertUToF = 112;
-constexpr U16 OpUConvert = 113;
-constexpr U16 OpSConvert = 114;
-constexpr U16 OpFConvert = 115;
-constexpr U16 OpConvertUToPtr = 120;
-constexpr U16 OpBitcast = 124;
-constexpr U16 OpSNegate = 126;
-constexpr U16 OpFNegate = 127;
-constexpr U16 OpIAdd = 128;
-constexpr U16 OpFAdd = 129;
-constexpr U16 OpISub = 130;
-constexpr U16 OpFSub = 131;
-constexpr U16 OpIMul = 132;
-constexpr U16 OpFMul = 133;
-constexpr U16 OpUDiv = 134;
-constexpr U16 OpSDiv = 135;
-constexpr U16 OpFDiv = 136;
-constexpr U16 OpUMod = 137;
-constexpr U16 OpSRem = 138;
-constexpr U16 OpSelect = 169;
-constexpr U16 OpLogicalOr = 166;
-constexpr U16 OpLogicalAnd = 167;
-constexpr U16 OpLogicalNot = 168;
-constexpr U16 OpIsNan = 156;
-constexpr U16 OpIsInf = 157;
-constexpr U16 OpIEqual = 170;
-constexpr U16 OpINotEqual = 171;
-constexpr U16 OpUGreaterThan = 172;
-constexpr U16 OpSGreaterThan = 173;
-constexpr U16 OpUGreaterThanEqual = 174;
-constexpr U16 OpSGreaterThanEqual = 175;
-constexpr U16 OpULessThan = 176;
-constexpr U16 OpSLessThan = 177;
-constexpr U16 OpULessThanEqual = 178;
-constexpr U16 OpSLessThanEqual = 179;
-constexpr U16 OpFOrdEqual = 180;
-constexpr U16 OpFOrdNotEqual = 182;
-constexpr U16 OpFUnordNotEqual = 183;
-constexpr U16 OpFOrdLessThan = 184;
-constexpr U16 OpFOrdGreaterThan = 186;
-constexpr U16 OpFOrdLessThanEqual = 188;
-constexpr U16 OpFOrdGreaterThanEqual = 190;
-constexpr U16 OpShiftRightLogical = 194;
-constexpr U16 OpShiftRightArithmetic = 195;
-constexpr U16 OpShiftLeftLogical = 196;
-constexpr U16 OpBitwiseOr = 197;
-constexpr U16 OpBitwiseXor = 198;
-constexpr U16 OpBitwiseAnd = 199;
-constexpr U16 OpBitCount = 205;
-constexpr U16 OpControlBarrier = 224;
-constexpr U16 OpAtomicIAdd = 234;
-constexpr U16 OpLoopMerge = 246;
-constexpr U16 OpSelectionMerge = 247;
-constexpr U16 OpLabel = 248;
-constexpr U16 OpBranch = 249;
-constexpr U16 OpBranchConditional = 250;
-constexpr U16 OpReturn = 253;
-constexpr U16 OpGroupNonUniformBallot = 339;
-constexpr U16 OpGroupNonUniformShuffle = 345;
-
-constexpr U32 CapShader = 1;
-constexpr U32 CapFloat64 = 10;
-constexpr U32 CapInt64 = 11;
-constexpr U32 CapInt16 = 22;
-constexpr U32 CapInt8 = 39;
-constexpr U32 CapGroupNonUniform = 61;
-constexpr U32 CapGroupNonUniformBallot = 64;
-constexpr U32 CapGroupNonUniformShuffle = 65;
-constexpr U32 CapStorageBuffer16BitAccess = 4433;
-constexpr U32 CapStorageBuffer8BitAccess = 4448;
-constexpr U32 CapPhysicalStorageBufferAddresses = 5347;
-
-constexpr U32 AddrLogical = 0;
-constexpr U32 AddrPhysicalStorageBuffer64 = 5348;
-constexpr U32 MemGLSL450 = 1;
-
-constexpr U32 ExecModelGLCompute = 5;
-constexpr U32 ExecModeLocalSize = 17;
-
-constexpr U32 SCInput = 1;
-constexpr U32 SCWorkgroup = 4;
-constexpr U32 SCFunction = 7;
-constexpr U32 SCPushConstant = 9;
-constexpr U32 SCStorageBuffer = 12;
-constexpr U32 SCPhysicalStorageBuffer = 5349;
-
-constexpr U32 DecBlock = 2;
-constexpr U32 DecArrayStride = 6;
-constexpr U32 DecBuiltIn = 11;
-constexpr U32 DecBinding = 33;
-constexpr U32 DecDescriptorSet = 34;
-constexpr U32 DecOffset = 35;
-
-constexpr U32 BIWorkgroupId = 26;
-constexpr U32 BILocalInvocationId = 27;
-constexpr U32 BIGlobalInvocationId = 28;
-
-constexpr U32 GLSL_RoundEven = 2;
-constexpr U32 GLSL_FAbs = 4;
-constexpr U32 GLSL_SAbs = 5;
-constexpr U32 GLSL_Sin  = 13;
-constexpr U32 GLSL_Cos  = 14;
-constexpr U32 GLSL_Tanh = 21;
-constexpr U32 GLSL_Sqrt = 31;
-constexpr U32 GLSL_FMin = 37;
-constexpr U32 GLSL_UMin = 38;
-constexpr U32 GLSL_SMin = 39;
-constexpr U32 GLSL_FMax = 40;
-constexpr U32 GLSL_UMax = 41;
-constexpr U32 GLSL_SMax = 42;
-
-constexpr U32 MemAligned = 0x2;
-
-constexpr U32 ScopeDevice = 1;
-constexpr U32 ScopeWorkgroup = 2;
-constexpr U32 ScopeSubgroup = 3;
-constexpr U32 SemAcquireReleaseWorkgroup = 0x108;
-constexpr U32 SemNone = 0;
-}  // namespace spv
 
 class Emitter {
  public:
@@ -399,7 +243,7 @@ class Emitter {
 
     static void pushOp(std::vector<U32>& dst, const U16 op, const std::vector<U32>& ops) {
         const U32 wc = static_cast<U32>(ops.size() + 1);
-        dst.push_back((wc << 16) | op);
+        dst.push_back((wc << spv::WordCountShift) | op);
         for (const U32 w : ops) dst.push_back(w);
     }
 

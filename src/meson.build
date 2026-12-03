@@ -3,12 +3,12 @@ subdir('memory')
 subdir('tools')
 subdir('viewport')
 subdir('render')
+subdir('samurai')
 subdir('domains')
 subdir('platform')
 subdir('agent')
 subdir('compositor')
 subdir('superluminal')
-subdir('samurai')
 subdir('runtime')
 
 if jst_is_browser

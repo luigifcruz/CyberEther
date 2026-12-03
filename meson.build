@@ -333,5 +333,6 @@ summary({
     'buildtype': get_option('buildtype'),
     'crossbuild': jst_is_crossbuild,
     'superluminal': cfg_lst.get('JETSTREAM_SUPERLUMINAL_AVAILABLE', false),
+    'samurai': cfg_lst.get('JETSTREAM_SAMURAI_AVAILABLE', false),
     'python bindings': cfg_lst.get('JETSTREAM_SUPERLUMINAL_PYTHON_AVAILABLE', false),
 }, section: 'General', bool_yn: true)

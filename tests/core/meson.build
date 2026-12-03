@@ -106,9 +106,6 @@ core_test_domains = {
         'runtime/native.cc',
         'runtime/python.cc',
     ],
-    'samurai': [
-        'samurai/compiler.cc',
-    ],
     'serialization': [
         'serialization/interface_format.cc',
         'serialization/conversions.cc',
@@ -150,6 +147,10 @@ if not jst_is_windows
             'compositor/agent_responsiveness.cc',
         ],
     }
+endif
+
+if cfg_lst.get('JETSTREAM_SAMURAI_AVAILABLE', false)
+    core_test_domains += {'samurai': ['samurai/compiler.cc']}
 endif
 
 core_test_targets = []
