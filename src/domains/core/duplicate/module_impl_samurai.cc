@@ -75,14 +75,17 @@ struct DuplicateScalars {
 
 }  // namespace
 
+template<DeviceType D>
 struct DuplicateImplSamurai : public DuplicateImpl,
-                                    public SamuraiRuntimeContext,
-                                    public Scheduler::Context {
+                              public SamuraiRuntimeContext<D>,
+                              public Scheduler::Context {
  public:
+    using Handle = typename SamuraiRuntimeContext<D>::Handle;
+
     Result validate() final;
     Result create() final;
     Result computeInitialize() override;
-    Result computeSubmit(void* submitContext) override;
+    Result computeSubmit(const Handle& handle) override;
     Result computeDeinitialize() override;
 
  private:
@@ -93,7 +96,8 @@ struct DuplicateImplSamurai : public DuplicateImpl,
     Tensor strideTensor;
 };
 
-Result DuplicateImplSamurai::validate() {
+template<DeviceType D>
+Result DuplicateImplSamurai<D>::validate() {
     const auto previousTargetDevice = validatedTargetDevice;
     JST_CHECK(DuplicateImpl::validate());
 
@@ -125,7 +129,8 @@ Result DuplicateImplSamurai::validate() {
     return Result::ERROR;
 }
 
-Result DuplicateImplSamurai::create() {
+template<DeviceType D>
+Result DuplicateImplSamurai<D>::create() {
     if (device() == DeviceType::Vulkan && validatedTargetDevice == DeviceType::CPU) {
         input = inputs().at("buffer").tensor;
 
@@ -149,7 +154,8 @@ Result DuplicateImplSamurai::create() {
     return DuplicateImpl::create();
 }
 
-Result DuplicateImplSamurai::computeInitialize() {
+template<DeviceType D>
+Result DuplicateImplSamurai<D>::computeInitialize() {
     requiresKernel = !(input.contiguous() && input.sizeBytes() == input.buffer().sizeBytes());
 
     if (!requiresKernel) {
@@ -177,19 +183,20 @@ Result DuplicateImplSamurai::computeInitialize() {
     JST_CHECK(strideTensor.copyFrom(strideCpu));
 
     wordSize = SelectWordSize(input);
-    JST_CHECK(createKernel(kKernelName, BuildDuplicateSamuraiSource(wordSize)));
+    JST_CHECK(this->createKernel(kKernelName, BuildDuplicateSamuraiSource(wordSize)));
     kernelCreated = true;
 
     return Result::SUCCESS;
 }
 
-Result DuplicateImplSamurai::computeSubmit(void* submitContext) {
+template<DeviceType D>
+Result DuplicateImplSamurai<D>::computeSubmit(const Handle& handle) {
     if (input.size() == 0) {
         return Result::SUCCESS;
     }
 
     if (!requiresKernel) {
-        return staging.copyFrom(input, submitContext);
+        return staging.copyFrom(input, handle);
     }
 
     const DuplicateScalars scalars{
@@ -204,14 +211,15 @@ Result DuplicateImplSamurai::computeSubmit(void* submitContext) {
         1,
         1,
     };
-    return scheduleKernel(kKernelName, submitContext, grid,
-                          {&input, &staging, &shapeTensor, &strideTensor},
-                          &scalars, offsetof(DuplicateScalars, rank) + sizeof(I32));
+    return this->scheduleKernel(kKernelName, handle, grid,
+                                {&input, &staging, &shapeTensor, &strideTensor},
+                                &scalars, offsetof(DuplicateScalars, rank) + sizeof(I32));
 }
 
-Result DuplicateImplSamurai::computeDeinitialize() {
+template<DeviceType D>
+Result DuplicateImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(destroyKernel(kKernelName));
+        JST_CHECK(this->destroyKernel(kKernelName));
     }
     kernelCreated = false;
     shapeTensor = {};
@@ -220,10 +228,10 @@ Result DuplicateImplSamurai::computeDeinitialize() {
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(DuplicateImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(DuplicateImplSamurai<DeviceType::CUDA>, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(DuplicateImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(DuplicateImplSamurai<DeviceType::Vulkan>, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

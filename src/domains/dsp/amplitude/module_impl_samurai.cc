@@ -95,14 +95,17 @@ struct AmplitudeScalars {
 
 }  // namespace
 
+template<DeviceType D>
 struct AmplitudeImplSamurai : public AmplitudeImpl,
-                                    public SamuraiRuntimeContext,
-                                    public Scheduler::Context {
+                              public SamuraiRuntimeContext<D>,
+                              public Scheduler::Context {
  public:
+    using Handle = typename SamuraiRuntimeContext<D>::Handle;
+
     Result validate() final;
     Result create() final;
     Result computeInitialize() override;
-    Result computeSubmit(void* submitContext) override;
+    Result computeSubmit(const Handle& handle) override;
     Result computeDeinitialize() override;
 
  private:
@@ -110,7 +113,8 @@ struct AmplitudeImplSamurai : public AmplitudeImpl,
     Samurai::SpecMap specs;
 };
 
-Result AmplitudeImplSamurai::validate() {
+template<DeviceType D>
+Result AmplitudeImplSamurai<D>::validate() {
     JST_CHECK(AmplitudeImpl::validate());
 
     if (!inputs().contains("signal")) {
@@ -139,7 +143,8 @@ Result AmplitudeImplSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result AmplitudeImplSamurai::create() {
+template<DeviceType D>
+Result AmplitudeImplSamurai<D>::create() {
     JST_CHECK(AmplitudeImpl::create());
 
     specs = {
@@ -154,13 +159,15 @@ Result AmplitudeImplSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result AmplitudeImplSamurai::computeInitialize() {
-    JST_CHECK(createKernel(kKernelName, kKernelSource, specs));
+template<DeviceType D>
+Result AmplitudeImplSamurai<D>::computeInitialize() {
+    JST_CHECK(this->createKernel(kKernelName, kKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
 
-Result AmplitudeImplSamurai::computeSubmit(void* submitContext) {
+template<DeviceType D>
+Result AmplitudeImplSamurai<D>::computeSubmit(const Handle& handle) {
     const U64 elementCount = output.size();
     if (elementCount == 0) {
         return Result::SUCCESS;
@@ -172,23 +179,24 @@ Result AmplitudeImplSamurai::computeSubmit(void* submitContext) {
         1,
         1,
     };
-    return scheduleKernel(kKernelName, submitContext, grid, {&input, &output},
-                          &scalars, sizeof(scalars));
+    return this->scheduleKernel(kKernelName, handle, grid, {&input, &output},
+                                &scalars, sizeof(scalars));
 }
 
-Result AmplitudeImplSamurai::computeDeinitialize() {
+template<DeviceType D>
+Result AmplitudeImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(destroyKernel(kKernelName));
+        JST_CHECK(this->destroyKernel(kKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(AmplitudeImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(AmplitudeImplSamurai<DeviceType::CUDA>, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(AmplitudeImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(AmplitudeImplSamurai<DeviceType::Vulkan>, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

@@ -222,14 +222,17 @@ struct ShiftScalars {
 
 }  // namespace
 
+template<DeviceType D>
 struct RationalResamplerImplSamurai : public RationalResamplerImpl,
-                                            public SamuraiRuntimeContext,
-                                            public Scheduler::Context {
+                                      public SamuraiRuntimeContext<D>,
+                                      public Scheduler::Context {
  public:
+    using Handle = typename SamuraiRuntimeContext<D>::Handle;
+
     Result validate() final;
     Result create() final;
     Result computeInitialize() override;
-    Result computeSubmit(void* submitContext) override;
+    Result computeSubmit(const Handle& handle) override;
     Result computeDeinitialize() override;
 
  private:
@@ -252,7 +255,8 @@ struct RationalResamplerImplSamurai : public RationalResamplerImpl,
     Samurai::SpecMap shiftSpecs;
 };
 
-Result RationalResamplerImplSamurai::validate() {
+template<DeviceType D>
+Result RationalResamplerImplSamurai<D>::validate() {
     JST_CHECK(RationalResamplerImpl::validate());
 
     if (!inputs().contains("buffer")) {
@@ -281,7 +285,8 @@ Result RationalResamplerImplSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result RationalResamplerImplSamurai::create() {
+template<DeviceType D>
+Result RationalResamplerImplSamurai<D>::create() {
     JST_CHECK(RationalResamplerImpl::create());
 
     // Build polyphase coefficients on host in F64 and upload without retaining a host copy.
@@ -429,12 +434,13 @@ Result RationalResamplerImplSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result RationalResamplerImplSamurai::computeInitialize() {
+template<DeviceType D>
+Result RationalResamplerImplSamurai<D>::computeInitialize() {
     auto cleanup = [&]() {
-        destroyKernel(kProduceKernelName);
-        destroyKernel(kHistoryKernelName);
-        destroyKernel(kEmitKernelName);
-        destroyKernel(kShiftKernelName);
+        this->destroyKernel(kProduceKernelName);
+        this->destroyKernel(kHistoryKernelName);
+        this->destroyKernel(kEmitKernelName);
+        this->destroyKernel(kShiftKernelName);
     };
 
     std::string histSrc = kHistoryKernelSource;
@@ -444,10 +450,10 @@ Result RationalResamplerImplSamurai::computeInitialize() {
     const auto pos = histSrc.find("(begin-zero)");
     histSrc.replace(pos, 12, zeroStmt);
 
-    JST_CHECK(createKernel(kProduceKernelName, kProduceKernelSource, produceSpecs));
-    if (createKernel(kHistoryKernelName, histSrc, historySpecs) != Result::SUCCESS ||
-        createKernel(kEmitKernelName, kEmitKernelSource, emitSpecs) != Result::SUCCESS ||
-        createKernel(kShiftKernelName, kShiftKernelSource, shiftSpecs) != Result::SUCCESS) {
+    JST_CHECK(this->createKernel(kProduceKernelName, kProduceKernelSource, produceSpecs));
+    if (this->createKernel(kHistoryKernelName, histSrc, historySpecs) != Result::SUCCESS ||
+                           this->createKernel(kEmitKernelName, kEmitKernelSource, emitSpecs) != Result::SUCCESS ||
+                           this->createKernel(kShiftKernelName, kShiftKernelSource, shiftSpecs) != Result::SUCCESS) {
         cleanup();
         return Result::ERROR;
     }
@@ -456,7 +462,8 @@ Result RationalResamplerImplSamurai::computeInitialize() {
     return Result::SUCCESS;
 }
 
-Result RationalResamplerImplSamurai::computeSubmit(void* submitContext) {
+template<DeviceType D>
+Result RationalResamplerImplSamurai<D>::computeSubmit(const Handle& handle) {
     JST_CHECK(updateSampleRate());
 
     const U64 totalDuration = plan.batchCount * plan.duration;
@@ -487,9 +494,9 @@ Result RationalResamplerImplSamurai::computeSubmit(void* submitContext) {
             1,
             1,
         };
-        JST_CHECK(scheduleKernel(kProduceKernelName, submitContext, prodGrid,
-                                 {&liveInput, &histIn, &coefficients, &pendCur},
-                                 &scalars, sizeof(scalars)));
+        JST_CHECK(this->scheduleKernel(kProduceKernelName, handle, prodGrid,
+                                       {&liveInput, &histIn, &coefficients, &pendCur},
+                                       &scalars, sizeof(scalars)));
     }
 
     const U64 totalHist = plan.laneCount * (plan.phaseLength - 1);
@@ -504,9 +511,9 @@ Result RationalResamplerImplSamurai::computeSubmit(void* submitContext) {
             1,
             1,
         };
-        JST_CHECK(scheduleKernel(kHistoryKernelName, submitContext, histGrid,
-                                 {&liveInput, &histIn, &histOut},
-                                 &histScalars, sizeof(histScalars)));
+        JST_CHECK(this->scheduleKernel(kHistoryKernelName, handle, histGrid,
+                                       {&liveInput, &histIn, &histOut},
+                                       &histScalars, sizeof(histScalars)));
     }
 
     firstRun = false;
@@ -525,8 +532,8 @@ Result RationalResamplerImplSamurai::computeSubmit(void* submitContext) {
             1,
             1,
         };
-        JST_CHECK(scheduleKernel(kEmitKernelName, submitContext, emitGrid,
-                                 {&pendCur, &output}));
+        JST_CHECK(this->scheduleKernel(kEmitKernelName, handle, emitGrid,
+                                       {&pendCur, &output}));
     }
 
     const U64 remaining = newCount - plan.outputPerLane;
@@ -538,9 +545,9 @@ Result RationalResamplerImplSamurai::computeSubmit(void* submitContext) {
             1,
             1,
         };
-        JST_CHECK(scheduleKernel(kShiftKernelName, submitContext, shiftGrid,
-                                 {&pendCur, &pendAlt},
-                                 &shiftScalars, sizeof(shiftScalars)));
+        JST_CHECK(this->scheduleKernel(kShiftKernelName, handle, shiftGrid,
+                                       {&pendCur, &pendAlt},
+                                       &shiftScalars, sizeof(shiftScalars)));
         pendingParity = !pendingParity;
     }
 
@@ -548,22 +555,23 @@ Result RationalResamplerImplSamurai::computeSubmit(void* submitContext) {
     return Result::SUCCESS;
 }
 
-Result RationalResamplerImplSamurai::computeDeinitialize() {
+template<DeviceType D>
+Result RationalResamplerImplSamurai<D>::computeDeinitialize() {
     if (kernelsCreated) {
-        JST_CHECK(destroyKernel(kProduceKernelName));
-        JST_CHECK(destroyKernel(kHistoryKernelName));
-        JST_CHECK(destroyKernel(kEmitKernelName));
-        JST_CHECK(destroyKernel(kShiftKernelName));
+        JST_CHECK(this->destroyKernel(kProduceKernelName));
+        JST_CHECK(this->destroyKernel(kHistoryKernelName));
+        JST_CHECK(this->destroyKernel(kEmitKernelName));
+        JST_CHECK(this->destroyKernel(kShiftKernelName));
     }
     kernelsCreated = false;
     return Result::SUCCESS;
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(RationalResamplerImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(RationalResamplerImplSamurai<DeviceType::CUDA>, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(RationalResamplerImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(RationalResamplerImplSamurai<DeviceType::Vulkan>, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

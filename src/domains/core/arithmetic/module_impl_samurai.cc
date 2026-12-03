@@ -162,14 +162,17 @@ U64 OperationCode(const std::string& operation) {
 
 }  // namespace
 
+template<DeviceType D>
 struct ArithmeticImplSamurai : public ArithmeticImpl,
-                                     public SamuraiRuntimeContext,
-                                     public Scheduler::Context {
+                               public SamuraiRuntimeContext<D>,
+                               public Scheduler::Context {
  public:
+    using Handle = typename SamuraiRuntimeContext<D>::Handle;
+
     Result validate() final;
     Result create() final;
     Result computeInitialize() override;
-    Result computeSubmit(void* submitContext) override;
+    Result computeSubmit(const Handle& handle) override;
     Result computeDeinitialize() override;
 
  private:
@@ -178,7 +181,8 @@ struct ArithmeticImplSamurai : public ArithmeticImpl,
     Samurai::SpecMap specs;
 };
 
-Result ArithmeticImplSamurai::validate() {
+template<DeviceType D>
+Result ArithmeticImplSamurai<D>::validate() {
     JST_CHECK(ArithmeticImpl::validate());
 
     if (!inputs().contains("buffer")) {
@@ -208,7 +212,8 @@ Result ArithmeticImplSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result ArithmeticImplSamurai::create() {
+template<DeviceType D>
+Result ArithmeticImplSamurai<D>::create() {
     JST_CHECK(ArithmeticImpl::create());
 
     std::vector<U64> outShape(input.shape().begin(), input.shape().end());
@@ -234,17 +239,19 @@ Result ArithmeticImplSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result ArithmeticImplSamurai::computeInitialize() {
+template<DeviceType D>
+Result ArithmeticImplSamurai<D>::computeInitialize() {
     if (useWorkgroupReduce) {
-        JST_CHECK(createKernel(kReduceKernelName, kReduceKernelSource, specs));
+        JST_CHECK(this->createKernel(kReduceKernelName, kReduceKernelSource, specs));
     } else {
-        JST_CHECK(createKernel(kKernelName, kKernelSource, specs));
+        JST_CHECK(this->createKernel(kKernelName, kKernelSource, specs));
     }
     kernelCreated = true;
     return Result::SUCCESS;
 }
 
-Result ArithmeticImplSamurai::computeSubmit(void* submitContext) {
+template<DeviceType D>
+Result ArithmeticImplSamurai<D>::computeSubmit(const Handle& handle) {
     const U64 elementCount = output.size();
     if (elementCount == 0) {
         return Result::SUCCESS;
@@ -254,8 +261,8 @@ Result ArithmeticImplSamurai::computeSubmit(void* submitContext) {
     const ArithmeticScalars scalars{liveInput.offset()};
     if (useWorkgroupReduce) {
         const Extent3D<U64> grid = {elementCount, 1, 1};
-        return scheduleKernel(kReduceKernelName, submitContext, grid, {&liveInput, &output},
-                              &scalars, sizeof(scalars));
+        return this->scheduleKernel(kReduceKernelName, handle, grid, {&liveInput, &output},
+                                    &scalars, sizeof(scalars));
     }
 
     const Extent3D<U64> grid = {
@@ -263,23 +270,24 @@ Result ArithmeticImplSamurai::computeSubmit(void* submitContext) {
         1,
         1,
     };
-    return scheduleKernel(kKernelName, submitContext, grid, {&liveInput, &output},
-                          &scalars, sizeof(scalars));
+    return this->scheduleKernel(kKernelName, handle, grid, {&liveInput, &output},
+                                &scalars, sizeof(scalars));
 }
 
-Result ArithmeticImplSamurai::computeDeinitialize() {
+template<DeviceType D>
+Result ArithmeticImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(destroyKernel(useWorkgroupReduce ? kReduceKernelName : kKernelName));
+        JST_CHECK(this->destroyKernel(useWorkgroupReduce ? kReduceKernelName : kKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(ArithmeticImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(ArithmeticImplSamurai<DeviceType::CUDA>, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(ArithmeticImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(ArithmeticImplSamurai<DeviceType::Vulkan>, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

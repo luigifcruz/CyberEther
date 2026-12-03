@@ -95,14 +95,17 @@ struct FoldScalars {
 
 }  // namespace
 
+template<DeviceType D>
 struct FoldImplSamurai : public FoldImpl,
-                               public SamuraiRuntimeContext,
-                               public Scheduler::Context {
+                         public SamuraiRuntimeContext<D>,
+                         public Scheduler::Context {
  public:
+    using Handle = typename SamuraiRuntimeContext<D>::Handle;
+
     Result validate() final;
     Result create() final;
     Result computeInitialize() override;
-    Result computeSubmit(void* submitContext) override;
+    Result computeSubmit(const Handle& handle) override;
     Result computeDeinitialize() override;
 
  private:
@@ -111,7 +114,8 @@ struct FoldImplSamurai : public FoldImpl,
     Samurai::SpecMap specs;
 };
 
-Result FoldImplSamurai::validate() {
+template<DeviceType D>
+Result FoldImplSamurai<D>::validate() {
     JST_CHECK(FoldImpl::validate());
 
     if (!inputs().contains("buffer")) {
@@ -142,7 +146,8 @@ Result FoldImplSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result FoldImplSamurai::create() {
+template<DeviceType D>
+Result FoldImplSamurai<D>::create() {
     JST_CHECK(FoldImpl::create());
 
     const U64 rank = input.rank();
@@ -190,13 +195,15 @@ Result FoldImplSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result FoldImplSamurai::computeInitialize() {
-    JST_CHECK(createKernel(kKernelName, kKernelSource, specs));
+template<DeviceType D>
+Result FoldImplSamurai<D>::computeInitialize() {
+    JST_CHECK(this->createKernel(kKernelName, kKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
 
-Result FoldImplSamurai::computeSubmit(void* submitContext) {
+template<DeviceType D>
+Result FoldImplSamurai<D>::computeSubmit(const Handle& handle) {
     const U64 elementCount = output.size();
     if (elementCount == 0) {
         return Result::SUCCESS;
@@ -212,24 +219,25 @@ Result FoldImplSamurai::computeSubmit(void* submitContext) {
         1,
         1,
     };
-    return scheduleKernel(kKernelName, submitContext, grid,
-                          {&liveInput, &channelOffsetsTensor, &output},
-                          &scalars, sizeof(scalars));
+    return this->scheduleKernel(kKernelName, handle, grid,
+                                {&liveInput, &channelOffsetsTensor, &output},
+                                &scalars, sizeof(scalars));
 }
 
-Result FoldImplSamurai::computeDeinitialize() {
+template<DeviceType D>
+Result FoldImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(destroyKernel(kKernelName));
+        JST_CHECK(this->destroyKernel(kKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(FoldImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(FoldImplSamurai<DeviceType::CUDA>, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(FoldImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(FoldImplSamurai<DeviceType::Vulkan>, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

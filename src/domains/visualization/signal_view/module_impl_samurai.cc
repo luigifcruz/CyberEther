@@ -185,10 +185,13 @@ struct WaterfallAverageScalars {
 
 }  // namespace
 
+template<DeviceType D>
 struct SignalViewImplSamurai : public SignalViewImpl,
-                                     public SamuraiRuntimeContext,
-                                     public Scheduler::Context {
+                               public SamuraiRuntimeContext<D>,
+                               public Scheduler::Context {
  public:
+    using Handle = typename SamuraiRuntimeContext<D>::Handle;
+
     Result validate() final;
     Result create() final;
 
@@ -196,7 +199,7 @@ struct SignalViewImplSamurai : public SignalViewImpl,
     Result presentCapture() override;
     Result presentSubmit() override;
     Result computeInitialize() override;
-    Result computeSubmit(void* submitContext) override;
+    Result computeSubmit(const Handle& handle) override;
     Result computeDeinitialize() override;
 
     Buffer::Config renderStateBufferConfig() const override;
@@ -215,7 +218,8 @@ struct SignalViewImplSamurai : public SignalViewImpl,
     bool waterfallAverageKernelCreated = false;
 };
 
-Result SignalViewImplSamurai::validate() {
+template<DeviceType D>
+Result SignalViewImplSamurai<D>::validate() {
     validatedLineplotGridSize = 0;
     validatedWaterfallGridSize = 0;
     validatedDensityGridSize = 0;
@@ -279,7 +283,8 @@ Result SignalViewImplSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result SignalViewImplSamurai::create() {
+template<DeviceType D>
+Result SignalViewImplSamurai<D>::create() {
     JST_CHECK(SignalViewImpl::create());
 
     lineplotGridSize = validatedLineplotGridSize;
@@ -310,39 +315,45 @@ Result SignalViewImplSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result SignalViewImplSamurai::presentInitialize() {
+template<DeviceType D>
+Result SignalViewImplSamurai<D>::presentInitialize() {
     return createPresent();
 }
 
-Buffer::Config SignalViewImplSamurai::renderStateBufferConfig() const {
+template<DeviceType D>
+Buffer::Config SignalViewImplSamurai<D>::renderStateBufferConfig() const {
     return {.residency = (device() == DeviceType::Vulkan) ? Residency::Shared : Residency::Host};
 }
 
-Result SignalViewImplSamurai::presentCapture() {
+template<DeviceType D>
+Result SignalViewImplSamurai<D>::presentCapture() {
     return capture();
 }
 
-Result SignalViewImplSamurai::presentSubmit() {
+template<DeviceType D>
+Result SignalViewImplSamurai<D>::presentSubmit() {
     return present();
 }
 
-Result SignalViewImplSamurai::computeInitialize() {
+template<DeviceType D>
+Result SignalViewImplSamurai<D>::computeInitialize() {
     if (lineplotEnabled) {
-        JST_CHECK(createKernel(kLineplotKernelName, kLineplotSamuraiSource));
+        JST_CHECK(this->createKernel(kLineplotKernelName, kLineplotSamuraiSource));
         lineplotKernelCreated = true;
     }
     if (waterfallEnabled || densityEnabled) {
-        JST_CHECK(createKernel(kHistoryCopyKernelName, kHistoryCopySamuraiSource));
+        JST_CHECK(this->createKernel(kHistoryCopyKernelName, kHistoryCopySamuraiSource));
         historyKernelCreated = true;
     }
     if (waterfallEnabled) {
-        JST_CHECK(createKernel(kWaterfallAverageKernelName, kWaterfallAverageSamuraiSource));
+        JST_CHECK(this->createKernel(kWaterfallAverageKernelName, kWaterfallAverageSamuraiSource));
         waterfallAverageKernelCreated = true;
     }
     return Result::SUCCESS;
 }
 
-Result SignalViewImplSamurai::computeSubmit(void* submitContext) {
+template<DeviceType D>
+Result SignalViewImplSamurai<D>::computeSubmit(const Handle& handle) {
     if (numberOfElements == 0 || numberOfBatches == 0) {
         return Result::SUCCESS;
     }
@@ -365,9 +376,9 @@ Result SignalViewImplSamurai::computeSubmit(void* submitContext) {
             (densityEnabled || amplitudeScale == "log") ? 1u : 0u,
         };
         const Extent3D<U64> grid = {lineplotGridSize, 1, 1};
-        JST_CHECK(scheduleKernel(kLineplotKernelName, submitContext, grid,
-                                 {&input, &signalPoints, &lineplotAveragingBuffer, &maxHoldPoints},
-                                 &scalars, offsetof(LineplotScalars, linearAmplitude) + sizeof(U32)));
+        JST_CHECK(this->scheduleKernel(kLineplotKernelName, handle, grid,
+                                       {&input, &signalPoints, &lineplotAveragingBuffer, &maxHoldPoints},
+                                       &scalars, offsetof(LineplotScalars, linearAmplitude) + sizeof(U32)));
         lineplotAveragingInitialized = true;
     }
 
@@ -396,9 +407,9 @@ Result SignalViewImplSamurai::computeSubmit(void* submitContext) {
                 1,
                 1,
             };
-            JST_CHECK(scheduleKernel(kWaterfallAverageKernelName, submitContext, waterfallGrid,
-                                     {&input, &waterfallBins, &waterfallAveragingBuffer},
-                                     &scalars, sizeof(scalars)));
+            JST_CHECK(this->scheduleKernel(kWaterfallAverageKernelName, handle, waterfallGrid,
+                                           {&input, &waterfallBins, &waterfallAveragingBuffer},
+                                           &scalars, sizeof(scalars)));
         } else {
             const HistoryCopyScalars scalars{
                 inputOffset,
@@ -411,9 +422,9 @@ Result SignalViewImplSamurai::computeSubmit(void* submitContext) {
                 plan.destinationRow,
             };
             const Extent3D<U64> waterfallGrid = {waterfallGridSize, 1, 1};
-            JST_CHECK(scheduleKernel(kHistoryCopyKernelName, submitContext, waterfallGrid,
-                                     {&input, &waterfallBins},
-                                     &scalars, sizeof(scalars)));
+            JST_CHECK(this->scheduleKernel(kHistoryCopyKernelName, handle, waterfallGrid,
+                                           {&input, &waterfallBins},
+                                           &scalars, sizeof(scalars)));
         }
         waterfallAveragingCount = averagePlan.pendingRows;
         waterfallHistory.advance(averagePlan.rowCount, waterfallHeight);
@@ -433,9 +444,9 @@ Result SignalViewImplSamurai::computeSubmit(void* submitContext) {
             plan.destinationRow,
         };
         const Extent3D<U64> densityGrid = {densityGridSize, 1, 1};
-        JST_CHECK(scheduleKernel(kHistoryCopyKernelName, submitContext, densityGrid,
-                                 {&input, &densityBins},
-                                 &scalars, sizeof(scalars)));
+        JST_CHECK(this->scheduleKernel(kHistoryCopyKernelName, handle, densityGrid,
+                                       {&input, &densityBins},
+                                       &scalars, sizeof(scalars)));
         densityHistory.advance(numberOfBatches, height);
     }
 
@@ -450,18 +461,19 @@ Result SignalViewImplSamurai::computeSubmit(void* submitContext) {
     return Result::SUCCESS;
 }
 
-Result SignalViewImplSamurai::computeDeinitialize() {
+template<DeviceType D>
+Result SignalViewImplSamurai<D>::computeDeinitialize() {
     Result result = Result::SUCCESS;
     if (lineplotKernelCreated &&
-        destroyKernel(kLineplotKernelName) != Result::SUCCESS) {
+        this->destroyKernel(kLineplotKernelName) != Result::SUCCESS) {
         result = Result::ERROR;
     }
     if (historyKernelCreated &&
-        destroyKernel(kHistoryCopyKernelName) != Result::SUCCESS) {
+        this->destroyKernel(kHistoryCopyKernelName) != Result::SUCCESS) {
         result = Result::ERROR;
     }
     if (waterfallAverageKernelCreated &&
-        destroyKernel(kWaterfallAverageKernelName) != Result::SUCCESS) {
+        this->destroyKernel(kWaterfallAverageKernelName) != Result::SUCCESS) {
         result = Result::ERROR;
     }
 
@@ -472,10 +484,10 @@ Result SignalViewImplSamurai::computeDeinitialize() {
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(SignalViewImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(SignalViewImplSamurai<DeviceType::CUDA>, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(SignalViewImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(SignalViewImplSamurai<DeviceType::Vulkan>, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

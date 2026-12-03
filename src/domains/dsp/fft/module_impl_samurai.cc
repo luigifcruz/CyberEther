@@ -1046,18 +1046,21 @@ struct GlobalFftScalars {
 
 }  // namespace
 
+template<DeviceType D>
 struct FftImplSamurai : public FftImpl,
-                              public SamuraiRuntimeContext,
-                              public Scheduler::Context {
+                        public SamuraiRuntimeContext<D>,
+                        public Scheduler::Context {
  public:
+    using Handle = typename SamuraiRuntimeContext<D>::Handle;
+
     Result validate() final;
     Result create() final;
     Result computeInitialize() override;
-    Result computeSubmit(void* submitContext) override;
+    Result computeSubmit(const Handle& handle) override;
     Result computeDeinitialize() override;
 
  private:
-    Result runPow2Fft(void* submitContext,
+    Result runPow2Fft(const Handle& handle,
                       const Tensor* src,
                       U64 srcOffset,
                       Tensor* dst,
@@ -1101,7 +1104,8 @@ struct FftImplSamurai : public FftImpl,
     Tensor chirpFftTensor;
 };
 
-Result FftImplSamurai::validate() {
+template<DeviceType D>
+Result FftImplSamurai<D>::validate() {
     JST_CHECK(FftImpl::validate());
 
     if (!inputs().contains("signal")) {
@@ -1181,7 +1185,8 @@ Result FftImplSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result FftImplSamurai::create() {
+template<DeviceType D>
+Result FftImplSamurai<D>::create() {
     JST_CHECK(FftImpl::create());
 
     if (input.dtype() == DataType::CF32) {
@@ -1264,7 +1269,8 @@ Result FftImplSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result FftImplSamurai::computeInitialize() {
+template<DeviceType D>
+Result FftImplSamurai<D>::computeInitialize() {
     if (output.size() == 0 || batchSize == 0) {
         return Result::SUCCESS;
     }
@@ -1279,7 +1285,7 @@ Result FftImplSamurai::computeInitialize() {
             {"SHAPE", std::vector<U64>(input.shape().begin(), input.shape().end())},
             {"STRIDE", std::vector<U64>(input.stride().begin(), input.stride().end())},
         };
-        JST_CHECK(createKernel(kCopyOneName, kCopyOneSource, copySpecs));
+        JST_CHECK(this->createKernel(kCopyOneName, kCopyOneSource, copySpecs));
         copyOneCreated = true;
         return Result::SUCCESS;
     }
@@ -1291,7 +1297,7 @@ Result FftImplSamurai::computeInitialize() {
             const char* kname = isForward ? kSharedFwdName : kSharedInvName;
             const std::string src = BuildMixedRadixSharedFftSource(
                 fftLength, mixedRadices, sign, mixedBlockDim);
-            JST_CHECK(createKernel(kname, src));
+            JST_CHECK(this->createKernel(kname, src));
             if (isForward) { sharedFwdCreated = true; } else { sharedInvCreated = true; }
             return Result::SUCCESS;
         }
@@ -1329,7 +1335,7 @@ Result FftImplSamurai::computeInitialize() {
                     {"IS_FWD", isForward},
                     {"TWO_PI_OVER_M", sign * 2.0 * std::numbers::pi / static_cast<F64>(fftLength)},
                 };
-                JST_CHECK(createKernel(k1, kFourStepPass1Radix4Source, s1));
+                JST_CHECK(this->createKernel(k1, kFourStepPass1Radix4Source, s1));
             } else {
                 const Samurai::SpecMap s1 = {
                     {"SRC_T", directRealIn ? DataType::F32 : DataType::CF32},
@@ -1347,7 +1353,7 @@ Result FftImplSamurai::computeInitialize() {
                     {"SIGN", sign},
                     {"TWO_PI_OVER_M", sign * 2.0 * std::numbers::pi / static_cast<F64>(fftLength)},
                 };
-                JST_CHECK(createKernel(k1, kFourStepPass1Source, s1));
+                JST_CHECK(this->createKernel(k1, kFourStepPass1Source, s1));
             }
             if (isForward) { fourStep1FwdCreated = true; } else { fourStep1InvCreated = true; }
             if (r4Pass2) {
@@ -1368,7 +1374,7 @@ Result FftImplSamurai::computeInitialize() {
                     {"SIGN", sign},
                     {"IS_FWD", isForward},
                 };
-                JST_CHECK(createKernel(k2, kFourStepPass2Radix4Source, s2));
+                JST_CHECK(this->createKernel(k2, kFourStepPass2Radix4Source, s2));
             } else {
                 const Samurai::SpecMap s2 = {
                     {"DST_T", (directOutMode == 2) ? DataType::F32 : DataType::CF32},
@@ -1386,7 +1392,7 @@ Result FftImplSamurai::computeInitialize() {
                     {"SMEM_ELEMS", fourStepRpb * smemStride2},
                     {"SIGN", sign},
                 };
-                JST_CHECK(createKernel(k2, kFourStepPass2Source, s2));
+                JST_CHECK(this->createKernel(k2, kFourStepPass2Source, s2));
             }
             if (isForward) { fourStep2FwdCreated = true; } else { fourStep2InvCreated = true; }
             return Result::SUCCESS;
@@ -1398,7 +1404,7 @@ Result FftImplSamurai::computeInitialize() {
             {"HALF", fftLength / 2},
             {"SIGN", sign},
         };
-        JST_CHECK(createKernel(kname, kGlobalFftStageSource, specs));
+        JST_CHECK(this->createKernel(kname, kGlobalFftStageSource, specs));
         if (isForward) { globalFwdCreated = true; } else { globalInvCreated = true; }
         return Result::SUCCESS;
     };
@@ -1441,7 +1447,7 @@ Result FftImplSamurai::computeInitialize() {
             {"M", fftLength},
             {"BATCH", batchSize},
         };
-        JST_CHECK(createKernel(kBluesteinMulName, kBluesteinMulSource, mulSpecs));
+        JST_CHECK(this->createKernel(kBluesteinMulName, kBluesteinMulSource, mulSpecs));
         bluesteinMulCreated = true;
     } else {
         JST_CHECK(chirpTensor.create(device(), DataType::CF32, {1}));
@@ -1462,7 +1468,7 @@ Result FftImplSamurai::computeInitialize() {
         {"SHAPE", std::vector<U64>(input.shape().begin(), input.shape().end())},
         {"STRIDE", std::vector<U64>(input.stride().begin(), input.stride().end())},
     };
-    JST_CHECK(createKernel(kGatherName, kGatherSource, gatherSpecs));
+    JST_CHECK(this->createKernel(kGatherName, kGatherSource, gatherSpecs));
     gatherCreated = true;
 
     const U64 scatterMode = (transformType == TransformType::C2C) ? 0 :
@@ -1481,13 +1487,14 @@ Result FftImplSamurai::computeInitialize() {
         {"INV_M", 1.0 / static_cast<F64>(fftLength)},
         {"OUT_SHAPE", std::vector<U64>(output.shape().begin(), output.shape().end())},
     };
-    JST_CHECK(createKernel(kScatterName, kScatterSource, scatterSpecs));
+    JST_CHECK(this->createKernel(kScatterName, kScatterSource, scatterSpecs));
     scatterCreated = true;
 
     return Result::SUCCESS;
 }
 
-Result FftImplSamurai::runPow2Fft(void* submitContext,
+template<DeviceType D>
+Result FftImplSamurai<D>::runPow2Fft(const Handle& handle,
                                         const Tensor* src,
                                         const U64 srcOffset,
                                         Tensor* dst,
@@ -1496,8 +1503,8 @@ Result FftImplSamurai::runPow2Fft(void* submitContext,
     if (pow2Strategy == Pow2Strategy::MixedRadixShared) {
         const char* kname = isForward ? kSharedFwdName : kSharedInvName;
         const Extent3D<U64> grid = {batchSize, 1, 1};
-        return scheduleKernel(kname, submitContext, grid, {src, dst},
-                              &srcOffset, sizeof(srcOffset));
+        return this->scheduleKernel(kname, handle, grid, {src, dst},
+                                    &srcOffset, sizeof(srcOffset));
     }
 
     if (pow2Strategy == Pow2Strategy::FourStep) {
@@ -1505,12 +1512,12 @@ Result FftImplSamurai::runPow2Fft(void* submitContext,
         const char* k2 = isForward ? kFourStep2FwdName : kFourStep2InvName;
         {
             const Extent3D<U64> grid1 = {batchSize * (fourStepN2 / fourStepCpb), 1, 1};
-            JST_CHECK(scheduleKernel(k1, submitContext, grid1, {src, tmp},
-                                     &srcOffset, sizeof(srcOffset)));
+            JST_CHECK(this->scheduleKernel(k1, handle, grid1, {src, tmp},
+                                           &srcOffset, sizeof(srcOffset)));
         }
         {
             const Extent3D<U64> grid2 = {batchSize * (fourStepN1 / fourStepRpb), 1, 1};
-            return scheduleKernel(k2, submitContext, grid2, {tmp, dst});
+            return this->scheduleKernel(k2, handle, grid2, {tmp, dst});
         }
     }
 
@@ -1527,17 +1534,18 @@ Result FftImplSamurai::runPow2Fft(void* submitContext,
     Tensor* curDst = dst;
     for (U32 s = 0; s < logM; ++s) {
         const GlobalFftScalars scalars{batchSize, s};
-        JST_CHECK(scheduleKernel(kname, submitContext, grid, {curSrc, curDst},
-                                 &scalars, offsetof(GlobalFftScalars, stage) + sizeof(U32)));
+        JST_CHECK(this->scheduleKernel(kname, handle, grid, {curSrc, curDst},
+                                       &scalars, offsetof(GlobalFftScalars, stage) + sizeof(U32)));
         std::swap(curSrc, curDst);
     }
     if (curSrc != dst) {
-        JST_CHECK(dst->copyFrom(*curSrc, submitContext));
+        JST_CHECK(dst->copyFrom(*curSrc, handle));
     }
     return Result::SUCCESS;
 }
 
-Result FftImplSamurai::computeSubmit(void* submitContext) {
+template<DeviceType D>
+Result FftImplSamurai<D>::computeSubmit(const Handle& handle) {
     if (output.size() == 0 || batchSize == 0) {
         return Result::SUCCESS;
     }
@@ -1550,14 +1558,14 @@ Result FftImplSamurai::computeSubmit(void* submitContext) {
             1,
             1,
         };
-        return scheduleKernel(kCopyOneName, submitContext, grid, {&input, &output},
-                              &inputOffset, sizeof(inputOffset));
+        return this->scheduleKernel(kCopyOneName, handle, grid, {&input, &output},
+                                    &inputOffset, sizeof(inputOffset));
     }
 
     Tensor* tmpPtr = (pow2Strategy == Pow2Strategy::FourStep) ? &bufTmp : nullptr;
 
     if (useDirectPath) {
-        return runPow2Fft(submitContext, &input, inputOffset, &output, tmpPtr, forward);
+        return runPow2Fft(handle, &input, inputOffset, &output, tmpPtr, forward);
     }
 
     const U64 scratchElems = batchSize * fftLength;
@@ -1567,17 +1575,17 @@ Result FftImplSamurai::computeSubmit(void* submitContext) {
         1,
     };
 
-    JST_CHECK(scheduleKernel(kGatherName, submitContext, scratchGrid,
-                             {&input, &bufA, &chirpTensor},
-                             &inputOffset, sizeof(inputOffset)));
+    JST_CHECK(this->scheduleKernel(kGatherName, handle, scratchGrid,
+                                   {&input, &bufA, &chirpTensor},
+                                   &inputOffset, sizeof(inputOffset)));
 
     if (useBluestein) {
-        JST_CHECK(runPow2Fft(submitContext, &bufA, 0, &bufB, tmpPtr, true));
-        JST_CHECK(scheduleKernel(kBluesteinMulName, submitContext, scratchGrid,
-                                 {&bufB, &chirpFftTensor, &bufA}));
-        JST_CHECK(runPow2Fft(submitContext, &bufA, 0, &bufB, tmpPtr, false));
+        JST_CHECK(runPow2Fft(handle, &bufA, 0, &bufB, tmpPtr, true));
+        JST_CHECK(this->scheduleKernel(kBluesteinMulName, handle, scratchGrid,
+                                       {&bufB, &chirpFftTensor, &bufA}));
+        JST_CHECK(runPow2Fft(handle, &bufA, 0, &bufB, tmpPtr, false));
     } else {
-        JST_CHECK(runPow2Fft(submitContext, &bufA, 0, &bufB, tmpPtr, forward));
+        JST_CHECK(runPow2Fft(handle, &bufA, 0, &bufB, tmpPtr, forward));
     }
 
     const Extent3D<U64> outGrid = {
@@ -1585,15 +1593,16 @@ Result FftImplSamurai::computeSubmit(void* submitContext) {
         1,
         1,
     };
-    return scheduleKernel(kScatterName, submitContext, outGrid,
-                          {&bufB, &output, &chirpTensor});
+    return this->scheduleKernel(kScatterName, handle, outGrid,
+                                {&bufB, &output, &chirpTensor});
 }
 
-Result FftImplSamurai::computeDeinitialize() {
+template<DeviceType D>
+Result FftImplSamurai<D>::computeDeinitialize() {
     Result result = Result::SUCCESS;
     const auto cleanup = [&](bool& flag, const char* name) {
         if (flag) {
-            if (destroyKernel(name) != Result::SUCCESS) {
+            if (this->destroyKernel(name) != Result::SUCCESS) {
                 result = Result::ERROR;
             }
             flag = false;
@@ -1623,10 +1632,10 @@ Result FftImplSamurai::computeDeinitialize() {
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(FftImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(FftImplSamurai<DeviceType::CUDA>, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(FftImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(FftImplSamurai<DeviceType::Vulkan>, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

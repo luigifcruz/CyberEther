@@ -32,13 +32,16 @@ constexpr const char* kKernelSource = R"samurai(
 
 }  // namespace
 
+template<DeviceType D>
 struct WindowImplSamurai : public WindowImpl,
-                                 public SamuraiRuntimeContext,
-                                 public Scheduler::Context {
+                           public SamuraiRuntimeContext<D>,
+                           public Scheduler::Context {
  public:
+    using Handle = typename SamuraiRuntimeContext<D>::Handle;
+
     Result create() final;
     Result computeInitialize() override;
-    Result computeSubmit(void* submitContext) override;
+    Result computeSubmit(const Handle& handle) override;
     Result computeDeinitialize() override;
 
  private:
@@ -46,7 +49,8 @@ struct WindowImplSamurai : public WindowImpl,
     Samurai::SpecMap specs;
 };
 
-Result WindowImplSamurai::create() {
+template<DeviceType D>
+Result WindowImplSamurai<D>::create() {
     JST_CHECK(WindowImpl::create());
     const U64 n = output.size();
     const F64 invDenom = (n > 1) ? (2.0 * JST_PI / static_cast<F64>(n - 1)) : 0.0;
@@ -57,13 +61,15 @@ Result WindowImplSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result WindowImplSamurai::computeInitialize() {
-    JST_CHECK(createKernel(kKernelName, kKernelSource, specs));
+template<DeviceType D>
+Result WindowImplSamurai<D>::computeInitialize() {
+    JST_CHECK(this->createKernel(kKernelName, kKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
 
-Result WindowImplSamurai::computeSubmit(void* submitContext) {
+template<DeviceType D>
+Result WindowImplSamurai<D>::computeSubmit(const Handle& handle) {
     const U64 n = output.size();
     if (n == 0) {
         return Result::SUCCESS;
@@ -73,22 +79,23 @@ Result WindowImplSamurai::computeSubmit(void* submitContext) {
         1,
         1,
     };
-    return scheduleKernel(kKernelName, submitContext, grid, {&output});
+    return this->scheduleKernel(kKernelName, handle, grid, {&output});
 }
 
-Result WindowImplSamurai::computeDeinitialize() {
+template<DeviceType D>
+Result WindowImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(destroyKernel(kKernelName));
+        JST_CHECK(this->destroyKernel(kKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(WindowImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(WindowImplSamurai<DeviceType::CUDA>, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(WindowImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(WindowImplSamurai<DeviceType::Vulkan>, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

@@ -5,7 +5,6 @@
 #include <jetstream/module.hh>
 #include <jetstream/module_context.hh>
 #include <jetstream/runtime_context_native_vulkan.hh>
-#include <jetstream/runtime_context_samurai.hh>
 #include <jetstream/scheduler_context.hh>
 
 #include <chrono>
@@ -35,18 +34,7 @@ struct NativeVulkanRuntime : public Runtime::Impl {
         return std::dynamic_pointer_cast<NativeVulkanRuntimeContext>(module->context()->runtime());
     }
 
-    static inline std::shared_ptr<SamuraiRuntimeContext> getSamuraiContext(const std::shared_ptr<Module>& module) {
-        if (!module || !module->context()) {
-            return nullptr;
-        }
-        return std::dynamic_pointer_cast<SamuraiRuntimeContext>(module->context()->runtime());
-    }
-
     static inline Result initializeModule(const std::shared_ptr<Module>& module) {
-        if (auto samurai = getSamuraiContext(module)) {
-            samurai->setTargetDevice(DeviceType::Vulkan);
-            return samurai->computeInitialize();
-        }
         auto ctx = getRuntimeContext(module);
         if (!ctx) {
             JST_ERROR("[RUNTIME_IMPL_NATIVE_VULKAN] Module is missing NativeVulkanRuntimeContext.");
@@ -57,9 +45,6 @@ struct NativeVulkanRuntime : public Runtime::Impl {
 
     static inline Result submitModule(const std::shared_ptr<Module>& module,
                                       const VkCommandBuffer& cmd) {
-        if (auto samurai = getSamuraiContext(module)) {
-            return samurai->computeSubmit(static_cast<void*>(cmd));
-        }
         auto ctx = getRuntimeContext(module);
         if (!ctx) {
             JST_ERROR("[RUNTIME_IMPL_NATIVE_VULKAN] Module is missing NativeVulkanRuntimeContext.");
@@ -69,9 +54,6 @@ struct NativeVulkanRuntime : public Runtime::Impl {
     }
 
     static inline Result deinitializeModule(const std::shared_ptr<Module>& module) {
-        if (auto samurai = getSamuraiContext(module)) {
-            return samurai->computeDeinitialize();
-        }
         auto ctx = getRuntimeContext(module);
         if (!ctx) {
             return Result::SUCCESS;
@@ -98,16 +80,11 @@ struct NativeVulkanRuntime : public Runtime::Impl {
             ctx->resetDescriptorPools();
         }
         pendingTouchedContexts.clear();
-        for (const auto& samurai : pendingTouchedSamuraiContexts) {
-            samurai->resetDescriptorPools();
-        }
-        pendingTouchedSamuraiContexts.clear();
     }
 
     Runtime::Modules modulesMap;
     std::vector<std::string> moduleNames;
     std::vector<std::shared_ptr<NativeVulkanRuntimeContext>> pendingTouchedContexts;
-    std::vector<std::shared_ptr<SamuraiRuntimeContext>> pendingTouchedSamuraiContexts;
 
     VkCommandPool commandPool = VK_NULL_HANDLE;
     VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
@@ -186,7 +163,7 @@ Result NativeVulkanRuntime::create(const Runtime::Modules& modules) {
     for (const auto& [modName, module] : modules) {
         if (!module || module->device() != DeviceType::Vulkan ||
             module->runtime() != RuntimeType::NATIVE ||
-            (!getRuntimeContext(module) && !getSamuraiContext(module))) {
+            !getRuntimeContext(module)) {
             JST_ERROR("[RUNTIME_IMPL_NATIVE_VULKAN] Module '{}' is incompatible with NativeVulkanRuntime.",
                       modName);
             cleanupRuntime();
@@ -281,7 +258,6 @@ Result NativeVulkanRuntime::destroy() {
         modulesMap.clear();
         moduleNames.clear();
         pendingTouchedContexts.clear();
-        pendingTouchedSamuraiContexts.clear();
     }
 
     return result;
@@ -352,9 +328,7 @@ Result NativeVulkanRuntime::compute(const std::vector<std::string>& modules,
             continue;
         }
 
-        if (auto samurai = getSamuraiContext(module)) {
-            pendingTouchedSamuraiContexts.push_back(std::move(samurai));
-        } else if (auto ctx = getRuntimeContext(module)) {
+        if (auto ctx = getRuntimeContext(module)) {
             pendingTouchedContexts.push_back(std::move(ctx));
         }
 

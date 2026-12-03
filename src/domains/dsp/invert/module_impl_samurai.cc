@@ -74,14 +74,17 @@ constexpr const char* kKernelSource = R"samurai(
 
 }  // namespace
 
+template<DeviceType D>
 struct InvertImplSamurai : public InvertImpl,
-                                 public SamuraiRuntimeContext,
-                                 public Scheduler::Context {
+                           public SamuraiRuntimeContext<D>,
+                           public Scheduler::Context {
  public:
+    using Handle = typename SamuraiRuntimeContext<D>::Handle;
+
     Result validate() final;
     Result create() final;
     Result computeInitialize() override;
-    Result computeSubmit(void* submitContext) override;
+    Result computeSubmit(const Handle& handle) override;
     Result computeDeinitialize() override;
 
  private:
@@ -89,7 +92,8 @@ struct InvertImplSamurai : public InvertImpl,
     Samurai::SpecMap specs;
 };
 
-Result InvertImplSamurai::validate() {
+template<DeviceType D>
+Result InvertImplSamurai<D>::validate() {
     JST_CHECK(InvertImpl::validate());
 
     if (!inputs().contains("signal")) {
@@ -111,7 +115,8 @@ Result InvertImplSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result InvertImplSamurai::create() {
+template<DeviceType D>
+Result InvertImplSamurai<D>::create() {
     JST_CHECK(InvertImpl::create());
 
     U64 axisInnerSize = 1;
@@ -138,13 +143,15 @@ Result InvertImplSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result InvertImplSamurai::computeInitialize() {
-    JST_CHECK(createKernel(kKernelName, kKernelSource, specs));
+template<DeviceType D>
+Result InvertImplSamurai<D>::computeInitialize() {
+    JST_CHECK(this->createKernel(kKernelName, kKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
 
-Result InvertImplSamurai::computeSubmit(void* submitContext) {
+template<DeviceType D>
+Result InvertImplSamurai<D>::computeSubmit(const Handle& handle) {
     const U64 elementCount = output.size();
     if (elementCount == 0) {
         return Result::SUCCESS;
@@ -156,23 +163,24 @@ Result InvertImplSamurai::computeSubmit(void* submitContext) {
         1,
         1,
     };
-    return scheduleKernel(kKernelName, submitContext, grid, {&input, &output},
-                          &inputOffset, sizeof(inputOffset));
+    return this->scheduleKernel(kKernelName, handle, grid, {&input, &output},
+                                &inputOffset, sizeof(inputOffset));
 }
 
-Result InvertImplSamurai::computeDeinitialize() {
+template<DeviceType D>
+Result InvertImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(destroyKernel(kKernelName));
+        JST_CHECK(this->destroyKernel(kKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(InvertImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(InvertImplSamurai<DeviceType::CUDA>, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(InvertImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(InvertImplSamurai<DeviceType::Vulkan>, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

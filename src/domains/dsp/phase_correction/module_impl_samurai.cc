@@ -61,14 +61,17 @@ struct PhaseCorrectionScalars {
 
 }  // namespace
 
+template<DeviceType D>
 struct PhaseCorrectionImplSamurai : public PhaseCorrectionImpl,
-                                          public SamuraiRuntimeContext,
-                                          public Scheduler::Context {
+                                    public SamuraiRuntimeContext<D>,
+                                    public Scheduler::Context {
  public:
+    using Handle = typename SamuraiRuntimeContext<D>::Handle;
+
     Result validate() final;
     Result create() final;
     Result computeInitialize() override;
-    Result computeSubmit(void* submitContext) override;
+    Result computeSubmit(const Handle& handle) override;
     Result computeDeinitialize() override;
 
  private:
@@ -82,7 +85,8 @@ struct PhaseCorrectionImplSamurai : public PhaseCorrectionImpl,
     Samurai::SpecMap specs;
 };
 
-Result PhaseCorrectionImplSamurai::validate() {
+template<DeviceType D>
+Result PhaseCorrectionImplSamurai<D>::validate() {
     JST_CHECK(PhaseCorrectionImpl::validate());
 
     if (!inputs().contains("signal")) {
@@ -109,7 +113,8 @@ Result PhaseCorrectionImplSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result PhaseCorrectionImplSamurai::create() {
+template<DeviceType D>
+Result PhaseCorrectionImplSamurai<D>::create() {
     JST_CHECK(PhaseCorrectionImpl::create());
 
     batchCount = batchAxis ? input.shape(*batchAxis) : 1;
@@ -158,13 +163,15 @@ Result PhaseCorrectionImplSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result PhaseCorrectionImplSamurai::computeInitialize() {
-    JST_CHECK(createKernel(kKernelName, kKernelSource, specs));
+template<DeviceType D>
+Result PhaseCorrectionImplSamurai<D>::computeInitialize() {
+    JST_CHECK(this->createKernel(kKernelName, kKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
 
-Result PhaseCorrectionImplSamurai::computeSubmit(void* submitContext) {
+template<DeviceType D>
+Result PhaseCorrectionImplSamurai<D>::computeSubmit(const Handle& handle) {
     const U64 elementCount = output.size();
     if (elementCount == 0) {
         return Result::SUCCESS;
@@ -182,13 +189,12 @@ Result PhaseCorrectionImplSamurai::computeSubmit(void* submitContext) {
     }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-    if (input.device() == DeviceType::CUDA) {
-        const auto stream = static_cast<cudaStream_t>(submitContext);
+    if constexpr (D == DeviceType::CUDA) {
         const auto err = cudaMemcpyAsync(corrections.data(),
                                          hostCorrections.data(),
                                          hostCorrections.size() * sizeof(CF32),
                                          cudaMemcpyHostToDevice,
-                                         stream);
+                                         handle);
         if (err != cudaSuccess) {
             JST_ERROR("[MODULE_PHASE_CORRECTION_SAMURAI] Failed to upload corrections: {}.",
                       cudaGetErrorString(err));
@@ -212,9 +218,9 @@ Result PhaseCorrectionImplSamurai::computeSubmit(void* submitContext) {
         1,
         1,
     };
-    JST_CHECK(scheduleKernel(kKernelName, submitContext, grid,
-                             {&liveInput, &corrections, &output},
-                             &scalars, sizeof(scalars)));
+    JST_CHECK(this->scheduleKernel(kKernelName, handle, grid,
+                                   {&liveInput, &corrections, &output},
+                                   &scalars, sizeof(scalars)));
 
     for (U64 channel = 0; channel < channelCount; ++channel) {
         phases[channel] = std::remainder(
@@ -226,19 +232,20 @@ Result PhaseCorrectionImplSamurai::computeSubmit(void* submitContext) {
     return Result::SUCCESS;
 }
 
-Result PhaseCorrectionImplSamurai::computeDeinitialize() {
+template<DeviceType D>
+Result PhaseCorrectionImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(destroyKernel(kKernelName));
+        JST_CHECK(this->destroyKernel(kKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(PhaseCorrectionImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(PhaseCorrectionImplSamurai<DeviceType::CUDA>, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(PhaseCorrectionImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(PhaseCorrectionImplSamurai<DeviceType::Vulkan>, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

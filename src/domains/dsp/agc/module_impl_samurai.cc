@@ -288,15 +288,18 @@ struct ApplyScalars {
 
 }  // namespace
 
+template<DeviceType D>
 struct AgcImplSamurai : public AgcImpl,
-                              public SamuraiRuntimeContext,
-                              public Scheduler::Context {
+                        public SamuraiRuntimeContext<D>,
+                        public Scheduler::Context {
  public:
+    using Handle = typename SamuraiRuntimeContext<D>::Handle;
+
     Result validate() final;
     Result create() final;
     Result reconfigure() final;
     Result computeInitialize() override;
-    Result computeSubmit(void* submitContext) override;
+    Result computeSubmit(const Handle& handle) override;
     Result computeDeinitialize() override;
 
  private:
@@ -312,7 +315,8 @@ struct AgcImplSamurai : public AgcImpl,
     Samurai::SpecMap applySpecs;
 };
 
-Result AgcImplSamurai::validate() {
+template<DeviceType D>
+Result AgcImplSamurai<D>::validate() {
     JST_CHECK(AgcImpl::validate());
 
     if (!inputs().contains("signal")) {
@@ -341,7 +345,8 @@ Result AgcImplSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result AgcImplSamurai::ensureGainBuffers(const U64 neededTiles) {
+template<DeviceType D>
+Result AgcImplSamurai<D>::ensureGainBuffers(const U64 neededTiles) {
     if (neededTiles <= gainCapacity) {
         return Result::SUCCESS;
     }
@@ -351,7 +356,8 @@ Result AgcImplSamurai::ensureGainBuffers(const U64 neededTiles) {
     return Result::SUCCESS;
 }
 
-Result AgcImplSamurai::create() {
+template<DeviceType D>
+Result AgcImplSamurai<D>::create() {
     JST_CHECK(AgcImpl::create());
 
     sampleCount = input.shape(sampleAxis);
@@ -407,7 +413,8 @@ Result AgcImplSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result AgcImplSamurai::reconfigure() {
+template<DeviceType D>
+Result AgcImplSamurai<D>::reconfigure() {
     JST_CHECK(AgcImpl::reconfigure());
     if (sampleCount > 0) {
         const U64 tileCount = 1 + (sampleCount - 1) / tileSize;
@@ -416,16 +423,17 @@ Result AgcImplSamurai::reconfigure() {
     return Result::SUCCESS;
 }
 
-Result AgcImplSamurai::computeInitialize() {
+template<DeviceType D>
+Result AgcImplSamurai<D>::computeInitialize() {
     auto cleanup = [&]() {
-        destroyKernel(kTileRmsKernelName);
-        destroyKernel(kSmoothKernelName);
-        destroyKernel(kApplyKernelName);
+        this->destroyKernel(kTileRmsKernelName);
+        this->destroyKernel(kSmoothKernelName);
+        this->destroyKernel(kApplyKernelName);
     };
 
-    JST_CHECK(createKernel(kTileRmsKernelName, kTileRmsKernelSource, tileRmsSpecs));
-    if (createKernel(kSmoothKernelName, kSmoothKernelSource, smoothSpecs) != Result::SUCCESS ||
-        createKernel(kApplyKernelName, kApplyKernelSource, applySpecs) != Result::SUCCESS) {
+    JST_CHECK(this->createKernel(kTileRmsKernelName, kTileRmsKernelSource, tileRmsSpecs));
+    if (this->createKernel(kSmoothKernelName, kSmoothKernelSource, smoothSpecs) != Result::SUCCESS ||
+                           this->createKernel(kApplyKernelName, kApplyKernelSource, applySpecs) != Result::SUCCESS) {
         cleanup();
         return Result::ERROR;
     }
@@ -434,7 +442,8 @@ Result AgcImplSamurai::computeInitialize() {
     return Result::SUCCESS;
 }
 
-Result AgcImplSamurai::computeSubmit(void* submitContext) {
+template<DeviceType D>
+Result AgcImplSamurai<D>::computeSubmit(const Handle& handle) {
     const U64 totalN = output.size();
     if (totalN == 0) {
         return Result::SUCCESS;
@@ -461,9 +470,9 @@ Result AgcImplSamurai::computeSubmit(void* submitContext) {
         fMaxGain,
     };
     const Extent3D<U64> rmsGrid = {totalTiles, 1, 1};
-    JST_CHECK(scheduleKernel(kTileRmsKernelName, submitContext, rmsGrid,
-                             {&liveInput, &rawGains},
-                             &rmsScalars, sizeof(rmsScalars)));
+    JST_CHECK(this->scheduleKernel(kTileRmsKernelName, handle, rmsGrid,
+                                   {&liveInput, &rawGains},
+                                   &rmsScalars, sizeof(rmsScalars)));
 
     const SmoothScalars smoothScalars{
         tileCount,
@@ -477,9 +486,9 @@ Result AgcImplSamurai::computeSubmit(void* submitContext) {
         1,
         1,
     };
-    JST_CHECK(scheduleKernel(kSmoothKernelName, submitContext, smoothGrid,
-                             {&rawGains, &smoothGains},
-                             &smoothScalars, sizeof(smoothScalars)));
+    JST_CHECK(this->scheduleKernel(kSmoothKernelName, handle, smoothGrid,
+                                   {&rawGains, &smoothGains},
+                                   &smoothScalars, sizeof(smoothScalars)));
 
     const ApplyScalars applyScalars{
         liveInput.offset(),
@@ -491,26 +500,27 @@ Result AgcImplSamurai::computeSubmit(void* submitContext) {
         1,
         1,
     };
-    return scheduleKernel(kApplyKernelName, submitContext, applyGrid,
-                          {&liveInput, &smoothGains, &output},
-                          &applyScalars, sizeof(applyScalars));
+    return this->scheduleKernel(kApplyKernelName, handle, applyGrid,
+                                {&liveInput, &smoothGains, &output},
+                                &applyScalars, sizeof(applyScalars));
 }
 
-Result AgcImplSamurai::computeDeinitialize() {
+template<DeviceType D>
+Result AgcImplSamurai<D>::computeDeinitialize() {
     if (kernelsCreated) {
-        JST_CHECK(destroyKernel(kTileRmsKernelName));
-        JST_CHECK(destroyKernel(kSmoothKernelName));
-        JST_CHECK(destroyKernel(kApplyKernelName));
+        JST_CHECK(this->destroyKernel(kTileRmsKernelName));
+        JST_CHECK(this->destroyKernel(kSmoothKernelName));
+        JST_CHECK(this->destroyKernel(kApplyKernelName));
     }
     kernelsCreated = false;
     return Result::SUCCESS;
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(AgcImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(AgcImplSamurai<DeviceType::CUDA>, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(AgcImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(AgcImplSamurai<DeviceType::Vulkan>, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

@@ -1,6 +1,5 @@
 #include <jetstream/detail/runtime_impl.hh>
 #include <jetstream/runtime_context_native_cuda.hh>
-#include <jetstream/runtime_context_samurai.hh>
 #include <jetstream/backend/base.hh>
 #include <jetstream/backend/devices/cuda/helpers.hh>
 #include <jetstream/scheduler_context.hh>
@@ -27,32 +26,6 @@ struct NativeCudaRuntime : public Runtime::Impl {
         return std::dynamic_pointer_cast<NativeCudaRuntimeContext>(module->context()->runtime());
     }
 
-    static inline std::shared_ptr<SamuraiRuntimeContext> getSamuraiContext(const std::shared_ptr<Module>& module) {
-        return std::dynamic_pointer_cast<SamuraiRuntimeContext>(module->context()->runtime());
-    }
-
-    static inline Result initializeModule(const std::shared_ptr<Module>& module) {
-        if (auto samurai = getSamuraiContext(module)) {
-            samurai->setTargetDevice(DeviceType::CUDA);
-            return samurai->computeInitialize();
-        }
-        return getRuntimeContext(module)->computeInitialize();
-    }
-
-    static inline Result submitModule(const std::shared_ptr<Module>& module, const cudaStream_t& s) {
-        if (auto samurai = getSamuraiContext(module)) {
-            return samurai->computeSubmit(static_cast<void*>(s));
-        }
-        return getRuntimeContext(module)->computeSubmit(s);
-    }
-
-    static inline Result deinitializeModule(const std::shared_ptr<Module>& module) {
-        if (auto samurai = getSamuraiContext(module)) {
-            return samurai->computeDeinitialize();
-        }
-        return getRuntimeContext(module)->computeDeinitialize();
-    }
-
     Runtime::Modules modulesMap;
     std::vector<std::string> moduleNames;
 
@@ -77,7 +50,7 @@ Result NativeCudaRuntime::create(const Runtime::Modules& modules) {
 
     const auto cleanupModule = [&](const std::string& name,
                                    const std::shared_ptr<Module>& module) -> void {
-        const auto result = deinitializeModule(module);
+        const auto result = getRuntimeContext(module)->computeDeinitialize();
         if (result != Result::SUCCESS && result != Result::RELOAD) {
             JST_ERROR("[RUNTIME_IMPL_NATIVE_CUDA] Failed to clean up module '{}' while creating runtime '{}'.",
                       name, this->name);
@@ -104,7 +77,7 @@ Result NativeCudaRuntime::create(const Runtime::Modules& modules) {
 
         // Initialize module.
 
-        const auto result = initializeModule(module);
+        const auto result = getRuntimeContext(module)->computeInitialize();
         if (result != Result::SUCCESS && result != Result::RELOAD) {
             cleanupModule(name, module);
             cleanupRuntime();
@@ -157,7 +130,8 @@ Result NativeCudaRuntime::destroy() {
 
         // Deinitialize module.
 
-        const auto deinitializeResult = deinitializeModule(module);
+        const auto deinitializeResult =
+            getRuntimeContext(module)->computeDeinitialize();
         if (result == Result::SUCCESS && deinitializeResult != Result::SUCCESS &&
             deinitializeResult != Result::RELOAD) {
             result = deinitializeResult;
@@ -243,7 +217,7 @@ Result NativeCudaRuntime::compute(const std::vector<std::string>& modules,
             JST_ERROR("[RUNTIME_IMPL_NATIVE_CUDA] Can't record start event for '{}': {}", name, err);
         });
 
-        const auto result = submitModule(module, stream);
+        const auto result = getRuntimeContext(module)->computeSubmit(stream);
 
         if (result == Result::YIELD || result == Result::TIMEOUT) {
             stalledModules.insert(name);

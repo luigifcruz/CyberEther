@@ -46,14 +46,17 @@ struct UnpadScalars {
 
 }  // namespace
 
+template<DeviceType D>
 struct UnpadImplSamurai : public UnpadImpl,
-                                public SamuraiRuntimeContext,
-                                public Scheduler::Context {
+                          public SamuraiRuntimeContext<D>,
+                          public Scheduler::Context {
  public:
+    using Handle = typename SamuraiRuntimeContext<D>::Handle;
+
     Result validate() final;
     Result create() final;
     Result computeInitialize() override;
-    Result computeSubmit(void* submitContext) override;
+    Result computeSubmit(const Handle& handle) override;
     Result computeDeinitialize() override;
 
  private:
@@ -61,7 +64,8 @@ struct UnpadImplSamurai : public UnpadImpl,
     Samurai::SpecMap specs;
 };
 
-Result UnpadImplSamurai::validate() {
+template<DeviceType D>
+Result UnpadImplSamurai<D>::validate() {
     JST_CHECK(UnpadImpl::validate());
 
     if (!inputs().contains("padded")) {
@@ -91,7 +95,8 @@ Result UnpadImplSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result UnpadImplSamurai::create() {
+template<DeviceType D>
+Result UnpadImplSamurai<D>::create() {
     JST_CHECK(UnpadImpl::create());
 
     U64 innerSize = 1;
@@ -110,13 +115,15 @@ Result UnpadImplSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result UnpadImplSamurai::computeInitialize() {
-    JST_CHECK(createKernel(kKernelName, kKernelSource, specs));
+template<DeviceType D>
+Result UnpadImplSamurai<D>::computeInitialize() {
+    JST_CHECK(this->createKernel(kKernelName, kKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
 
-Result UnpadImplSamurai::computeSubmit(void* submitContext) {
+template<DeviceType D>
+Result UnpadImplSamurai<D>::computeSubmit(const Handle& handle) {
     const U64 elementCount = input.size();
     if (elementCount == 0) {
         return Result::SUCCESS;
@@ -132,24 +139,25 @@ Result UnpadImplSamurai::computeSubmit(void* submitContext) {
         1,
         1,
     };
-    return scheduleKernel(kKernelName, submitContext, grid,
-                          {&liveInput, unpadArg, padArg},
-                          &scalars, sizeof(scalars));
+    return this->scheduleKernel(kKernelName, handle, grid,
+                                {&liveInput, unpadArg, padArg},
+                                &scalars, sizeof(scalars));
 }
 
-Result UnpadImplSamurai::computeDeinitialize() {
+template<DeviceType D>
+Result UnpadImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(destroyKernel(kKernelName));
+        JST_CHECK(this->destroyKernel(kKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(UnpadImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(UnpadImplSamurai<DeviceType::CUDA>, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(UnpadImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(UnpadImplSamurai<DeviceType::Vulkan>, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

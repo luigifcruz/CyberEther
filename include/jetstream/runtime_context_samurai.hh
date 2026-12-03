@@ -1,10 +1,17 @@
 #ifndef JETSTREAM_RUNTIME_CONTEXT_SAMURAI_HH
 #define JETSTREAM_RUNTIME_CONTEXT_SAMURAI_HH
 
+#include "jetstream/config.hh"
 #include "jetstream/memory/tensor.hh"
-#include "jetstream/runtime.hh"
-#include "jetstream/runtime_context.hh"
 #include "jetstream/samurai.hh"
+
+#ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
+#include "jetstream/runtime_context_native_cuda.hh"
+#endif
+
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+#include "jetstream/runtime_context_native_vulkan.hh"
+#endif
 
 #include <memory>
 #include <string>
@@ -12,34 +19,64 @@
 
 namespace Jetstream {
 
-struct JETSTREAM_API SamuraiRuntimeContext : Runtime::Context {
+template<DeviceType D>
+struct SamuraiRuntimeContext;
+
+#ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
+
+template<>
+struct JETSTREAM_API SamuraiRuntimeContext<DeviceType::CUDA> : public NativeCudaRuntimeContext {
  public:
+    using Handle = cudaStream_t;
+
     SamuraiRuntimeContext();
     ~SamuraiRuntimeContext();
-
-    void setTargetDevice(const DeviceType& targetDevice);
-    DeviceType targetDevice() const;
 
     Result createKernel(const std::string& name,
                         const std::string& source,
                         const Samurai::SpecMap& specs = {});
     Result scheduleKernel(const std::string& name,
-                          void* submitContext,
+                          const Handle& handle,
                           const Extent3D<U64>& grid,
                           const std::vector<const Tensor*>& buffers,
                           const void* scalars = nullptr,
                           U32 scalarBytes = 0);
     Result destroyKernel(const std::string& name);
-    void resetDescriptorPools();
-
-    virtual Result computeInitialize();
-    virtual Result computeSubmit(void* submitContext);
-    virtual Result computeDeinitialize();
 
  private:
     struct Impl;
     std::unique_ptr<Impl> pimpl;
 };
+
+#endif  // JETSTREAM_BACKEND_CUDA_AVAILABLE
+
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+
+template<>
+struct JETSTREAM_API SamuraiRuntimeContext<DeviceType::Vulkan> : public NativeVulkanRuntimeContext {
+ public:
+    using Handle = VkCommandBuffer;
+
+    SamuraiRuntimeContext();
+    ~SamuraiRuntimeContext();
+
+    Result createKernel(const std::string& name,
+                        const std::string& source,
+                        const Samurai::SpecMap& specs = {});
+    Result scheduleKernel(const std::string& name,
+                          const Handle& handle,
+                          const Extent3D<U64>& grid,
+                          const std::vector<const Tensor*>& buffers,
+                          const void* scalars = nullptr,
+                          U32 scalarBytes = 0);
+    Result destroyKernel(const std::string& name);
+
+ private:
+    struct Impl;
+    std::unique_ptr<Impl> pimpl;
+};
+
+#endif  // JETSTREAM_BACKEND_VULKAN_AVAILABLE
 
 }  // namespace Jetstream
 

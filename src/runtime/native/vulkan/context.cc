@@ -419,10 +419,17 @@ Result NativeVulkanRuntimeContext::createKernelFromSpirv(const std::string& name
 Result NativeVulkanRuntimeContext::createKernelFromSamurai(const std::string& name,
                                                            const std::string& source,
                                                            const Samurai::SpecMap& specs) {
+    Samurai::Artifact artifact;
+    return createKernelFromSamurai(name, source, specs, artifact);
+}
+
+Result NativeVulkanRuntimeContext::createKernelFromSamurai(const std::string& name,
+                                                           const std::string& source,
+                                                           const Samurai::SpecMap& specs,
+                                                           Samurai::Artifact& artifact) {
     Samurai::Options options;
     options.target = Samurai::Target::SPIRV;
 
-    Samurai::Artifact artifact;
     JST_CHECK(Samurai::Compile(source, specs, options, artifact));
 
     const auto& state = Backend::State<DeviceType::Vulkan>();

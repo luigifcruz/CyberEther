@@ -26,6 +26,10 @@ struct NativeCudaRuntimeContext : Runtime::Context {
     Result createKernelFromSamurai(const std::string& name,
                                    const std::string& source,
                                    const Samurai::SpecMap& specs = {});
+    Result createKernelFromSamurai(const std::string& name,
+                                   const std::string& source,
+                                   const Samurai::SpecMap& specs,
+                                   Samurai::Artifact& artifact);
     Result scheduleKernel(const std::string& name,
                           const cudaStream_t& stream,
                           const Extent3D<U64>& grid,

@@ -1,0 +1,209 @@
+#include "jetstream/runtime_context_samurai.hh"
+#include "jetstream/logger.hh"
+
+#include <cstdint>
+#include <unordered_map>
+
+namespace Jetstream {
+
+namespace {
+
+struct KernelMeta {
+    Extent3D<U64> block = {1, 1, 1};
+    std::vector<Samurai::ParamLayout> params;
+    U32 bufferParamCount = 0;
+    U32 pushConstantBytes = 0;
+};
+
+using KernelMap = std::unordered_map<std::string, KernelMeta>;
+
+Result RegisterKernel(KernelMap& kernels, const std::string& name, Samurai::Artifact& artifact) {
+    KernelMeta meta;
+    meta.block = {artifact.workgroupSize.x, artifact.workgroupSize.y, artifact.workgroupSize.z};
+    meta.params = std::move(artifact.params);
+    meta.pushConstantBytes = artifact.pushConstantBytes;
+    for (const auto& p : meta.params) {
+        if (p.isBuffer) {
+            ++meta.bufferParamCount;
+        }
+    }
+    kernels.emplace(name, std::move(meta));
+
+    return Result::SUCCESS;
+}
+
+Result CheckKernelAbsent(const KernelMap& kernels, const std::string& name) {
+    if (kernels.contains(name)) {
+        JST_ERROR("[RUNTIME_CONTEXT_SAMURAI] Kernel name '{}' already exists.", name);
+        return Result::ERROR;
+    }
+
+    return Result::SUCCESS;
+}
+
+Result FindKernel(const KernelMap& kernels, const std::string& name, const KernelMeta*& meta) {
+    const auto it = kernels.find(name);
+    if (it == kernels.end()) {
+        JST_ERROR("[RUNTIME_CONTEXT_SAMURAI] Kernel name '{}' doesn't exist.", name);
+        return Result::ERROR;
+    }
+    meta = &it->second;
+
+    return Result::SUCCESS;
+}
+
+Result CheckArguments(const KernelMeta& meta,
+                      const std::string& name,
+                      const std::vector<const Tensor*>& buffers,
+                      const void* scalars,
+                      const U32 scalarBytes) {
+    if (buffers.size() != meta.bufferParamCount) {
+        JST_ERROR("[RUNTIME_CONTEXT_SAMURAI] Kernel '{}' expects {} buffers, got {}.",
+                  name, meta.bufferParamCount, buffers.size());
+        return Result::ERROR;
+    }
+    if (meta.pushConstantBytes > 0 && (!scalars || scalarBytes < meta.pushConstantBytes)) {
+        JST_ERROR("[RUNTIME_CONTEXT_SAMURAI] Kernel '{}' expects {} scalar bytes, got {}.",
+                  name, meta.pushConstantBytes, scalarBytes);
+        return Result::ERROR;
+    }
+
+    return Result::SUCCESS;
+}
+
+}  // namespace
+
+#ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
+
+struct SamuraiRuntimeContext<DeviceType::CUDA>::Impl {
+    KernelMap kernels;
+};
+
+SamuraiRuntimeContext<DeviceType::CUDA>::SamuraiRuntimeContext() : pimpl(std::make_unique<Impl>()) {}
+
+SamuraiRuntimeContext<DeviceType::CUDA>::~SamuraiRuntimeContext() = default;
+
+Result SamuraiRuntimeContext<DeviceType::CUDA>::createKernel(const std::string& name,
+                                                             const std::string& source,
+                                                             const Samurai::SpecMap& specs) {
+    JST_CHECK(CheckKernelAbsent(pimpl->kernels, name));
+
+    Samurai::Artifact artifact;
+    JST_CHECK(createKernelFromSamurai(name, source, specs, artifact));
+    JST_CHECK(RegisterKernel(pimpl->kernels, name, artifact));
+
+    return Result::SUCCESS;
+}
+
+Result SamuraiRuntimeContext<DeviceType::CUDA>::scheduleKernel(const std::string& name,
+                                                               const Handle& handle,
+                                                               const Extent3D<U64>& grid,
+                                                               const std::vector<const Tensor*>& buffers,
+                                                               const void* scalars,
+                                                               const U32 scalarBytes) {
+    const KernelMeta* meta = nullptr;
+    JST_CHECK(FindKernel(pimpl->kernels, name, meta));
+    JST_CHECK(CheckArguments(*meta, name, buffers, scalars, scalarBytes));
+
+    std::vector<void*> ptrSlots(meta->bufferParamCount, nullptr);
+    std::vector<void*> args(meta->params.size(), nullptr);
+    U32 bufIdx = 0;
+    const auto* scalarBase = static_cast<const std::uint8_t*>(scalars);
+    for (const auto& p : meta->params) {
+        if (p.isBuffer) {
+            const Tensor* tensor = buffers[bufIdx];
+            if (!tensor || !tensor->buffer().data()) {
+                JST_ERROR("[RUNTIME_CONTEXT_SAMURAI] Missing CUDA buffer for param '{}'.", p.name);
+                return Result::ERROR;
+            }
+            const auto* base = static_cast<const std::uint8_t*>(tensor->buffer().data());
+            const U64 byteOffset = p.isMutable ? tensor->offsetBytes() : 0;
+            ptrSlots[bufIdx] = const_cast<std::uint8_t*>(base + byteOffset);
+            args[p.cudaArgIndex] = &ptrSlots[bufIdx];
+            ++bufIdx;
+        } else {
+            args[p.cudaArgIndex] = const_cast<std::uint8_t*>(scalarBase + p.pushConstantOffset);
+        }
+    }
+
+    return NativeCudaRuntimeContext::scheduleKernel(name, handle, grid, meta->block, args.data());
+}
+
+Result SamuraiRuntimeContext<DeviceType::CUDA>::destroyKernel(const std::string& name) {
+    const KernelMeta* meta = nullptr;
+    JST_CHECK(FindKernel(pimpl->kernels, name, meta));
+    JST_CHECK(NativeCudaRuntimeContext::destroyKernel(name));
+    pimpl->kernels.erase(name);
+
+    return Result::SUCCESS;
+}
+
+#endif  // JETSTREAM_BACKEND_CUDA_AVAILABLE
+
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+
+struct SamuraiRuntimeContext<DeviceType::Vulkan>::Impl {
+    KernelMap kernels;
+};
+
+SamuraiRuntimeContext<DeviceType::Vulkan>::SamuraiRuntimeContext() : pimpl(std::make_unique<Impl>()) {}
+
+SamuraiRuntimeContext<DeviceType::Vulkan>::~SamuraiRuntimeContext() = default;
+
+Result SamuraiRuntimeContext<DeviceType::Vulkan>::createKernel(const std::string& name,
+                                                               const std::string& source,
+                                                               const Samurai::SpecMap& specs) {
+    JST_CHECK(CheckKernelAbsent(pimpl->kernels, name));
+
+    Samurai::Artifact artifact;
+    JST_CHECK(createKernelFromSamurai(name, source, specs, artifact));
+    JST_CHECK(RegisterKernel(pimpl->kernels, name, artifact));
+
+    return Result::SUCCESS;
+}
+
+Result SamuraiRuntimeContext<DeviceType::Vulkan>::scheduleKernel(const std::string& name,
+                                                                 const Handle& handle,
+                                                                 const Extent3D<U64>& grid,
+                                                                 const std::vector<const Tensor*>& buffers,
+                                                                 const void* scalars,
+                                                                 const U32 scalarBytes) {
+    const KernelMeta* meta = nullptr;
+    JST_CHECK(FindKernel(pimpl->kernels, name, meta));
+    JST_CHECK(CheckArguments(*meta, name, buffers, scalars, scalarBytes));
+
+    std::vector<BufferBinding> bindings;
+    bindings.reserve(meta->bufferParamCount);
+    U32 bufIdx = 0;
+    for (const auto& p : meta->params) {
+        if (!p.isBuffer) {
+            continue;
+        }
+        const Tensor* tensor = buffers[bufIdx++];
+        if (!tensor) {
+            JST_ERROR("[RUNTIME_CONTEXT_SAMURAI] Missing Vulkan tensor for param '{}'.", p.name);
+            return Result::ERROR;
+        }
+        auto binding = makeBufferBinding(*tensor, !p.isMutable);
+        if (binding.buffer == VK_NULL_HANDLE && !binding.empty) {
+            JST_ERROR("[RUNTIME_CONTEXT_SAMURAI] Invalid Vulkan buffer binding for param '{}'.", p.name);
+            return Result::ERROR;
+        }
+        bindings.push_back(binding);
+    }
+
+    return NativeVulkanRuntimeContext::scheduleKernel(name, handle, grid, bindings, scalars, meta->pushConstantBytes);
+}
+
+Result SamuraiRuntimeContext<DeviceType::Vulkan>::destroyKernel(const std::string& name) {
+    const KernelMeta* meta = nullptr;
+    JST_CHECK(FindKernel(pimpl->kernels, name, meta));
+    JST_CHECK(NativeVulkanRuntimeContext::destroyKernel(name));
+    pimpl->kernels.erase(name);
+
+    return Result::SUCCESS;
+}
+
+#endif  // JETSTREAM_BACKEND_VULKAN_AVAILABLE
+
+}  // namespace Jetstream

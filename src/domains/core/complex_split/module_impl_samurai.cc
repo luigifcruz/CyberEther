@@ -78,14 +78,17 @@ struct ComplexSplitScalars {
 
 }  // namespace
 
+template<DeviceType D>
 struct ComplexSplitImplSamurai : public ComplexSplitImpl,
-                                       public SamuraiRuntimeContext,
-                                       public Scheduler::Context {
+                                 public SamuraiRuntimeContext<D>,
+                                 public Scheduler::Context {
  public:
+    using Handle = typename SamuraiRuntimeContext<D>::Handle;
+
     Result validate() final;
     Result create() final;
     Result computeInitialize() override;
-    Result computeSubmit(void* submitContext) override;
+    Result computeSubmit(const Handle& handle) override;
     Result computeDeinitialize() override;
 
  private:
@@ -93,7 +96,8 @@ struct ComplexSplitImplSamurai : public ComplexSplitImpl,
     Samurai::SpecMap specs;
 };
 
-Result ComplexSplitImplSamurai::validate() {
+template<DeviceType D>
+Result ComplexSplitImplSamurai<D>::validate() {
     JST_CHECK(ComplexSplitImpl::validate());
 
     if (!inputs().contains("buffer")) {
@@ -116,7 +120,8 @@ Result ComplexSplitImplSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result ComplexSplitImplSamurai::create() {
+template<DeviceType D>
+Result ComplexSplitImplSamurai<D>::create() {
     JST_CHECK(ComplexSplitImpl::create());
 
     specs = {
@@ -130,13 +135,15 @@ Result ComplexSplitImplSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result ComplexSplitImplSamurai::computeInitialize() {
-    JST_CHECK(createKernel(kKernelName, kKernelSource, specs));
+template<DeviceType D>
+Result ComplexSplitImplSamurai<D>::computeInitialize() {
+    JST_CHECK(this->createKernel(kKernelName, kKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
 
-Result ComplexSplitImplSamurai::computeSubmit(void* submitContext) {
+template<DeviceType D>
+Result ComplexSplitImplSamurai<D>::computeSubmit(const Handle& handle) {
     const U64 elementCount = outputA.size();
     if (elementCount == 0) {
         return Result::SUCCESS;
@@ -149,23 +156,24 @@ Result ComplexSplitImplSamurai::computeSubmit(void* submitContext) {
         1,
         1,
     };
-    return scheduleKernel(kKernelName, submitContext, grid, {&liveInput, &outputA, &outputB},
-                          &scalars, sizeof(scalars));
+    return this->scheduleKernel(kKernelName, handle, grid, {&liveInput, &outputA, &outputB},
+                                &scalars, sizeof(scalars));
 }
 
-Result ComplexSplitImplSamurai::computeDeinitialize() {
+template<DeviceType D>
+Result ComplexSplitImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(destroyKernel(kKernelName));
+        JST_CHECK(this->destroyKernel(kKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(ComplexSplitImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(ComplexSplitImplSamurai<DeviceType::CUDA>, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(ComplexSplitImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(ComplexSplitImplSamurai<DeviceType::Vulkan>, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

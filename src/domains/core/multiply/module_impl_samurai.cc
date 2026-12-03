@@ -51,14 +51,17 @@ struct MultiplyScalars {
 
 }  // namespace
 
+template<DeviceType D>
 struct MultiplyImplSamurai : public MultiplyImpl,
-                                   public SamuraiRuntimeContext,
-                                   public Scheduler::Context {
+                             public SamuraiRuntimeContext<D>,
+                             public Scheduler::Context {
  public:
+    using Handle = typename SamuraiRuntimeContext<D>::Handle;
+
     Result validate() final;
     Result create() final;
     Result computeInitialize() override;
-    Result computeSubmit(void* submitContext) override;
+    Result computeSubmit(const Handle& handle) override;
     Result computeDeinitialize() override;
 
  private:
@@ -66,7 +69,8 @@ struct MultiplyImplSamurai : public MultiplyImpl,
     Samurai::SpecMap specs;
 };
 
-Result MultiplyImplSamurai::validate() {
+template<DeviceType D>
+Result MultiplyImplSamurai<D>::validate() {
     JST_CHECK(MultiplyImpl::validate());
 
     if (!validatedA.validShape() || !validatedB.validShape() || validatedOutputElementCount == 0) {
@@ -96,7 +100,8 @@ Result MultiplyImplSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result MultiplyImplSamurai::create() {
+template<DeviceType D>
+Result MultiplyImplSamurai<D>::create() {
     JST_CHECK(MultiplyImpl::create());
 
     const bool bothContiguous = a.contiguous() && b.contiguous() &&
@@ -113,13 +118,15 @@ Result MultiplyImplSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result MultiplyImplSamurai::computeInitialize() {
-    JST_CHECK(createKernel(kKernelName, kKernelSource, specs));
+template<DeviceType D>
+Result MultiplyImplSamurai<D>::computeInitialize() {
+    JST_CHECK(this->createKernel(kKernelName, kKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
 
-Result MultiplyImplSamurai::computeSubmit(void* submitContext) {
+template<DeviceType D>
+Result MultiplyImplSamurai<D>::computeSubmit(const Handle& handle) {
     const U64 elementCount = c.size();
     if (elementCount == 0) {
         return Result::SUCCESS;
@@ -133,23 +140,24 @@ Result MultiplyImplSamurai::computeSubmit(void* submitContext) {
         1,
         1,
     };
-    return scheduleKernel(kKernelName, submitContext, grid, {&liveA, &liveB, &c},
-                          &scalars, sizeof(scalars));
+    return this->scheduleKernel(kKernelName, handle, grid, {&liveA, &liveB, &c},
+                                &scalars, sizeof(scalars));
 }
 
-Result MultiplyImplSamurai::computeDeinitialize() {
+template<DeviceType D>
+Result MultiplyImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(destroyKernel(kKernelName));
+        JST_CHECK(this->destroyKernel(kKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(MultiplyImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(MultiplyImplSamurai<DeviceType::CUDA>, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(MultiplyImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(MultiplyImplSamurai<DeviceType::Vulkan>, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

@@ -207,15 +207,18 @@ U64 WaveformCode(const std::string& type) {
 
 }  // namespace
 
+template<DeviceType D>
 struct SignalGeneratorImplSamurai : public SignalGeneratorImpl,
-                                          public SamuraiRuntimeContext,
-                                          public Scheduler::Context {
+                                    public SamuraiRuntimeContext<D>,
+                                    public Scheduler::Context {
  public:
+    using Handle = typename SamuraiRuntimeContext<D>::Handle;
+
     Result validate() final;
     Result create() final;
     Result reconfigure() final;
     Result computeInitialize() override;
-    Result computeSubmit(void* submitContext) override;
+    Result computeSubmit(const Handle& handle) override;
     Result computeDeinitialize() override;
 
  private:
@@ -226,7 +229,8 @@ struct SignalGeneratorImplSamurai : public SignalGeneratorImpl,
     Samurai::SpecMap specs;
 };
 
-Result SignalGeneratorImplSamurai::validate() {
+template<DeviceType D>
+Result SignalGeneratorImplSamurai<D>::validate() {
     JST_CHECK(SignalGeneratorImpl::validate());
 
     const U64 elementCount = candidate()->bufferSize;
@@ -240,7 +244,8 @@ Result SignalGeneratorImplSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result SignalGeneratorImplSamurai::create() {
+template<DeviceType D>
+Result SignalGeneratorImplSamurai<D>::create() {
     JST_CHECK(SignalGeneratorImpl::create());
 
     oscillatorPhase = WrapPhase(phase, 2.0 * JST_PI);
@@ -259,7 +264,8 @@ Result SignalGeneratorImplSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result SignalGeneratorImplSamurai::reconfigure() {
+template<DeviceType D>
+Result SignalGeneratorImplSamurai<D>::reconfigure() {
     const auto& config = *candidate();
     const bool phaseBased = signalType == "sine" ||
                             signalType == "cosine" ||
@@ -284,7 +290,8 @@ Result SignalGeneratorImplSamurai::reconfigure() {
     return Result::SUCCESS;
 }
 
-Result SignalGeneratorImplSamurai::computeInitialize() {
+template<DeviceType D>
+Result SignalGeneratorImplSamurai<D>::computeInitialize() {
     std::string src = kKernelSource;
     const std::string clampStmt =
         "(let ()"
@@ -297,12 +304,13 @@ Result SignalGeneratorImplSamurai::computeInitialize() {
     src.replace(src.find("(begin-clamp)"), 13, clampStmt);
     src.replace(src.find("(begin-normal)"), 14, normalStmt);
 
-    JST_CHECK(createKernel(kKernelName, src, specs));
+    JST_CHECK(this->createKernel(kKernelName, src, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
 
-Result SignalGeneratorImplSamurai::computeSubmit(void* submitContext) {
+template<DeviceType D>
+Result SignalGeneratorImplSamurai<D>::computeSubmit(const Handle& handle) {
     if (bufferSize == 0) {
         return Result::SUCCESS;
     }
@@ -365,8 +373,8 @@ Result SignalGeneratorImplSamurai::computeSubmit(void* submitContext) {
         1,
         1,
     };
-    JST_CHECK(scheduleKernel(kKernelName, submitContext, grid, {&signal},
-                             &scalars, sizeof(scalars)));
+    JST_CHECK(this->scheduleKernel(kKernelName, handle, grid, {&signal},
+                                   &scalars, sizeof(scalars)));
 
     // Advance host phase/chirp state in F64 for exact continuity across buffers.
     const U64 wave = WaveformCode(signalType);
@@ -388,19 +396,20 @@ Result SignalGeneratorImplSamurai::computeSubmit(void* submitContext) {
     return Result::SUCCESS;
 }
 
-Result SignalGeneratorImplSamurai::computeDeinitialize() {
+template<DeviceType D>
+Result SignalGeneratorImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(destroyKernel(kKernelName));
+        JST_CHECK(this->destroyKernel(kKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(SignalGeneratorImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(SignalGeneratorImplSamurai<DeviceType::CUDA>, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(SignalGeneratorImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(SignalGeneratorImplSamurai<DeviceType::Vulkan>, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

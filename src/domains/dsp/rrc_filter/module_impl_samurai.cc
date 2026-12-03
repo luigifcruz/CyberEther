@@ -175,15 +175,18 @@ struct RrcScalars {
 
 }  // namespace
 
+template<DeviceType D>
 struct RrcFilterImplSamurai : public RrcFilterImpl,
-                                    public SamuraiRuntimeContext,
-                                    public Scheduler::Context {
+                              public SamuraiRuntimeContext<D>,
+                              public Scheduler::Context {
  public:
+    using Handle = typename SamuraiRuntimeContext<D>::Handle;
+
     Result validate() final;
     Result create() final;
     Result reconfigure() final;
     Result computeInitialize() override;
-    Result computeSubmit(void* submitContext) override;
+    Result computeSubmit(const Handle& handle) override;
     Result computeDeinitialize() override;
 
  private:
@@ -197,7 +200,8 @@ struct RrcFilterImplSamurai : public RrcFilterImpl,
     Samurai::SpecMap historySpecs;
 };
 
-Result RrcFilterImplSamurai::validate() {
+template<DeviceType D>
+Result RrcFilterImplSamurai<D>::validate() {
     JST_CHECK(RrcFilterImpl::validate());
 
     if (!inputs().contains("buffer")) {
@@ -259,7 +263,8 @@ Result RrcFilterImplSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result RrcFilterImplSamurai::create() {
+template<DeviceType D>
+Result RrcFilterImplSamurai<D>::create() {
     JST_CHECK(RrcFilterImpl::create());
 
     const U64 histLen = taps - 1;
@@ -334,13 +339,15 @@ Result RrcFilterImplSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result RrcFilterImplSamurai::reconfigure() {
+template<DeviceType D>
+Result RrcFilterImplSamurai<D>::reconfigure() {
     JST_CHECK(RrcFilterImpl::reconfigure());
     coeffsDirty = true;
     return Result::SUCCESS;
 }
 
-Result RrcFilterImplSamurai::computeInitialize() {
+template<DeviceType D>
+Result RrcFilterImplSamurai<D>::computeInitialize() {
     // Patch placeholder zero store cleanly via valid Samurai source.
     std::string histSrc = kHistoryKernelSource;
     const std::string zeroStmt =
@@ -349,17 +356,18 @@ Result RrcFilterImplSamurai::computeInitialize() {
     const auto pos = histSrc.find("(begin-zero)");
     histSrc.replace(pos, 12, zeroStmt);
 
-    JST_CHECK(createKernel(kFilterKernelName, kFilterKernelSource, filterSpecs));
-    const Result histRes = createKernel(kHistoryKernelName, histSrc, historySpecs);
+    JST_CHECK(this->createKernel(kFilterKernelName, kFilterKernelSource, filterSpecs));
+    const Result histRes = this->createKernel(kHistoryKernelName, histSrc, historySpecs);
     if (histRes != Result::SUCCESS) {
-        destroyKernel(kFilterKernelName);
+        this->destroyKernel(kFilterKernelName);
         return histRes;
     }
     kernelsCreated = true;
     return Result::SUCCESS;
 }
 
-Result RrcFilterImplSamurai::computeSubmit(void* submitContext) {
+template<DeviceType D>
+Result RrcFilterImplSamurai<D>::computeSubmit(const Handle& handle) {
     const U64 totalN = output.size();
     if (totalN == 0) {
         return Result::SUCCESS;
@@ -367,13 +375,12 @@ Result RrcFilterImplSamurai::computeSubmit(void* submitContext) {
 
     if (coeffsDirty) {
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-        if (input.device() == DeviceType::CUDA) {
-            const auto stream = static_cast<cudaStream_t>(submitContext);
+        if constexpr (D == DeviceType::CUDA) {
             const auto err = cudaMemcpyAsync(coeffs.data(),
                                              hostCoeffs.data(),
                                              hostCoeffs.size() * sizeof(F32),
                                              cudaMemcpyHostToDevice,
-                                             stream);
+                                             handle);
             if (err != cudaSuccess) {
                 JST_ERROR("[MODULE_RRC_FILTER_SAMURAI] Failed to upload coefficients: {}.",
                           cudaGetErrorString(err));
@@ -410,9 +417,9 @@ Result RrcFilterImplSamurai::computeSubmit(void* submitContext) {
         1,
         1,
     };
-    JST_CHECK(scheduleKernel(kFilterKernelName, submitContext, filterGrid,
-                             {&liveInput, &histIn, &coeffs, &output},
-                             &scalars, sizeof(scalars)));
+    JST_CHECK(this->scheduleKernel(kFilterKernelName, handle, filterGrid,
+                                   {&liveInput, &histIn, &coeffs, &output},
+                                   &scalars, sizeof(scalars)));
 
     const U64 totalHist = laneCount * (taps - 1);
     if (totalHist > 0) {
@@ -421,9 +428,9 @@ Result RrcFilterImplSamurai::computeSubmit(void* submitContext) {
             1,
             1,
         };
-        JST_CHECK(scheduleKernel(kHistoryKernelName, submitContext, histGrid,
-                                 {&liveInput, &histIn, &histOut},
-                                 &scalars, sizeof(scalars)));
+        JST_CHECK(this->scheduleKernel(kHistoryKernelName, handle, histGrid,
+                                       {&liveInput, &histIn, &histOut},
+                                       &scalars, sizeof(scalars)));
     }
 
     firstRun = false;
@@ -431,20 +438,21 @@ Result RrcFilterImplSamurai::computeSubmit(void* submitContext) {
     return Result::SUCCESS;
 }
 
-Result RrcFilterImplSamurai::computeDeinitialize() {
+template<DeviceType D>
+Result RrcFilterImplSamurai<D>::computeDeinitialize() {
     if (kernelsCreated) {
-        JST_CHECK(destroyKernel(kFilterKernelName));
-        JST_CHECK(destroyKernel(kHistoryKernelName));
+        JST_CHECK(this->destroyKernel(kFilterKernelName));
+        JST_CHECK(this->destroyKernel(kHistoryKernelName));
     }
     kernelsCreated = false;
     return Result::SUCCESS;
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(RrcFilterImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(RrcFilterImplSamurai<DeviceType::CUDA>, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(RrcFilterImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(RrcFilterImplSamurai<DeviceType::Vulkan>, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

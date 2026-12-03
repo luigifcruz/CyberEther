@@ -60,14 +60,17 @@ struct FilterTapsScalars {
 
 }  // namespace
 
+template<DeviceType D>
 struct FilterTapsImplSamurai : public FilterTapsImpl,
-                                     public SamuraiRuntimeContext,
-                                     public Scheduler::Context {
+                               public SamuraiRuntimeContext<D>,
+                               public Scheduler::Context {
  public:
+    using Handle = typename SamuraiRuntimeContext<D>::Handle;
+
     Result validate() final;
     Result create() final;
     Result computeInitialize() override;
-    Result computeSubmit(void* submitContext) override;
+    Result computeSubmit(const Handle& handle) override;
     Result computeDeinitialize() override;
 
  private:
@@ -76,7 +79,8 @@ struct FilterTapsImplSamurai : public FilterTapsImpl,
     Samurai::SpecMap specs;
 };
 
-Result FilterTapsImplSamurai::validate() {
+template<DeviceType D>
+Result FilterTapsImplSamurai<D>::validate() {
     JST_CHECK(FilterTapsImpl::validate());
 
     const U64 elementCount =
@@ -91,7 +95,8 @@ Result FilterTapsImplSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result FilterTapsImplSamurai::create() {
+template<DeviceType D>
+Result FilterTapsImplSamurai<D>::create() {
     JST_CHECK(FilterTapsImpl::create());
 
     const U64 heads = center.size();
@@ -116,13 +121,15 @@ Result FilterTapsImplSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result FilterTapsImplSamurai::computeInitialize() {
-    JST_CHECK(createKernel(kKernelName, kKernelSource, specs));
+template<DeviceType D>
+Result FilterTapsImplSamurai<D>::computeInitialize() {
+    JST_CHECK(this->createKernel(kKernelName, kKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
 
-Result FilterTapsImplSamurai::computeSubmit(void* submitContext) {
+template<DeviceType D>
+Result FilterTapsImplSamurai<D>::computeSubmit(const Handle& handle) {
     const U64 elementCount = coeffs.size();
     if (elementCount == 0) {
         return Result::SUCCESS;
@@ -136,23 +143,24 @@ Result FilterTapsImplSamurai::computeSubmit(void* submitContext) {
         1,
         1,
     };
-    return scheduleKernel(kKernelName, submitContext, grid, {&offsetsTensor, &coeffs},
-                          &scalars, sizeof(scalars));
+    return this->scheduleKernel(kKernelName, handle, grid, {&offsetsTensor, &coeffs},
+                                &scalars, sizeof(scalars));
 }
 
-Result FilterTapsImplSamurai::computeDeinitialize() {
+template<DeviceType D>
+Result FilterTapsImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(destroyKernel(kKernelName));
+        JST_CHECK(this->destroyKernel(kKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(FilterTapsImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(FilterTapsImplSamurai<DeviceType::CUDA>, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(FilterTapsImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(FilterTapsImplSamurai<DeviceType::Vulkan>, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

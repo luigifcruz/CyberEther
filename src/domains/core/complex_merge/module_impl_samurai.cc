@@ -59,14 +59,17 @@ struct ComplexMergeScalars {
 
 }  // namespace
 
+template<DeviceType D>
 struct ComplexMergeImplSamurai : public ComplexMergeImpl,
-                                       public SamuraiRuntimeContext,
-                                       public Scheduler::Context {
+                                 public SamuraiRuntimeContext<D>,
+                                 public Scheduler::Context {
  public:
+    using Handle = typename SamuraiRuntimeContext<D>::Handle;
+
     Result validate() final;
     Result create() final;
     Result computeInitialize() override;
-    Result computeSubmit(void* submitContext) override;
+    Result computeSubmit(const Handle& handle) override;
     Result computeDeinitialize() override;
 
  private:
@@ -74,7 +77,8 @@ struct ComplexMergeImplSamurai : public ComplexMergeImpl,
     Samurai::SpecMap specs;
 };
 
-Result ComplexMergeImplSamurai::validate() {
+template<DeviceType D>
+Result ComplexMergeImplSamurai<D>::validate() {
     JST_CHECK(ComplexMergeImpl::validate());
 
     if (!inputs().contains("a") || !inputs().contains("b")) {
@@ -97,7 +101,8 @@ Result ComplexMergeImplSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result ComplexMergeImplSamurai::create() {
+template<DeviceType D>
+Result ComplexMergeImplSamurai<D>::create() {
     JST_CHECK(ComplexMergeImpl::create());
 
     const bool bothContiguous = inputA.contiguous() && inputB.contiguous();
@@ -113,13 +118,15 @@ Result ComplexMergeImplSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result ComplexMergeImplSamurai::computeInitialize() {
-    JST_CHECK(createKernel(kKernelName, kKernelSource, specs));
+template<DeviceType D>
+Result ComplexMergeImplSamurai<D>::computeInitialize() {
+    JST_CHECK(this->createKernel(kKernelName, kKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
 
-Result ComplexMergeImplSamurai::computeSubmit(void* submitContext) {
+template<DeviceType D>
+Result ComplexMergeImplSamurai<D>::computeSubmit(const Handle& handle) {
     const U64 elementCount = output.size();
     if (elementCount == 0) {
         return Result::SUCCESS;
@@ -133,23 +140,24 @@ Result ComplexMergeImplSamurai::computeSubmit(void* submitContext) {
         1,
         1,
     };
-    return scheduleKernel(kKernelName, submitContext, grid, {&liveA, &liveB, &output},
-                          &scalars, sizeof(scalars));
+    return this->scheduleKernel(kKernelName, handle, grid, {&liveA, &liveB, &output},
+                                &scalars, sizeof(scalars));
 }
 
-Result ComplexMergeImplSamurai::computeDeinitialize() {
+template<DeviceType D>
+Result ComplexMergeImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(destroyKernel(kKernelName));
+        JST_CHECK(this->destroyKernel(kKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(ComplexMergeImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(ComplexMergeImplSamurai<DeviceType::CUDA>, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(ComplexMergeImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(ComplexMergeImplSamurai<DeviceType::Vulkan>, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

@@ -280,14 +280,17 @@ std::string BuildCastSamuraiSource(const Tensor& input,
 
 }  // namespace
 
+template<DeviceType D>
 struct CastImplSamurai : public CastImpl,
-                               public SamuraiRuntimeContext,
-                               public Scheduler::Context {
+                         public SamuraiRuntimeContext<D>,
+                         public Scheduler::Context {
  public:
+    using Handle = typename SamuraiRuntimeContext<D>::Handle;
+
     Result validate() final;
     Result create() final;
     Result computeInitialize() override;
-    Result computeSubmit(void* submitContext) override;
+    Result computeSubmit(const Handle& handle) override;
     Result computeDeinitialize() override;
 
  private:
@@ -295,7 +298,8 @@ struct CastImplSamurai : public CastImpl,
     std::string kernelSource;
 };
 
-Result CastImplSamurai::validate() {
+template<DeviceType D>
+Result CastImplSamurai<D>::validate() {
     JST_CHECK(CastImpl::validate());
 
     if (!inputs().contains("buffer")) {
@@ -321,7 +325,8 @@ Result CastImplSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result CastImplSamurai::create() {
+template<DeviceType D>
+Result CastImplSamurai<D>::create() {
     JST_CHECK(CastImpl::create());
 
     if (bypass) {
@@ -332,17 +337,19 @@ Result CastImplSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result CastImplSamurai::computeInitialize() {
+template<DeviceType D>
+Result CastImplSamurai<D>::computeInitialize() {
     if (bypass) {
         return Result::SUCCESS;
     }
 
-    JST_CHECK(createKernel(kKernelName, kernelSource));
+    JST_CHECK(this->createKernel(kKernelName, kernelSource));
     kernelCreated = true;
     return Result::SUCCESS;
 }
 
-Result CastImplSamurai::computeSubmit(void* submitContext) {
+template<DeviceType D>
+Result CastImplSamurai<D>::computeSubmit(const Handle& handle) {
     if (bypass || output.size() == 0) {
         return Result::SUCCESS;
     }
@@ -353,23 +360,24 @@ Result CastImplSamurai::computeSubmit(void* submitContext) {
         1,
         1,
     };
-    return scheduleKernel(kKernelName, submitContext, grid, {&input, &output},
-                          &inputOffset, sizeof(inputOffset));
+    return this->scheduleKernel(kKernelName, handle, grid, {&input, &output},
+                                &inputOffset, sizeof(inputOffset));
 }
 
-Result CastImplSamurai::computeDeinitialize() {
+template<DeviceType D>
+Result CastImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(destroyKernel(kKernelName));
+        JST_CHECK(this->destroyKernel(kKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(CastImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(CastImplSamurai<DeviceType::CUDA>, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(CastImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(CastImplSamurai<DeviceType::Vulkan>, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

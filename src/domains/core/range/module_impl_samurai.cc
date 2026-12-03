@@ -50,14 +50,17 @@ struct RangeScalars {
 
 }  // namespace
 
+template<DeviceType D>
 struct RangeImplSamurai : public RangeImpl,
-                                public SamuraiRuntimeContext,
-                                public Scheduler::Context {
+                          public SamuraiRuntimeContext<D>,
+                          public Scheduler::Context {
  public:
+    using Handle = typename SamuraiRuntimeContext<D>::Handle;
+
     Result validate() final;
     Result create() final;
     Result computeInitialize() override;
-    Result computeSubmit(void* submitContext) override;
+    Result computeSubmit(const Handle& handle) override;
     Result computeDeinitialize() override;
 
  private:
@@ -65,7 +68,8 @@ struct RangeImplSamurai : public RangeImpl,
     Samurai::SpecMap specs;
 };
 
-Result RangeImplSamurai::validate() {
+template<DeviceType D>
+Result RangeImplSamurai<D>::validate() {
     JST_CHECK(RangeImpl::validate());
 
     if (!inputs().contains("signal")) {
@@ -86,7 +90,8 @@ Result RangeImplSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result RangeImplSamurai::create() {
+template<DeviceType D>
+Result RangeImplSamurai<D>::create() {
     JST_CHECK(RangeImpl::create());
 
     specs = {
@@ -99,13 +104,15 @@ Result RangeImplSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result RangeImplSamurai::computeInitialize() {
-    JST_CHECK(createKernel(kKernelName, kKernelSource, specs));
+template<DeviceType D>
+Result RangeImplSamurai<D>::computeInitialize() {
+    JST_CHECK(this->createKernel(kKernelName, kKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
 
-Result RangeImplSamurai::computeSubmit(void* submitContext) {
+template<DeviceType D>
+Result RangeImplSamurai<D>::computeSubmit(const Handle& handle) {
     const U64 elementCount = output.size();
     if (elementCount == 0) {
         return Result::SUCCESS;
@@ -117,23 +124,24 @@ Result RangeImplSamurai::computeSubmit(void* submitContext) {
         1,
         1,
     };
-    return scheduleKernel(kKernelName, submitContext, grid, {&input, &output},
-                          &scalars, sizeof(scalars));
+    return this->scheduleKernel(kKernelName, handle, grid, {&input, &output},
+                                &scalars, sizeof(scalars));
 }
 
-Result RangeImplSamurai::computeDeinitialize() {
+template<DeviceType D>
+Result RangeImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(destroyKernel(kKernelName));
+        JST_CHECK(this->destroyKernel(kKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(RangeImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(RangeImplSamurai<DeviceType::CUDA>, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(RangeImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(RangeImplSamurai<DeviceType::Vulkan>, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

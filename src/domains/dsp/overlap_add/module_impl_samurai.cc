@@ -106,14 +106,17 @@ struct OverlapSaveScalars {
 
 }  // namespace
 
+template<DeviceType D>
 struct OverlapAddImplSamurai : public OverlapAddImpl,
-                                     public SamuraiRuntimeContext,
-                                     public Scheduler::Context {
+                               public SamuraiRuntimeContext<D>,
+                               public Scheduler::Context {
  public:
+    using Handle = typename SamuraiRuntimeContext<D>::Handle;
+
     Result validate() final;
     Result create() final;
     Result computeInitialize() override;
-    Result computeSubmit(void* submitContext) override;
+    Result computeSubmit(const Handle& handle) override;
     Result computeDeinitialize() override;
 
  private:
@@ -123,7 +126,8 @@ struct OverlapAddImplSamurai : public OverlapAddImpl,
     Samurai::SpecMap saveSpecs;
 };
 
-Result OverlapAddImplSamurai::validate() {
+template<DeviceType D>
+Result OverlapAddImplSamurai<D>::validate() {
     JST_CHECK(OverlapAddImpl::validate());
 
     if (!inputs().contains("buffer") || !inputs().contains("overlap")) {
@@ -160,7 +164,8 @@ Result OverlapAddImplSamurai::validate() {
     return Result::SUCCESS;
 }
 
-Result OverlapAddImplSamurai::create() {
+template<DeviceType D>
+Result OverlapAddImplSamurai<D>::create() {
     JST_CHECK(OverlapAddImpl::create());
 
     SignalAxes axes;
@@ -213,18 +218,20 @@ Result OverlapAddImplSamurai::create() {
     return Result::SUCCESS;
 }
 
-Result OverlapAddImplSamurai::computeInitialize() {
-    JST_CHECK(createKernel(kAddKernelName, kAddKernelSource, addSpecs));
-    const Result saveRes = createKernel(kSaveKernelName, kSaveKernelSource, saveSpecs);
+template<DeviceType D>
+Result OverlapAddImplSamurai<D>::computeInitialize() {
+    JST_CHECK(this->createKernel(kAddKernelName, kAddKernelSource, addSpecs));
+    const Result saveRes = this->createKernel(kSaveKernelName, kSaveKernelSource, saveSpecs);
     if (saveRes != Result::SUCCESS) {
-        destroyKernel(kAddKernelName);
+        this->destroyKernel(kAddKernelName);
         return saveRes;
     }
     kernelsCreated = true;
     return Result::SUCCESS;
 }
 
-Result OverlapAddImplSamurai::computeSubmit(void* submitContext) {
+template<DeviceType D>
+Result OverlapAddImplSamurai<D>::computeSubmit(const Handle& handle) {
     const U64 totalBuf = inputBuffer.size();
     const U64 totalPrev = previousOverlap.size();
     if (totalBuf == 0) {
@@ -245,9 +252,9 @@ Result OverlapAddImplSamurai::computeSubmit(void* submitContext) {
         1,
         1,
     };
-    JST_CHECK(scheduleKernel(kAddKernelName, submitContext, addGrid,
-                             {&liveBuf, &liveOvl, &previousOverlap, &output},
-                             &addScalars, sizeof(addScalars)));
+    JST_CHECK(this->scheduleKernel(kAddKernelName, handle, addGrid,
+                                   {&liveBuf, &liveOvl, &previousOverlap, &output},
+                                   &addScalars, sizeof(addScalars)));
 
     if (totalPrev > 0) {
         const OverlapSaveScalars saveScalars{liveOvl.offset()};
@@ -256,29 +263,30 @@ Result OverlapAddImplSamurai::computeSubmit(void* submitContext) {
             1,
             1,
         };
-        JST_CHECK(scheduleKernel(kSaveKernelName, submitContext, saveGrid,
-                                 {&liveOvl, &previousOverlap},
-                                 &saveScalars, sizeof(saveScalars)));
+        JST_CHECK(this->scheduleKernel(kSaveKernelName, handle, saveGrid,
+                                       {&liveOvl, &previousOverlap},
+                                       &saveScalars, sizeof(saveScalars)));
     }
 
     firstRun = false;
     return Result::SUCCESS;
 }
 
-Result OverlapAddImplSamurai::computeDeinitialize() {
+template<DeviceType D>
+Result OverlapAddImplSamurai<D>::computeDeinitialize() {
     if (kernelsCreated) {
-        JST_CHECK(destroyKernel(kAddKernelName));
-        JST_CHECK(destroyKernel(kSaveKernelName));
+        JST_CHECK(this->destroyKernel(kAddKernelName));
+        JST_CHECK(this->destroyKernel(kSaveKernelName));
     }
     kernelsCreated = false;
     return Result::SUCCESS;
 }
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
-JST_REGISTER_MODULE(OverlapAddImplSamurai, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(OverlapAddImplSamurai<DeviceType::CUDA>, DeviceType::CUDA, RuntimeType::NATIVE, "samurai");
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-JST_REGISTER_MODULE(OverlapAddImplSamurai, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+JST_REGISTER_MODULE(OverlapAddImplSamurai<DeviceType::Vulkan>, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules
