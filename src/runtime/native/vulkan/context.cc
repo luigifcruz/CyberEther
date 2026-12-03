@@ -223,8 +223,8 @@ Result NativeVulkanRuntimeContext::createKernelFromSpirv(const std::string& name
                     case spv::CapPhysicalStorageBufferAddresses: needsPtrAddr = true; break;
                     default: break;
                 }
-            } else if (((op == spv::OpTypeInt && spirv[idx + 2] != kSubgroupNativeIntWidth) ||
-                        (op == spv::OpTypeFloat && spirv[idx + 2] == kHalfFloatWidth)) && wc >= 3) {
+            } else if (wc >= 3 && ((op == spv::OpTypeInt && spirv[idx + 2] != kSubgroupNativeIntWidth) ||
+                                   (op == spv::OpTypeFloat && spirv[idx + 2] == kHalfFloatWidth))) {
                 extendedTypes.insert(spirv[idx + 1]);
             } else if (op == spv::OpGroupNonUniformShuffle && wc >= 3 && extendedTypes.contains(spirv[idx + 1])) {
                 needsSubgroupExtended = true;
