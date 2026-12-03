@@ -18,12 +18,11 @@ namespace Jetstream::Modules {
 namespace {
 
 constexpr U64 kThreadsPerBlock = 256;
-constexpr U64 kMaxGridSizeX = std::numeric_limits<I32>::max();
 constexpr const char* kLineplotKernelName = "lineplot_update";
 constexpr const char* kHistoryCopyKernelName = "history_copy_update";
 constexpr const char* kWaterfallAverageKernelName = "waterfall_average_update";
 
-constexpr const char* kLineplotSamuraiSource = R"samurai(
+constexpr const char* kLineplotKernelSource = R"samurai(
 (kernel lineplot_update
   (workgroup 256 1 1)
   (params
@@ -70,7 +69,7 @@ constexpr const char* kLineplotSamuraiSource = R"samurai(
                     (store maxHoldPoints ptIdx displayed)))))))))))
 )samurai";
 
-constexpr const char* kHistoryCopySamuraiSource = R"samurai(
+constexpr const char* kHistoryCopyKernelSource = R"samurai(
 (kernel history_copy_update
   (workgroup 256 1 1)
   (params
@@ -98,7 +97,7 @@ constexpr const char* kHistoryCopySamuraiSource = R"samurai(
         (store history (+ (* destinationBatch elementCount) element) clean)))))
 )samurai";
 
-constexpr const char* kWaterfallAverageSamuraiSource = R"samurai(
+constexpr const char* kWaterfallAverageKernelSource = R"samurai(
 (kernel waterfall_average_update
   (workgroup 256 1 1)
   (params
@@ -244,7 +243,7 @@ Result SignalViewImplSamurai<D>::validate() {
         validatedLineplotGridSize =
             validatedNumberOfElements / kThreadsPerBlock +
             (validatedNumberOfElements % kThreadsPerBlock != 0);
-        if (validatedLineplotGridSize > kMaxGridSizeX) {
+        if (validatedLineplotGridSize > this->maxGridSize().x) {
             JST_ERROR("[MODULE_SIGNAL_VIEW_SAMURAI] Lineplot size exceeds device grid limit.");
             return Result::ERROR;
         }
@@ -263,7 +262,7 @@ Result SignalViewImplSamurai<D>::validate() {
         validatedWaterfallGridSize =
             workItems / kThreadsPerBlock +
             (workItems % kThreadsPerBlock != 0);
-        if (validatedWaterfallGridSize > kMaxGridSizeX) {
+        if (validatedWaterfallGridSize > this->maxGridSize().x) {
             JST_ERROR("[MODULE_SIGNAL_VIEW_SAMURAI] Waterfall size exceeds device grid limit.");
             return Result::ERROR;
         }
@@ -274,7 +273,7 @@ Result SignalViewImplSamurai<D>::validate() {
                               validatedNumberOfElements;
         validatedDensityGridSize = workItems / kThreadsPerBlock +
                                    (workItems % kThreadsPerBlock != 0);
-        if (validatedDensityGridSize > kMaxGridSizeX) {
+        if (validatedDensityGridSize > this->maxGridSize().x) {
             JST_ERROR("[MODULE_SIGNAL_VIEW_SAMURAI] Density size exceeds device grid limit.");
             return Result::ERROR;
         }
@@ -338,15 +337,15 @@ Result SignalViewImplSamurai<D>::presentSubmit() {
 template<DeviceType D>
 Result SignalViewImplSamurai<D>::computeInitialize() {
     if (lineplotEnabled) {
-        JST_CHECK(this->createKernel(kLineplotKernelName, kLineplotSamuraiSource));
+        JST_CHECK(this->createKernel(kLineplotKernelName, kLineplotKernelSource));
         lineplotKernelCreated = true;
     }
     if (waterfallEnabled || densityEnabled) {
-        JST_CHECK(this->createKernel(kHistoryCopyKernelName, kHistoryCopySamuraiSource));
+        JST_CHECK(this->createKernel(kHistoryCopyKernelName, kHistoryCopyKernelSource));
         historyKernelCreated = true;
     }
     if (waterfallEnabled) {
-        JST_CHECK(this->createKernel(kWaterfallAverageKernelName, kWaterfallAverageSamuraiSource));
+        JST_CHECK(this->createKernel(kWaterfallAverageKernelName, kWaterfallAverageKernelSource));
         waterfallAverageKernelCreated = true;
     }
     return Result::SUCCESS;

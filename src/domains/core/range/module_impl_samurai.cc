@@ -13,9 +13,9 @@ namespace Jetstream::Modules {
 namespace {
 
 constexpr U64 kThreadsPerBlock = 256;
-constexpr const char* kKernelName = "range_samurai";
-constexpr const char* kKernelSource = R"samurai(
-(kernel range_samurai
+constexpr const char* kRangeKernelName = "range_kernel";
+constexpr const char* kRangeKernelSource = R"samurai(
+(kernel range_kernel
   (workgroup 256 1 1)
   (spec (N U64) (RANK U64) (CONTIGUOUS Bool)
         (SHAPE (Array U64)) (STRIDE (Array U64)))
@@ -106,7 +106,7 @@ Result RangeImplSamurai<D>::create() {
 
 template<DeviceType D>
 Result RangeImplSamurai<D>::computeInitialize() {
-    JST_CHECK(this->createKernel(kKernelName, kKernelSource, specs));
+    JST_CHECK(this->createKernel(kRangeKernelName, kRangeKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
@@ -124,14 +124,14 @@ Result RangeImplSamurai<D>::computeSubmit(const Handle& handle) {
         1,
         1,
     };
-    return this->scheduleKernel(kKernelName, handle, grid, {&input, &output},
+    return this->scheduleKernel(kRangeKernelName, handle, grid, {&input, &output},
                                 &scalars, sizeof(scalars));
 }
 
 template<DeviceType D>
 Result RangeImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(this->destroyKernel(kKernelName));
+        JST_CHECK(this->destroyKernel(kRangeKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;

@@ -28,21 +28,21 @@ constexpr U64 kMaxSharedFftSize = 2048;
 constexpr U64 kMaxMixedRadixSharedSize = 4096;
 constexpr U64 kMaxFourStepFftSize = kMaxSharedFftSize * kMaxSharedFftSize;
 
-constexpr const char* kSharedFwdName = "fft_mixed_shared_fwd";
-constexpr const char* kSharedInvName = "fft_mixed_shared_inv";
-constexpr const char* kFourStep1FwdName = "fft_fourstep1_fwd";
-constexpr const char* kFourStep2FwdName = "fft_fourstep2_fwd";
-constexpr const char* kFourStep1InvName = "fft_fourstep1_inv";
-constexpr const char* kFourStep2InvName = "fft_fourstep2_inv";
-constexpr const char* kGlobalFwdName = "fft_radix2_global_fwd";
-constexpr const char* kGlobalInvName = "fft_radix2_global_inv";
-constexpr const char* kGatherName = "fft_gather";
-constexpr const char* kScatterName = "fft_scatter";
-constexpr const char* kBluesteinMulName = "fft_bluestein_mul";
-constexpr const char* kCopyOneName = "fft_copy_one";
+constexpr const char* kSharedFwdKernelName = "fft_mixed_shared_fwd";
+constexpr const char* kSharedInvKernelName = "fft_mixed_shared_inv";
+constexpr const char* kFourStep1FwdKernelName = "fft_fourstep1_fwd";
+constexpr const char* kFourStep2FwdKernelName = "fft_fourstep2_fwd";
+constexpr const char* kFourStep1InvKernelName = "fft_fourstep1_inv";
+constexpr const char* kFourStep2InvKernelName = "fft_fourstep2_inv";
+constexpr const char* kGlobalFwdKernelName = "fft_radix2_global_fwd";
+constexpr const char* kGlobalInvKernelName = "fft_radix2_global_inv";
+constexpr const char* kGatherKernelName = "fft_gather";
+constexpr const char* kScatterKernelName = "fft_scatter";
+constexpr const char* kBluesteinMulKernelName = "fft_bluestein_mul";
+constexpr const char* kCopyOneKernelName = "fft_copy_one";
 
 // Bailey 4-Step Pass 1: column FFTs of size N1 + fused twiddle multiply.
-constexpr const char* kFourStepPass1Source = R"samurai(
+constexpr const char* kFourStepPass1KernelSource = R"samurai(
 (kernel fft_fourstep_pass1
   (workgroup BLOCK_DIM 1 1)
   (spec (SRC_T Type) (IS_REAL_IN Bool) (N1 U64) (HALF1 U64) (LOG1 U64) (N2 U64) (M U64)
@@ -120,7 +120,7 @@ constexpr const char* kFourStepPass1Source = R"samurai(
 )samurai";
 
 // Bailey 4-Step Pass 1 (Radix-4): column FFTs of size N1 = 4^S + fused twiddle multiply.
-constexpr const char* kFourStepPass1Radix4Source = R"samurai(
+constexpr const char* kFourStepPass1Radix4KernelSource = R"samurai(
 (kernel fft_fourstep_pass1_r4
   (workgroup BLOCK_DIM 1 1)
   (spec (SRC_T Type) (IS_REAL_IN Bool) (N1 U64) (Q1 U64) (STAGES1 U64) (N2 U64) (M U64)
@@ -243,7 +243,7 @@ constexpr const char* kFourStepPass1Radix4Source = R"samurai(
 )samurai";
 
 // Bailey 4-Step Pass 2: row FFTs of size N2 + transposed store.
-constexpr const char* kFourStepPass2Source = R"samurai(
+constexpr const char* kFourStepPass2KernelSource = R"samurai(
 (kernel fft_fourstep_pass2
   (workgroup BLOCK_DIM 1 1)
   (spec (DST_T Type) (N1 U64) (N2 U64) (HALF2 U64) (LOG2 U64) (M U64) (OUT_AXIS_LEN U64) (OUT_MODE U64)
@@ -335,7 +335,7 @@ constexpr const char* kFourStepPass2Source = R"samurai(
 )samurai";
 
 // Bailey 4-Step Pass 2 (Radix-4): row FFTs of size N2 = 4^S + transposed store.
-constexpr const char* kFourStepPass2Radix4Source = R"samurai(
+constexpr const char* kFourStepPass2Radix4KernelSource = R"samurai(
 (kernel fft_fourstep_pass2_r4
   (workgroup BLOCK_DIM 1 1)
   (spec (DST_T Type) (N1 U64) (N2 U64) (Q2 U64) (STAGES2 U64) (M U64) (OUT_AXIS_LEN U64) (OUT_MODE U64)
@@ -447,7 +447,7 @@ constexpr const char* kFourStepPass2Radix4Source = R"samurai(
 )samurai";
 
 // Global-memory Stockham radix-2 fallback for power-of-2 M > 4,194,304.
-constexpr const char* kGlobalFftStageSource = R"samurai(
+constexpr const char* kGlobalFftStageKernelSource = R"samurai(
 (kernel fft_radix2_global
   (workgroup 256 1 1)
   (spec (M U64) (HALF U64) (SIGN F64))
@@ -478,7 +478,7 @@ constexpr const char* kGlobalFftStageSource = R"samurai(
 
 // Gather + optional FFTPACK unpack + optional Bluestein chirp multiply & zero-pad.
 // MODE: 0 = CF32 C2C, 1 = F32 real-to-complex (R2C / R2R fwd), 2 = F32 FFTPACK unpack (R2R inv).
-constexpr const char* kGatherSource = R"samurai(
+constexpr const char* kGatherKernelSource = R"samurai(
 (kernel fft_gather
   (workgroup 256 1 1)
   (spec (IN_T Type) (N U64) (M U64) (BATCH U64) (RANK U64) (AXIS U64)
@@ -533,7 +533,7 @@ constexpr const char* kGatherSource = R"samurai(
 )samurai";
 
 // Bluestein frequency-domain pointwise multiply: dst[b*M + k] = src[b*M + k] * chirpFft[k].
-constexpr const char* kBluesteinMulSource = R"samurai(
+constexpr const char* kBluesteinMulKernelSource = R"samurai(
 (kernel fft_bluestein_mul
   (workgroup 256 1 1)
   (spec (M U64) (BATCH U64))
@@ -550,7 +550,7 @@ constexpr const char* kBluesteinMulSource = R"samurai(
 
 // Scatter + optional Bluestein post-chirp + optional FFTPACK pack or real extraction.
 // MODE: 0 = CF32 C2C (len N), 1 = CF32 R2C (len N/2+1), 2 = F32 FFTPACK pack (len N), 3 = F32 real part (len N).
-constexpr const char* kScatterSource = R"samurai(
+constexpr const char* kScatterKernelSource = R"samurai(
 (kernel fft_scatter
   (workgroup 256 1 1)
   (spec (OUT_T Type) (N U64) (M U64) (OUT_AXIS_LEN U64) (OUT_TOTAL U64)
@@ -603,7 +603,7 @@ constexpr const char* kScatterSource = R"samurai(
 )samurai";
 
 // N == 1 direct copy/convert kernel (supports arbitrary strides and F32->CF32).
-constexpr const char* kCopyOneSource = R"samurai(
+constexpr const char* kCopyOneKernelSource = R"samurai(
 (kernel fft_copy_one
   (workgroup 256 1 1)
   (spec (IN_T Type) (OUT_T Type) (N_TOTAL U64) (RANK U64) (IS_R2C Bool)
@@ -1270,7 +1270,7 @@ Result FftImplSamurai<D>::computeInitialize() {
             {"SHAPE", std::vector<U64>(input.shape().begin(), input.shape().end())},
             {"STRIDE", std::vector<U64>(input.stride().begin(), input.stride().end())},
         };
-        JST_CHECK(this->createKernel(kCopyOneName, kCopyOneSource, copySpecs));
+        JST_CHECK(this->createKernel(kCopyOneKernelName, kCopyOneKernelSource, copySpecs));
         copyOneCreated = true;
         return Result::SUCCESS;
     }
@@ -1279,7 +1279,7 @@ Result FftImplSamurai<D>::computeInitialize() {
         const F64 sign = isForward ? -1.0 : 1.0;
 
         if (pow2Strategy == Pow2Strategy::MixedRadixShared) {
-            const char* kname = isForward ? kSharedFwdName : kSharedInvName;
+            const char* kname = isForward ? kSharedFwdKernelName : kSharedInvKernelName;
             const std::string src = BuildMixedRadixSharedFftSource(
                 fftLength, mixedRadices, sign, mixedBlockDim);
             JST_CHECK(this->createKernel(kname, src));
@@ -1288,8 +1288,8 @@ Result FftImplSamurai<D>::computeInitialize() {
         }
 
         if (pow2Strategy == Pow2Strategy::FourStep) {
-            const char* k1 = isForward ? kFourStep1FwdName : kFourStep1InvName;
-            const char* k2 = isForward ? kFourStep2FwdName : kFourStep2InvName;
+            const char* k1 = isForward ? kFourStep1FwdKernelName : kFourStep1InvKernelName;
+            const char* k2 = isForward ? kFourStep2FwdKernelName : kFourStep2InvKernelName;
             const U64 log1 = static_cast<U64>(std::countr_zero(fourStepN1));
             const U64 log2 = static_cast<U64>(std::countr_zero(fourStepN2));
             const bool directRealIn = useDirectPath &&
@@ -1320,7 +1320,7 @@ Result FftImplSamurai<D>::computeInitialize() {
                     {"IS_FWD", isForward},
                     {"TWO_PI_OVER_M", sign * 2.0 * std::numbers::pi / static_cast<F64>(fftLength)},
                 };
-                JST_CHECK(this->createKernel(k1, kFourStepPass1Radix4Source, s1));
+                JST_CHECK(this->createKernel(k1, kFourStepPass1Radix4KernelSource, s1));
             } else {
                 const Samurai::SpecMap s1 = {
                     {"SRC_T", directRealIn ? DataType::F32 : DataType::CF32},
@@ -1338,7 +1338,7 @@ Result FftImplSamurai<D>::computeInitialize() {
                     {"SIGN", sign},
                     {"TWO_PI_OVER_M", sign * 2.0 * std::numbers::pi / static_cast<F64>(fftLength)},
                 };
-                JST_CHECK(this->createKernel(k1, kFourStepPass1Source, s1));
+                JST_CHECK(this->createKernel(k1, kFourStepPass1KernelSource, s1));
             }
             if (isForward) { fourStep1FwdCreated = true; } else { fourStep1InvCreated = true; }
             if (r4Pass2) {
@@ -1359,7 +1359,7 @@ Result FftImplSamurai<D>::computeInitialize() {
                     {"SIGN", sign},
                     {"IS_FWD", isForward},
                 };
-                JST_CHECK(this->createKernel(k2, kFourStepPass2Radix4Source, s2));
+                JST_CHECK(this->createKernel(k2, kFourStepPass2Radix4KernelSource, s2));
             } else {
                 const Samurai::SpecMap s2 = {
                     {"DST_T", (directOutMode == 2) ? DataType::F32 : DataType::CF32},
@@ -1377,19 +1377,19 @@ Result FftImplSamurai<D>::computeInitialize() {
                     {"SMEM_ELEMS", fourStepRpb * smemStride2},
                     {"SIGN", sign},
                 };
-                JST_CHECK(this->createKernel(k2, kFourStepPass2Source, s2));
+                JST_CHECK(this->createKernel(k2, kFourStepPass2KernelSource, s2));
             }
             if (isForward) { fourStep2FwdCreated = true; } else { fourStep2InvCreated = true; }
             return Result::SUCCESS;
         }
 
-        const char* kname = isForward ? kGlobalFwdName : kGlobalInvName;
+        const char* kname = isForward ? kGlobalFwdKernelName : kGlobalInvKernelName;
         const Samurai::SpecMap specs = {
             {"M", fftLength},
             {"HALF", fftLength / 2},
             {"SIGN", sign},
         };
-        JST_CHECK(this->createKernel(kname, kGlobalFftStageSource, specs));
+        JST_CHECK(this->createKernel(kname, kGlobalFftStageKernelSource, specs));
         if (isForward) { globalFwdCreated = true; } else { globalInvCreated = true; }
         return Result::SUCCESS;
     };
@@ -1432,7 +1432,7 @@ Result FftImplSamurai<D>::computeInitialize() {
             {"M", fftLength},
             {"BATCH", batchSize},
         };
-        JST_CHECK(this->createKernel(kBluesteinMulName, kBluesteinMulSource, mulSpecs));
+        JST_CHECK(this->createKernel(kBluesteinMulKernelName, kBluesteinMulKernelSource, mulSpecs));
         bluesteinMulCreated = true;
     } else {
         JST_CHECK(chirpTensor.create(device(), DataType::CF32, {1}));
@@ -1453,7 +1453,7 @@ Result FftImplSamurai<D>::computeInitialize() {
         {"SHAPE", std::vector<U64>(input.shape().begin(), input.shape().end())},
         {"STRIDE", std::vector<U64>(input.stride().begin(), input.stride().end())},
     };
-    JST_CHECK(this->createKernel(kGatherName, kGatherSource, gatherSpecs));
+    JST_CHECK(this->createKernel(kGatherKernelName, kGatherKernelSource, gatherSpecs));
     gatherCreated = true;
 
     const U64 scatterMode = (transformType == TransformType::C2C) ? 0 :
@@ -1472,7 +1472,7 @@ Result FftImplSamurai<D>::computeInitialize() {
         {"INV_M", 1.0 / static_cast<F64>(fftLength)},
         {"OUT_SHAPE", std::vector<U64>(output.shape().begin(), output.shape().end())},
     };
-    JST_CHECK(this->createKernel(kScatterName, kScatterSource, scatterSpecs));
+    JST_CHECK(this->createKernel(kScatterKernelName, kScatterKernelSource, scatterSpecs));
     scatterCreated = true;
 
     return Result::SUCCESS;
@@ -1486,15 +1486,15 @@ Result FftImplSamurai<D>::runPow2Fft(const Handle& handle,
                                         Tensor* tmp,
                                         const bool isForward) {
     if (pow2Strategy == Pow2Strategy::MixedRadixShared) {
-        const char* kname = isForward ? kSharedFwdName : kSharedInvName;
+        const char* kname = isForward ? kSharedFwdKernelName : kSharedInvKernelName;
         const Extent3D<U64> grid = {batchSize, 1, 1};
         return this->scheduleKernel(kname, handle, grid, {src, dst},
                                     &srcOffset, sizeof(srcOffset));
     }
 
     if (pow2Strategy == Pow2Strategy::FourStep) {
-        const char* k1 = isForward ? kFourStep1FwdName : kFourStep1InvName;
-        const char* k2 = isForward ? kFourStep2FwdName : kFourStep2InvName;
+        const char* k1 = isForward ? kFourStep1FwdKernelName : kFourStep1InvKernelName;
+        const char* k2 = isForward ? kFourStep2FwdKernelName : kFourStep2InvKernelName;
         {
             const Extent3D<U64> grid1 = {batchSize * (fourStepN2 / fourStepCpb), 1, 1};
             JST_CHECK(this->scheduleKernel(k1, handle, grid1, {src, tmp},
@@ -1506,7 +1506,7 @@ Result FftImplSamurai<D>::runPow2Fft(const Handle& handle,
         }
     }
 
-    const char* kname = isForward ? kGlobalFwdName : kGlobalInvName;
+    const char* kname = isForward ? kGlobalFwdKernelName : kGlobalInvKernelName;
     const U32 logM = static_cast<U32>(std::countr_zero(fftLength));
     const U64 totalPairs = batchSize * (fftLength / 2);
     const Extent3D<U64> grid = {
@@ -1543,7 +1543,7 @@ Result FftImplSamurai<D>::computeSubmit(const Handle& handle) {
             1,
             1,
         };
-        return this->scheduleKernel(kCopyOneName, handle, grid, {&input, &output},
+        return this->scheduleKernel(kCopyOneKernelName, handle, grid, {&input, &output},
                                     &inputOffset, sizeof(inputOffset));
     }
 
@@ -1560,13 +1560,13 @@ Result FftImplSamurai<D>::computeSubmit(const Handle& handle) {
         1,
     };
 
-    JST_CHECK(this->scheduleKernel(kGatherName, handle, scratchGrid,
+    JST_CHECK(this->scheduleKernel(kGatherKernelName, handle, scratchGrid,
                                    {&input, &bufA, &chirpTensor},
                                    &inputOffset, sizeof(inputOffset)));
 
     if (useBluestein) {
         JST_CHECK(runPow2Fft(handle, &bufA, 0, &bufB, tmpPtr, true));
-        JST_CHECK(this->scheduleKernel(kBluesteinMulName, handle, scratchGrid,
+        JST_CHECK(this->scheduleKernel(kBluesteinMulKernelName, handle, scratchGrid,
                                        {&bufB, &chirpFftTensor, &bufA}));
         JST_CHECK(runPow2Fft(handle, &bufA, 0, &bufB, tmpPtr, false));
     } else {
@@ -1578,7 +1578,7 @@ Result FftImplSamurai<D>::computeSubmit(const Handle& handle) {
         1,
         1,
     };
-    return this->scheduleKernel(kScatterName, handle, outGrid,
+    return this->scheduleKernel(kScatterKernelName, handle, outGrid,
                                 {&bufB, &output, &chirpTensor});
 }
 
@@ -1594,18 +1594,18 @@ Result FftImplSamurai<D>::computeDeinitialize() {
         }
     };
 
-    cleanup(sharedFwdCreated, kSharedFwdName);
-    cleanup(sharedInvCreated, kSharedInvName);
-    cleanup(fourStep1FwdCreated, kFourStep1FwdName);
-    cleanup(fourStep2FwdCreated, kFourStep2FwdName);
-    cleanup(fourStep1InvCreated, kFourStep1InvName);
-    cleanup(fourStep2InvCreated, kFourStep2InvName);
-    cleanup(globalFwdCreated, kGlobalFwdName);
-    cleanup(globalInvCreated, kGlobalInvName);
-    cleanup(gatherCreated, kGatherName);
-    cleanup(scatterCreated, kScatterName);
-    cleanup(bluesteinMulCreated, kBluesteinMulName);
-    cleanup(copyOneCreated, kCopyOneName);
+    cleanup(sharedFwdCreated, kSharedFwdKernelName);
+    cleanup(sharedInvCreated, kSharedInvKernelName);
+    cleanup(fourStep1FwdCreated, kFourStep1FwdKernelName);
+    cleanup(fourStep2FwdCreated, kFourStep2FwdKernelName);
+    cleanup(fourStep1InvCreated, kFourStep1InvKernelName);
+    cleanup(fourStep2InvCreated, kFourStep2InvKernelName);
+    cleanup(globalFwdCreated, kGlobalFwdKernelName);
+    cleanup(globalInvCreated, kGlobalInvKernelName);
+    cleanup(gatherCreated, kGatherKernelName);
+    cleanup(scatterCreated, kScatterKernelName);
+    cleanup(bluesteinMulCreated, kBluesteinMulKernelName);
+    cleanup(copyOneCreated, kCopyOneKernelName);
 
     bufA = {};
     bufB = {};

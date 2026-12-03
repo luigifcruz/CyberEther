@@ -17,14 +17,13 @@ namespace Jetstream::Modules {
 namespace {
 
 constexpr U64 kThreadsPerBlock = 256;
-constexpr U64 kMaxGridSizeX = std::numeric_limits<I32>::max();
-constexpr const char* kProduceKernelName = "resampler_produce_samurai";
-constexpr const char* kHistoryKernelName = "resampler_history_samurai";
-constexpr const char* kEmitKernelName = "resampler_emit_samurai";
-constexpr const char* kShiftKernelName = "resampler_shift_samurai";
+constexpr const char* kProduceKernelName = "rational_resampler_produce_kernel";
+constexpr const char* kHistoryKernelName = "rational_resampler_history_kernel";
+constexpr const char* kEmitKernelName = "rational_resampler_emit_kernel";
+constexpr const char* kShiftKernelName = "rational_resampler_shift_kernel";
 
 constexpr const char* kProduceKernelSource = R"samurai(
-(kernel resampler_produce_samurai
+(kernel rational_resampler_produce_kernel
   (workgroup 256 1 1)
   (spec (LANE_COUNT U64) (INTERP U64) (DECIM U64) (PHASE_LEN U64) (HIST_LEN U64)
         (INPUT_SAMPLES U64) (HAS_BATCH Bool) (PENDING_CAP U64) (LANE_RANK U64)
@@ -106,7 +105,7 @@ constexpr const char* kProduceKernelSource = R"samurai(
 )samurai";
 
 constexpr const char* kHistoryKernelSource = R"samurai(
-(kernel resampler_history_samurai
+(kernel rational_resampler_history_kernel
   (workgroup 256 1 1)
   (spec (TOTAL_HIST U64) (HIST_LEN U64) (STREAM_LEN U64) (INPUT_SAMPLES U64)
         (HAS_BATCH Bool) (LANE_RANK U64)
@@ -147,7 +146,7 @@ constexpr const char* kHistoryKernelSource = R"samurai(
 )samurai";
 
 constexpr const char* kEmitKernelSource = R"samurai(
-(kernel resampler_emit_samurai
+(kernel rational_resampler_emit_kernel
   (workgroup 256 1 1)
   (spec (TOTAL_OUT U64) (OUTPUT_SAMPLES U64) (BATCH_COUNT U64) (HAS_BATCH Bool)
         (OUTPUT_PER_LANE U64) (PENDING_CAP U64) (LANE_RANK U64)
@@ -179,7 +178,7 @@ constexpr const char* kEmitKernelSource = R"samurai(
 )samurai";
 
 constexpr const char* kShiftKernelSource = R"samurai(
-(kernel resampler_shift_samurai
+(kernel rational_resampler_shift_kernel
   (workgroup 256 1 1)
   (spec (LANE_COUNT U64) (OUTPUT_PER_LANE U64) (PENDING_CAP U64) (T Type))
   (params
@@ -272,7 +271,7 @@ Result RationalResamplerImplSamurai<D>::validate() {
         p.laneCount * (p.phaseLength - 1),
     });
     const U64 blockCount = maxElem / kThreadsPerBlock + (maxElem % kThreadsPerBlock != 0);
-    if (blockCount > kMaxGridSizeX) {
+    if (blockCount > this->maxGridSize().x) {
         JST_ERROR("[MODULE_RATIONAL_RESAMPLER_SAMURAI] Geometry exceeds device grid limit.");
         return Result::ERROR;
     }
@@ -452,7 +451,6 @@ Result RationalResamplerImplSamurai<D>::computeSubmit(const Handle& handle) {
     const U64 newNextTime = nextTime + produced * plan.decimation - totalDuration;
     const U64 newCount = pendingCount + produced;
 
-    const Tensor& liveInput = inputs().at("buffer").tensor;
     Tensor& histIn = historyParity ? historyB : historyA;
     Tensor& histOut = historyParity ? historyA : historyB;
     Tensor& pendCur = pendingParity ? pendingB : pendingA;
@@ -461,7 +459,7 @@ Result RationalResamplerImplSamurai<D>::computeSubmit(const Handle& handle) {
     if (produced > 0) {
         const U64 totalProd = plan.laneCount * produced;
         const ProduceScalars scalars{
-            liveInput.offset(),
+            input.offset(),
             nextTime,
             produced,
             pendingCount,
@@ -474,14 +472,14 @@ Result RationalResamplerImplSamurai<D>::computeSubmit(const Handle& handle) {
             1,
         };
         JST_CHECK(this->scheduleKernel(kProduceKernelName, handle, prodGrid,
-                                       {&liveInput, &histIn, &coefficients, &pendCur},
+                                       {&input, &histIn, &coefficients, &pendCur},
                                        &scalars, sizeof(scalars)));
     }
 
     const U64 totalHist = plan.laneCount * (plan.phaseLength - 1);
     if (totalHist > 0) {
         const HistoryScalars histScalars{
-            liveInput.offset(),
+            input.offset(),
             firstRun ? 1u : 0u,
             0u,
         };
@@ -491,7 +489,7 @@ Result RationalResamplerImplSamurai<D>::computeSubmit(const Handle& handle) {
             1,
         };
         JST_CHECK(this->scheduleKernel(kHistoryKernelName, handle, histGrid,
-                                       {&liveInput, &histIn, &histOut},
+                                       {&input, &histIn, &histOut},
                                        &histScalars, sizeof(histScalars)));
     }
 

@@ -13,10 +13,9 @@ namespace Jetstream::Modules {
 namespace {
 
 constexpr U64 kThreadsPerBlock = 256;
-constexpr U64 kMaxGridSizeX = std::numeric_limits<I32>::max();
-constexpr const char* kKernelName = "complex_merge_samurai";
-constexpr const char* kKernelSource = R"samurai(
-(kernel complex_merge_samurai
+constexpr const char* kComplexMergeKernelName = "complex_merge_kernel";
+constexpr const char* kComplexMergeKernelSource = R"samurai(
+(kernel complex_merge_kernel
   (workgroup 256 1 1)
   (spec (N U64) (RANK U64) (CONTIGUOUS Bool) (POLAR Bool)
         (SHAPE (Array U64)) (STRIDE_A (Array U64)) (STRIDE_B (Array U64)))
@@ -93,7 +92,7 @@ Result ComplexMergeImplSamurai<D>::validate() {
     const U64 elementCount = candidateA.size();
     const U64 blockCount = elementCount / kThreadsPerBlock +
                            (elementCount % kThreadsPerBlock != 0);
-    if (blockCount > kMaxGridSizeX) {
+    if (blockCount > this->maxGridSize().x) {
         JST_ERROR("[MODULE_COMPLEX_MERGE_SAMURAI] Tensor size exceeds device grid limit.");
         return Result::ERROR;
     }
@@ -120,7 +119,7 @@ Result ComplexMergeImplSamurai<D>::create() {
 
 template<DeviceType D>
 Result ComplexMergeImplSamurai<D>::computeInitialize() {
-    JST_CHECK(this->createKernel(kKernelName, kKernelSource, specs));
+    JST_CHECK(this->createKernel(kComplexMergeKernelName, kComplexMergeKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
@@ -132,22 +131,20 @@ Result ComplexMergeImplSamurai<D>::computeSubmit(const Handle& handle) {
         return Result::SUCCESS;
     }
 
-    const Tensor& liveA = inputs().at("a").tensor;
-    const Tensor& liveB = inputs().at("b").tensor;
-    const ComplexMergeScalars scalars{liveA.offset(), liveB.offset()};
+    const ComplexMergeScalars scalars{inputA.offset(), inputB.offset()};
     const Extent3D<U64> grid = {
         (elementCount + kThreadsPerBlock - 1) / kThreadsPerBlock,
         1,
         1,
     };
-    return this->scheduleKernel(kKernelName, handle, grid, {&liveA, &liveB, &output},
+    return this->scheduleKernel(kComplexMergeKernelName, handle, grid, {&inputA, &inputB, &output},
                                 &scalars, sizeof(scalars));
 }
 
 template<DeviceType D>
 Result ComplexMergeImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(this->destroyKernel(kKernelName));
+        JST_CHECK(this->destroyKernel(kComplexMergeKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;

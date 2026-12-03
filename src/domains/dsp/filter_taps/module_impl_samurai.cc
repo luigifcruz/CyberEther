@@ -14,10 +14,9 @@ namespace Jetstream::Modules {
 namespace {
 
 constexpr U64 kThreadsPerBlock = 256;
-constexpr U64 kMaxGridSizeX = std::numeric_limits<I32>::max();
-constexpr const char* kKernelName = "filter_taps_samurai";
-constexpr const char* kKernelSource = R"samurai(
-(kernel filter_taps_samurai
+constexpr const char* kFilterTapsKernelName = "filter_taps_kernel";
+constexpr const char* kFilterTapsKernelSource = R"samurai(
+(kernel filter_taps_kernel
   (workgroup 256 1 1)
   (spec (N U64) (TAPS U64))
   (params
@@ -87,7 +86,7 @@ Result FilterTapsImplSamurai<D>::validate() {
         validatedOutputSizeBytes / static_cast<U64>(DataTypeSize(DataType::CF32));
     const U64 blockCount = elementCount / kThreadsPerBlock +
                            (elementCount % kThreadsPerBlock != 0);
-    if (blockCount > kMaxGridSizeX) {
+    if (blockCount > this->maxGridSize().x) {
         JST_ERROR("[MODULE_FILTER_TAPS_SAMURAI] Output size exceeds device grid limit.");
         return Result::ERROR;
     }
@@ -123,7 +122,7 @@ Result FilterTapsImplSamurai<D>::create() {
 
 template<DeviceType D>
 Result FilterTapsImplSamurai<D>::computeInitialize() {
-    JST_CHECK(this->createKernel(kKernelName, kKernelSource, specs));
+    JST_CHECK(this->createKernel(kFilterTapsKernelName, kFilterTapsKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
@@ -143,14 +142,14 @@ Result FilterTapsImplSamurai<D>::computeSubmit(const Handle& handle) {
         1,
         1,
     };
-    return this->scheduleKernel(kKernelName, handle, grid, {&offsetsTensor, &coeffs},
+    return this->scheduleKernel(kFilterTapsKernelName, handle, grid, {&offsetsTensor, &coeffs},
                                 &scalars, sizeof(scalars));
 }
 
 template<DeviceType D>
 Result FilterTapsImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(this->destroyKernel(kKernelName));
+        JST_CHECK(this->destroyKernel(kFilterTapsKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;

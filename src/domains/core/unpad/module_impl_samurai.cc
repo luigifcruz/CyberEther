@@ -12,10 +12,9 @@ namespace Jetstream::Modules {
 namespace {
 
 constexpr U64 kThreadsPerBlock = 256;
-constexpr U64 kMaxGridSizeX = std::numeric_limits<I32>::max();
-constexpr const char* kKernelName = "unpad_samurai";
-constexpr const char* kKernelSource = R"samurai(
-(kernel unpad_samurai
+constexpr const char* kUnpadKernelName = "unpad_kernel";
+constexpr const char* kUnpadKernelSource = R"samurai(
+(kernel unpad_kernel
   (workgroup 256 1 1)
   (spec (N U64) (IN_AXIS U64) (UNPAD_AXIS U64) (PAD_AXIS U64) (INNER U64) (T Type))
   (params
@@ -87,7 +86,7 @@ Result UnpadImplSamurai<D>::validate() {
     const U64 elementCount = inputTensor.size();
     const U64 blockCount = elementCount / kThreadsPerBlock +
                            (elementCount % kThreadsPerBlock != 0);
-    if (blockCount > kMaxGridSizeX) {
+    if (blockCount > this->maxGridSize().x) {
         JST_ERROR("[MODULE_UNPAD_SAMURAI] Tensor size exceeds device grid limit.");
         return Result::ERROR;
     }
@@ -117,7 +116,7 @@ Result UnpadImplSamurai<D>::create() {
 
 template<DeviceType D>
 Result UnpadImplSamurai<D>::computeInitialize() {
-    JST_CHECK(this->createKernel(kKernelName, kKernelSource, specs));
+    JST_CHECK(this->createKernel(kUnpadKernelName, kUnpadKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
@@ -129,25 +128,24 @@ Result UnpadImplSamurai<D>::computeSubmit(const Handle& handle) {
         return Result::SUCCESS;
     }
 
-    const Tensor& liveInput = inputs().at("padded").tensor;
     // unpadAxisSize + size == inputAxisSize > 0, so at least one output is non-empty and offset-0.
     const Tensor* unpadArg = outputUnpadded.size() > 0 ? &outputUnpadded : &outputPad;
     const Tensor* padArg = outputPad.size() > 0 ? &outputPad : &outputUnpadded;
-    const UnpadScalars scalars{liveInput.offset()};
+    const UnpadScalars scalars{input.offset()};
     const Extent3D<U64> grid = {
         (elementCount + kThreadsPerBlock - 1) / kThreadsPerBlock,
         1,
         1,
     };
-    return this->scheduleKernel(kKernelName, handle, grid,
-                                {&liveInput, unpadArg, padArg},
+    return this->scheduleKernel(kUnpadKernelName, handle, grid,
+                                {&input, unpadArg, padArg},
                                 &scalars, sizeof(scalars));
 }
 
 template<DeviceType D>
 Result UnpadImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(this->destroyKernel(kKernelName));
+        JST_CHECK(this->destroyKernel(kUnpadKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;

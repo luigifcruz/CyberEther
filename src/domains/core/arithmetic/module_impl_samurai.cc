@@ -15,12 +15,11 @@ namespace {
 constexpr U64 kThreadsPerBlock = 256;
 constexpr U64 kWorkgroupReduceThreshold = 64;
 constexpr U64 kWorkgroupReduceMaxOutputs = 65535;
-constexpr U64 kMaxGridSizeX = std::numeric_limits<I32>::max();
-constexpr const char* kKernelName = "arithmetic_samurai";
-constexpr const char* kReduceKernelName = "arithmetic_reduce_samurai";
+constexpr const char* kArithmeticKernelName = "arithmetic_kernel";
+constexpr const char* kArithmeticReduceKernelName = "arithmetic_reduce_kernel";
 
-constexpr const char* kKernelSource = R"samurai(
-(kernel arithmetic_samurai
+constexpr const char* kArithmeticKernelSource = R"samurai(
+(kernel arithmetic_kernel
   (workgroup 256 1 1)
   (spec (OUT_N U64) (RANK U64) (AXIS_LEN U64) (AXIS_STRIDE U64)
         (OP U64) (IS_COMPLEX Bool) (T Type)
@@ -82,8 +81,8 @@ constexpr const char* kKernelSource = R"samurai(
             (store out idx (cf32 accRe accIm))))))))
 )samurai";
 
-constexpr const char* kReduceKernelSource = R"samurai(
-(kernel arithmetic_reduce_samurai
+constexpr const char* kArithmeticReduceKernelSource = R"samurai(
+(kernel arithmetic_reduce_kernel
   (workgroup 256 1 1)
   (spec (OUT_N U64) (RANK U64) (AXIS_LEN U64) (AXIS_STRIDE U64)
         (OP U64) (IS_COMPLEX Bool) (T Type)
@@ -204,7 +203,7 @@ Result ArithmeticImplSamurai<D>::validate() {
     const U64 outElementCount = inputTensor.size() / inputTensor.shape(resolvedAxis);
     const U64 blockCount = outElementCount / kThreadsPerBlock +
                            (outElementCount % kThreadsPerBlock != 0);
-    if (blockCount > kMaxGridSizeX) {
+    if (blockCount > this->maxGridSize().x) {
         JST_ERROR("[MODULE_ARITHMETIC_SAMURAI] Tensor size exceeds device grid limit.");
         return Result::ERROR;
     }
@@ -242,9 +241,9 @@ Result ArithmeticImplSamurai<D>::create() {
 template<DeviceType D>
 Result ArithmeticImplSamurai<D>::computeInitialize() {
     if (useWorkgroupReduce) {
-        JST_CHECK(this->createKernel(kReduceKernelName, kReduceKernelSource, specs));
+        JST_CHECK(this->createKernel(kArithmeticReduceKernelName, kArithmeticReduceKernelSource, specs));
     } else {
-        JST_CHECK(this->createKernel(kKernelName, kKernelSource, specs));
+        JST_CHECK(this->createKernel(kArithmeticKernelName, kArithmeticKernelSource, specs));
     }
     kernelCreated = true;
     return Result::SUCCESS;
@@ -257,11 +256,10 @@ Result ArithmeticImplSamurai<D>::computeSubmit(const Handle& handle) {
         return Result::SUCCESS;
     }
 
-    const Tensor& liveInput = inputs().at("buffer").tensor;
-    const ArithmeticScalars scalars{liveInput.offset()};
+    const ArithmeticScalars scalars{input.offset()};
     if (useWorkgroupReduce) {
         const Extent3D<U64> grid = {elementCount, 1, 1};
-        return this->scheduleKernel(kReduceKernelName, handle, grid, {&liveInput, &output},
+        return this->scheduleKernel(kArithmeticReduceKernelName, handle, grid, {&input, &output},
                                     &scalars, sizeof(scalars));
     }
 
@@ -270,14 +268,14 @@ Result ArithmeticImplSamurai<D>::computeSubmit(const Handle& handle) {
         1,
         1,
     };
-    return this->scheduleKernel(kKernelName, handle, grid, {&liveInput, &output},
+    return this->scheduleKernel(kArithmeticKernelName, handle, grid, {&input, &output},
                                 &scalars, sizeof(scalars));
 }
 
 template<DeviceType D>
 Result ArithmeticImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(this->destroyKernel(useWorkgroupReduce ? kReduceKernelName : kKernelName));
+        JST_CHECK(this->destroyKernel(useWorkgroupReduce ? kArithmeticReduceKernelName : kArithmeticKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;

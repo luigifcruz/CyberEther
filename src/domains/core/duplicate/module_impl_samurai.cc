@@ -15,7 +15,7 @@ namespace Jetstream::Modules {
 namespace {
 
 constexpr U64 kThreadsPerBlock = 256;
-constexpr const char* kKernelName = "duplicate_strided";
+constexpr const char* kDuplicateStridedKernelName = "duplicate_strided";
 
 U64 SelectWordSize(const Tensor& input) {
     const U64 candidate = std::min(input.elementSize(), static_cast<U64>(sizeof(U64)));
@@ -183,7 +183,7 @@ Result DuplicateImplSamurai<D>::computeInitialize() {
     JST_CHECK(strideTensor.copyFrom(strideCpu));
 
     wordSize = SelectWordSize(input);
-    JST_CHECK(this->createKernel(kKernelName, BuildDuplicateSamuraiSource(wordSize)));
+    JST_CHECK(this->createKernel(kDuplicateStridedKernelName, BuildDuplicateSamuraiSource(wordSize)));
     kernelCreated = true;
 
     return Result::SUCCESS;
@@ -211,7 +211,7 @@ Result DuplicateImplSamurai<D>::computeSubmit(const Handle& handle) {
         1,
         1,
     };
-    return this->scheduleKernel(kKernelName, handle, grid,
+    return this->scheduleKernel(kDuplicateStridedKernelName, handle, grid,
                                 {&input, &staging, &shapeTensor, &strideTensor},
                                 &scalars, offsetof(DuplicateScalars, rank) + sizeof(I32));
 }
@@ -219,7 +219,7 @@ Result DuplicateImplSamurai<D>::computeSubmit(const Handle& handle) {
 template<DeviceType D>
 Result DuplicateImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(this->destroyKernel(kKernelName));
+        JST_CHECK(this->destroyKernel(kDuplicateStridedKernelName));
     }
     kernelCreated = false;
     shapeTensor = {};

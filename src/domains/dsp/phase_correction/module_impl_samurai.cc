@@ -15,10 +15,9 @@ namespace Jetstream::Modules {
 namespace {
 
 constexpr U64 kThreadsPerBlock = 256;
-constexpr U64 kMaxGridSizeX = std::numeric_limits<I32>::max();
-constexpr const char* kKernelName = "phase_correction_samurai";
-constexpr const char* kKernelSource = R"samurai(
-(kernel phase_correction_samurai
+constexpr const char* kPhaseCorrectionKernelName = "phase_correction_kernel";
+constexpr const char* kPhaseCorrectionKernelSource = R"samurai(
+(kernel phase_correction_kernel
   (workgroup 256 1 1)
   (spec (N U64) (RANK U64) (CONTIGUOUS Bool)
         (BATCH_COUNT U64) (BATCH_INNER U64)
@@ -103,7 +102,7 @@ Result PhaseCorrectionImplSamurai<D>::validate() {
 
     const U64 blockCount = inputTensor.size() / kThreadsPerBlock +
                            (inputTensor.size() % kThreadsPerBlock != 0);
-    if (blockCount > kMaxGridSizeX) {
+    if (blockCount > this->maxGridSize().x) {
         JST_ERROR("[MODULE_PHASE_CORRECTION_SAMURAI] Signal size exceeds device grid limit.");
         return Result::ERROR;
     }
@@ -162,7 +161,7 @@ Result PhaseCorrectionImplSamurai<D>::create() {
 
 template<DeviceType D>
 Result PhaseCorrectionImplSamurai<D>::computeInitialize() {
-    JST_CHECK(this->createKernel(kKernelName, kKernelSource, specs));
+    JST_CHECK(this->createKernel(kPhaseCorrectionKernelName, kPhaseCorrectionKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
@@ -174,15 +173,14 @@ Result PhaseCorrectionImplSamurai<D>::computeSubmit(const Handle& handle) {
         return Result::SUCCESS;
     }
 
-    const Tensor& liveInput = inputs().at("signal").tensor;
-    const PhaseCorrectionScalars scalars{liveInput.offset(), batchStart};
+    const PhaseCorrectionScalars scalars{input.offset(), batchStart};
     const Extent3D<U64> grid = {
         (elementCount + kThreadsPerBlock - 1) / kThreadsPerBlock,
         1,
         1,
     };
-    JST_CHECK(this->scheduleKernel(kKernelName, handle, grid,
-                                   {&liveInput, &increments, &output},
+    JST_CHECK(this->scheduleKernel(kPhaseCorrectionKernelName, handle, grid,
+                                   {&input, &increments, &output},
                                    &scalars, sizeof(scalars)));
     batchStart += batchCount;
 
@@ -192,7 +190,7 @@ Result PhaseCorrectionImplSamurai<D>::computeSubmit(const Handle& handle) {
 template<DeviceType D>
 Result PhaseCorrectionImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(this->destroyKernel(kKernelName));
+        JST_CHECK(this->destroyKernel(kPhaseCorrectionKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;

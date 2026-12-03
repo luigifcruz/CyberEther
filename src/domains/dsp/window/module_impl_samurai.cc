@@ -12,9 +12,9 @@ namespace Jetstream::Modules {
 namespace {
 
 constexpr U64 kThreadsPerBlock = 256;
-constexpr const char* kKernelName = "window_samurai";
-constexpr const char* kKernelSource = R"samurai(
-(kernel window_samurai
+constexpr const char* kWindowKernelName = "window_kernel";
+constexpr const char* kWindowKernelSource = R"samurai(
+(kernel window_kernel
   (workgroup 256 1 1)
   (spec (N U64) (INV_DENOM F64))
   (params
@@ -63,7 +63,7 @@ Result WindowImplSamurai<D>::create() {
 
 template<DeviceType D>
 Result WindowImplSamurai<D>::computeInitialize() {
-    JST_CHECK(this->createKernel(kKernelName, kKernelSource, specs));
+    JST_CHECK(this->createKernel(kWindowKernelName, kWindowKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
@@ -79,13 +79,13 @@ Result WindowImplSamurai<D>::computeSubmit(const Handle& handle) {
         1,
         1,
     };
-    return this->scheduleKernel(kKernelName, handle, grid, {&output});
+    return this->scheduleKernel(kWindowKernelName, handle, grid, {&output});
 }
 
 template<DeviceType D>
 Result WindowImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(this->destroyKernel(kKernelName));
+        JST_CHECK(this->destroyKernel(kWindowKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;

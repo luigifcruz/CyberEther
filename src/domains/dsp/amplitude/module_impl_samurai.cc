@@ -14,9 +14,8 @@ namespace Jetstream::Modules {
 namespace {
 
 constexpr U64 kThreadsPerBlock = 256;
-constexpr U64 kMaxGridSizeX = std::numeric_limits<I32>::max();
-constexpr const char* kKernelName = "amplitude_samurai";
-constexpr const char* kKernelSource = R"samurai(
+constexpr const char* kAmplitudeKernelName = "amplitude_kernel";
+constexpr const char* kAmplitudeKernelSource = R"samurai(
 (fn approx-log10-norm ((normVal F32) (expBias I32)) F32
   (let (((frac exp) (frexp normVal))
         (adjExp (+ exp expBias)))
@@ -26,7 +25,7 @@ constexpr const char* kKernelSource = R"samurai(
           (cast F32 adjExp))
        0.3010299956639812f)))
 
-(kernel amplitude_samurai
+(kernel amplitude_kernel
   (workgroup 256 1 1)
   (spec (N U64) (RANK U64) (CONTIGUOUS Bool) (T Type) (IS_COMPLEX Bool)
         (SHAPE (Array U64)) (STRIDE (Array U64)))
@@ -135,7 +134,7 @@ Result AmplitudeImplSamurai<D>::validate() {
 
     const U64 blockCount = inputTensor.size() / kThreadsPerBlock +
                            (inputTensor.size() % kThreadsPerBlock != 0);
-    if (blockCount > kMaxGridSizeX) {
+    if (blockCount > this->maxGridSize().x) {
         JST_ERROR("[MODULE_AMPLITUDE_SAMURAI] Tensor size exceeds device grid limit.");
         return Result::ERROR;
     }
@@ -161,7 +160,7 @@ Result AmplitudeImplSamurai<D>::create() {
 
 template<DeviceType D>
 Result AmplitudeImplSamurai<D>::computeInitialize() {
-    JST_CHECK(this->createKernel(kKernelName, kKernelSource, specs));
+    JST_CHECK(this->createKernel(kAmplitudeKernelName, kAmplitudeKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
@@ -179,14 +178,14 @@ Result AmplitudeImplSamurai<D>::computeSubmit(const Handle& handle) {
         1,
         1,
     };
-    return this->scheduleKernel(kKernelName, handle, grid, {&input, &output},
+    return this->scheduleKernel(kAmplitudeKernelName, handle, grid, {&input, &output},
                                 &scalars, sizeof(scalars));
 }
 
 template<DeviceType D>
 Result AmplitudeImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(this->destroyKernel(kKernelName));
+        JST_CHECK(this->destroyKernel(kAmplitudeKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;

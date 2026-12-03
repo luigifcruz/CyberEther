@@ -14,10 +14,9 @@ namespace Jetstream::Modules {
 namespace {
 
 constexpr U64 kThreadsPerBlock = 256;
-constexpr U64 kMaxGridSizeX = std::numeric_limits<I32>::max();
-constexpr const char* kKernelName = "multiply_samurai";
-constexpr const char* kKernelSource = R"samurai(
-(kernel multiply_samurai
+constexpr const char* kMultiplyKernelName = "multiply_kernel";
+constexpr const char* kMultiplyKernelSource = R"samurai(
+(kernel multiply_kernel
   (workgroup 256 1 1)
   (spec (N U64) (RANK U64) (CONTIGUOUS Bool) (T Type)
         (SHAPE (Array U64)) (STRIDE_A (Array U64)) (STRIDE_B (Array U64)))
@@ -92,7 +91,7 @@ Result MultiplyImplSamurai<D>::validate() {
 
     const U64 blockCount = validatedOutputElementCount / kThreadsPerBlock +
                            (validatedOutputElementCount % kThreadsPerBlock != 0);
-    if (blockCount > kMaxGridSizeX) {
+    if (blockCount > this->maxGridSize().x) {
         JST_ERROR("[MODULE_MULTIPLY_SAMURAI] Tensor size exceeds device grid limit.");
         return Result::ERROR;
     }
@@ -120,7 +119,7 @@ Result MultiplyImplSamurai<D>::create() {
 
 template<DeviceType D>
 Result MultiplyImplSamurai<D>::computeInitialize() {
-    JST_CHECK(this->createKernel(kKernelName, kKernelSource, specs));
+    JST_CHECK(this->createKernel(kMultiplyKernelName, kMultiplyKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
@@ -132,22 +131,20 @@ Result MultiplyImplSamurai<D>::computeSubmit(const Handle& handle) {
         return Result::SUCCESS;
     }
 
-    const Tensor& liveA = inputs().at("a").tensor;
-    const Tensor& liveB = inputs().at("b").tensor;
-    const MultiplyScalars scalars{liveA.offset(), liveB.offset()};
+    const MultiplyScalars scalars{a.offset(), b.offset()};
     const Extent3D<U64> grid = {
         (elementCount + kThreadsPerBlock - 1) / kThreadsPerBlock,
         1,
         1,
     };
-    return this->scheduleKernel(kKernelName, handle, grid, {&liveA, &liveB, &c},
+    return this->scheduleKernel(kMultiplyKernelName, handle, grid, {&a, &b, &c},
                                 &scalars, sizeof(scalars));
 }
 
 template<DeviceType D>
 Result MultiplyImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(this->destroyKernel(kKernelName));
+        JST_CHECK(this->destroyKernel(kMultiplyKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;

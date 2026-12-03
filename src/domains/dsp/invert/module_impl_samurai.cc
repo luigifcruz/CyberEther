@@ -13,9 +13,9 @@ namespace Jetstream::Modules {
 namespace {
 
 constexpr U64 kThreadsPerBlock = 256;
-constexpr const char* kKernelName = "invert_samurai";
-constexpr const char* kKernelSource = R"samurai(
-(kernel invert_samurai
+constexpr const char* kInvertKernelName = "invert_kernel";
+constexpr const char* kInvertKernelSource = R"samurai(
+(kernel invert_kernel
   (workgroup 256 1 1)
   (spec (N U64) (RANK U64) (CONTIGUOUS Bool) (T Type)
         (AXIS_LEN U64) (AXIS_INNER U64) (IS_EVEN Bool)
@@ -145,7 +145,7 @@ Result InvertImplSamurai<D>::create() {
 
 template<DeviceType D>
 Result InvertImplSamurai<D>::computeInitialize() {
-    JST_CHECK(this->createKernel(kKernelName, kKernelSource, specs));
+    JST_CHECK(this->createKernel(kInvertKernelName, kInvertKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
@@ -163,14 +163,14 @@ Result InvertImplSamurai<D>::computeSubmit(const Handle& handle) {
         1,
         1,
     };
-    return this->scheduleKernel(kKernelName, handle, grid, {&input, &output},
+    return this->scheduleKernel(kInvertKernelName, handle, grid, {&input, &output},
                                 &inputOffset, sizeof(inputOffset));
 }
 
 template<DeviceType D>
 Result InvertImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(this->destroyKernel(kKernelName));
+        JST_CHECK(this->destroyKernel(kInvertKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;

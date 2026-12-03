@@ -12,10 +12,9 @@ namespace Jetstream::Modules {
 namespace {
 
 constexpr U64 kThreadsPerBlock = 256;
-constexpr U64 kMaxGridSizeX = std::numeric_limits<I32>::max();
-constexpr const char* kKernelName = "pad_samurai";
-constexpr const char* kKernelSource = R"samurai(
-(kernel pad_samurai
+constexpr const char* kPadKernelName = "pad_kernel";
+constexpr const char* kPadKernelSource = R"samurai(
+(kernel pad_kernel
   (workgroup 256 1 1)
   (spec (N U64) (IN_AXIS U64) (OUT_AXIS U64) (INNER U64) (IS_COMPLEX Bool) (T Type))
   (params
@@ -86,7 +85,7 @@ Result PadImplSamurai<D>::validate() {
         validatedOutputSizeBytes / static_cast<U64>(DataTypeSize(inputTensor.dtype()));
     const U64 blockCount = outputElementCount / kThreadsPerBlock +
                            (outputElementCount % kThreadsPerBlock != 0);
-    if (blockCount > kMaxGridSizeX) {
+    if (blockCount > this->maxGridSize().x) {
         JST_ERROR("[MODULE_PAD_SAMURAI] Tensor size exceeds device grid limit.");
         return Result::ERROR;
     }
@@ -116,7 +115,7 @@ Result PadImplSamurai<D>::create() {
 
 template<DeviceType D>
 Result PadImplSamurai<D>::computeInitialize() {
-    JST_CHECK(this->createKernel(kKernelName, kKernelSource, specs));
+    JST_CHECK(this->createKernel(kPadKernelName, kPadKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
@@ -128,21 +127,20 @@ Result PadImplSamurai<D>::computeSubmit(const Handle& handle) {
         return Result::SUCCESS;
     }
 
-    const Tensor& liveInput = inputs().at("unpadded").tensor;
-    const PadScalars scalars{liveInput.offset()};
+    const PadScalars scalars{input.offset()};
     const Extent3D<U64> grid = {
         (elementCount + kThreadsPerBlock - 1) / kThreadsPerBlock,
         1,
         1,
     };
-    return this->scheduleKernel(kKernelName, handle, grid, {&liveInput, &output},
+    return this->scheduleKernel(kPadKernelName, handle, grid, {&input, &output},
                                 &scalars, sizeof(scalars));
 }
 
 template<DeviceType D>
 Result PadImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(this->destroyKernel(kKernelName));
+        JST_CHECK(this->destroyKernel(kPadKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;

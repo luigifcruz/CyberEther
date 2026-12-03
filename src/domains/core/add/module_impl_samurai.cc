@@ -13,10 +13,9 @@ namespace Jetstream::Modules {
 namespace {
 
 constexpr U64 kThreadsPerBlock = 256;
-constexpr U64 kMaxGridSizeX = std::numeric_limits<I32>::max();
-constexpr const char* kKernelName = "add_samurai";
-constexpr const char* kKernelSource = R"samurai(
-(kernel add_samurai
+constexpr const char* kAddKernelName = "add_kernel";
+constexpr const char* kAddKernelSource = R"samurai(
+(kernel add_kernel
   (workgroup 256 1 1)
   (spec (N U64) (RANK U64) (CONTIGUOUS Bool) (T Type)
         (SHAPE (Array U64)) (STRIDE_A (Array U64)) (STRIDE_B (Array U64)))
@@ -93,7 +92,7 @@ Result AddImplSamurai<D>::validate() {
         validatedOutputSizeBytes / static_cast<U64>(DataTypeSize(validatedA.dtype()));
     const U64 blockCount = outputElementCount / kThreadsPerBlock +
                            (outputElementCount % kThreadsPerBlock != 0);
-    if (blockCount > kMaxGridSizeX) {
+    if (blockCount > this->maxGridSize().x) {
         JST_ERROR("[MODULE_ADD_SAMURAI] Tensor size exceeds device grid limit.");
         return Result::ERROR;
     }
@@ -121,7 +120,7 @@ Result AddImplSamurai<D>::create() {
 
 template<DeviceType D>
 Result AddImplSamurai<D>::computeInitialize() {
-    JST_CHECK(this->createKernel(kKernelName, kKernelSource, specs));
+    JST_CHECK(this->createKernel(kAddKernelName, kAddKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
@@ -133,22 +132,20 @@ Result AddImplSamurai<D>::computeSubmit(const Handle& handle) {
         return Result::SUCCESS;
     }
 
-    const Tensor& liveA = inputs().at("a").tensor;
-    const Tensor& liveB = inputs().at("b").tensor;
-    const AddScalars scalars{liveA.offset(), liveB.offset()};
+    const AddScalars scalars{a.offset(), b.offset()};
     const Extent3D<U64> grid = {
         (elementCount + kThreadsPerBlock - 1) / kThreadsPerBlock,
         1,
         1,
     };
-    return this->scheduleKernel(kKernelName, handle, grid, {&liveA, &liveB, &c},
+    return this->scheduleKernel(kAddKernelName, handle, grid, {&a, &b, &c},
                                 &scalars, sizeof(scalars));
 }
 
 template<DeviceType D>
 Result AddImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(this->destroyKernel(kKernelName));
+        JST_CHECK(this->destroyKernel(kAddKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;

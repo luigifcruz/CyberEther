@@ -15,8 +15,7 @@ namespace Jetstream::Modules {
 namespace {
 
 constexpr U64 kThreadsPerBlock = 256;
-constexpr U64 kMaxGridSizeX = std::numeric_limits<I32>::max();
-constexpr const char* kKernelName = "remove_indices_kernel";
+constexpr const char* kRemoveIndicesKernelName = "remove_indices_kernel";
 
 U64 CopyWordSize(const Tensor& tensor) {
     return std::min(tensor.elementSize(), static_cast<U64>(sizeof(U64)));
@@ -148,7 +147,7 @@ Result RemoveIndicesImplSamurai<D>::validate() {
                                    (inputTensor.elementSize() / CopyWordSize(inputTensor));
     const U64 blockCount = candidateWordCount / kThreadsPerBlock +
                            (candidateWordCount % kThreadsPerBlock != 0);
-    if (blockCount > kMaxGridSizeX) {
+    if (blockCount > this->maxGridSize().x) {
         JST_ERROR("[MODULE_REMOVE_INDICES_SAMURAI] Output size exceeds device grid limit.");
         return Result::ERROR;
     }
@@ -187,7 +186,7 @@ Result RemoveIndicesImplSamurai<D>::computeInitialize() {
                                    {static_cast<U64>(keptIndices.size())}, metadataConfig));
     JST_CHECK(indicesTensor.copyFrom(indicesCpu));
 
-    JST_CHECK(this->createKernel(kKernelName, kernelSource));
+    JST_CHECK(this->createKernel(kRemoveIndicesKernelName, kernelSource));
     kernelCreated = true;
     return Result::SUCCESS;
 }
@@ -204,14 +203,14 @@ Result RemoveIndicesImplSamurai<D>::computeSubmit(const Handle& handle) {
         1,
         1,
     };
-    return this->scheduleKernel(kKernelName, handle, grid, {&input, &output, &indicesTensor},
+    return this->scheduleKernel(kRemoveIndicesKernelName, handle, grid, {&input, &output, &indicesTensor},
                                 &inputOffsetWords, sizeof(inputOffsetWords));
 }
 
 template<DeviceType D>
 Result RemoveIndicesImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(this->destroyKernel(kKernelName));
+        JST_CHECK(this->destroyKernel(kRemoveIndicesKernelName));
     }
     kernelCreated = false;
     indicesTensor = {};

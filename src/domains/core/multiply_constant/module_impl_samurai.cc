@@ -14,10 +14,9 @@ namespace Jetstream::Modules {
 namespace {
 
 constexpr U64 kThreadsPerBlock = 256;
-constexpr U64 kMaxGridSizeX = std::numeric_limits<I32>::max();
-constexpr const char* kKernelName = "multiply_constant_samurai";
-constexpr const char* kKernelSource = R"samurai(
-(kernel multiply_constant_samurai
+constexpr const char* kMultiplyConstantKernelName = "multiply_constant_kernel";
+constexpr const char* kMultiplyConstantKernelSource = R"samurai(
+(kernel multiply_constant_kernel
   (workgroup 256 1 1)
   (spec (N U64) (RANK U64) (CONTIGUOUS Bool) (T Type)
         (SHAPE (Array U64)) (STRIDE (Array U64)))
@@ -90,7 +89,7 @@ Result MultiplyConstantImplSamurai<D>::validate() {
 
     const U64 blockCount = inputTensor.size() / kThreadsPerBlock +
                            (inputTensor.size() % kThreadsPerBlock != 0);
-    if (blockCount > kMaxGridSizeX) {
+    if (blockCount > this->maxGridSize().x) {
         JST_ERROR("[MODULE_MULTIPLY_CONSTANT_SAMURAI] Tensor size exceeds device grid limit.");
         return Result::ERROR;
     }
@@ -115,7 +114,7 @@ Result MultiplyConstantImplSamurai<D>::create() {
 
 template<DeviceType D>
 Result MultiplyConstantImplSamurai<D>::computeInitialize() {
-    JST_CHECK(this->createKernel(kKernelName, kKernelSource, specs));
+    JST_CHECK(this->createKernel(kMultiplyConstantKernelName, kMultiplyConstantKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
@@ -133,14 +132,14 @@ Result MultiplyConstantImplSamurai<D>::computeSubmit(const Handle& handle) {
         1,
         1,
     };
-    return this->scheduleKernel(kKernelName, handle, grid, {&input, &output},
+    return this->scheduleKernel(kMultiplyConstantKernelName, handle, grid, {&input, &output},
                                 &scalars, sizeof(scalars));
 }
 
 template<DeviceType D>
 Result MultiplyConstantImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(this->destroyKernel(kKernelName));
+        JST_CHECK(this->destroyKernel(kMultiplyConstantKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;

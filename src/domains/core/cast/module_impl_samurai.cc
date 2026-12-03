@@ -14,8 +14,7 @@ namespace Jetstream::Modules {
 namespace {
 
 constexpr U64 kThreadsPerBlock = 256;
-constexpr U64 kMaxGridSizeX = std::numeric_limits<I32>::max();
-constexpr const char* kKernelName = "cast_kernel";
+constexpr const char* kCastKernelName = "cast_kernel";
 
 const char* SamuraiScalarType(const DataType& dtype) {
     switch (dtype) {
@@ -317,7 +316,7 @@ Result CastImplSamurai<D>::validate() {
 
     const U64 blockCount = validatedOutputElementCount / kThreadsPerBlock +
                            (validatedOutputElementCount % kThreadsPerBlock != 0);
-    if (blockCount > kMaxGridSizeX) {
+    if (blockCount > this->maxGridSize().x) {
         JST_ERROR("[MODULE_CAST_SAMURAI] Output size exceeds device grid limit.");
         return Result::ERROR;
     }
@@ -343,7 +342,7 @@ Result CastImplSamurai<D>::computeInitialize() {
         return Result::SUCCESS;
     }
 
-    JST_CHECK(this->createKernel(kKernelName, kernelSource));
+    JST_CHECK(this->createKernel(kCastKernelName, kernelSource));
     kernelCreated = true;
     return Result::SUCCESS;
 }
@@ -360,14 +359,14 @@ Result CastImplSamurai<D>::computeSubmit(const Handle& handle) {
         1,
         1,
     };
-    return this->scheduleKernel(kKernelName, handle, grid, {&input, &output},
+    return this->scheduleKernel(kCastKernelName, handle, grid, {&input, &output},
                                 &inputOffset, sizeof(inputOffset));
 }
 
 template<DeviceType D>
 Result CastImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(this->destroyKernel(kKernelName));
+        JST_CHECK(this->destroyKernel(kCastKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;

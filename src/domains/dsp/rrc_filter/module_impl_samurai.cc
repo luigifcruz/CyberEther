@@ -15,12 +15,11 @@ namespace Jetstream::Modules {
 namespace {
 
 constexpr U64 kThreadsPerBlock = 256;
-constexpr U64 kMaxGridSizeX = std::numeric_limits<I32>::max();
-constexpr const char* kFilterKernelName = "rrc_filter_samurai";
-constexpr const char* kHistoryKernelName = "rrc_history_samurai";
+constexpr const char* kFilterKernelName = "rrc_filter_kernel";
+constexpr const char* kHistoryKernelName = "rrc_filter_history_kernel";
 
 constexpr const char* kFilterKernelSource = R"samurai(
-(kernel rrc_filter_samurai
+(kernel rrc_filter_kernel
   (workgroup 256 1 1)
   (spec (TOTAL_N U64) (SAMPLE_COUNT U64) (BATCH_COUNT U64) (HAS_BATCH Bool)
         (TAPS U64) (HIST_LEN U64) (LANE_RANK U64)
@@ -122,7 +121,7 @@ constexpr const char* kFilterKernelSource = R"samurai(
 )samurai";
 
 constexpr const char* kHistoryKernelSource = R"samurai(
-(kernel rrc_history_samurai
+(kernel rrc_filter_history_kernel
   (workgroup 256 1 1)
   (spec (TOTAL_HIST U64) (HIST_LEN U64) (STREAM_LEN U64) (SAMPLE_COUNT U64)
         (HAS_BATCH Bool) (LANE_RANK U64)
@@ -248,7 +247,7 @@ Result RrcFilterImplSamurai<D>::validate() {
 
     const U64 blockCount = inputTensor.size() / kThreadsPerBlock +
                            (inputTensor.size() % kThreadsPerBlock != 0);
-    if (blockCount > kMaxGridSizeX) {
+    if (blockCount > this->maxGridSize().x) {
         JST_ERROR("[MODULE_RRC_FILTER_SAMURAI] Input size exceeds device grid limit.");
         return Result::ERROR;
     }
@@ -358,8 +357,7 @@ Result RrcFilterImplSamurai<D>::computeSubmit(const Handle& handle) {
         return Result::SUCCESS;
     }
 
-    const Tensor& liveInput = inputs().at("buffer").tensor;
-    if (liveInput.offset() > std::numeric_limits<U32>::max() - maxInSpan) {
+    if (input.offset() > std::numeric_limits<U32>::max() - maxInSpan) {
         JST_ERROR("[MODULE_RRC_FILTER_SAMURAI] Input tensor offset exceeds 32-bit element index range.");
         return Result::ERROR;
     }
@@ -367,7 +365,7 @@ Result RrcFilterImplSamurai<D>::computeSubmit(const Handle& handle) {
     Tensor& histOut = historyParity ? history : historyAlt;
 
     const RrcScalars scalars{
-        liveInput.offset(),
+        input.offset(),
         firstRun ? 1u : 0u,
         0u,
     };
@@ -377,7 +375,7 @@ Result RrcFilterImplSamurai<D>::computeSubmit(const Handle& handle) {
         1,
     };
     JST_CHECK(this->scheduleKernel(kFilterKernelName, handle, filterGrid,
-                                   {&liveInput, &histIn, &coeffs, &output},
+                                   {&input, &histIn, &coeffs, &output},
                                    &scalars, sizeof(scalars)));
 
     const U64 totalHist = laneCount * (taps - 1);
@@ -388,7 +386,7 @@ Result RrcFilterImplSamurai<D>::computeSubmit(const Handle& handle) {
             1,
         };
         JST_CHECK(this->scheduleKernel(kHistoryKernelName, handle, histGrid,
-                                       {&liveInput, &histIn, &histOut},
+                                       {&input, &histIn, &histOut},
                                        &scalars, sizeof(scalars)));
     }
 

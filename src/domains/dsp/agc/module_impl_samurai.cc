@@ -15,13 +15,12 @@ namespace Jetstream::Modules {
 namespace {
 
 constexpr U64 kThreadsPerBlock = 256;
-constexpr U64 kMaxGridSizeX = std::numeric_limits<I32>::max();
-constexpr const char* kTileRmsKernelName = "agc_tile_rms_samurai";
-constexpr const char* kSmoothKernelName = "agc_smooth_samurai";
-constexpr const char* kApplyKernelName = "agc_apply_samurai";
+constexpr const char* kTileRmsKernelName = "agc_tile_rms_kernel";
+constexpr const char* kSmoothKernelName = "agc_smooth_kernel";
+constexpr const char* kApplyKernelName = "agc_apply_kernel";
 
 constexpr const char* kTileRmsKernelSource = R"samurai(
-(kernel agc_tile_rms_samurai
+(kernel agc_tile_rms_kernel
   (workgroup 256 1 1)
   (spec (LANE_COUNT U64) (SAMPLE_COUNT U64) (LANE_RANK U64)
         (IN_SAMPLE_STRIDE U64) (IS_COMPLEX Bool) (T Type)
@@ -134,7 +133,7 @@ constexpr const char* kTileRmsKernelSource = R"samurai(
 )samurai";
 
 constexpr const char* kSmoothKernelSource = R"samurai(
-(kernel agc_smooth_samurai
+(kernel agc_smooth_kernel
   (workgroup 256 1 1)
   (spec (LANE_COUNT U64))
   (params
@@ -165,7 +164,7 @@ constexpr const char* kSmoothKernelSource = R"samurai(
 )samurai";
 
 constexpr const char* kApplyKernelSource = R"samurai(
-(kernel agc_apply_samurai
+(kernel agc_apply_kernel
   (workgroup 256 1 1)
   (spec (TOTAL_N U64) (SAMPLE_COUNT U64) (LANE_RANK U64)
         (IN_SAMPLE_STRIDE U64) (OUT_SAMPLE_STRIDE U64)
@@ -337,7 +336,7 @@ Result AgcImplSamurai<D>::validate() {
 
     const U64 blockCount = inputTensor.size() / kThreadsPerBlock +
                            (inputTensor.size() % kThreadsPerBlock != 0);
-    if (blockCount > kMaxGridSizeX) {
+    if (blockCount > this->maxGridSize().x) {
         JST_ERROR("[MODULE_AGC_SAMURAI] Signal size exceeds device grid limit.");
         return Result::ERROR;
     }
@@ -449,7 +448,6 @@ Result AgcImplSamurai<D>::computeSubmit(const Handle& handle) {
         return Result::SUCCESS;
     }
 
-    const Tensor& liveInput = inputs().at("signal").tensor;
     const U64 tileCount = 1 + (sampleCount - 1) / tileSize;
     const U64 totalTiles = laneCount * tileCount;
 
@@ -461,7 +459,7 @@ Result AgcImplSamurai<D>::computeSubmit(const Handle& handle) {
     const F32 fMaxChange = static_cast<F32>(std::min(maxGainChange, maxF32));
 
     const TileRmsScalars rmsScalars{
-        liveInput.offset(),
+        input.offset(),
         tileSize,
         tileCount,
         fRef,
@@ -471,7 +469,7 @@ Result AgcImplSamurai<D>::computeSubmit(const Handle& handle) {
     };
     const Extent3D<U64> rmsGrid = {totalTiles, 1, 1};
     JST_CHECK(this->scheduleKernel(kTileRmsKernelName, handle, rmsGrid,
-                                   {&liveInput, &rawGains},
+                                   {&input, &rawGains},
                                    &rmsScalars, sizeof(rmsScalars)));
 
     const SmoothScalars smoothScalars{
@@ -491,7 +489,7 @@ Result AgcImplSamurai<D>::computeSubmit(const Handle& handle) {
                                    &smoothScalars, sizeof(smoothScalars)));
 
     const ApplyScalars applyScalars{
-        liveInput.offset(),
+        input.offset(),
         tileSize,
         tileCount,
     };
@@ -501,7 +499,7 @@ Result AgcImplSamurai<D>::computeSubmit(const Handle& handle) {
         1,
     };
     return this->scheduleKernel(kApplyKernelName, handle, applyGrid,
-                                {&liveInput, &smoothGains, &output},
+                                {&input, &smoothGains, &output},
                                 &applyScalars, sizeof(applyScalars));
 }
 

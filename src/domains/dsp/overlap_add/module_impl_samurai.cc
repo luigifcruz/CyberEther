@@ -14,12 +14,11 @@ namespace Jetstream::Modules {
 namespace {
 
 constexpr U64 kThreadsPerBlock = 256;
-constexpr U64 kMaxGridSizeX = std::numeric_limits<I32>::max();
-constexpr const char* kAddKernelName = "overlap_add_samurai";
-constexpr const char* kSaveKernelName = "overlap_add_save_samurai";
+constexpr const char* kAddKernelName = "overlap_add_kernel";
+constexpr const char* kSaveKernelName = "overlap_add_save_kernel";
 
 constexpr const char* kAddKernelSource = R"samurai(
-(kernel overlap_add_samurai
+(kernel overlap_add_kernel
   (workgroup 256 1 1)
   (spec (TOTAL_BUF U64) (RANK U64) (SAMPLE_AXIS U64) (OVL_SAMPLE_SIZE U64)
         (HAS_BATCH Bool) (BATCH_AXIS U64) (OVL_BATCH_STRIDE U64) (T Type)
@@ -68,7 +67,7 @@ constexpr const char* kAddKernelSource = R"samurai(
 )samurai";
 
 constexpr const char* kSaveKernelSource = R"samurai(
-(kernel overlap_add_save_samurai
+(kernel overlap_add_save_kernel
   (workgroup 256 1 1)
   (spec (TOTAL_PREV U64) (RANK U64) (HAS_BATCH Bool) (BATCH_AXIS U64)
         (LAST_BATCH_OFFSET U64) (T Type)
@@ -156,7 +155,7 @@ Result OverlapAddImplSamurai<D>::validate() {
 
     const U64 blockCount = bufferTensor.size() / kThreadsPerBlock +
                            (bufferTensor.size() % kThreadsPerBlock != 0);
-    if (blockCount > kMaxGridSizeX) {
+    if (blockCount > this->maxGridSize().x) {
         JST_ERROR("[MODULE_OVERLAP_ADD_SAMURAI] Buffer size exceeds device grid limit.");
         return Result::ERROR;
     }
@@ -238,12 +237,9 @@ Result OverlapAddImplSamurai<D>::computeSubmit(const Handle& handle) {
         return Result::SUCCESS;
     }
 
-    const Tensor& liveBuf = inputs().at("buffer").tensor;
-    const Tensor& liveOvl = inputs().at("overlap").tensor;
-
     const OverlapAddScalars addScalars{
-        liveBuf.offset(),
-        liveOvl.offset(),
+        inputBuffer.offset(),
+        inputOverlap.offset(),
         firstRun ? 1u : 0u,
         0u,
     };
@@ -253,18 +249,18 @@ Result OverlapAddImplSamurai<D>::computeSubmit(const Handle& handle) {
         1,
     };
     JST_CHECK(this->scheduleKernel(kAddKernelName, handle, addGrid,
-                                   {&liveBuf, &liveOvl, &previousOverlap, &output},
+                                   {&inputBuffer, &inputOverlap, &previousOverlap, &output},
                                    &addScalars, sizeof(addScalars)));
 
     if (totalPrev > 0) {
-        const OverlapSaveScalars saveScalars{liveOvl.offset()};
+        const OverlapSaveScalars saveScalars{inputOverlap.offset()};
         const Extent3D<U64> saveGrid = {
             (totalPrev + kThreadsPerBlock - 1) / kThreadsPerBlock,
             1,
             1,
         };
         JST_CHECK(this->scheduleKernel(kSaveKernelName, handle, saveGrid,
-                                       {&liveOvl, &previousOverlap},
+                                       {&inputOverlap, &previousOverlap},
                                        &saveScalars, sizeof(saveScalars)));
     }
 

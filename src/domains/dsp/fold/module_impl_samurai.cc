@@ -14,10 +14,9 @@ namespace Jetstream::Modules {
 namespace {
 
 constexpr U64 kThreadsPerBlock = 256;
-constexpr U64 kMaxGridSizeX = std::numeric_limits<I32>::max();
-constexpr const char* kKernelName = "fold_samurai";
-constexpr const char* kKernelSource = R"samurai(
-(kernel fold_samurai
+constexpr const char* kFoldKernelName = "fold_kernel";
+constexpr const char* kFoldKernelSource = R"samurai(
+(kernel fold_kernel
   (workgroup 256 1 1)
   (spec (OUT_N U64) (RANK U64) (FOLD_AXIS U64) (CHANNEL_AXIS U64)
         (HAS_CHANNEL_OFFSETS Bool) (SCALAR_OFFSET U64)
@@ -138,7 +137,7 @@ Result FoldImplSamurai<D>::validate() {
         validatedOutputSizeBytes / static_cast<U64>(DataTypeSize(inputTensor.dtype()));
     const U64 blockCount = outputElementCount / kThreadsPerBlock +
                            (outputElementCount % kThreadsPerBlock != 0);
-    if (blockCount > kMaxGridSizeX) {
+    if (blockCount > this->maxGridSize().x) {
         JST_ERROR("[MODULE_FOLD_SAMURAI] Output size exceeds device grid limit.");
         return Result::ERROR;
     }
@@ -198,7 +197,7 @@ Result FoldImplSamurai<D>::create() {
 
 template<DeviceType D>
 Result FoldImplSamurai<D>::computeInitialize() {
-    JST_CHECK(this->createKernel(kKernelName, kKernelSource, specs));
+    JST_CHECK(this->createKernel(kFoldKernelName, kFoldKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
@@ -210,9 +209,8 @@ Result FoldImplSamurai<D>::computeSubmit(const Handle& handle) {
         return Result::SUCCESS;
     }
 
-    const Tensor& liveInput = inputs().at("buffer").tensor;
     const FoldScalars scalars{
-        liveInput.offset(),
+        input.offset(),
         1.0f / static_cast<F32>(decimationFactor),
     };
     const Extent3D<U64> grid = {
@@ -220,15 +218,15 @@ Result FoldImplSamurai<D>::computeSubmit(const Handle& handle) {
         1,
         1,
     };
-    return this->scheduleKernel(kKernelName, handle, grid,
-                                {&liveInput, &channelOffsetsTensor, &output},
+    return this->scheduleKernel(kFoldKernelName, handle, grid,
+                                {&input, &channelOffsetsTensor, &output},
                                 &scalars, sizeof(scalars));
 }
 
 template<DeviceType D>
 Result FoldImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(this->destroyKernel(kKernelName));
+        JST_CHECK(this->destroyKernel(kFoldKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;

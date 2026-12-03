@@ -16,13 +16,12 @@ namespace Jetstream::Modules {
 namespace {
 
 constexpr U64 kThreadsPerBlock = 256;
-constexpr U64 kMaxGridSizeX = std::numeric_limits<I32>::max();
-constexpr const char* kKernelName = "signal_generator_samurai";
+constexpr const char* kSignalGeneratorKernelName = "signal_generator_kernel";
 
 // Waveform codes:
 // 0 = sine, 1 = cosine, 2 = square, 3 = sawtooth, 4 = triangle, 5 = noise, 6 = dc, 7 = chirp.
-constexpr const char* kKernelSource = R"samurai(
-(kernel signal_generator_samurai
+constexpr const char* kSignalGeneratorKernelSource = R"samurai(
+(kernel signal_generator_kernel
   (workgroup 256 1 1)
   (spec (N U64) (WAVE U64) (IS_COMPLEX Bool) (T Type))
   (params
@@ -236,7 +235,7 @@ Result SignalGeneratorImplSamurai<D>::validate() {
     const U64 elementCount = candidate()->bufferSize;
     const U64 blockCount = elementCount / kThreadsPerBlock +
                            (elementCount % kThreadsPerBlock != 0);
-    if (blockCount > kMaxGridSizeX) {
+    if (blockCount > this->maxGridSize().x) {
         JST_ERROR("[MODULE_SIGNAL_GENERATOR_SAMURAI] Buffer size exceeds device grid limit.");
         return Result::ERROR;
     }
@@ -292,7 +291,7 @@ Result SignalGeneratorImplSamurai<D>::reconfigure() {
 
 template<DeviceType D>
 Result SignalGeneratorImplSamurai<D>::computeInitialize() {
-    std::string src = kKernelSource;
+    std::string src = kSignalGeneratorKernelSource;
     const std::string clampStmt =
         "(let ()"
         "  (set! vI (select (> gI 0.0f) maxF (select (< gI 0.0f) (- maxF) dcOffset)))"
@@ -304,7 +303,7 @@ Result SignalGeneratorImplSamurai<D>::computeInitialize() {
     src.replace(src.find("(begin-clamp)"), 13, clampStmt);
     src.replace(src.find("(begin-normal)"), 14, normalStmt);
 
-    JST_CHECK(this->createKernel(kKernelName, src, specs));
+    JST_CHECK(this->createKernel(kSignalGeneratorKernelName, src, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
@@ -373,7 +372,7 @@ Result SignalGeneratorImplSamurai<D>::computeSubmit(const Handle& handle) {
         1,
         1,
     };
-    JST_CHECK(this->scheduleKernel(kKernelName, handle, grid, {&signal},
+    JST_CHECK(this->scheduleKernel(kSignalGeneratorKernelName, handle, grid, {&signal},
                                    &scalars, sizeof(scalars)));
 
     // Advance host phase/chirp state in F64 for exact continuity across buffers.
@@ -399,7 +398,7 @@ Result SignalGeneratorImplSamurai<D>::computeSubmit(const Handle& handle) {
 template<DeviceType D>
 Result SignalGeneratorImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(this->destroyKernel(kKernelName));
+        JST_CHECK(this->destroyKernel(kSignalGeneratorKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;

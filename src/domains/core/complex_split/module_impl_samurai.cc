@@ -13,10 +13,9 @@ namespace Jetstream::Modules {
 namespace {
 
 constexpr U64 kThreadsPerBlock = 256;
-constexpr U64 kMaxGridSizeX = std::numeric_limits<I32>::max();
-constexpr const char* kKernelName = "complex_split_samurai";
-constexpr const char* kKernelSource = R"samurai(
-(kernel complex_split_samurai
+constexpr const char* kComplexSplitKernelName = "complex_split_kernel";
+constexpr const char* kComplexSplitKernelSource = R"samurai(
+(kernel complex_split_kernel
   (workgroup 256 1 1)
   (spec (N U64) (RANK U64) (CONTIGUOUS Bool) (POLAR Bool)
         (SHAPE (Array U64)) (STRIDE_IN (Array U64)))
@@ -112,7 +111,7 @@ Result ComplexSplitImplSamurai<D>::validate() {
     const U64 elementCount = candidateInput.size();
     const U64 blockCount = elementCount / kThreadsPerBlock +
                            (elementCount % kThreadsPerBlock != 0);
-    if (blockCount > kMaxGridSizeX) {
+    if (blockCount > this->maxGridSize().x) {
         JST_ERROR("[MODULE_COMPLEX_SPLIT_SAMURAI] Tensor size exceeds device grid limit.");
         return Result::ERROR;
     }
@@ -137,7 +136,7 @@ Result ComplexSplitImplSamurai<D>::create() {
 
 template<DeviceType D>
 Result ComplexSplitImplSamurai<D>::computeInitialize() {
-    JST_CHECK(this->createKernel(kKernelName, kKernelSource, specs));
+    JST_CHECK(this->createKernel(kComplexSplitKernelName, kComplexSplitKernelSource, specs));
     kernelCreated = true;
     return Result::SUCCESS;
 }
@@ -149,21 +148,20 @@ Result ComplexSplitImplSamurai<D>::computeSubmit(const Handle& handle) {
         return Result::SUCCESS;
     }
 
-    const Tensor& liveInput = inputs().at("buffer").tensor;
-    const ComplexSplitScalars scalars{liveInput.offset()};
+    const ComplexSplitScalars scalars{input.offset()};
     const Extent3D<U64> grid = {
         (elementCount + kThreadsPerBlock - 1) / kThreadsPerBlock,
         1,
         1,
     };
-    return this->scheduleKernel(kKernelName, handle, grid, {&liveInput, &outputA, &outputB},
+    return this->scheduleKernel(kComplexSplitKernelName, handle, grid, {&input, &outputA, &outputB},
                                 &scalars, sizeof(scalars));
 }
 
 template<DeviceType D>
 Result ComplexSplitImplSamurai<D>::computeDeinitialize() {
     if (kernelCreated) {
-        JST_CHECK(this->destroyKernel(kKernelName));
+        JST_CHECK(this->destroyKernel(kComplexSplitKernelName));
     }
     kernelCreated = false;
     return Result::SUCCESS;
