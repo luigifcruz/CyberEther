@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <limits>
 
 #include <jetstream/backend/devices/cpu/helpers.hh>
@@ -85,6 +86,10 @@ Result RrcFilterImplNativeCpu::validate() {
 
 Result RrcFilterImplNativeCpu::create() {
     JST_CHECK(RrcFilterImpl::create());
+
+    // Start from silence. GPU implementations track the first run in the kernel instead.
+    std::memset(history.data(), 0, history.sizeBytes());
+
     JST_CHECK(workspace.create(input.device(), input.dtype(),
                                {taps - 1 + input.shape(*signalAxes.sample)}));
 

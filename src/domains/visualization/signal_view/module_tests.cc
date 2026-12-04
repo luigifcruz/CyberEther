@@ -367,8 +367,12 @@ SignalViewSnapshot ComputeSignalViewSnapshot(const Registry::ModuleRegistration&
     Tensor input;
     if (impl.device == DeviceType::CPU) {
         input = cpuInput;
-    } else {
-        REQUIRE(input.create(impl.device, cpuInput) == Result::SUCCESS);
+    } else if (input.create(impl.device, cpuInput) != Result::SUCCESS) {
+        Buffer::Config cfg{};
+        if (impl.device == DeviceType::Vulkan) {
+            cfg.residency = Residency::Shared;
+        }
+        REQUIRE(detail::CopyTensorToDevice(input, impl.device, cpuInput, cfg) == Result::SUCCESS);
     }
 
     TensorMap inputs;
@@ -2305,9 +2309,10 @@ TEST_CASE("Signal View panel rectangles tile the plot without gaps or overlaps",
 TEST_CASE("Signal View split reconfiguration preserves trace and waterfall history",
           "[modules][signal_view][split][reconfigure]") {
     for (const auto& implementation : Registry::ListAvailableModules("signal_view")) {
-        DYNAMIC_SECTION("Device: " << implementation.device) {
+        DYNAMIC_SECTION("Device: " << implementation.device << " Provider: " << implementation.provider) {
             Tensor input;
-            REQUIRE(input.create(implementation.device, DataType::F32, {8}) == Result::SUCCESS);
+            REQUIRE(input.create(implementation.device, DataType::F32, {8},
+                                  {.residency = Residency::Shared}) == Result::SUCCESS);
             std::fill_n(input.data<F32>(), input.size(), 0.75f);
             TensorMap inputs;
             inputs["signal"].tensor = input;
@@ -2395,7 +2400,7 @@ TEST_CASE("Signal View module supports every visualization mode",
         for (const char* mode : modes) {
             DYNAMIC_SECTION("Device: " << implementation.device
                             << " Runtime: " << implementation.runtime
-                            << " Mode: " << mode) {
+                            << " Mode: " << mode << " Provider: " << implementation.provider) {
                 TestContext ctx("signal_view", implementation.device,
                                 implementation.runtime, implementation.provider);
                 Modules::SignalView config;
@@ -2437,7 +2442,7 @@ TEST_CASE("Signal View validation is mode aware",
 
     for (const auto& implementation : implementations) {
         DYNAMIC_SECTION("Device: " << implementation.device
-                        << " Runtime: " << implementation.runtime) {
+                        << " Runtime: " << implementation.runtime << " Provider: " << implementation.provider) {
             Tensor input;
             REQUIRE(input.create(DeviceType::CPU, DataType::F32, {64}) ==
                     Result::SUCCESS);
@@ -2541,7 +2546,7 @@ TEST_CASE("Signal View spectral density keeps its own history ring under a linea
 
     for (const auto& implementation : implementations) {
         DYNAMIC_SECTION("Device: " << implementation.device
-                        << " Runtime: " << implementation.runtime) {
+                        << " Runtime: " << implementation.runtime << " Provider: " << implementation.provider) {
             Tensor cpuInput;
             REQUIRE(cpuInput.create(DeviceType::CPU, DataType::F32, {3, 16}) ==
                     Result::SUCCESS);
@@ -2556,8 +2561,12 @@ TEST_CASE("Signal View spectral density keeps its own history ring under a linea
             Tensor input;
             if (implementation.device == DeviceType::CPU) {
                 input = cpuInput;
-            } else {
-                REQUIRE(input.create(implementation.device, cpuInput) == Result::SUCCESS);
+            } else if (input.create(implementation.device, cpuInput) != Result::SUCCESS) {
+                Buffer::Config cfg{};
+                if (implementation.device == DeviceType::Vulkan) {
+                    cfg.residency = Residency::Shared;
+                }
+                REQUIRE(detail::CopyTensorToDevice(input, implementation.device, cpuInput, cfg) == Result::SUCCESS);
             }
 
             TensorMap inputs;
@@ -2619,7 +2628,7 @@ TEST_CASE("Signal View rejects unsupported input tensors",
 
     for (const auto& implementation : implementations) {
         DYNAMIC_SECTION("Device: " << implementation.device
-                        << " Runtime: " << implementation.runtime) {
+                        << " Runtime: " << implementation.runtime << " Provider: " << implementation.provider) {
             RequireSignalViewValidationError(implementation,
                                              Modules::SignalView{},
                                              DataType::CF32,
@@ -2648,7 +2657,7 @@ TEST_CASE("Signal View validates signal axis roles",
 
     for (const auto& implementation : implementations) {
         DYNAMIC_SECTION("Device: " << implementation.device
-                        << " Runtime: " << implementation.runtime) {
+                        << " Runtime: " << implementation.runtime << " Provider: " << implementation.provider) {
             Tensor missing(implementation.device, DataType::F32, {2, 32});
             RequireSignalViewValidationError(implementation,
                                              Modules::SignalView{},
@@ -2688,7 +2697,7 @@ TEST_CASE("Signal View rejects non-finite configuration",
 
     for (const auto& implementation : implementations) {
         DYNAMIC_SECTION("Device: " << implementation.device
-                        << " Runtime: " << implementation.runtime) {
+                        << " Runtime: " << implementation.runtime << " Provider: " << implementation.provider) {
             Tensor input;
             REQUIRE(input.create(implementation.device, DataType::F32, {64}) ==
                     Result::SUCCESS);
@@ -2707,7 +2716,7 @@ TEST_CASE("Signal View rejects an unknown amplitude scale",
 
     for (const auto& implementation : implementations) {
         DYNAMIC_SECTION("Device: " << implementation.device
-                        << " Runtime: " << implementation.runtime) {
+                        << " Runtime: " << implementation.runtime << " Provider: " << implementation.provider) {
             Tensor input;
             REQUIRE(input.create(implementation.device, DataType::F32, {64}) ==
                     Result::SUCCESS);
@@ -2792,7 +2801,7 @@ TEST_CASE("Combined signal view keeps full-resolution traces and waterfall rows"
 
     for (const auto& implementation : implementations) {
         DYNAMIC_SECTION("Device: " << implementation.device
-                        << " Runtime: " << implementation.runtime) {
+                        << " Runtime: " << implementation.runtime << " Provider: " << implementation.provider) {
             constexpr U64 height = 3;
             constexpr U64 batches = 5;
             constexpr U64 rowWidth = 6;
@@ -2811,9 +2820,12 @@ TEST_CASE("Combined signal view keeps full-resolution traces and waterfall rows"
             Tensor input;
             if (implementation.device == DeviceType::CPU) {
                 input = cpuInput;
-            } else {
-                REQUIRE(input.create(implementation.device, cpuInput) ==
-                        Result::SUCCESS);
+            } else if (input.create(implementation.device, cpuInput) != Result::SUCCESS) {
+                Buffer::Config cfg{};
+                if (implementation.device == DeviceType::Vulkan) {
+                    cfg.residency = Residency::Shared;
+                }
+                REQUIRE(detail::CopyTensorToDevice(input, implementation.device, cpuInput, cfg) == Result::SUCCESS);
             }
 
             TensorMap inputs;
@@ -2863,7 +2875,7 @@ TEST_CASE("Signal View indexes sample and channel batch layouts equivalently",
 
     for (const auto& implementation : implementations) {
         DYNAMIC_SECTION("Device: " << implementation.device
-                        << " Runtime: " << implementation.runtime) {
+                        << " Runtime: " << implementation.runtime << " Provider: " << implementation.provider) {
             for (const bool useChannelAxis : {false, true}) {
                 DYNAMIC_SECTION("Element axis: "
                                 << (useChannelAxis ? "channel" : "sample")) {
@@ -2922,7 +2934,7 @@ TEST_CASE("Signal View preserves waterfall history across runtime rebuilds",
 
     for (const auto& implementation : implementations) {
         DYNAMIC_SECTION("Device: " << implementation.device
-                        << " Runtime: " << implementation.runtime) {
+                        << " Runtime: " << implementation.runtime << " Provider: " << implementation.provider) {
             constexpr U64 height = 5;
             constexpr U64 batches = 2 * height + 2;
             constexpr U64 width = 3;
@@ -2939,9 +2951,12 @@ TEST_CASE("Signal View preserves waterfall history across runtime rebuilds",
             Tensor input;
             if (implementation.device == DeviceType::CPU) {
                 input = cpuInput;
-            } else {
-                REQUIRE(input.create(implementation.device, cpuInput) ==
-                        Result::SUCCESS);
+            } else if (input.create(implementation.device, cpuInput) != Result::SUCCESS) {
+                Buffer::Config cfg{};
+                if (implementation.device == DeviceType::Vulkan) {
+                    cfg.residency = Residency::Shared;
+                }
+                REQUIRE(detail::CopyTensorToDevice(input, implementation.device, cpuInput, cfg) == Result::SUCCESS);
             }
 
             TensorMap inputs;
@@ -2986,6 +3001,71 @@ TEST_CASE("Signal View preserves waterfall history across runtime rebuilds",
     }
 }
 
+TEST_CASE("Signal View copies every waterfall row after averaging is disabled",
+          "[modules][signal_view][waterfall][reconfigure]") {
+    const auto implementations = Registry::ListAvailableModules("signal_view");
+    REQUIRE(!implementations.empty());
+
+    constexpr U64 rows = 3;
+    constexpr U64 bins = 256;
+
+    for (const auto& implementation : implementations) {
+        DYNAMIC_SECTION("Device: " << implementation.device
+                        << " Runtime: " << implementation.runtime << " Provider: " << implementation.provider) {
+            Tensor input;
+            REQUIRE(input.create(implementation.device, DataType::F32, {rows, bins},
+                                  {.residency = Residency::Shared}) ==
+                    Result::SUCCESS);
+            REQUIRE(SetSignalAxes(input, {
+                .sample = Index{1},
+                .batch = Index{0},
+            }) == Result::SUCCESS);
+            TensorMap inputs;
+            inputs["signal"].requested("test", "signal");
+            inputs["signal"].tensor = input;
+
+            std::shared_ptr<Module> module;
+            REQUIRE(Registry::BuildModule("signal_view",
+                                          implementation.device,
+                                          implementation.runtime,
+                                          implementation.provider,
+                                          module) == Result::SUCCESS);
+            Modules::SignalView config;
+            config.mode = "waterfall";
+            config.waterfallHeight = 8;
+            config.waterfallAveraging = 2;
+            REQUIRE(module->create("test", config, inputs) == Result::SUCCESS);
+
+            Runtime runtime("signal_view", implementation.device,
+                            implementation.runtime);
+            REQUIRE(runtime.create({{"signal_view", module}}) == Result::SUCCESS);
+
+            Parser::Map edit;
+            edit["waterfallAveraging"] = U64{1};
+            REQUIRE(module->reconfigure(edit) == Result::SUCCESS);
+
+            for (U64 row = 0; row < rows; ++row) {
+                std::fill_n(input.data<F32>() + row * bins, bins, static_cast<F32>(row + 1));
+            }
+            std::unordered_set<std::string> skipped;
+            std::unordered_set<std::string> stalled;
+            std::unordered_set<std::string> failed;
+            REQUIRE(runtime.compute({}, skipped, stalled, failed) == Result::SUCCESS);
+
+            const auto history = ReadWaterfallBins(module);
+            for (U64 row = 0; row < rows; ++row) {
+                for (U64 bin = 0; bin < bins; ++bin) {
+                    CAPTURE(row, bin);
+                    REQUIRE(history[row * bins + bin] == static_cast<F32>(row + 1));
+                }
+            }
+
+            REQUIRE(runtime.destroy() == Result::SUCCESS);
+            REQUIRE(module->destroy() == Result::SUCCESS);
+        }
+    }
+}
+
 TEST_CASE("Signal View reconfigure preserves applied waterfall state",
           "[modules][signal_view][waterfall][reconfigure]") {
     const auto implementations = Registry::ListAvailableModules("signal_view");
@@ -2993,9 +3073,10 @@ TEST_CASE("Signal View reconfigure preserves applied waterfall state",
 
     for (const auto& implementation : implementations) {
         DYNAMIC_SECTION("Device: " << implementation.device
-                        << " Runtime: " << implementation.runtime) {
+                        << " Runtime: " << implementation.runtime << " Provider: " << implementation.provider) {
             Tensor input;
-            REQUIRE(input.create(implementation.device, DataType::F32, {2, 8}) ==
+            REQUIRE(input.create(implementation.device, DataType::F32, {2, 8},
+                                  {.residency = Residency::Shared}) ==
                     Result::SUCCESS);
             REQUIRE(SetSignalAxes(input, {
                 .sample = Index{1},
@@ -3092,7 +3173,7 @@ TEST_CASE("Waterfall emits complete averaged rows across batches and runtime reb
     REQUIRE_FALSE(implementations.empty());
 
     for (const auto& implementation : implementations) {
-        DYNAMIC_SECTION("Device: " << implementation.device) {
+        DYNAMIC_SECTION("Device: " << implementation.device << " Provider: " << implementation.provider) {
             CAPTURE(batches, width, trailingBatch, averaging);
             constexpr U64 height = 5;
             const auto sample = [](const U64 row, const U64 element) -> F32 {
@@ -3183,7 +3264,7 @@ TEST_CASE("Waterfall group averages retain finite extreme amplitudes",
     const auto implementations = Registry::ListAvailableModules("signal_view");
     REQUIRE_FALSE(implementations.empty());
     for (const auto& implementation : implementations) {
-        DYNAMIC_SECTION("Device: " << implementation.device) {
+        DYNAMIC_SECTION("Device: " << implementation.device << " Provider: " << implementation.provider) {
             Tensor input;
             REQUIRE(input.create(implementation.device, DataType::F32, {4, 2},
                                   {.residency = Residency::Host}) == Result::SUCCESS);
@@ -3223,7 +3304,7 @@ TEST_CASE("Signal View applies independent lineplot and waterfall averaging stre
     const auto implementations = Registry::ListAvailableModules("signal_view");
     REQUIRE_FALSE(implementations.empty());
     for (const auto& implementation : implementations) {
-        DYNAMIC_SECTION("Device: " << implementation.device) {
+        DYNAMIC_SECTION("Device: " << implementation.device << " Provider: " << implementation.provider) {
             CAPTURE(lineplotAveraging, waterfallAveraging);
             Tensor input;
             REQUIRE(input.create(implementation.device, DataType::F32, {2},
@@ -3279,7 +3360,7 @@ TEST_CASE("Waterfall averaging edits preserve history and discard affected parti
     const auto implementations = Registry::ListAvailableModules("signal_view");
     REQUIRE_FALSE(implementations.empty());
     for (const auto& implementation : implementations) {
-        DYNAMIC_SECTION("Device: " << implementation.device) {
+        DYNAMIC_SECTION("Device: " << implementation.device << " Provider: " << implementation.provider) {
             Tensor input;
             REQUIRE(input.create(implementation.device, DataType::F32, {2},
                                   {.residency = Residency::Host}) == Result::SUCCESS);
@@ -3455,7 +3536,7 @@ TEST_CASE("Amplitude and Range feed true log averages to both Signal View traces
     const auto implementations = Registry::ListAvailableModules("signal_view");
     REQUIRE_FALSE(implementations.empty());
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             CAPTURE(trailingBatch, narrowRange);
             Tensor input;
             REQUIRE(input.create(impl.device, DataType::CF32, {2, 2},
@@ -3576,7 +3657,7 @@ TEST_CASE("Signal View averages keep updating after NaN and infinity inputs",
 
     for (const auto& implementation : implementations) {
         DYNAMIC_SECTION("Device: " << implementation.device
-                        << " Runtime: " << implementation.runtime) {
+                        << " Runtime: " << implementation.runtime << " Provider: " << implementation.provider) {
             CAPTURE(lineplotAveraging, waterfallAveraging, existingHistory);
             Tensor cpuInput(DeviceType::CPU, DataType::F32, {2, 4});
             REQUIRE(SetSignalAxes(cpuInput, {
@@ -3588,9 +3669,12 @@ TEST_CASE("Signal View averages keep updating after NaN and infinity inputs",
             Tensor input;
             if (implementation.device == DeviceType::CPU) {
                 input = cpuInput;
-            } else {
-                REQUIRE(input.create(implementation.device, cpuInput) ==
-                        Result::SUCCESS);
+            } else if (input.create(implementation.device, cpuInput) != Result::SUCCESS) {
+                Buffer::Config cfg{};
+                if (implementation.device == DeviceType::Vulkan) {
+                    cfg.residency = Residency::Shared;
+                }
+                REQUIRE(detail::CopyTensorToDevice(input, implementation.device, cpuInput, cfg) == Result::SUCCESS);
             }
 
             TensorMap inputs;
@@ -3622,8 +3706,16 @@ TEST_CASE("Signal View averages keep updating after NaN and infinity inputs",
             std::unordered_set<std::string> stalled;
             std::unordered_set<std::string> failed;
             const auto compute = [&] {
-                if (implementation.device != DeviceType::CPU) {
-                    REQUIRE(input.copyFrom(cpuInput) == Result::SUCCESS);
+                if (implementation.device != DeviceType::CPU && !input.sharesStorage(cpuInput)) {
+                    if (implementation.device == DeviceType::Vulkan &&
+                        input.buffer().hostData() != nullptr &&
+                        cpuInput.buffer().hostData() != nullptr) {
+                        std::memcpy(const_cast<void*>(input.buffer().hostData()),
+                                    cpuInput.buffer().hostData(),
+                                    cpuInput.buffer().sizeBytes());
+                    } else {
+                        REQUIRE(input.copyFrom(cpuInput) == Result::SUCCESS);
+                    }
                 }
                 REQUIRE(runtime.compute({}, skipped, stalled, failed) == Result::SUCCESS);
                 REQUIRE(skipped.empty());
@@ -3698,9 +3790,10 @@ TEST_CASE("Signal View clears lineplot history on range reconfiguration",
 
     for (const auto& implementation : implementations) {
         DYNAMIC_SECTION("Device: " << implementation.device
-                        << " Runtime: " << implementation.runtime) {
+                        << " Runtime: " << implementation.runtime << " Provider: " << implementation.provider) {
             Tensor input;
-            REQUIRE(input.create(implementation.device, DataType::F32, {1, 8}) ==
+            REQUIRE(input.create(implementation.device, DataType::F32, {1, 8},
+                                  {.residency = Residency::Shared}) ==
                     Result::SUCCESS);
             REQUIRE(SetSignalAxes(input, {
                 .sample = Index{1},
@@ -3777,9 +3870,10 @@ TEST_CASE("Signal View clears lineplot history on averaging reconfiguration",
 
     for (const auto& implementation : implementations) {
         DYNAMIC_SECTION("Device: " << implementation.device
-                        << " Runtime: " << implementation.runtime) {
+                        << " Runtime: " << implementation.runtime << " Provider: " << implementation.provider) {
             Tensor input;
-            REQUIRE(input.create(implementation.device, DataType::F32, {1, 8}) ==
+            REQUIRE(input.create(implementation.device, DataType::F32, {1, 8},
+                                  {.residency = Residency::Shared}) ==
                     Result::SUCCESS);
             REQUIRE(SetSignalAxes(input, {
                 .sample = Index{1},
@@ -3850,9 +3944,10 @@ TEST_CASE("Signal View preserves waterfall history on averaging reconfiguration"
 
     for (const auto& implementation : implementations) {
         DYNAMIC_SECTION("Device: " << implementation.device
-                        << " Runtime: " << implementation.runtime) {
+                        << " Runtime: " << implementation.runtime << " Provider: " << implementation.provider) {
             Tensor input;
-            REQUIRE(input.create(implementation.device, DataType::F32, {2, 8}) ==
+            REQUIRE(input.create(implementation.device, DataType::F32, {2, 8},
+                                  {.residency = Residency::Shared}) ==
                     Result::SUCCESS);
             REQUIRE(SetSignalAxes(input, {
                 .sample = Index{1},
@@ -3919,9 +4014,10 @@ TEST_CASE("Signal View clears waterfall history on range reconfiguration",
 
     for (const auto& implementation : implementations) {
         DYNAMIC_SECTION("Device: " << implementation.device
-                        << " Runtime: " << implementation.runtime) {
+                        << " Runtime: " << implementation.runtime << " Provider: " << implementation.provider) {
             Tensor input;
-            REQUIRE(input.create(implementation.device, DataType::F32, {2, 8}) ==
+            REQUIRE(input.create(implementation.device, DataType::F32, {2, 8},
+                                  {.residency = Residency::Shared}) ==
                     Result::SUCCESS);
             REQUIRE(SetSignalAxes(input, {
                 .sample = Index{1},
@@ -3993,9 +4089,10 @@ TEST_CASE("Signal View max hold captures the first observation with averaging on
 
     for (const auto& implementation : implementations) {
         DYNAMIC_SECTION("Device: " << implementation.device
-                        << " Runtime: " << implementation.runtime) {
+                        << " Runtime: " << implementation.runtime << " Provider: " << implementation.provider) {
             Tensor input;
-            REQUIRE(input.create(implementation.device, DataType::F32, {1, 8}) ==
+            REQUIRE(input.create(implementation.device, DataType::F32, {1, 8},
+                                  {.residency = Residency::Shared}) ==
                     Result::SUCCESS);
             REQUIRE(SetSignalAxes(input, {
                 .sample = Index{1},
@@ -4049,9 +4146,10 @@ TEST_CASE("Signal View max hold captures the seeded trace after its configured w
 
     for (const auto& implementation : implementations) {
         DYNAMIC_SECTION("Device: " << implementation.device
-                        << " Runtime: " << implementation.runtime) {
+                        << " Runtime: " << implementation.runtime << " Provider: " << implementation.provider) {
             Tensor input;
-            REQUIRE(input.create(implementation.device, DataType::F32, {1, 8}) ==
+            REQUIRE(input.create(implementation.device, DataType::F32, {1, 8},
+                                  {.residency = Residency::Shared}) ==
                     Result::SUCCESS);
             REQUIRE(SetSignalAxes(input, {
                 .sample = Index{1},

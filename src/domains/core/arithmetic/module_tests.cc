@@ -37,7 +37,9 @@ TEST_CASE("Arithmetic Module - Add F32", "[modules][arithmetic][F32]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             TestContext ctx("arithmetic", impl.device, impl.runtime, impl.provider);
 
             Modules::Arithmetic config;
@@ -71,7 +73,9 @@ TEST_CASE("Arithmetic Module - Negative Axis", "[modules][arithmetic][F32][axis]
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             TestContext ctx("arithmetic", impl.device, impl.runtime, impl.provider);
 
             Modules::Arithmetic config;
@@ -102,7 +106,9 @@ TEST_CASE("Arithmetic Module - Sub F32", "[modules][arithmetic][F32]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             TestContext ctx("arithmetic", impl.device, impl.runtime, impl.provider);
 
             Modules::Arithmetic config;
@@ -133,7 +139,9 @@ TEST_CASE("Arithmetic Module - Add F32 Squeeze", "[modules][arithmetic][F32]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             TestContext ctx("arithmetic", impl.device, impl.runtime, impl.provider);
 
             Modules::Arithmetic config;
@@ -167,7 +175,9 @@ TEST_CASE("Arithmetic Module - Add CF32", "[modules][arithmetic][CF32]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             TestContext ctx("arithmetic", impl.device, impl.runtime, impl.provider);
 
             Modules::Arithmetic config;
@@ -201,7 +211,9 @@ TEST_CASE("Arithmetic Module - Invalid Operation", "[modules][arithmetic]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             Modules::Arithmetic config;
             config.operation = "invalid";
             RequireArithmeticValidationError(impl, config, DataType::F32);
@@ -215,7 +227,9 @@ TEST_CASE("Arithmetic Module - Invalid Axis", "[modules][arithmetic]") {
 
     for (const auto& impl : implementations) {
         for (const I64 axis : {I64{5}, I64{-2}}) {
-            DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime
+            DYNAMIC_SECTION("Device: " << impl.device
+                            << " Runtime: " << impl.runtime
+                            << " Provider: " << impl.provider
                             << " Axis: " << axis) {
                 Modules::Arithmetic config;
                 config.operation = "add";
@@ -232,7 +246,9 @@ TEST_CASE("Arithmetic Module - Rejects unsupported dtype during validation",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             Modules::Arithmetic config;
             RequireArithmeticValidationError(impl, config, DataType::I32);
         }
@@ -245,7 +261,9 @@ TEST_CASE("Arithmetic Module - Maps Signal Axes Across Reduction",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             Modules::Arithmetic config;
             config.operation = "add";
             Shape shape{2, 3, 4};
@@ -314,7 +332,9 @@ TEST_CASE("Arithmetic Module - Rejects Malformed Signal Axis Metadata",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             TestContext ctx("arithmetic", impl.device, impl.runtime, impl.provider);
             Modules::Arithmetic config;
             config.axis = 1;
@@ -328,6 +348,87 @@ TEST_CASE("Arithmetic Module - Rejects Malformed Signal Axis Metadata",
             ctx.setInput("buffer", input);
 
             REQUIRE(ctx.run() == Result::ERROR);
+        }
+    }
+}
+
+TEST_CASE("Arithmetic Module - Long Axis Reduction F32 and CF32",
+          "[modules][arithmetic][reduction]") {
+    const auto implementations = Registry::ListAvailableModules("arithmetic");
+    REQUIRE(!implementations.empty());
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            {
+                TestContext ctx("arithmetic", impl.device, impl.runtime, impl.provider);
+                Modules::Arithmetic config;
+                config.operation = "add";
+                config.axis = 0;
+                ctx.setConfig(config);
+
+                auto input = ctx.createTensor<F32>({1000});
+                F32 expected = 0.0f;
+                for (U64 i = 0; i < 1000; ++i) {
+                    const F32 v = static_cast<F32>(i + 1) * 0.25f;
+                    input.at(i) = v;
+                    expected += v;
+                }
+                ctx.setInput("buffer", input);
+                REQUIRE(ctx.run() == Result::SUCCESS);
+                REQUIRE_THAT(ctx.output("buffer").at<F32>(0),
+                             Catch::Matchers::WithinRel(expected, 1e-4f));
+            }
+            {
+                TestContext ctx("arithmetic", impl.device, impl.runtime, impl.provider);
+                Modules::Arithmetic config;
+                config.operation = "sub";
+                config.axis = 0;
+                ctx.setConfig(config);
+
+                auto input = ctx.createTensor<F32>({1000});
+                F32 expected = 0.0f;
+                for (U64 i = 0; i < 1000; ++i) {
+                    const F32 v = static_cast<F32>(i + 1) * 0.25f;
+                    input.at(i) = v;
+                    expected -= v;
+                }
+                ctx.setInput("buffer", input);
+                REQUIRE(ctx.run() == Result::SUCCESS);
+                REQUIRE_THAT(ctx.output("buffer").at<F32>(0),
+                             Catch::Matchers::WithinRel(expected, 1e-4f));
+            }
+            {
+                TestContext ctx("arithmetic", impl.device, impl.runtime, impl.provider);
+                Modules::Arithmetic config;
+                config.operation = "add";
+                config.axis = 1;
+                ctx.setConfig(config);
+
+                auto input = ctx.createTensor<CF32>({2, 300});
+                CF32 expected0{0.0f, 0.0f};
+                CF32 expected1{0.0f, 0.0f};
+                for (U64 i = 0; i < 300; ++i) {
+                    const CF32 v0{static_cast<F32>(i) * 0.5f, -static_cast<F32>(i) * 0.25f};
+                    const CF32 v1{-static_cast<F32>(i) * 0.25f, static_cast<F32>(i) * 0.5f};
+                    input.at(0, i) = v0;
+                    input.at(1, i) = v1;
+                    expected0 += v0;
+                    expected1 += v1;
+                }
+                ctx.setInput("buffer", input);
+                REQUIRE(ctx.run() == Result::SUCCESS);
+                const auto& out = ctx.output("buffer");
+                REQUIRE_THAT(out.at<CF32>(0, 0).real(),
+                             Catch::Matchers::WithinRel(expected0.real(), 1e-4f));
+                REQUIRE_THAT(out.at<CF32>(0, 0).imag(),
+                             Catch::Matchers::WithinRel(expected0.imag(), 1e-4f));
+                REQUIRE_THAT(out.at<CF32>(1, 0).real(),
+                             Catch::Matchers::WithinRel(expected1.real(), 1e-4f));
+                REQUIRE_THAT(out.at<CF32>(1, 0).imag(),
+                             Catch::Matchers::WithinRel(expected1.imag(), 1e-4f));
+            }
         }
     }
 }

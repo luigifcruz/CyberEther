@@ -52,7 +52,7 @@ TEST_CASE("Amplitude - CF32 DC Signal", "[modules][amplitude][cf32]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("amplitude", impl.device, impl.runtime, impl.provider);
 
             Modules::Amplitude config;
@@ -92,7 +92,7 @@ TEST_CASE("Amplitude - F32 Signal", "[modules][amplitude][f32]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("amplitude", impl.device, impl.runtime, impl.provider);
 
             Modules::Amplitude config;
@@ -133,7 +133,7 @@ TEST_CASE("Amplitude - Channel-only Signal",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("amplitude", impl.device, impl.runtime, impl.provider);
             ctx.setConfig(Modules::Amplitude{});
 
@@ -166,7 +166,7 @@ TEST_CASE("Amplitude - Trailing Batch Metadata Normalization",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("amplitude", impl.device, impl.runtime, impl.provider);
 
             Modules::Amplitude config;
@@ -200,7 +200,7 @@ TEST_CASE("Amplitude - Leading Batch Metadata Normalization",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("amplitude", impl.device, impl.runtime, impl.provider);
 
             Modules::Amplitude config;
@@ -233,7 +233,7 @@ TEST_CASE("Amplitude - Rank 3 Batched Heads Normalization",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("amplitude", impl.device, impl.runtime, impl.provider);
             Modules::Amplitude config;
             ctx.setConfig(config);
@@ -281,7 +281,7 @@ TEST_CASE("Amplitude - Validation rejects missing or malformed signal metadata",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             Modules::Amplitude config;
 
             RequireAmplitudeValidationError(
@@ -331,7 +331,7 @@ TEST_CASE("Amplitude - Validation rejects rank zero",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             Modules::Amplitude config;
             RequireAmplitudeValidationError(
                 impl, config, MakeAmplitudeTensor(impl, DataType::F32, {}));
@@ -345,7 +345,7 @@ TEST_CASE("Amplitude - Validation rejects unsupported dtype",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             Modules::Amplitude config;
             Tensor input = MakeAmplitudeTensor(impl, DataType::F64, {4});
             REQUIRE(input.setAttribute("sampleAxis", Index{0}) == Result::SUCCESS);
@@ -364,7 +364,7 @@ TEST_CASE("Amplitude - CUDA validation rejects unsupported grid size",
             continue;
         }
 
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             Modules::Amplitude config;
             const Shape shape = {
                 static_cast<U64>(std::numeric_limits<I32>::max()) * 256 + 1,
@@ -381,7 +381,7 @@ TEST_CASE("Amplitude - CF32 Various Magnitudes", "[modules][amplitude][magnitude
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("amplitude", impl.device, impl.runtime, impl.provider);
 
             Modules::Amplitude config;
@@ -422,7 +422,7 @@ TEST_CASE("Amplitude - F32 exact zero is negative infinity",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("amplitude", impl.device, impl.runtime, impl.provider);
             Modules::Amplitude config;
             ctx.setConfig(config);
@@ -449,7 +449,7 @@ TEST_CASE("Amplitude - CF32 exact zero is negative infinity",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("amplitude", impl.device, impl.runtime, impl.provider);
             Modules::Amplitude config;
             ctx.setConfig(config);
@@ -475,7 +475,7 @@ TEST_CASE("Amplitude - Complex magnitude avoids intermediate underflow and overf
     const auto implementations = Registry::ListAvailableModules("amplitude");
     REQUIRE_FALSE(implementations.empty());
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("amplitude", impl.device, impl.runtime, impl.provider);
             ctx.setConfig(Modules::Amplitude{});
             Tensor input(DeviceType::CPU, DataType::CF32, {3});
@@ -502,7 +502,7 @@ TEST_CASE("Amplitude - Rank 4 Non-Contiguous F32 With Opaque Dimension",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("amplitude", impl.device, impl.runtime, impl.provider);
 
             Tensor storage(DeviceType::CPU, DataType::F32, {2, 2, 3, 2, 4});
@@ -554,7 +554,7 @@ TEST_CASE("Amplitude - Rank 4 Non-Contiguous CF32 With Opaque Dimension",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("amplitude", impl.device, impl.runtime, impl.provider);
 
             Tensor storage(DeviceType::CPU, DataType::CF32, {2, 2, 3, 2, 4});

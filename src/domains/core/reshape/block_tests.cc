@@ -2,6 +2,7 @@
 
 #include <vector>
 
+#include "jetstream/config.hh"
 #include "jetstream/domains/core/reshape/block.hh"
 #include "jetstream/domains/dsp/window/block.hh"
 #include "jetstream/registry.hh"
@@ -52,6 +53,34 @@ TEST_CASE_METHOD(FlowgraphFixture, "Reshape block keeps contiguous copies on CUD
     const auto block = viewBlock("reshape_cuda");
     REQUIRE(block.state == Block::State::Created);
     REQUIRE(block.outputs.at("buffer").tensor.device() == DeviceType::CUDA);
+}
+
+TEST_CASE_METHOD(FlowgraphFixture, "Reshape block keeps contiguous copies on Vulkan",
+                 "[modules][reshape][block][Vulkan]") {
+    if (Registry::ListAvailableModules("window", DeviceType::Vulkan).empty() ||
+        Registry::ListAvailableModules("duplicate", DeviceType::Vulkan).empty() ||
+        Registry::ListAvailableModules("reshape", DeviceType::Vulkan).empty()) {
+        SUCCEED("Required Vulkan modules are unavailable in this build.");
+        return;
+    }
+
+    Blocks::Window source;
+    source.size = 8;
+    REQUIRE(flowgraph->blockCreate("reshape_vk_src", source, {}, DeviceType::Vulkan,
+                                   RuntimeType::NATIVE, "samurai") == Result::SUCCESS);
+
+    TensorMap inputs;
+    inputs["buffer"].requested("reshape_vk_src", "window");
+
+    Blocks::Reshape config;
+    config.shape = "[2, 4]";
+    config.contiguous = true;
+    REQUIRE(flowgraph->blockCreate("reshape_vk", config, inputs, DeviceType::Vulkan,
+                                   RuntimeType::NATIVE, "samurai") == Result::SUCCESS);
+
+    const auto block = viewBlock("reshape_vk");
+    REQUIRE(block.state == Block::State::Created);
+    REQUIRE(block.outputs.at("buffer").tensor.device() == DeviceType::Vulkan);
 }
 
 TEST_CASE_METHOD(FlowgraphFixture, "Reshape block recovers from invalid target shape",

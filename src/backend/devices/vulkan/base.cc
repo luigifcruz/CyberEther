@@ -9,6 +9,39 @@
 
 namespace Jetstream::Backend {
 
+namespace {
+
+std::mutex& QueueMutexStorage() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+}  // namespace
+
+std::mutex& Vulkan::getQueueMutex() {
+    return QueueMutexStorage();
+}
+
+VkResult QueueSubmit(VkQueue queue, const VkSubmitInfo& submitInfo, VkFence fence) {
+    std::lock_guard<std::mutex> queueLock(QueueMutexStorage());
+    return vkQueueSubmit(queue, 1, &submitInfo, fence);
+}
+
+VkResult QueuePresent(VkQueue queue, const VkPresentInfoKHR& presentInfo) {
+    std::lock_guard<std::mutex> queueLock(QueueMutexStorage());
+    return vkQueuePresentKHR(queue, &presentInfo);
+}
+
+VkResult QueueWaitIdle(VkQueue queue) {
+    std::lock_guard<std::mutex> queueLock(QueueMutexStorage());
+    return vkQueueWaitIdle(queue);
+}
+
+VkResult DeviceWaitIdle(VkDevice device) {
+    std::lock_guard<std::mutex> queueLock(QueueMutexStorage());
+    return vkDeviceWaitIdle(device);
+}
+
 static VKAPI_ATTR VkBool32 VKAPI_CALL debugMessageCallback(VkDebugReportFlagsEXT,
                                                            VkDebugReportObjectTypeEXT,
                                                            uint64_t,
@@ -294,7 +327,7 @@ Vulkan::Vulkan(const Config& _config) : config(_config), cache({}) {
         appInfo.applicationVersion = VK_MAKE_VERSION(0, 0, 1);
         appInfo.pEngineName = "Jetstream Vulkan Backend";
         appInfo.engineVersion = VK_MAKE_VERSION(0, 0, 1);
-        appInfo.apiVersion = VK_API_VERSION_1_1;
+        appInfo.apiVersion = VK_API_VERSION_1_2;
 
         VkInstanceCreateInfo instanceCreateInfo{};
         instanceCreateInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
@@ -375,6 +408,7 @@ Vulkan::Vulkan(const Config& _config) : config(_config), cache({}) {
         for (const auto& candidatePhysicalDevice : physicalDevices) {
             VkPhysicalDeviceProperties candidateProperties;
             vkGetPhysicalDeviceProperties(candidatePhysicalDevice, &candidateProperties);
+            const bool versionCheck = candidateProperties.apiVersion >= VK_API_VERSION_1_2;
             const auto& requiredExtensions = getRequiredDeviceExtensions();
             const auto& supportedExtensions = checkDeviceExtensionSupport(candidatePhysicalDevice, requiredExtensions);
             const auto& extensionCheck = requiredExtensions.size() == supportedExtensions.size();
@@ -384,11 +418,12 @@ Vulkan::Vulkan(const Config& _config) : config(_config), cache({}) {
 
             auto candidate = describePhysicalDevice(candidatePhysicalDevice, candidateProperties);
 
-            JST_INFO("[VULKAN] Candidate device '{}' ({}) - Extension check: {}, Queue family check: {}",
+            JST_INFO("[VULKAN] Candidate device '{}' ({}) - Version 1.2+: {}, Extension check: {}, Queue family check: {}",
                      candidate.name, candidate.type,
+                     versionCheck ? "OK" : "FAIL",
                      extensionCheck ? "OK" : "FAIL", queueFamilyCheck ? "OK" : "FAIL");
 
-            if (extensionCheck && queueFamilyCheck) {
+            if (versionCheck && extensionCheck && queueFamilyCheck) {
                 candidate.index = validPhysicalDevices.size();
                 JST_INFO("[VULKAN] Device ID {}: {}", candidate.index, candidate.name);
                 validPhysicalDevices.push_back(candidatePhysicalDevice);
@@ -548,6 +583,9 @@ Vulkan::Vulkan(const Config& _config) : config(_config), cache({}) {
 
         VkPhysicalDeviceFeatures deviceFeatures = {};
         deviceFeatures.multiDrawIndirect = cache.supportsMultiDrawIndirect;
+        deviceFeatures.shaderInt64 = supportedDeviceFeatures.shaderInt64;
+        deviceFeatures.shaderFloat64 = supportedDeviceFeatures.shaderFloat64;
+        deviceFeatures.shaderInt16 = supportedDeviceFeatures.shaderInt16;
 
         VkDeviceCreateInfo createInfo{};
         createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
@@ -562,6 +600,7 @@ Vulkan::Vulkan(const Config& _config) : config(_config), cache({}) {
         presentIdFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR;
         presentIdFeatures.pNext = &presentWaitFeatures;
 
+        void* devicePNext = nullptr;
         if (supportedDeviceExtensions.contains(VK_KHR_PRESENT_WAIT_EXTENSION_NAME)) {
             VkPhysicalDeviceFeatures2 features{};
             features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
@@ -569,9 +608,33 @@ Vulkan::Vulkan(const Config& _config) : config(_config), cache({}) {
             vkGetPhysicalDeviceFeatures2(physicalDevice, &features);
             cache.supportsPresentWait = presentIdFeatures.presentId && presentWaitFeatures.presentWait;
             if (cache.supportsPresentWait) {
-                createInfo.pNext = &presentIdFeatures;
+                devicePNext = &presentIdFeatures;
             }
         }
+
+        VkPhysicalDevice16BitStorageFeatures storage16Features{};
+        storage16Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES;
+        VkPhysicalDevice8BitStorageFeatures storage8Features{};
+        storage8Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_8BIT_STORAGE_FEATURES;
+        VkPhysicalDeviceShaderFloat16Int8Features float16Int8Features{};
+        float16Int8Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES;
+        VkPhysicalDeviceShaderSubgroupExtendedTypesFeatures subgroupExtTypesFeatures{};
+        subgroupExtTypesFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SUBGROUP_EXTENDED_TYPES_FEATURES;
+
+        storage16Features.pNext = &storage8Features;
+        storage8Features.pNext = &float16Int8Features;
+        float16Int8Features.pNext = &subgroupExtTypesFeatures;
+        VkPhysicalDeviceFeatures2 queryFeatures{};
+        queryFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        queryFeatures.pNext = &storage16Features;
+        vkGetPhysicalDeviceFeatures2(physicalDevice, &queryFeatures);
+
+        subgroupExtTypesFeatures.pNext = devicePNext;
+        float16Int8Features.pNext = &subgroupExtTypesFeatures;
+        storage8Features.pNext = &float16Int8Features;
+        storage16Features.pNext = &storage8Features;
+        devicePNext = &storage16Features;
+        createInfo.pNext = devicePNext;
 
         std::vector<const char*> vulkanDeviceExtensions(deviceExtensions.size());
 
@@ -586,8 +649,9 @@ Vulkan::Vulkan(const Config& _config) : config(_config), cache({}) {
             JST_FATAL("[VULKAN] Can't create logical device.");
         });
 
+        computeQueueFamily = indices.computeFamily.value();
         vkGetDeviceQueue(device, indices.graphicFamily.value(), 0, &graphicsQueue);
-        vkGetDeviceQueue(device, indices.computeFamily.value(), 0, &computeQueue);
+        vkGetDeviceQueue(device, computeQueueFamily, 0, &computeQueue);
         vkGetDeviceQueue(device, indices.presentFamily.value(), 0, &presentQueue);
     }
 

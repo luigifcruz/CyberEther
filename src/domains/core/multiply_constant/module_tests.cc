@@ -33,7 +33,7 @@ TEST_CASE("MultiplyConstant Module - Basic F32", "[modules][multiply_constant][F
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("multiply_constant", impl.device, impl.runtime, impl.provider);
 
             Modules::MultiplyConstant config;
@@ -69,7 +69,7 @@ TEST_CASE("MultiplyConstant Module - Attenuation F32", "[modules][multiply_const
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("multiply_constant", impl.device, impl.runtime, impl.provider);
 
             Modules::MultiplyConstant config;
@@ -102,7 +102,7 @@ TEST_CASE("MultiplyConstant Module - Negative Constant F32", "[modules][multiply
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("multiply_constant", impl.device, impl.runtime, impl.provider);
 
             Modules::MultiplyConstant config;
@@ -133,7 +133,7 @@ TEST_CASE("MultiplyConstant Module - CF32", "[modules][multiply_constant][CF32]"
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("multiply_constant", impl.device, impl.runtime, impl.provider);
 
             Modules::MultiplyConstant config;
@@ -167,7 +167,7 @@ TEST_CASE("MultiplyConstant Module - 2D Tensor F32", "[modules][multiply_constan
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("multiply_constant", impl.device, impl.runtime, impl.provider);
 
             Modules::MultiplyConstant config;
@@ -203,7 +203,7 @@ TEST_CASE("MultiplyConstant Module - Zero Constant F32", "[modules][multiply_con
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("multiply_constant", impl.device, impl.runtime, impl.provider);
 
             Modules::MultiplyConstant config;
@@ -236,7 +236,7 @@ TEST_CASE("MultiplyConstant Module - Reconfigures Constant F32",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("multiply_constant", impl.device, impl.runtime,
                             impl.provider);
 
@@ -274,7 +274,7 @@ TEST_CASE("MultiplyConstant Module - Rejects unsupported dtype during validation
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             RequireMultiplyConstantValidationError(impl);
         }
     }

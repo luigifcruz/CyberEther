@@ -17,7 +17,7 @@ TEST_CASE("Remove Indices Module - Telescope antenna selection",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("remove_indices", impl.device, impl.runtime, impl.provider);
             Modules::RemoveIndices config;
             config.axis = 0;
@@ -72,7 +72,7 @@ TEST_CASE("Remove Indices Module - Every positive and negative axis",
 
     for (const auto& impl : implementations) {
         for (I64 axis = -4; axis < 4; ++axis) {
-            DYNAMIC_SECTION("Device: " << impl.device << " Axis: " << axis) {
+            DYNAMIC_SECTION("Device: " << impl.device << " Axis: " << axis << " Provider: " << impl.provider) {
                 TestContext ctx("remove_indices", impl.device, impl.runtime, impl.provider);
                 const Index resolvedAxis = axis < 0 ? axis + 4 : axis;
                 const Shape shape = {4, 5, 6, 3};
@@ -129,7 +129,7 @@ TEST_CASE("Remove Indices Module - Copies every data type without conversion",
         for (const auto type : types) {
             for (const bool strided : {false, true}) {
                 DYNAMIC_SECTION("Device: " << impl.device << " Type: " << type
-                                << " Strided: " << strided) {
+                                << " Strided: " << strided << " Provider: " << impl.provider) {
                     TestContext ctx("remove_indices", impl.device, impl.runtime, impl.provider);
                     Modules::RemoveIndices config;
                     config.indices = {0, 2, 3};
@@ -177,7 +177,7 @@ TEST_CASE("Remove Indices Module - Offset and strided views",
         for (const bool strided : {false, true}) {
             for (const bool remove : {false, true}) {
                 DYNAMIC_SECTION("Device: " << impl.device << " Strided: " << strided
-                                << " Remove: " << remove) {
+                                << " Remove: " << remove << " Provider: " << impl.provider) {
                     TestContext ctx("remove_indices", impl.device, impl.runtime, impl.provider);
                     auto storage = ctx.createTensor<I32>({4, 5, 6});
                     for (U64 i = 0; i < storage.size(); ++i) {
@@ -232,7 +232,7 @@ TEST_CASE("Remove Indices Module - Broadcast input",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Provider: " << impl.provider) {
             TestContext ctx("remove_indices", impl.device, impl.runtime, impl.provider);
             auto input = ctx.createTensor<I32>({1, 3});
             input.at(0, 0) = 10;
@@ -268,7 +268,7 @@ TEST_CASE("Remove Indices Module - Validation rejects invalid selections",
             for (const auto& indices : std::vector<std::vector<U64>>{
                      {3}, {std::numeric_limits<U64>::max()}, {2, 0, 1, 2}}) {
                 DYNAMIC_SECTION("Device: " << impl.device << " Axis: " << axis
-                                << " First index: " << indices.front()) {
+                                << " First index: " << indices.front() << " Provider: " << impl.provider) {
                     TestContext ctx("remove_indices", impl.device, impl.runtime, impl.provider);
                     Modules::RemoveIndices config;
                     config.axis = axis;
@@ -290,7 +290,7 @@ TEST_CASE("Remove Indices Module - Reconfiguration leaves the live selection int
 
     for (const auto& impl : implementations) {
         for (const bool strided : {false, true}) {
-            DYNAMIC_SECTION("Device: " << impl.device << " Strided: " << strided) {
+            DYNAMIC_SECTION("Device: " << impl.device << " Strided: " << strided << " Provider: " << impl.provider) {
                 TestContext ctx("remove_indices", impl.device, impl.runtime, impl.provider);
                 Modules::RemoveIndices config;
                 config.axis = 1;

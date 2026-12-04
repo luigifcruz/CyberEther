@@ -452,6 +452,100 @@ TEST_CASE("Registry registers builds and unregisters blocks", "[core][registry][
     REQUIRE(Registry::UnregisterBlock(type) == Result::ERROR);
 }
 
+TEST_CASE("Block children fall back to the generic module when their provider has none",
+          "[core][registry][fallback]") {
+    PrepareRegistry();
+
+    const std::string viewType = "__ce_registry_test_fallback_view";
+    const std::string kernelType = "__ce_registry_test_fallback_kernel";
+    const ProviderType provider = "__ce_registry_test_provider";
+    auto genericView = MakeTestModule();
+    auto genericKernel = MakeTestModule();
+    auto providerKernel = MakeTestModule();
+    RegistryCleanup cleanup;
+
+    const auto registerModule = [&](const std::string& type,
+                                    const ProviderType& moduleProvider,
+                                    const std::shared_ptr<Module>& module) {
+        cleanup.module(type, DeviceType::CPU, RuntimeType::NATIVE, moduleProvider);
+        REQUIRE(Registry::RegisterModule(type,
+                                         DeviceType::CPU,
+                                         RuntimeType::NATIVE,
+                                         moduleProvider,
+                                         [module](const auto&, const auto&) {
+                                             return module;
+                                         }) == Result::SUCCESS);
+    };
+    registerModule(viewType, "generic", genericView);
+    registerModule(kernelType, "generic", genericKernel);
+    registerModule(kernelType, provider, providerKernel);
+
+    std::shared_ptr<Module> built;
+    REQUIRE(Registry::BuildBlockModule(viewType, DeviceType::CPU, RuntimeType::NATIVE,
+                                       provider, built) == Result::SUCCESS);
+    REQUIRE(built == genericView);
+
+    REQUIRE(Registry::BuildBlockModule(kernelType, DeviceType::CPU, RuntimeType::NATIVE,
+                                       provider, built) == Result::SUCCESS);
+    REQUIRE(built == providerKernel);
+
+    auto untouched = built;
+    REQUIRE(Registry::BuildModule(viewType, DeviceType::CPU, RuntimeType::NATIVE,
+                                  provider, untouched) == Result::ERROR);
+    REQUIRE(untouched == built);
+    REQUIRE(Registry::BuildBlockModule("__ce_registry_test_missing_module", DeviceType::CPU,
+                                       RuntimeType::NATIVE, provider, untouched) == Result::ERROR);
+}
+
+TEST_CASE("Block targets include fallback providers and list complete targets first",
+          "[core][registry][targets]") {
+    PrepareRegistry();
+
+    const std::string blockType = "__ce_registry_test_target_block";
+    const std::string viewType = "__ce_registry_test_target_view";
+    const std::string copyType = "__ce_registry_test_target_copy";
+    const ProviderType provider = "__ce_registry_test_provider";
+    RegistryCleanup cleanup;
+
+    const auto registerModule = [&](const std::string& type,
+                                    const DeviceType device,
+                                    const ProviderType& moduleProvider) {
+        cleanup.module(type, device, RuntimeType::NATIVE, moduleProvider);
+        REQUIRE(Registry::RegisterModule(type,
+                                         device,
+                                         RuntimeType::NATIVE,
+                                         moduleProvider,
+                                         [](const auto&, const auto&) {
+                                             return MakeTestModule();
+                                         }) == Result::SUCCESS);
+    };
+    registerModule(viewType, DeviceType::CPU, "generic");
+    registerModule(viewType, DeviceType::Vulkan, "generic");
+    registerModule(copyType, DeviceType::Vulkan, provider);
+    registerModule(copyType, DeviceType::Metal, provider);
+
+    cleanup.block(blockType);
+    REQUIRE(Registry::RegisterBlock(blockType,
+                                    "__ce_registry_test_domain",
+                                    "Target Fixture",
+                                    "Fixture summary",
+                                    "Fixture description",
+                                    []() {
+                                        return MakeTestBlock();
+                                    },
+                                    {{.type = viewType, .conditional = false},
+                                     {.type = copyType, .conditional = true}}) == Result::SUCCESS);
+
+    const auto targets = Registry::ListAvailableBlockTargets(blockType);
+    REQUIRE(targets.size() == 3);
+    REQUIRE(targets[0].device == DeviceType::CPU);
+    REQUIRE(targets[0].provider == "generic");
+    REQUIRE(targets[1].device == DeviceType::Vulkan);
+    REQUIRE(targets[1].provider == provider);
+    REQUIRE(targets[2].device == DeviceType::Vulkan);
+    REQUIRE(targets[2].provider == "generic");
+}
+
 TEST_CASE("Registry contains invalid module and block factory results",
           "[core][registry][factory][errors]") {
     PrepareRegistry();

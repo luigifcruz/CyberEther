@@ -241,6 +241,20 @@ class VulkanBackend final : public VulkanBufferBackend, public Backend {
 
         JST_CHECK(Jetstream::Backend::ExecuteOnce(device, queue, fence, commandBuffer, [&](VkCommandBuffer& cmd){
             vkCmdFillBuffer(cmd, _buffer, 0, VK_WHOLE_SIZE, 0);
+            VkMemoryBarrier barrier{};
+            barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
+                                    VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT |
+                                    VK_ACCESS_HOST_READ_BIT;
+            vkCmdPipelineBarrier(cmd,
+                                 VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT |
+                                     VK_PIPELINE_STAGE_HOST_BIT,
+                                 0,
+                                 1, &barrier,
+                                 0, nullptr,
+                                 0, nullptr);
             return Result::SUCCESS;
         }));
 
@@ -379,6 +393,7 @@ class VulkanBackend final : public VulkanBufferBackend, public Backend {
             borrowed = true;
             ownsMemory = true;
             importedFromCuda = true;
+            importedCudaHandle = static_cast<U64>(handle);
             return Result::SUCCESS;
         }
 #endif
@@ -387,8 +402,63 @@ class VulkanBackend final : public VulkanBufferBackend, public Backend {
         return Result::ERROR;
     }
 
-    Result copyFrom(const Backend& source, void*) override {
+    Result copyFrom(const Backend& source, void* context) override {
         JST_TRACE("[MEMORY:BUFFER:VULKAN] Copying buffer.");
+
+        if (source.size() == 0) {
+            return Result::SUCCESS;
+        }
+
+        if (context != nullptr && source.device() == DeviceType::Vulkan) {
+            const auto* srcVk = dynamic_cast<const VulkanBufferBackend*>(&source);
+            if (!srcVk || srcVk->buffer() == VK_NULL_HANDLE || _buffer == VK_NULL_HANDLE) {
+                JST_ERROR("[MEMORY:BUFFER:VULKAN] Missing Vulkan buffer handle for command buffer copy.");
+                return Result::ERROR;
+            }
+            const auto* srcImpl = dynamic_cast<const VulkanBackend*>(srcVk);
+            const bool sameBuffer = (srcVk->buffer() == _buffer);
+            const bool sameMemory = (srcImpl && _memory != VK_NULL_HANDLE && srcImpl->_memory == _memory);
+            const bool sameImportedCuda = (importedFromCuda && srcImpl && srcImpl->importedFromCuda &&
+                                           importedCudaHandle != 0 &&
+                                           importedCudaHandle == srcImpl->importedCudaHandle);
+            if (sameBuffer || sameMemory || sameImportedCuda) {
+                return Result::SUCCESS;
+            }
+            auto commandBuffer = static_cast<VkCommandBuffer>(context);
+            VkMemoryBarrier preBarrier{};
+            preBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            preBarrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+            preBarrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+            vkCmdPipelineBarrier(commandBuffer,
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 0,
+                                 1, &preBarrier,
+                                 0, nullptr,
+                                 0, nullptr);
+
+            VkBufferCopy region{};
+            region.srcOffset = 0;
+            region.dstOffset = 0;
+            region.size = source.size();
+            vkCmdCopyBuffer(commandBuffer, srcVk->buffer(), _buffer, 1, &region);
+
+            VkMemoryBarrier postBarrier{};
+            postBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            postBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            postBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
+                                        VK_ACCESS_HOST_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT |
+                                        VK_ACCESS_TRANSFER_WRITE_BIT;
+            vkCmdPipelineBarrier(commandBuffer,
+                                 VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_HOST_BIT |
+                                     VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 0,
+                                 1, &postBarrier,
+                                 0, nullptr,
+                                 0, nullptr);
+            return Result::SUCCESS;
+        }
 
         if (!mappedPtr) {
             JST_ERROR("[MEMORY:BUFFER:VULKAN] Buffer is not host accessible for copy.");
@@ -466,6 +536,7 @@ class VulkanBackend final : public VulkanBufferBackend, public Backend {
         borrowed = false;
         locationState = Location::None;
         importedFromCuda = false;
+        importedCudaHandle = 0;
         exported = false;
     }
 
@@ -482,6 +553,7 @@ class VulkanBackend final : public VulkanBufferBackend, public Backend {
     bool borrowed = false;
     Location locationState = Location::None;
     bool importedFromCuda = false;
+    U64 importedCudaHandle = 0;
     bool exported = false;
 };
 

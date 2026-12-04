@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include "jetstream/config.hh"
 #include "jetstream/domains/core/permutation/block.hh"
 #include "jetstream/domains/core/expand_dims/block.hh"
 #include "jetstream/domains/dsp/window/block.hh"
@@ -125,6 +126,42 @@ TEST_CASE_METHOD(FlowgraphFixture, "Permutation block keeps contiguous copies on
     const auto block = viewBlock("perm_cuda");
     REQUIRE(block.state == Block::State::Created);
     REQUIRE(block.outputs.at("buffer").tensor.device() == DeviceType::CUDA);
+}
+
+TEST_CASE_METHOD(FlowgraphFixture, "Permutation block keeps contiguous copies on Vulkan",
+                 "[modules][permutation][block][Vulkan]") {
+    if (Registry::ListAvailableModules("window", DeviceType::Vulkan).empty() ||
+        Registry::ListAvailableModules("expand_dims", DeviceType::Vulkan).empty() ||
+        Registry::ListAvailableModules("permutation", DeviceType::Vulkan).empty() ||
+        Registry::ListAvailableModules("duplicate", DeviceType::Vulkan).empty()) {
+        SUCCEED("Required Vulkan modules are unavailable in this build.");
+        return;
+    }
+
+    Blocks::Window source;
+    source.size = 16;
+    REQUIRE(flowgraph->blockCreate("perm_vk_src", source, {}, DeviceType::Vulkan,
+                                   RuntimeType::NATIVE, "samurai") == Result::SUCCESS);
+
+    Blocks::ExpandDims expand;
+    expand.axis = 1;
+    TensorMap expandInputs;
+    expandInputs["buffer"].requested("perm_vk_src", "window");
+    REQUIRE(flowgraph->blockCreate("perm_vk_expand", expand, expandInputs,
+                                   DeviceType::Vulkan, RuntimeType::NATIVE, "samurai") ==
+            Result::SUCCESS);
+
+    Blocks::Permutation config;
+    config.permutation = {1, 0};
+    config.contiguous = true;
+    TensorMap inputs;
+    inputs["buffer"].requested("perm_vk_expand", "buffer");
+    REQUIRE(flowgraph->blockCreate("perm_vk", config, inputs, DeviceType::Vulkan,
+                                   RuntimeType::NATIVE, "samurai") == Result::SUCCESS);
+
+    const auto block = viewBlock("perm_vk");
+    REQUIRE(block.state == Block::State::Created);
+    REQUIRE(block.outputs.at("buffer").tensor.device() == DeviceType::Vulkan);
 }
 
 TEST_CASE_METHOD(FlowgraphFixture,

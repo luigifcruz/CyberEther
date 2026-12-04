@@ -42,7 +42,8 @@ TEST_CASE("Signal axes module replaces roles without copying storage",
 
     for (const auto& implementation : implementations) {
         DYNAMIC_SECTION("Device: " << implementation.device
-                        << " Runtime: " << implementation.runtime) {
+                        << " Runtime: " << implementation.runtime
+                        << " Provider: " << implementation.provider) {
             Tensor input(implementation.device, DataType::F32, {2, 3, 4, 5});
             REQUIRE(SetSignalAxes(input, {
                 .sample = Index{3},
@@ -57,7 +58,7 @@ TEST_CASE("Signal axes module replaces roles without copying storage",
             const Tensor& output = module->outputs().at("buffer").tensor;
 
             REQUIRE(output.id() != input.id());
-            REQUIRE(output.data() == input.data());
+            REQUIRE(output.sharesStorage(input));
             REQUIRE(output.device() == input.device());
             REQUIRE(output.dtype() == input.dtype());
             REQUIRE(output.shape() == input.shape());
@@ -96,7 +97,8 @@ TEST_CASE("Signal axes module inherits and clears roles",
 
     for (const auto& implementation : implementations) {
         DYNAMIC_SECTION("Device: " << implementation.device
-                        << " Runtime: " << implementation.runtime) {
+                        << " Runtime: " << implementation.runtime
+                        << " Provider: " << implementation.provider) {
             Tensor implicitSamples(implementation.device, DataType::F32, {8});
             const auto inherited = CreateSignalAxesModule(
                 implementation, Modules::SignalAxes{}, implicitSamples);
@@ -199,7 +201,8 @@ TEST_CASE("Signal axes module creates pure channel layouts",
 
     for (const auto& implementation : implementations) {
         DYNAMIC_SECTION("Device: " << implementation.device
-                        << " Runtime: " << implementation.runtime) {
+                        << " Runtime: " << implementation.runtime
+                        << " Provider: " << implementation.provider) {
             Tensor input(implementation.device, DataType::F32, {4, 16});
             REQUIRE(SetSignalAxes(input, {
                 .sample = Index{1},
@@ -225,7 +228,8 @@ TEST_CASE("Signal axes module validates layouts and can repair input metadata",
 
     for (const auto& implementation : implementations) {
         DYNAMIC_SECTION("Device: " << implementation.device
-                        << " Runtime: " << implementation.runtime) {
+                        << " Runtime: " << implementation.runtime
+                        << " Provider: " << implementation.provider) {
             Tensor input(implementation.device, DataType::F32, {2, 8});
             for (const std::string& layout : {
                      "[]", "S", "[S, S]", "[X, S]", "[S,]", "[S,, _]",
@@ -274,7 +278,8 @@ TEST_CASE("Signal axes module accepts non-contiguous inputs and recreates on edi
 
     for (const auto& implementation : implementations) {
         DYNAMIC_SECTION("Device: " << implementation.device
-                        << " Runtime: " << implementation.runtime) {
+                        << " Runtime: " << implementation.runtime
+                        << " Provider: " << implementation.provider) {
             Tensor input(DeviceType::CPU, DataType::F32, {1, 8});
             REQUIRE(input.broadcastTo({4, 8}) == Result::SUCCESS);
             REQUIRE_FALSE(input.contiguous());

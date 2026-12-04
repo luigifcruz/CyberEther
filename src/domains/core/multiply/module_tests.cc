@@ -87,7 +87,7 @@ TEST_CASE("Multiply Module - F32", "[modules][multiply][F32]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("multiply", impl.device, impl.runtime, impl.provider);
 
             auto a = ctx.createTensor<F32>({4});
@@ -119,7 +119,7 @@ TEST_CASE("Multiply Module - Broadcast Shape", "[modules][multiply][broadcast]")
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("multiply", impl.device, impl.runtime, impl.provider);
 
             auto a = ctx.createTensor<F32>({2, 1});
@@ -154,7 +154,7 @@ TEST_CASE("Multiply Module - Merges Broadcast Signal Axes",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             SECTION("roles from input a are right aligned") {
                 RequireMultiplySignalAxes(impl, {1}, {.sample = Index{0}},
                                           {1, 1, 1}, {},
@@ -233,7 +233,7 @@ TEST_CASE("Multiply Module - Non Broadcastable Shapes Error",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             const Tensor a = MakeMultiplyTensor(impl, DataType::F32, {2, 3});
             const Tensor b = MakeMultiplyTensor(impl, DataType::F32, {2, 2});
             RequireMultiplyValidationError(impl, a, b);
@@ -247,7 +247,7 @@ TEST_CASE("Multiply Module - Validation rejects dtype mismatch and unsupported d
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             const Tensor f32 = MakeMultiplyTensor(impl, DataType::F32, {4});
             const Tensor cf32 = MakeMultiplyTensor(impl, DataType::CF32, {4});
             RequireMultiplyValidationError(impl, f32, cf32);
@@ -266,7 +266,7 @@ TEST_CASE("Multiply Module - Validation rejects output layout overflow",
 
     constexpr U64 kLargeDimension = U64{1} << 32;
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             const Tensor a = MakeMultiplyTensor(impl, DataType::F32,
                                                 {kLargeDimension, 1}, true);
             const Tensor b = MakeMultiplyTensor(impl, DataType::F32,
@@ -292,7 +292,7 @@ TEST_CASE("Multiply Module - CPU validation rejects unsupported allocation size"
             continue;
         }
 
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             const Shape shape = {std::numeric_limits<U64>::max() / sizeof(F32)};
             const Tensor a = MakeMultiplyTensor(impl, DataType::F32, shape, true);
             const Tensor b = MakeMultiplyTensor(impl, DataType::F32, {1});
@@ -311,7 +311,7 @@ TEST_CASE("Multiply Module - CUDA validation rejects unsupported grid size",
             continue;
         }
 
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             const Shape shape = {
                 static_cast<U64>(std::numeric_limits<I32>::max()) * 256 + 1,
             };
@@ -328,7 +328,7 @@ TEST_CASE("Multiply Module - Rank 4 Non-Contiguous F32",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("multiply", impl.device, impl.runtime, impl.provider);
 
             Tensor aStorage(DeviceType::CPU, DataType::F32, {2, 2, 3, 2, 4});
@@ -379,7 +379,7 @@ TEST_CASE("Multiply Module - Rank 4 Non-Contiguous CF32",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("multiply", impl.device, impl.runtime, impl.provider);
 
             Tensor aStorage(DeviceType::CPU, DataType::CF32, {2, 2, 3, 2, 4});
@@ -430,7 +430,7 @@ TEST_CASE("Multiply Module - Derives metadata only from tagged inputs",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("multiply", impl.device, impl.runtime, impl.provider);
 
             SECTION("untagged inputs produce no derived metadata") {

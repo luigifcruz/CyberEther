@@ -2,6 +2,7 @@
 #define JETSTREAM_BACKEND_DEVICE_VULKAN_HELPERS_HH
 
 #include <set>
+#include <mutex>
 #include <optional>
 #include <vector>
 #include <thread>
@@ -112,6 +113,11 @@ static inline const char* JstVkResultToString(VkResult input_value) {
 
 namespace Jetstream::Backend {
 
+JETSTREAM_API VkResult QueueSubmit(VkQueue queue, const VkSubmitInfo& submitInfo, VkFence fence);
+JETSTREAM_API VkResult QueuePresent(VkQueue queue, const VkPresentInfoKHR& presentInfo);
+JETSTREAM_API VkResult QueueWaitIdle(VkQueue queue);
+JETSTREAM_API VkResult DeviceWaitIdle(VkDevice device);
+
 struct QueueFamilyIndices {
     std::optional<uint32_t> graphicFamily;
     std::optional<uint32_t> computeFamily;
@@ -196,7 +202,11 @@ inline Result ExecuteOnce(VkDevice& device,
                           VkCommandBuffer& commandBuffer,
                           std::function<Result(VkCommandBuffer&)> func,
                           const std::vector<VkSemaphore>& waitSemaphores = {},
-                          const std::vector<VkPipelineStageFlags>& waitSemaphoresStageMasks = {}) {
+                          const std::vector<VkPipelineStageFlags>& waitSemaphoresStageMasks = {},
+                          bool* submitted = nullptr) {
+    if (submitted) {
+        *submitted = false;
+    }
     VkCommandBufferBeginInfo cmdBeginInfo = {};
     cmdBeginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     cmdBeginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -224,15 +234,37 @@ inline Result ExecuteOnce(VkDevice& device,
     submitInfo.signalSemaphoreCount = 0;
     submitInfo.pSignalSemaphores = nullptr;
 
-    JST_VK_CHECK(vkQueueSubmit(queue, 1, &submitInfo, fence), [&]{
+    const VkResult submitRes = QueueSubmit(queue, submitInfo, fence);
+    if (submitted && (submitRes == VK_SUCCESS || submitRes == VK_ERROR_DEVICE_LOST)) {
+        *submitted = true;
+    }
+    if (submitRes != VK_SUCCESS) {
         JST_ERROR("[VULKAN] Can't submit one time queue.");
-    });
+        return Result::ERROR;
+    }
 
-    JST_VK_CHECK(vkWaitForFences(device, 1, &fence, true, UINT64_MAX), [&]{
+    const VkResult waitRes = vkWaitForFences(device, 1, &fence, true, UINT64_MAX);
+    if (waitRes != VK_SUCCESS) {
+        if (waitRes != VK_ERROR_DEVICE_LOST) {
+            const VkResult idleRes = QueueWaitIdle(queue);
+            if (idleRes == VK_SUCCESS) {
+                if (vkResetFences(device, 1, &fence) != VK_SUCCESS) {
+                    JST_ERROR("[VULKAN] Failed to reset one time fence after queue idle.");
+                }
+                if (vkResetCommandBuffer(commandBuffer, 0) != VK_SUCCESS) {
+                    JST_ERROR("[VULKAN] Failed to reset one time command buffer after queue idle.");
+                }
+            }
+        }
         JST_ERROR("[VULKAN] Can't wait for one time queue.");
+        return Result::ERROR;
+    }
+    JST_VK_CHECK(vkResetFences(device, 1, &fence), [&]{
+        JST_ERROR("[VULKAN] Can't reset one time fence.");
     });
-    vkResetFences(device, 1, &fence);
-    vkResetCommandBuffer(commandBuffer, 0);
+    JST_VK_CHECK(vkResetCommandBuffer(commandBuffer, 0), [&]{
+        JST_ERROR("[VULKAN] Can't reset one time command buffer.");
+    });
 
     return Result::SUCCESS;
 }
@@ -245,8 +277,12 @@ inline Result SubmitOnce(VkDevice device,
         VkDevice device;
         VkCommandPool pool = VK_NULL_HANDLE;
         VkFence fence = VK_NULL_HANDLE;
+        bool safeToDestroy = true;
 
         ~Scope() {
+            if (!safeToDestroy) {
+                return;
+            }
             if (fence != VK_NULL_HANDLE) vkDestroyFence(device, fence, nullptr);
             if (pool != VK_NULL_HANDLE) vkDestroyCommandPool(device, pool, nullptr);
         }
@@ -257,9 +293,11 @@ inline Result SubmitOnce(VkDevice device,
     poolInfo.queueFamilyIndex = FindQueueFamilies(physicalDevice).graphicFamily.value();
     poolInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT |
                      VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-    JST_VK_CHECK(vkCreateCommandPool(device, &poolInfo, nullptr, &scope.pool), [&]{
+    VkCommandPool createdPool = VK_NULL_HANDLE;
+    JST_VK_CHECK(vkCreateCommandPool(device, &poolInfo, nullptr, &createdPool), [&]{
         JST_ERROR("[VULKAN] Failed to create one time command pool.");
     });
+    scope.pool = createdPool;
 
     VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
     VkCommandBufferAllocateInfo commandInfo{};
@@ -273,11 +311,19 @@ inline Result SubmitOnce(VkDevice device,
 
     VkFenceCreateInfo fenceInfo{};
     fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-    JST_VK_CHECK(vkCreateFence(device, &fenceInfo, nullptr, &scope.fence), [&]{
+    VkFence createdFence = VK_NULL_HANDLE;
+    JST_VK_CHECK(vkCreateFence(device, &fenceInfo, nullptr, &createdFence), [&]{
         JST_ERROR("[VULKAN] Failed to create one time fence.");
     });
+    scope.fence = createdFence;
 
-    return ExecuteOnce(device, queue, scope.fence, commandBuffer, func);
+    bool submitted = false;
+    const Result res = ExecuteOnce(device, queue, scope.fence, commandBuffer, func, {}, {}, &submitted);
+    if (res != Result::SUCCESS && submitted) {
+        const VkResult idleRes = QueueWaitIdle(queue);
+        scope.safeToDestroy = (idleRes == VK_SUCCESS || idleRes == VK_ERROR_DEVICE_LOST);
+    }
+    return res;
 }
 
 struct HostVisibleBuffer {

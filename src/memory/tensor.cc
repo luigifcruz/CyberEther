@@ -645,6 +645,51 @@ Result Tensor::create(const DeviceType& device, const Tensor& source) {
     return Result::SUCCESS;
 }
 
+namespace detail {
+
+Result CopyTensorToDevice(Tensor& dst,
+                          const DeviceType& device,
+                          const Tensor& source,
+                          const Buffer::Config& config,
+                          const Buffer* sourceBuffer) {
+    dst.ensureImpl();
+
+    if (!source.impl || dst.impl == source.impl) {
+        JST_ERROR("[MEMORY:TENSOR] Cannot copy a tensor from itself or an uninitialized source.");
+        return Result::ERROR;
+    }
+
+    const Buffer& srcBuf = sourceBuffer ? *sourceBuffer : source.buffer();
+    Buffer buffer;
+    JST_CHECK(buffer.create(device, srcBuf.sizeBytes(), config));
+    if (srcBuf.sizeBytes() > 0) {
+        if (srcBuf.device() == device) {
+            JST_CHECK(buffer.copyFrom(srcBuf));
+        } else if (buffer.hostData() != nullptr && srcBuf.hostData() != nullptr) {
+            std::memcpy(const_cast<void*>(buffer.hostData()), srcBuf.hostData(), srcBuf.sizeBytes());
+        } else {
+            Buffer mapped;
+            JST_CHECK(mapped.create(device, srcBuf));
+            JST_CHECK(buffer.copyFrom(mapped));
+        }
+    }
+
+    auto candidateStorage = std::make_shared<Tensor::Impl::Storage>();
+    candidateStorage->rootDevice = device;
+    candidateStorage->buffers.emplace(device, std::move(buffer));
+
+    dst.impl->dtype = source.impl->dtype;
+    dst.impl->layout = source.impl->layout;
+    dst.impl->storage = std::move(candidateStorage);
+    dst.impl->currentDevice = device;
+    dst.impl->identifier = g_tensor_counter.fetch_add(1, std::memory_order_relaxed);
+    dst.impl->attributeSource = source.impl;
+
+    return Result::SUCCESS;
+}
+
+}  // namespace detail
+
 Tensor Tensor::clone() const {
     Tensor copy;
     if (!impl) {

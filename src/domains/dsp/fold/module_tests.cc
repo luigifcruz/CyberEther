@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
+#include <array>
 #include <cmath>
 #include <limits>
 #include <string>
@@ -170,6 +171,56 @@ TEST_CASE("Fold - Avoids intermediate overflow while averaging",
             const auto& output = ctx.output("buffer");
             REQUIRE(std::isfinite(output.at<F32>(0)));
             REQUIRE(output.at<F32>(0) == std::numeric_limits<F32>::max());
+        }
+    }
+}
+
+TEST_CASE("Fold - Keeps infinite samples in the average",
+          "[modules][fold][numeric]") {
+    const auto implementations = Registry::ListAvailableModules("fold");
+    REQUIRE(!implementations.empty());
+
+    constexpr F32 inf = std::numeric_limits<F32>::infinity();
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            Modules::Fold config;
+            config.size = 1;
+
+            TestContext real("fold", impl.device, impl.runtime, impl.provider);
+            real.setConfig(config);
+            Tensor realInput;
+            REQUIRE(realInput.create(DeviceType::CPU, DataType::F32, {2, 4}) ==
+                    Result::SUCCESS);
+            REQUIRE(realInput.setAttribute("sampleAxis", Index{1}) == Result::SUCCESS);
+            REQUIRE(realInput.setAttribute("batchAxis", Index{0}) == Result::SUCCESS);
+            const std::array<F32, 8> realSamples{1.0f, -inf, 1.0f, 1.0f, 1.0f, -inf, inf, 1.0f};
+            for (U64 i = 0; i < realSamples.size(); ++i) {
+                realInput.data<F32>()[i] = realSamples[i];
+            }
+            real.setInput("buffer", realInput);
+            REQUIRE(real.run() == Result::SUCCESS);
+            const auto& realOutput = real.output("buffer");
+            REQUIRE(realOutput.at<F32>(0, 0) == -inf);
+            REQUIRE(std::isnan(realOutput.at<F32>(1, 0)));
+
+            TestContext complex("fold", impl.device, impl.runtime, impl.provider);
+            complex.setConfig(config);
+            Tensor complexInput;
+            REQUIRE(complexInput.create(DeviceType::CPU, DataType::CF32, {4}) ==
+                    Result::SUCCESS);
+            REQUIRE(complexInput.setAttribute("sampleAxis", Index{0}) == Result::SUCCESS);
+            complexInput.at<CF32>(0) = {1.0f, 1.0f};
+            complexInput.at<CF32>(1) = {-inf, 2.0f};
+            complexInput.at<CF32>(2) = {1.0f, 1.0f};
+            complexInput.at<CF32>(3) = {1.0f, 1.0f};
+            complex.setInput("buffer", complexInput);
+            REQUIRE(complex.run() == Result::SUCCESS);
+            const auto value = complex.output("buffer").at<CF32>(0);
+            REQUIRE(value.real() == -inf);
+            REQUIRE_THAT(value.imag(), Catch::Matchers::WithinAbs(1.25f, 1e-6f));
         }
     }
 }

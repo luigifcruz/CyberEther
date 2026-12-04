@@ -40,7 +40,7 @@ TEST_CASE("Range Module - Scales Into Unit Interval", "[modules][range][F32]") {
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("range", impl.device, impl.runtime, impl.provider);
 
             Modules::Range config;
@@ -72,7 +72,7 @@ TEST_CASE("Range Module - Preserves Outliers For Averaging",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("range", impl.device, impl.runtime, impl.provider);
 
             Modules::Range config;
@@ -108,7 +108,7 @@ TEST_CASE("Range Module - Collapses Equal Bounds To Midpoint",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("range", impl.device, impl.runtime, impl.provider);
 
             Modules::Range config;
@@ -138,7 +138,7 @@ TEST_CASE("Range Module - Orders Reversed Bounds", "[modules][range][F32][revers
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("range", impl.device, impl.runtime, impl.provider);
 
             Modules::Range config;
@@ -169,7 +169,7 @@ TEST_CASE("Range Module - Rank 4 Non-Contiguous",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("range", impl.device, impl.runtime, impl.provider);
 
             Modules::Range config;
@@ -215,7 +215,7 @@ TEST_CASE("Range Module - Rejects unsupported dtype during validation",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             RequireRangeValidationError(impl);
         }
     }

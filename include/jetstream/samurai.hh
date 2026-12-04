@@ -1,0 +1,106 @@
+#ifndef JETSTREAM_SAMURAI_HH
+#define JETSTREAM_SAMURAI_HH
+
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <variant>
+#include <vector>
+
+#include "jetstream/types.hh"
+#include "jetstream/logger.hh"
+
+namespace Jetstream {
+
+class JETSTREAM_API Samurai {
+ public:
+    enum class Target : U8 {
+        PTX   = 0,
+        SPIRV = 1,
+    };
+
+    using SpecValue = std::variant<
+        bool,
+        I64,
+        U64,
+        F64,
+        DataType,
+        std::vector<U64>
+    >;
+    using SpecMap = std::unordered_map<std::string, SpecValue>;
+
+    struct Options {
+        Target target = Target::PTX;
+        std::string arch = "sm_80";
+        bool optimize = true;
+        bool useCache = true;
+    };
+
+    struct ParamLayout {
+        std::string name;
+        DataType dataType = DataType::None;
+        bool isBuffer = false;
+        bool isMutable = false;
+        U32 binding = 0;
+        U32 pushConstantOffset = 0;
+        U32 cudaArgIndex = 0;
+    };
+
+    struct Artifact {
+        std::string kernelName;
+        Target target = Target::PTX;
+        std::string ptx;
+        std::vector<U32> spirv;
+        Extent3D<U32> workgroupSize = {1, 1, 1};
+        U32 sharedMemoryBytes = 0;
+        U32 pushConstantBytes = 0;
+        bool usesSubgroupOps = false;
+        bool usesPointerMemory = false;
+        std::vector<ParamLayout> params;
+        U64 hash = 0;
+    };
+
+    struct CacheStats {
+        U64 hits = 0;
+        U64 misses = 0;
+        U64 entries = 0;
+    };
+
+    Samurai();
+    ~Samurai();
+
+    Samurai(const Samurai&) = delete;
+    Samurai& operator=(const Samurai&) = delete;
+
+    Result compile(const std::string& source,
+                   const SpecMap& specs,
+                   const Options& options,
+                   Artifact& artifact);
+    Result compileFile(const std::string& path,
+                       const SpecMap& specs,
+                       const Options& options,
+                       Artifact& artifact);
+    Result clearCache();
+    CacheStats cacheStats() const;
+
+    static Result Compile(const std::string& source,
+                          const SpecMap& specs,
+                          const Options& options,
+                          Artifact& artifact);
+    static Result CompileFile(const std::string& path,
+                              const SpecMap& specs,
+                              const Options& options,
+                              Artifact& artifact);
+    static Result ClearCache();
+    static CacheStats GetCacheStats();
+
+ private:
+    struct Impl;
+    std::unique_ptr<Impl> pimpl;
+
+    static Samurai& DefaultInstance();
+};
+
+}  // namespace Jetstream
+
+#endif  // JETSTREAM_SAMURAI_HH

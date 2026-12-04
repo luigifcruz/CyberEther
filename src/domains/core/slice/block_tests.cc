@@ -2,6 +2,7 @@
 
 #include <any>
 
+#include "jetstream/config.hh"
 #include "jetstream/domains/core/ones_tensor/block.hh"
 #include "jetstream/domains/core/slice/block.hh"
 #include "jetstream/domains/core/throttle/block.hh"
@@ -57,6 +58,34 @@ TEST_CASE_METHOD(FlowgraphFixture, "Slice block keeps contiguous copies on CUDA"
     const auto block = viewBlock("slice_cuda");
     REQUIRE(block.state == Block::State::Created);
     REQUIRE(block.outputs.at("buffer").tensor.device() == DeviceType::CUDA);
+}
+
+TEST_CASE_METHOD(FlowgraphFixture, "Slice block keeps contiguous copies on Vulkan",
+                 "[modules][slice][block][Vulkan]") {
+    if (Registry::ListAvailableModules("window", DeviceType::Vulkan).empty() ||
+        Registry::ListAvailableModules("slice", DeviceType::Vulkan).empty() ||
+        Registry::ListAvailableModules("duplicate", DeviceType::Vulkan).empty()) {
+        SUCCEED("Required Vulkan modules are unavailable in this build.");
+        return;
+    }
+
+    Blocks::Window source;
+    source.size = 16;
+    REQUIRE(flowgraph->blockCreate("slice_vk_src", source, {}, DeviceType::Vulkan,
+                                   RuntimeType::NATIVE, "samurai") == Result::SUCCESS);
+
+    TensorMap inputs;
+    inputs["buffer"].requested("slice_vk_src", "window");
+
+    Blocks::Slice config;
+    config.slice = "[0:8]";
+    config.contiguous = true;
+    REQUIRE(flowgraph->blockCreate("slice_vk", config, inputs, DeviceType::Vulkan,
+                                   RuntimeType::NATIVE, "samurai") == Result::SUCCESS);
+
+    const auto block = viewBlock("slice_vk");
+    REQUIRE(block.state == Block::State::Created);
+    REQUIRE(block.outputs.at("buffer").tensor.device() == DeviceType::Vulkan);
 }
 
 TEST_CASE_METHOD(FlowgraphFixture, "Slice block propagates module slice validation",

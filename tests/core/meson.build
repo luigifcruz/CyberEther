@@ -131,6 +131,7 @@ if not jst_is_windows
             'compositor/layout.cc',
             'compositor/metrics.cc',
             'compositor/onboarding.cc',
+            'compositor/picker.cc',
             'compositor/plugins.cc',
             'compositor/settings_tab.cc',
             'compositor/tiles.cc',
@@ -146,6 +147,10 @@ if not jst_is_windows
             'compositor/agent_responsiveness.cc',
         ],
     }
+endif
+
+if cfg_lst.get('JETSTREAM_SAMURAI_AVAILABLE', false)
+    core_test_domains += {'samurai': ['samurai/compiler.cc']}
 endif
 
 core_test_targets = []

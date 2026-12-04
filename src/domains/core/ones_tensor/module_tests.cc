@@ -30,7 +30,7 @@ void ExpectOnesTensorSuccess(const std::vector<U64>& shape, const T& expected) {
 
     for (const auto& impl : implementations) {
         DYNAMIC_SECTION("Type: " << NumericTypeInfo<T>::name << " Device: " << impl.device
-                        << " Runtime: " << impl.runtime) {
+                        << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("ones_tensor", impl.device, impl.runtime, impl.provider);
 
             Modules::OnesTensor config;
@@ -82,7 +82,7 @@ TEST_CASE("Ones Tensor Module - Repeated compute rematerializes the same tensor"
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             std::shared_ptr<Module> module;
             REQUIRE(Registry::BuildModule("ones_tensor",
                                           impl.device,
@@ -170,7 +170,7 @@ TEST_CASE("Ones Tensor Module - Validation rejects layout overflow",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             Modules::OnesTensor config;
             config.shape = {std::numeric_limits<U64>::max(), 2};
             RequireOnesTensorValidationError(impl, config);
@@ -187,7 +187,7 @@ TEST_CASE("Ones Tensor Module - Validation rejects unsupported allocation size",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             Modules::OnesTensor config;
             config.shape = {std::numeric_limits<U64>::max() / sizeof(F32)};
             RequireOnesTensorValidationError(impl, config);
@@ -205,7 +205,7 @@ TEST_CASE("Ones Tensor Module - CUDA validation rejects unsupported grid size",
             continue;
         }
 
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             Modules::OnesTensor config;
             config.shape = {
                 static_cast<U64>(std::numeric_limits<I32>::max()) * 256 + 1,

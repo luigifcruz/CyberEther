@@ -3,13 +3,18 @@
 
 #include "jetstream/testing.hh"
 #include "jetstream/registry.hh"
+#include "jetstream/domains/core/duplicate/module.hh"
+#include "jetstream/domains/dsp/rational_resampler/module.hh"
 #include "jetstream/domains/dsp/rrc_filter/module.hh"
+#include "jetstream/runtime.hh"
 
 #include <algorithm>
 #include <any>
 #include <cmath>
 #include <limits>
+#include <string>
 #include <type_traits>
+#include <unordered_set>
 #include <vector>
 
 using namespace Jetstream;
@@ -155,6 +160,90 @@ void RequireRrcStreamingConvolution(const Registry::ModuleRegistration& impl,
         }
     }
     REQUIRE(ctx.stop() == Result::SUCCESS);
+}
+
+Registry::ModuleRegistration SiblingModule(const std::string& type,
+                                           const Registry::ModuleRegistration& impl) {
+    for (const auto& candidate : Registry::ListAvailableModules(type)) {
+        if (candidate.device == impl.device && candidate.runtime == impl.runtime) {
+            return candidate;
+        }
+    }
+    FAIL("No " << type << " module for the same device and runtime.");
+    return {};
+}
+
+std::vector<F32> HistoryAfterDownstreamFailure(const Registry::ModuleRegistration& impl,
+                                               const bool failDownstream) {
+    constexpr U64 samples = 64;
+    Tensor signal;
+    REQUIRE(signal.create(impl.device, DataType::F32, {samples},
+                          {.residency = Residency::Shared}) == Result::SUCCESS);
+    REQUIRE(signal.setAttribute("sampleAxis", Index{0}) == Result::SUCCESS);
+    REQUIRE(signal.setAttribute("sampleRate", F32{2e6f}) == Result::SUCCESS);
+    std::fill_n(signal.data<F32>(), samples, 1.0f);
+
+    TensorMap filterInputs;
+    filterInputs["buffer"].requested("source", "buffer");
+    filterInputs["buffer"].tensor = signal;
+    std::shared_ptr<Module> filter;
+    REQUIRE(Registry::BuildModule("rrc_filter", impl.device, impl.runtime,
+                                  impl.provider, filter) == Result::SUCCESS);
+    Modules::RrcFilter filterConfig;
+    filterConfig.taps = 9;
+    REQUIRE(filter->create("filter", filterConfig, filterInputs) == Result::SUCCESS);
+    Tensor filtered = filter->outputs().at("buffer").tensor;
+
+    const auto resamplerImpl = SiblingModule("rational_resampler", impl);
+    TensorMap resamplerInputs;
+    resamplerInputs["buffer"].requested("filter", "buffer");
+    resamplerInputs["buffer"].tensor = filtered;
+    std::shared_ptr<Module> resampler;
+    REQUIRE(Registry::BuildModule("rational_resampler", resamplerImpl.device, resamplerImpl.runtime,
+                                  resamplerImpl.provider, resampler) == Result::SUCCESS);
+    REQUIRE(resampler->create("resampler", Modules::RationalResampler{}, resamplerInputs) ==
+            Result::SUCCESS);
+
+    Runtime runtime("chain", impl.device, impl.runtime);
+    REQUIRE(runtime.create({{"filter", filter}, {"resampler", resampler}}) == Result::SUCCESS);
+    std::unordered_set<std::string> skipped;
+    std::unordered_set<std::string> stalled;
+    std::unordered_set<std::string> failed;
+    REQUIRE(runtime.compute({"filter", "resampler"}, skipped, stalled, failed) == Result::SUCCESS);
+
+    if (failDownstream) {
+        REQUIRE(filtered.setAttribute("sampleRate", F32{0.0f}) == Result::SUCCESS);
+    }
+    REQUIRE(runtime.compute({"filter", "resampler"}, skipped, stalled, failed) ==
+            (failDownstream ? Result::ERROR : Result::SUCCESS));
+    REQUIRE(failed.contains("resampler") == failDownstream);
+    REQUIRE(runtime.destroy() == Result::SUCCESS);
+
+    Runtime filterOnly("filter", impl.device, impl.runtime);
+    REQUIRE(filterOnly.create({{"filter", filter}}) == Result::SUCCESS);
+    skipped.clear();
+    stalled.clear();
+    failed.clear();
+    std::fill_n(signal.data<F32>(), samples, 0.0f);
+    REQUIRE(filterOnly.compute({"filter"}, skipped, stalled, failed) == Result::SUCCESS);
+
+    const auto duplicateImpl = SiblingModule("duplicate", impl);
+    TestContext download("duplicate", duplicateImpl.device, duplicateImpl.runtime,
+                         duplicateImpl.provider);
+    download.setConfig(Modules::Duplicate{});
+    download.setInput("buffer", filtered);
+    REQUIRE(download.run() == Result::SUCCESS);
+    const auto& output = download.output("buffer");
+    std::vector<F32> tail(filterConfig.taps - 1);
+    for (U64 i = 0; i < tail.size(); ++i) {
+        tail[i] = output.at<F32>(i);
+    }
+
+    REQUIRE(filterOnly.destroy() == Result::SUCCESS);
+    REQUIRE(resampler->destroy() == Result::SUCCESS);
+    REQUIRE(filter->destroy() == Result::SUCCESS);
+
+    return tail;
 }
 
 }  // namespace
@@ -534,6 +623,25 @@ TEST_CASE("RRC Filter - Rejects invalid candidates during validation",
                 config.taps = std::numeric_limits<U64>::max();
                 RequireRrcFilterValidationError(impl, config, DataType::F32);
             }
+        }
+    }
+}
+
+TEST_CASE("RRC Filter - Keeps its history when a later module fails",
+          "[modules][rrc_filter][runtime]") {
+    const auto implementations = Registry::ListAvailableModules("rrc_filter");
+    REQUIRE(!implementations.empty());
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            const auto expected = HistoryAfterDownstreamFailure(impl, false);
+            const auto recovered = HistoryAfterDownstreamFailure(impl, true);
+            REQUIRE(std::any_of(expected.begin(), expected.end(), [](const F32 value) {
+                return value != 0.0f;
+            }));
+            REQUIRE(recovered == expected);
         }
     }
 }

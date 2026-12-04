@@ -42,17 +42,17 @@ Result DuplicateImpl::validate() {
     const auto& config = *candidate();
 
     if (config.outputDevice.empty()) {
-        JST_ERROR("[DUPLICATE] Output device is not specified.");
+        JST_ERROR("[MODULE_DUPLICATE] Output device is not specified.");
         return Result::ERROR;
     }
 
     if (!IsDeviceName(config.outputDevice)) {
-        JST_ERROR("[DUPLICATE] Invalid output device: {}.", config.outputDevice);
+        JST_ERROR("[MODULE_DUPLICATE] Invalid output device: {}.", config.outputDevice);
         return Result::ERROR;
     }
 
     if (!IsResidencyName(config.residency)) {
-        JST_ERROR("[DUPLICATE] Invalid memory residency: {}.", config.residency);
+        JST_ERROR("[MODULE_DUPLICATE] Invalid memory residency: {}.", config.residency);
         return Result::ERROR;
     }
 
@@ -62,7 +62,7 @@ Result DuplicateImpl::validate() {
         : configuredTargetDevice;
 
     if (!HasBufferBackend(candidateTargetDevice)) {
-        JST_ERROR("[DUPLICATE] Output device {} has no buffer backend in this build.",
+        JST_ERROR("[MODULE_DUPLICATE] Output device {} has no buffer backend in this build.",
                   candidateTargetDevice);
         return Result::ERROR;
     }
@@ -89,26 +89,31 @@ Result DuplicateImpl::create() {
 
     Buffer::Config outputConfig{};
     outputConfig.residency = StringToResidency(residency);
-    JST_CHECK(output.create(validatedTargetDevice,
-                            input.dtype(),
-                            input.shape(),
-                            outputConfig));
-    JST_CHECK(output.propagateAttributes(input));
+    Tensor newOutput;
+    JST_CHECK(newOutput.create(validatedTargetDevice,
+                               input.dtype(),
+                               input.shape(),
+                               outputConfig));
+    JST_CHECK(newOutput.propagateAttributes(input));
 
     // Setup staging buffer.
 
+    Tensor newStaging;
     try {
-        if (output.device() == input.device()) {
-            staging = output;
+        if (newOutput.device() == input.device()) {
+            newStaging = newOutput;
         } else {
-            JST_CHECK(staging.create(input.device(), output));
+            JST_CHECK(newStaging.create(input.device(), newOutput));
         }
     } catch (const std::exception& e) {
-        JST_ERROR("[DUPLICATE] Failed to construct staging buffer: {}.", e.what());
+        JST_ERROR("[MODULE_DUPLICATE] Failed to construct staging buffer: {}.", e.what());
         return Result::ERROR;
     } catch (const Result result) {
         return result;
     }
+
+    output = std::move(newOutput);
+    staging = std::move(newStaging);
 
     outputs()["buffer"].produced(name(), "buffer", output);
     return Result::SUCCESS;

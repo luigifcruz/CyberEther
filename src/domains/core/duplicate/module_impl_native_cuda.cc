@@ -77,7 +77,7 @@ Result DuplicateImplNativeCuda::validate() {
     }
 #endif
 
-    JST_ERROR("[DUPLICATE] Cannot map {} output to a CUDA input.",
+    JST_ERROR("[MODULE_DUPLICATE_NATIVE_CUDA] Cannot map {} output to a CUDA input.",
               validatedTargetDevice);
     validatedTargetDevice = previousTargetDevice;
     return Result::ERROR;

@@ -3,6 +3,7 @@
 
 #include "jetstream/runtime.hh"
 #include "jetstream/runtime_context.hh"
+#include "jetstream/samurai.hh"
 
 #include <cuda_runtime.h>
 #include <unordered_map>
@@ -22,6 +23,13 @@ struct NativeCudaRuntimeContext : Runtime::Context {
     Result createKernelFromPtx(const std::string& name,
                                const std::string& ptx,
                                const std::string& kernelName);
+    Result createKernelFromSamurai(const std::string& name,
+                                   const std::string& source,
+                                   const Samurai::SpecMap& specs = {});
+    Result createKernelFromSamurai(const std::string& name,
+                                   const std::string& source,
+                                   const Samurai::SpecMap& specs,
+                                   Samurai::Artifact& artifact);
     Result scheduleKernel(const std::string& name,
                           const cudaStream_t& stream,
                           const Extent3D<U64>& grid,

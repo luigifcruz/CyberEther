@@ -6,20 +6,12 @@
 
 #include "jetstream/registry.hh"
 
-#include <algorithm>
-#include <optional>
 #include <string>
 #include <vector>
 
 namespace Jetstream {
 
 struct FlowgraphCatalogPresenter {
-    std::vector<DeviceType> buildDeviceList(const std::string& blockType,
-                                            const DeviceType& currentDevice) const;
-    std::optional<Registry::BlockTarget> buildDeviceImplementation(const std::string& blockType,
-                                                                   const DeviceType& device,
-                                                                   const RuntimeType& preferredRuntime,
-                                                                   const ProviderType& preferredProvider) const;
     std::vector<FlowgraphNode::DeviceOption> buildDeviceOptions(const std::string& blockType,
                                                                 const DeviceType& currentDevice,
                                                                 const RuntimeType& currentRuntime,

@@ -14,6 +14,10 @@ std::shared_ptr<Runtime::Impl> PythonRuntimeFactory();
 std::shared_ptr<Runtime::Impl> NativeCudaRuntimeFactory();
 #endif
 
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+std::shared_ptr<Runtime::Impl> NativeVulkanRuntimeFactory();
+#endif
+
 Runtime::Runtime(const std::string& name, const DeviceType& device, const RuntimeType& type) {
     switch (device) {
 #ifdef JETSTREAM_BACKEND_CPU_AVAILABLE
@@ -48,6 +52,20 @@ Runtime::Runtime(const std::string& name, const DeviceType& device, const Runtim
                     impl->backend = type;
                     return;
                 case RuntimeType::MLIR:
+                    return;
+                default:
+                    JST_FATAL("[RUNTIME] Unknown runtime type.");
+                    throw Result::FATAL;
+            }
+#endif
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+        case DeviceType::Vulkan:
+            switch (type) {
+                case RuntimeType::NATIVE:
+                    impl = NativeVulkanRuntimeFactory();
+                    impl->name = name;
+                    impl->device = device;
+                    impl->backend = type;
                     return;
                 default:
                     JST_FATAL("[RUNTIME] Unknown runtime type.");

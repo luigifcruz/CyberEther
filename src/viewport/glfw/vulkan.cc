@@ -353,7 +353,7 @@ Result Implementation::commitDrawable(std::vector<VkSemaphore>& semaphores) {
     }
 
     auto& presentQueue = Backend::State<DeviceType::Vulkan>()->getPresentQueue();
-    const VkResult result = vkQueuePresentKHR(presentQueue, &presentInfo);
+    const VkResult result = Backend::QueuePresent(presentQueue, presentInfo);
     if (animating()) {
         glfwPostEmptyEvent();
     }

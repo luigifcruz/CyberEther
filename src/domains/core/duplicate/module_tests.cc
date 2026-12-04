@@ -42,7 +42,7 @@ void RequireCpuDuplicateValidationError(const Modules::Duplicate& config) {
     REQUIRE(module->state() == Module::State::ERRORED);
     REQUIRE(module->interface()->outputs().empty());
     REQUIRE(module->outputs().empty());
-    REQUIRE(JST_LOG_LAST_ERROR().find("[DUPLICATE]") != std::string::npos);
+    REQUIRE(JST_LOG_LAST_ERROR().find("[MODULE_DUPLICATE") != std::string::npos);
 }
 
 template<typename T>
@@ -53,7 +53,7 @@ void expectDuplicateSuccess(const std::string& tag,
 
     for (const auto& impl : implementations) {
         DYNAMIC_SECTION("Type: " << tag << " Device: " << impl.device
-                        << " Runtime: " << impl.runtime) {
+                        << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             TestContext ctx("duplicate", impl.device, impl.runtime, impl.provider);
 
             Modules::Duplicate config;
@@ -264,7 +264,7 @@ TEST_CASE("Duplicate Module - None preserves input device",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             std::shared_ptr<Module> module;
             REQUIRE(Registry::BuildModule("duplicate",
                                           impl.device,
@@ -278,7 +278,16 @@ TEST_CASE("Duplicate Module - None preserves input device",
 
             Tensor input = cpuInput;
             if (impl.device != DeviceType::CPU) {
-                input = Tensor(impl.device, cpuInput);
+                Tensor deviceInput;
+                if (deviceInput.create(impl.device, cpuInput) != Result::SUCCESS) {
+                    Buffer::Config cfg{};
+                    if (impl.device == DeviceType::Vulkan) {
+                        cfg.residency = Residency::Shared;
+                    }
+                    REQUIRE(deviceInput.create(impl.device, cpuInput.dtype(), cpuInput.shape(), cfg) == Result::SUCCESS);
+                    REQUIRE(deviceInput.copyFrom(cpuInput) == Result::SUCCESS);
+                }
+                input = deviceInput;
             }
 
             Modules::Duplicate config;
@@ -322,7 +331,7 @@ TEST_CASE("Duplicate Module - CUDA preserves non-contiguous views", "[modules][d
     }
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             std::shared_ptr<Module> module;
             REQUIRE(Registry::BuildModule("duplicate",
                                           impl.device,
@@ -453,7 +462,7 @@ TEST_CASE("Duplicate Module - CUDA runtime can target CPU output", "[modules][du
     }
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
             std::shared_ptr<Module> module;
             REQUIRE(Registry::BuildModule("duplicate",
                                           impl.device,
