@@ -35,6 +35,15 @@ Result Block::Impl::reconfigure() {
 Result Block::Impl::moduleCreate(const std::string name,
                                  const std::shared_ptr<Module::Config>& config,
                                  const TensorMap& inputs) {
+    return moduleCreate(name, config, inputs, _device, _runtime, _provider);
+}
+
+Result Block::Impl::moduleCreate(const std::string name,
+                                 const std::shared_ptr<Module::Config>& config,
+                                 const TensorMap& inputs,
+                                 const DeviceType device,
+                                 const RuntimeType runtime,
+                                 const ProviderType& provider) {
     JST_DEBUG("[BLOCK] Creating module '{}' of type '{}' inside block '{}'.",
               name, config->type(), _name);
 
@@ -48,11 +57,15 @@ Result Block::Impl::moduleCreate(const std::string name,
 
     // Build module from registry.
 
+    const DeviceType moduleDevice = (device != DeviceType::None) ? device : _device;
+    const RuntimeType moduleRuntime = (runtime != RuntimeType::NONE) ? runtime : _runtime;
+    const ProviderType& moduleProvider = !provider.empty() ? provider : _provider;
+
     std::shared_ptr<Module> module;
     JST_CHECK(Registry::BuildBlockModule(config->type(),
-                                         _device,
-                                         _runtime,
-                                         _provider,
+                                         moduleDevice,
+                                         moduleRuntime,
+                                         moduleProvider,
                                          module,
                                          _context->impl->environment,
                                          _context->impl->view));

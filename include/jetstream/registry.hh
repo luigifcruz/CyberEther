@@ -27,6 +27,9 @@ class JETSTREAM_API Registry {
     struct BlockModuleRequirement {
         std::string type;
         bool conditional = false;
+        DeviceType device = DeviceType::None;
+        RuntimeType runtime = RuntimeType::NONE;
+        ProviderType provider = {};
 
         bool operator==(const BlockModuleRequirement&) const = default;
     };

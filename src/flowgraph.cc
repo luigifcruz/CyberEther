@@ -1938,11 +1938,39 @@ Result Flowgraph::exportToBlob(std::vector<char>& blob) {
     const auto outputLookup = BuildOutputLookup(impl->blockOrder, impl->blocks);
 
     std::set<std::string> plugins;
+    auto recordOwner = [&](const std::string& owner) {
+        if (!owner.empty()) {
+            plugins.insert(owner);
+        }
+    };
     for (const auto& name : impl->blockOrder) {
         const auto& block = impl->blocks.at(name);
-        for (const auto& owner : {Plugin::Owner(block->config().type(), ""), Plugin::Owner("", block->provider())}) {
-            if (!owner.empty()) {
-                plugins.insert(owner);
+        recordOwner(Plugin::Owner(block->config().type(), ""));
+        recordOwner(Plugin::Owner("", block->provider()));
+        for (const auto& moduleName : block->modules()) {
+            if (const auto module = block->impl->moduleHandle(moduleName)) {
+                recordOwner(Plugin::ModuleOwner(module->config().type(),
+                                                module->device(),
+                                                module->runtime(),
+                                                module->provider()));
+            }
+        }
+        const auto registrations = Registry::ListAvailableBlocks(block->config().type());
+        if (!registrations.empty()) {
+            for (const auto& requirement : registrations.front().moduleRequirements) {
+                if (requirement.conditional) {
+                    continue;
+                }
+                const DeviceType requiredDevice = (requirement.device != DeviceType::None)
+                                                      ? requirement.device
+                                                      : block->device();
+                const RuntimeType requiredRuntime = (requirement.runtime != RuntimeType::NONE)
+                                                        ? requirement.runtime
+                                                        : block->runtime();
+                const auto& requiredProvider = !requirement.provider.empty()
+                                                   ? requirement.provider
+                                                   : block->provider();
+                recordOwner(Plugin::ModuleOwner(requirement.type, requiredDevice, requiredRuntime, requiredProvider));
             }
         }
     }

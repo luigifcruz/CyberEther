@@ -80,6 +80,12 @@ struct BlockProbe {
     bool surfaceChild = false;
     bool throwDefine = false;
     std::vector<std::string> children;
+    struct ChildTargetOverride {
+        DeviceType device = DeviceType::None;
+        RuntimeType runtime = RuntimeType::NONE;
+        ProviderType provider;
+    };
+    std::unordered_map<std::string, ChildTargetOverride> childTargets;
     std::string childModuleType = kChildModuleType;
     std::string failingChildCreate;
     std::string incompleteChildCreate;
@@ -191,6 +197,7 @@ struct LifecycleChildModule;
 
 struct SyntheticBlockImpl : Block::Impl {
     using Block::Impl::updateInterfaceConfigFormat;
+    using Block::Impl::moduleHandle;
 
     std::shared_ptr<BlockProbe> probe;
     std::shared_ptr<SyntheticBlockConfig> staged;
@@ -292,7 +299,15 @@ struct SyntheticBlockImpl : Block::Impl {
             config->moduleType = probe->childModuleType;
             config->value = staged->value;
 
-            const auto result = moduleCreate(child, config, {});
+            const auto targetIt = probe->childTargets.find(child);
+            const auto result = (targetIt != probe->childTargets.end())
+                                    ? moduleCreate(child,
+                                                   config,
+                                                   {},
+                                                   targetIt->second.device,
+                                                   targetIt->second.runtime,
+                                                   targetIt->second.provider)
+                                    : moduleCreate(child, config, {});
             if (result == Result::SUCCESS || result == Result::INCOMPLETE) {
                 childConfigs[child] = std::move(config);
             }
@@ -2919,5 +2934,106 @@ TEST_CASE("Module reconfiguration separates validation from commit", "[core][lif
         });
         REQUIRE(bundle.staged->value == "after");
         REQUIRE(bundle.module->reconfigure(ConfigWithValue("before")) == Result::RECREATE);
+    }
+}
+
+TEST_CASE("Block children honor explicit target overrides","[core][lifecycle][block]") {
+    SECTION("GPU-labeled parent creates and schedules an explicitly selected CPU child") {
+        auto bundle = MakeBlock();
+        bundle.probe->children = {"cpu_helper"};
+        bundle.probe->childTargets["cpu_helper"] = {
+            DeviceType::CPU,
+            RuntimeType::NATIVE,
+            kLifecycleProvider,
+        };
+        ScopedChildRegistration registration(bundle.probe);
+        REQUIRE(registration.result == Result::SUCCESS);
+
+        SchedulerHarness scheduler;
+        const auto context = MakeBlockContext(scheduler.scheduler);
+        REQUIRE(bundle.block->create("mixed_block",
+                                     DeviceType::CUDA,
+                                     RuntimeType::NATIVE,
+                                     "samurai",
+                                     ConfigWithValue("mixed"),
+                                     {},
+                                     context) == Result::SUCCESS);
+
+        REQUIRE(bundle.block->state() == Block::State::Created);
+        REQUIRE(bundle.block->device() == DeviceType::CUDA);
+        REQUIRE(bundle.block->runtime() == RuntimeType::NATIVE);
+        REQUIRE(bundle.block->provider() == "samurai");
+
+        const auto child = bundle.impl->moduleHandle("cpu_helper");
+        REQUIRE(child != nullptr);
+        REQUIRE(child->device() == DeviceType::CPU);
+        REQUIRE(child->runtime() == RuntimeType::NATIVE);
+        REQUIRE(child->provider() == kLifecycleProvider);
+
+        std::unordered_set<std::string> failedModules;
+        REQUIRE(scheduler.scheduler->start() == Result::SUCCESS);
+        REQUIRE(scheduler.scheduler->compute(failedModules) == Result::SUCCESS);
+        REQUIRE(failedModules.empty());
+        REQUIRE(scheduler.scheduler->stop() == Result::SUCCESS);
+        REQUIRE(bundle.block->destroy() == Result::SUCCESS);
+    }
+
+    SECTION("partial child override inherits the unset fields from the block") {
+        auto bundle = MakeBlock();
+        bundle.probe->children = {"cpu_helper"};
+        bundle.probe->childTargets["cpu_helper"] = {
+            DeviceType::CPU,
+            RuntimeType::NONE,
+            kLifecycleProvider,
+        };
+        ScopedChildRegistration registration(bundle.probe);
+        REQUIRE(registration.result == Result::SUCCESS);
+
+        SchedulerHarness scheduler;
+        const auto context = MakeBlockContext(scheduler.scheduler);
+        REQUIRE(bundle.block->create("partial_block",
+                                     DeviceType::CUDA,
+                                     RuntimeType::NATIVE,
+                                     "samurai",
+                                     ConfigWithValue("partial"),
+                                     {},
+                                     context) == Result::SUCCESS);
+
+        const auto child = bundle.impl->moduleHandle("cpu_helper");
+        REQUIRE(child != nullptr);
+        REQUIRE(child->device() == DeviceType::CPU);
+        REQUIRE(child->runtime() == RuntimeType::NATIVE);
+        REQUIRE(child->provider() == kLifecycleProvider);
+        REQUIRE(bundle.block->destroy() == Result::SUCCESS);
+    }
+
+    SECTION("failed explicit child lookup cleans up previously created children") {
+        auto bundle = MakeBlock();
+        bundle.probe->children = {"cpu_helper", "missing_gpu_child"};
+        bundle.probe->childTargets["cpu_helper"] = {
+            DeviceType::CPU,
+            RuntimeType::NATIVE,
+            kLifecycleProvider,
+        };
+        bundle.probe->childTargets["missing_gpu_child"] = {
+            DeviceType::CUDA,
+            RuntimeType::NATIVE,
+            "__missing_provider__",
+        };
+        ScopedChildRegistration registration(bundle.probe);
+        REQUIRE(registration.result == Result::SUCCESS);
+
+        SchedulerHarness scheduler;
+        const auto context = MakeBlockContext(scheduler.scheduler);
+        REQUIRE(bundle.block->create("mixed_block_fail",
+                                     DeviceType::CUDA,
+                                     RuntimeType::NATIVE,
+                                     "samurai",
+                                     ConfigWithValue("mixed"),
+                                     {},
+                                     context) == Result::ERROR);
+        REQUIRE(bundle.block->state() == Block::State::Errored);
+        REQUIRE(bundle.block->modules().empty());
+        REQUIRE(bundle.impl->moduleHandle("cpu_helper") == nullptr);
     }
 }

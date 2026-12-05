@@ -87,9 +87,16 @@ bool ProvidesRequirements(const Registry::BlockRegistration& block,
             continue;
         }
 
+        const DeviceType requiredDevice =
+            (requirement.device != DeviceType::None) ? requirement.device : target.device;
+        const RuntimeType requiredRuntime =
+            (requirement.runtime != RuntimeType::NONE) ? requirement.runtime : target.runtime;
+        const ProviderType& requiredProvider =
+            !requirement.provider.empty() ? requirement.provider : target.provider;
+
         ProviderType resolved;
-        if (!ResolveModuleProvider(modules, requirement.type, target.device,
-                                   target.runtime, target.provider, resolved)) {
+        if (!ResolveModuleProvider(modules, requirement.type, requiredDevice,
+                                   requiredRuntime, requiredProvider, resolved)) {
             return false;
         }
     }

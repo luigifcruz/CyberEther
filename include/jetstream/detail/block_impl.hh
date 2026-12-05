@@ -93,6 +93,12 @@ struct JETSTREAM_API Block::Impl {
     Result moduleCreate(const std::string name,
                         const std::shared_ptr<Module::Config>& config,
                         const TensorMap& inputs);
+    Result moduleCreate(const std::string name,
+                        const std::shared_ptr<Module::Config>& config,
+                        const TensorMap& inputs,
+                        DeviceType device,
+                        RuntimeType runtime,
+                        const ProviderType& provider);
     Result moduleDestroy(const std::string name, bool retainOnFailure = true);
     Result moduleExposeOutput(const std::string blockPort,
                               const std::pair<std::string, std::string>& moduleOutput);
