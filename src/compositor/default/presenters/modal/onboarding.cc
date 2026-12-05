@@ -56,16 +56,18 @@ std::vector<OnboardingView::Feature> OnboardingModalPresenter::Basics() {
 
 std::vector<OnboardingView::Feature> OnboardingModalPresenter::Highlights() {
     return {
-        {ICON_LC_HOUSE, "The Start tab",
-         "Browse the flowgraph gallery by category, keep favorites at hand, and reopen recent work.",
-         "gallery_purple"},
-        {ICON_LC_CAST, "Remote sharing",
-         "Stream the whole interface to any browser on your network and invite viewers with a QR code.",
+        {ICON_LC_CAST, "Remote, rebuilt from zero",
+         "Remote sharing now matches the viewer's window size, streams audio, and syncs the clipboard. "
+         "It also encodes on the GPU when your hardware supports it.",
          "gallery_cyan"},
-        {ICON_LC_SQUARE_TERMINAL, "Terminal tabs",
-         "Open a shell as a tab next to your flowgraphs, with search and clickable links.", "gallery_green"},
-        {ICON_LC_BOOK_OPEN, "Docs inside the app",
-         "Read the documentation in its own tab and jump to any section from the docs search.",
+        {ICON_LC_CPU, "Samurai GPU kernels",
+         "An experimental way to run blocks on CUDA and Vulkan, compiled from a single kernel source.",
+         "gallery_purple"},
+        {ICON_LC_LINK, "Open from links",
+         "Links starting with cyberether:// open gallery flowgraphs and plugins right in the app.",
+         "gallery_green"},
+        {ICON_LC_MONITOR_COG, "Choose your GPU",
+         "Pick which graphics card CyberEther uses in Settings, handy on laptops with two GPUs.",
          "gallery_orange"},
     };
 }
@@ -76,10 +78,14 @@ std::vector<OnboardingView::Section> OnboardingModalPresenter::Sections() {
         {"Improvements",
          "gallery_cyan",
          {
-             {ICON_LC_ZAP, "A native interface",
-              "Every screen was rebuilt to draw natively and redraw only when something changes."},
-             {ICON_LC_SETTINGS, "Redesigned settings",
-              "Settings live in their own tab with card pages and refined interface scaling."},
+             {ICON_LC_BUG, "One-click reports",
+              "Click the icon on a block with an error to report the problem right away."},
+             {ICON_LC_WORKFLOW, "Plugin diagrams",
+              "Plugin cards in the gallery now show a flowgraph diagram of what they do."},
+             {ICON_LC_SQUARE_DASHED, "Frame boxes",
+              "The Frame block can draw labeled boxes sent by the blocks before it."},
+             {ICON_LC_ZAP, "Faster CUDA transfers",
+              "Buffers on discrete NVIDIA GPUs use pinned memory for quicker copies."},
          }},
     };
 }
