@@ -1,7 +1,7 @@
 project(
     'CyberEther',
     ['cpp'],
-    version: '2.0.0',  # [VERSION HOOK]
+    version: '2.1.0',  # [VERSION HOOK]
     meson_version: '>=1.11.0',
     default_options: [
         'cpp_std=c++20',

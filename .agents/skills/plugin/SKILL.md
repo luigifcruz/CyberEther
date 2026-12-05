@@ -161,7 +161,7 @@ Every example is listed in `plugin_examples` in `meson.build`, which passes it t
 id: blueprint
 title: Blueprint
 version: 0.1.0
-cyberether: 2.0.0
+cyberether: 2.1.0
 build: macos-arm64
 summary: A minimal gain block to start new plugins from.
 author: CyberEther
@@ -185,7 +185,7 @@ Metadata comes from the `plugin_*` variables in `meson.build`. Extra files go th
 | Test tags | the `testing` tags, with the plugin ID as the domain | `[modules][blueprint_gain]`, `[modules][blueprint][blueprint_gain][block]` |
 | Backend flag | `plugin_device_<backend>_enabled` | `plugin_device_cuda_enabled` |
 | Test binary | `cyberether-<id>-<name>-<module or block>-tests` | `cyberether-blueprint-gain-module-tests` |
-| Bundle | `<id>-<version>-cyberether-<cyberether version>-<build id>.cep` | `blueprint-0.1.0-cyberether-2.0.0-linux-x86_64.cep` |
+| Bundle | `<id>-<version>-cyberether-<cyberether version>-<build id>.cep` | `blueprint-0.1.0-cyberether-2.1.0-linux-x86_64.cep` |
 
 ## Rules
 

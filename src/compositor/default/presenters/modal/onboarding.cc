@@ -80,12 +80,8 @@ std::vector<OnboardingView::Section> OnboardingModalPresenter::Sections() {
          {
              {ICON_LC_BUG, "One-click reports",
               "Click the icon on a block with an error to report the problem right away."},
-             {ICON_LC_WORKFLOW, "Plugin diagrams",
-              "Plugin cards in the gallery now show a flowgraph diagram of what they do."},
              {ICON_LC_SQUARE_DASHED, "Frame boxes",
               "The Frame block can draw labeled boxes sent by the blocks before it."},
-             {ICON_LC_ZAP, "Faster CUDA transfers",
-              "Buffers on discrete NVIDIA GPUs use pinned memory for quicker copies."},
          }},
     };
 }
