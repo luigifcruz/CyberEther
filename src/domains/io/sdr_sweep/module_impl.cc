@@ -122,6 +122,14 @@ Result SdrSweepImpl::validate() {
 
 Result SdrSweepImpl::define() {
     JST_CHECK(defineInterfaceOutput("signal"));
+
+    JST_CHECK(defineReadout("bufferFill", [this]() -> std::any { return getMetrics().bufferFill; }));
+    JST_CHECK(defineReadout("bufferLoss", [this]() -> std::any { return getMetrics().bufferLoss; }));
+    JST_CHECK(defineReadout("sweepSpeed", [this]() -> std::any {
+        const auto metrics = getMetrics();
+        return std::pair<F32, F32>{metrics.sweepSpeed, metrics.sweepRate};
+    }));
+
     return Result::SUCCESS;
 }
 

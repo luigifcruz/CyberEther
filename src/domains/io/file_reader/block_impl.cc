@@ -30,7 +30,6 @@ struct FileReaderImpl : public Block::Impl, public DynamicConfig<Blocks::FileRea
 
  protected:
     std::shared_ptr<Modules::FileReader> moduleConfig = std::make_shared<Modules::FileReader>();
-    Modules::FileReaderImpl* moduleImpl = nullptr;
 };
 
 Result FileReaderImpl::configure() {
@@ -97,18 +96,19 @@ Result FileReaderImpl::define() {
                                     "Current file position, or the data read so far from a stream.",
                                     {{"type", "progressbar"}},
         [this]() -> std::any {
-            if (!moduleImpl) {
+            const auto streaming = moduleReadout<bool>("file_reader", "streaming");
+            const auto position = moduleReadout<U64>("file_reader", "currentPosition");
+            const auto size = moduleReadout<U64>("file_reader", "fileSize");
+            if (!streaming || !position || !size) {
                 return std::pair<std::string, F32>{"0.0%", 0.0f};
             }
-            if (moduleImpl->isStream()) {
-                return std::pair<std::string, F32>{FormatBytes(moduleImpl->getCurrentPosition()), 0.0f};
+            if (*streaming) {
+                return std::pair<std::string, F32>{FormatBytes(*position), 0.0f};
             }
-            const U64 size = moduleImpl->getFileSize();
-            if (size == 0) {
+            if (*size == 0) {
                 return std::pair<std::string, F32>{"0.0%", 0.0f};
             }
-            const F32 progress = static_cast<F32>(moduleImpl->getCurrentPosition()) /
-                                 static_cast<F32>(size);
+            const F32 progress = static_cast<F32>(*position) / static_cast<F32>(*size);
             return std::pair<std::string, F32>{jst::fmt::format("{:.0f}%", progress * 100.0f), progress};
         }));
 
@@ -117,10 +117,11 @@ Result FileReaderImpl::define() {
                                     "Smoothed recent read rate.",
                                     {{"type", "label"}},
         [this]() -> std::any {
-            if (!moduleImpl) {
+            const auto throughput = moduleReadout<F32>("file_reader", "throughput");
+            if (!throughput) {
                 return std::string("N/A");
             }
-            return jst::fmt::format("{:.1f} MB/s", moduleImpl->getThroughput());
+            return jst::fmt::format("{:.1f} MB/s", *throughput);
         }));
 
     return Result::SUCCESS;
@@ -129,8 +130,6 @@ Result FileReaderImpl::define() {
 Result FileReaderImpl::create() {
     JST_CHECK(moduleCreate("file_reader", moduleConfig, {}));
     JST_CHECK(moduleExposeOutput("signal", {"file_reader", "signal"}));
-
-    moduleImpl = moduleHandle("file_reader")->getImpl<Modules::FileReaderImpl>();
 
     return Result::SUCCESS;
 }

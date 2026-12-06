@@ -27,11 +27,6 @@ struct FileReaderImpl : public Module::Impl, public DynamicConfig<FileReader> {
     Result destroy() override;
     Result reconfigure() override;
 
-    bool isStream() const;
-    U64 getCurrentPosition() const;
-    U64 getFileSize() const;
-    F32 getThroughput() const;
-
  protected:
     Result publishCapture(U64 sampleIndex);
     Result createStream();

@@ -60,6 +60,7 @@ Result Module::create(const std::string& name,
     impl->_inputs = inputs;
     impl->_outputs = TensorMap();
     impl->_interface = std::make_shared<Interface>();
+    impl->_readoutSources.clear();
     impl->_surface = std::make_shared<Surface>();
     impl->_name = name;
     impl->_render = render;
@@ -367,6 +368,29 @@ const TensorMap& Module::outputs() const {
 
 const std::shared_ptr<Module::Interface>& Module::interface() const {
     return impl->_interface;
+}
+
+Result Module::readout(const std::string& key, std::any& value) const {
+    if (impl->_state != State::CREATED) {
+        JST_ERROR("[MODULE] Module '{}' is not created, so readout '{}' is unavailable.", impl->_name, key);
+        return Result::ERROR;
+    }
+
+    if (!impl->_readoutSources.contains(key)) {
+        JST_ERROR("[MODULE] Module '{}' has no readout '{}'.", impl->_name, key);
+        return Result::ERROR;
+    }
+
+    value = impl->_readoutSources.at(key)();
+
+    return Result::SUCCESS;
+}
+
+Result Module::readoutTypeError(const std::string& key, const std::any& value) const {
+    JST_ERROR("[MODULE] Readout '{}' of module '{}' holds a different type ({}).",
+              key, impl->_name, value.type().name());
+
+    return Result::ERROR;
 }
 
 const std::string& Module::name() const {

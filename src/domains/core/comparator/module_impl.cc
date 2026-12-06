@@ -163,6 +163,11 @@ Result ComparatorImpl::define() {
 
     JST_CHECK(defineInterfaceOutput("error"));
 
+    JST_CHECK(defineReadout("maxDiff", [this]() -> std::any { return maxDiffState.get(); }));
+    JST_CHECK(defineReadout("meanDiff", [this]() -> std::any { return meanDiffState.get(); }));
+    JST_CHECK(defineReadout("mse", [this]() -> std::any { return mseState.get(); }));
+    JST_CHECK(defineReadout("match", [this]() -> std::any { return matchState.get(); }));
+
     return Result::SUCCESS;
 }
 
@@ -200,22 +205,6 @@ Result ComparatorImpl::reconfigure() {
     tolerance = config.tolerance;
 
     return Result::SUCCESS;
-}
-
-F64 ComparatorImpl::getMaxDiff() const {
-    return maxDiffState.get();
-}
-
-F64 ComparatorImpl::getMeanDiff() const {
-    return meanDiffState.get();
-}
-
-F64 ComparatorImpl::getMse() const {
-    return mseState.get();
-}
-
-bool ComparatorImpl::getMatch() const {
-    return matchState.get();
 }
 
 }  // namespace Jetstream::Modules

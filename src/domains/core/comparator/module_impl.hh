@@ -18,11 +18,6 @@ struct ComparatorImpl : public Module::Impl, public DynamicConfig<Comparator> {
     Result destroy() override;
     Result reconfigure() override;
 
-    F64 getMaxDiff() const;
-    F64 getMeanDiff() const;
-    F64 getMse() const;
-    bool getMatch() const;
-
  protected:
     static std::string inputPortName(U64 index);
 

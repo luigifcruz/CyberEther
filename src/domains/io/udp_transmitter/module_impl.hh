@@ -17,9 +17,6 @@ struct UdpTransmitterImpl : public Module::Impl, public DynamicConfig<UdpTransmi
     Result create() override;
     Result destroy() override;
 
-    F32 getThroughput() const;
-    U64 getDroppedPackets() const;
-
  protected:
     void updateThroughput(const U64 deltaBytes);
 

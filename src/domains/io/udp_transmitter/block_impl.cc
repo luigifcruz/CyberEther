@@ -2,7 +2,6 @@
 #include <jetstream/detail/block_impl.hh>
 
 #include <jetstream/domains/io/udp_transmitter/module.hh>
-#include "module_impl.hh"
 
 #include <jetstream/platform.hh>
 
@@ -17,7 +16,6 @@ struct UdpTransmitterImpl : public Block::Impl,
  protected:
     std::shared_ptr<Modules::UdpTransmitter> moduleConfig =
         std::make_shared<Modules::UdpTransmitter>();
-    Modules::UdpTransmitterImpl* moduleImpl = nullptr;
     Parser::Map interfaceDropdown;
 };
 
@@ -73,10 +71,11 @@ Result UdpTransmitterImpl::define() {
                                     "Smoothed recent send rate.",
                                     {{"type", "label"}},
         [this]() -> std::any {
-            if (!moduleImpl) {
+            const auto throughput = moduleReadout<F32>("udp_transmitter", "throughput");
+            if (!throughput) {
                 return std::string("N/A");
             }
-            return jst::fmt::format("{:.1f} MB/s", moduleImpl->getThroughput());
+            return jst::fmt::format("{:.1f} MB/s", *throughput);
         }));
 
     JST_CHECK(defineInterfaceMetric("droppedPackets",
@@ -84,10 +83,11 @@ Result UdpTransmitterImpl::define() {
                                     "Packets that failed to send.",
                                     {{"type", "label"}},
         [this]() -> std::any {
-            if (!moduleImpl) {
+            const auto droppedPackets = moduleReadout<U64>("udp_transmitter", "droppedPackets");
+            if (!droppedPackets) {
                 return std::string("N/A");
             }
-            return std::to_string(moduleImpl->getDroppedPackets());
+            return std::to_string(*droppedPackets);
         }));
 
     return Result::SUCCESS;
@@ -97,8 +97,6 @@ Result UdpTransmitterImpl::create() {
     JST_CHECK(moduleCreate("udp_transmitter", moduleConfig, {
         {"buffer", inputs().at("buffer")}
     }));
-
-    moduleImpl = moduleHandle("udp_transmitter")->getImpl<Modules::UdpTransmitterImpl>();
 
     return Result::SUCCESS;
 }

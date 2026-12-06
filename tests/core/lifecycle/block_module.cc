@@ -43,6 +43,7 @@ enum class DuplicateInterface {
     Output,
     Config,
     Metric,
+    Readout,
 };
 
 Result DeserializeValue(const Parser::Map& data, std::string& value) {
@@ -78,6 +79,7 @@ struct BlockProbe {
     bool recordChildReconfigureEvents = false;
     bool recordSchedulerEvents = false;
     bool surfaceChild = false;
+    bool childReadout = false;
     bool throwDefine = false;
     std::vector<std::string> children;
     struct ChildTargetOverride {
@@ -198,6 +200,7 @@ struct LifecycleChildModule;
 struct SyntheticBlockImpl : Block::Impl {
     using Block::Impl::updateInterfaceConfigFormat;
     using Block::Impl::moduleHandle;
+    using Block::Impl::moduleReadout;
 
     std::shared_ptr<BlockProbe> probe;
     std::shared_ptr<SyntheticBlockConfig> staged;
@@ -258,6 +261,7 @@ struct SyntheticBlockImpl : Block::Impl {
                                              "Synthetic metric.",
                                              {{"type", "label"}},
                                              [] { return std::any(std::string("ready")); });
+            case DuplicateInterface::Readout:
             case DuplicateInterface::None:
                 break;
         }
@@ -402,6 +406,7 @@ struct ModuleProbe {
     DuplicateInterface duplicate = DuplicateInterface::None;
     bool declareInput = false;
     bool declareOutput = false;
+    bool declareReadouts = false;
     bool produceOutput = false;
     bool commitReconfigure = true;
     bool commitBeforeReconfigureFailure = false;
@@ -498,12 +503,22 @@ struct SyntheticModuleImpl : Module::Impl,
             return defineInterfaceOutput("port");
         }
 
+        if (probe->duplicate == DuplicateInterface::Readout) {
+            JST_CHECK(defineReadout("count", [] { return std::any(U64{1}); }));
+            return defineReadout("count", [] { return std::any(U64{2}); });
+        }
+
         if (probe->declareInput) {
             JST_CHECK(defineInterfaceInput("in"));
         }
 
         if (probe->declareOutput) {
             JST_CHECK(defineInterfaceOutput("out"));
+        }
+
+        if (probe->declareReadouts) {
+            JST_CHECK(defineReadout("count", [this] { return std::any(static_cast<U64>(staged->value.size())); }));
+            JST_CHECK(defineReadout("value", [this] { return std::any(staged->value); }));
         }
 
         return Result::SUCCESS;
@@ -614,6 +629,9 @@ struct LifecycleChildModule : Module::Impl,
         }
         if (probe->produceChildOutput) {
             JST_CHECK(defineInterfaceOutput("out"));
+        }
+        if (probe->childReadout) {
+            JST_CHECK(defineReadout("value", [this] { return std::any(staged->value); }));
         }
         return Result::SUCCESS;
     }
@@ -2072,6 +2090,71 @@ TEST_CASE("Module interface declarations reject duplicate keys", "[core][lifecyc
         REQUIRE(bundle.module->create("lifecycle-module", Parser::Map{}, {}) == Result::ERROR);
         REQUIRE(bundle.module->interface()->outputs() == std::vector<std::string>{"port"});
     }
+
+    SECTION("readout") {
+        bundle.probe->duplicate = DuplicateInterface::Readout;
+        REQUIRE(bundle.module->create("lifecycle-module", Parser::Map{}, {}) == Result::ERROR);
+        REQUIRE(bundle.module->interface()->readouts() == std::vector<std::string>{"count"});
+    }
+}
+
+TEST_CASE("Module readouts return declared values by key", "[core][lifecycle][readout]") {
+    auto bundle = MakeModule();
+    bundle.probe->declareReadouts = true;
+
+    U64 count = 0;
+    REQUIRE(bundle.module->readout("count", count) == Result::ERROR);
+
+    REQUIRE(bundle.module->create("lifecycle-module", ConfigWithValue("active"), {}) == Result::SUCCESS);
+    REQUIRE(bundle.module->interface()->readouts() == std::vector<std::string>{"count", "value"});
+
+    REQUIRE(bundle.module->readout("count", count) == Result::SUCCESS);
+    REQUIRE(count == 6);
+
+    std::string value;
+    REQUIRE(bundle.module->readout("value", value) == Result::SUCCESS);
+    REQUIRE(value == "active");
+
+    std::any raw;
+    REQUIRE(bundle.module->readout("value", raw) == Result::SUCCESS);
+    REQUIRE(std::any_cast<std::string>(raw) == "active");
+
+    F32 wrongType = 0.0f;
+    REQUIRE(bundle.module->readout("count", wrongType) == Result::ERROR);
+    REQUIRE(wrongType == 0.0f);
+
+    REQUIRE(bundle.module->readout("missing", raw) == Result::ERROR);
+
+    REQUIRE(bundle.module->destroy() == Result::SUCCESS);
+    REQUIRE(bundle.module->readout("value", value) == Result::ERROR);
+}
+
+TEST_CASE("Blocks read child readouts by module name", "[core][lifecycle][block][readout]") {
+    auto bundle = MakeBlock();
+    ScopedChildRegistration registration(bundle.probe);
+    SchedulerHarness scheduler;
+    bundle.probe->children = {"source"};
+    bundle.probe->childReadout = true;
+
+    REQUIRE(registration.result == Result::SUCCESS);
+    REQUIRE(scheduler.createResult == Result::SUCCESS);
+    REQUIRE_FALSE(bundle.impl->moduleReadout<std::string>("source", "value").has_value());
+
+    REQUIRE(bundle.block->create("lifecycle-block",
+                                 DeviceType::CPU,
+                                 RuntimeType::NATIVE,
+                                 kLifecycleProvider,
+                                 {},
+                                 {},
+                                 MakeBlockContext(scheduler.scheduler)) == Result::SUCCESS);
+
+    REQUIRE(bundle.impl->moduleReadout<std::string>("source", "value") == kInitialValue);
+    REQUIRE_FALSE(bundle.impl->moduleReadout<U64>("source", "value").has_value());
+    REQUIRE_FALSE(bundle.impl->moduleReadout<std::string>("source", "missing").has_value());
+    REQUIRE_FALSE(bundle.impl->moduleReadout<std::string>("absent", "value").has_value());
+
+    REQUIRE(bundle.block->destroy() == Result::SUCCESS);
+    REQUIRE_FALSE(bundle.impl->moduleReadout<std::string>("source", "value").has_value());
 }
 
 TEST_CASE("Block interfaces retain declaration metadata and metric callbacks",

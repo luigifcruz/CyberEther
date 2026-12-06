@@ -38,6 +38,10 @@ Result TcpTransmitterImpl::validate() {
 Result TcpTransmitterImpl::define() {
     JST_CHECK(defineInterfaceInput("buffer"));
 
+    JST_CHECK(defineReadout("throughput", [this]() -> std::any { return throughputMBs.get(); }));
+    JST_CHECK(defineReadout("clients", [this]() -> std::any { return clientCount.get(); }));
+    JST_CHECK(defineReadout("connected", [this]() -> std::any { return connected.load(); }));
+
     return Result::SUCCESS;
 }
 
@@ -90,6 +94,7 @@ Result TcpTransmitterImpl::destroy() {
     {
         std::lock_guard lock(clientsMutex);
         clients.clear();
+        clientCount.publish(0);
     }
     {
         std::lock_guard lock(socketMutex);
@@ -115,6 +120,8 @@ U64 TcpTransmitterImpl::send(const void* data, const U64 size) {
                 it = clients.erase(it);
             }
         }
+        clientCount.publish(clients.size());
+
         return delivered;
     }
 
@@ -146,6 +153,7 @@ void TcpTransmitterImpl::acceptLoop() {
             std::erase_if(clients, [](const auto& client) {
                 return !client->alive();
             });
+            clientCount.publish(clients.size());
         }
         if (accepted == Result::TIMEOUT) {
             continue;
@@ -162,6 +170,7 @@ void TcpTransmitterImpl::acceptLoop() {
         warned = false;
         std::lock_guard lock(clientsMutex);
         clients.push_back(std::move(connection));
+        clientCount.publish(clients.size());
     }
 }
 
@@ -212,19 +221,6 @@ void TcpTransmitterImpl::connectLoop(const Platform::TcpSocket::Config& config) 
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
     }
-}
-
-F32 TcpTransmitterImpl::getThroughput() const {
-    return throughputMBs.get();
-}
-
-U64 TcpTransmitterImpl::getClients() const {
-    std::lock_guard lock(clientsMutex);
-    return clients.size();
-}
-
-bool TcpTransmitterImpl::getConnected() const {
-    return connected;
 }
 
 void TcpTransmitterImpl::updateThroughput(const U64 deltaBytes) {

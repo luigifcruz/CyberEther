@@ -216,6 +216,30 @@ Result define() override {
 }
 ```
 
+### Module Readouts
+
+Most metrics show a value from a module the block created. The module declares it as a readout in its own `define()`, and the block reads it by module name and key:
+
+```cpp
+// Module define()
+JST_CHECK(defineReadout("bufferFill", [this]() -> std::any { return bufferFill.get(); }));
+
+// Block define()
+JST_CHECK(defineInterfaceMetric("bufferFill",
+                                "Buffer Fill",
+                                "How full the internal buffer is.",
+                                {{"type", "progressbar"}},
+    [this]() -> std::any {
+        const auto fill = moduleReadout<F32>("udp_receiver", "bufferFill");
+        if (!fill) {
+            return std::pair<std::string, F32>{"0.0%", 0.0f};
+        }
+        return std::pair<std::string, F32>{jst::fmt::format("{:.1f}%", *fill * 100.0f), *fill};
+    }));
+```
+
+The `moduleReadout` call returns an empty optional until the module is created, and when the key or the type does not match. Because the block needs only the module's name, a block can show readouts from any module it creates. Other C++ code holding a module reads the same values with `module->readout(key, value)`, which fails unless the module is created. Like every other call on a module, it must not run at the same time as that module's `create()`, `reconfigure()` or `destroy()`. Block metrics meet this because the flowgraph evaluates them under its block lock.
+
 ### Supported Display Formats
 
 | Format `type` | Expected Return Value | Options and Behavior |

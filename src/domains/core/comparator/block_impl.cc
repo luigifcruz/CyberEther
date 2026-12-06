@@ -2,7 +2,6 @@
 #include <jetstream/detail/block_impl.hh>
 
 #include <jetstream/domains/core/comparator/module.hh>
-#include "module_impl.hh"
 
 #include <algorithm>
 
@@ -22,7 +21,6 @@ struct ComparatorImpl : public Block::Impl, public DynamicConfig<Blocks::Compara
 
  protected:
     std::shared_ptr<Modules::Comparator> moduleConfig = std::make_shared<Modules::Comparator>();
-    Modules::ComparatorImpl* moduleImpl = nullptr;
 };
 
 Result ComparatorImpl::validate() {
@@ -91,10 +89,11 @@ Result ComparatorImpl::define() {
                                     "Largest absolute difference observed in the latest buffer.",
                                     {{"type", "label"}},
         [this]() -> std::any {
-            if (!moduleImpl) {
+            const auto maxDiff = moduleReadout<F64>("comparator", "maxDiff");
+            if (!maxDiff) {
                 return std::string("n/a");
             }
-            return jst::fmt::format("{:.3g}", moduleImpl->getMaxDiff());
+            return jst::fmt::format("{:.3g}", *maxDiff);
         }));
 
     JST_CHECK(defineInterfaceMetric("meanDiff",
@@ -102,10 +101,11 @@ Result ComparatorImpl::define() {
                                     "Mean absolute difference observed in the latest buffer.",
                                     {{"type", "label"}},
         [this]() -> std::any {
-            if (!moduleImpl) {
+            const auto meanDiff = moduleReadout<F64>("comparator", "meanDiff");
+            if (!meanDiff) {
                 return std::string("n/a");
             }
-            return jst::fmt::format("{:.3g}", moduleImpl->getMeanDiff());
+            return jst::fmt::format("{:.3g}", *meanDiff);
         }));
 
     JST_CHECK(defineInterfaceMetric("mse",
@@ -113,10 +113,11 @@ Result ComparatorImpl::define() {
                                     "Mean squared error observed in the latest buffer.",
                                     {{"type", "label"}},
         [this]() -> std::any {
-            if (!moduleImpl) {
+            const auto mse = moduleReadout<F64>("comparator", "mse");
+            if (!mse) {
                 return std::string("n/a");
             }
-            return jst::fmt::format("{:.3g}", moduleImpl->getMse());
+            return jst::fmt::format("{:.3g}", *mse);
         }));
 
     JST_CHECK(defineInterfaceMetric("match",
@@ -124,10 +125,11 @@ Result ComparatorImpl::define() {
                                     "Whether the latest comparison stayed within tolerance.",
                                     {{"type", "label"}},
         [this]() -> std::any {
-            if (!moduleImpl) {
+            const auto match = moduleReadout<bool>("comparator", "match");
+            if (!match) {
                 return std::string("N/A");
             }
-            return std::string(moduleImpl->getMatch() ? "PASS" : "FAIL");
+            return std::string(*match ? "PASS" : "FAIL");
         }));
 
     return Result::SUCCESS;
@@ -142,8 +144,6 @@ Result ComparatorImpl::create() {
 
     JST_CHECK(moduleCreate("comparator", moduleConfig, moduleInputs));
     JST_CHECK(moduleExposeOutput("error", {"comparator", "error"}));
-
-    moduleImpl = moduleHandle("comparator")->getImpl<Modules::ComparatorImpl>();
 
     return Result::SUCCESS;
 }

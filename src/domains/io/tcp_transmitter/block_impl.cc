@@ -2,7 +2,6 @@
 #include <jetstream/detail/block_impl.hh>
 
 #include <jetstream/domains/io/tcp_transmitter/module.hh>
-#include "module_impl.hh"
 
 namespace Jetstream::Blocks {
 
@@ -15,7 +14,6 @@ struct TcpTransmitterImpl : public Block::Impl,
  protected:
     std::shared_ptr<Modules::TcpTransmitter> moduleConfig =
         std::make_shared<Modules::TcpTransmitter>();
-    Modules::TcpTransmitterImpl* moduleImpl = nullptr;
 };
 
 Result TcpTransmitterImpl::configure() {
@@ -57,10 +55,11 @@ Result TcpTransmitterImpl::define() {
                                     "Smoothed recent send rate.",
                                     {{"type", "label"}},
         [this]() -> std::any {
-            if (!moduleImpl) {
+            const auto throughput = moduleReadout<F32>("tcp_transmitter", "throughput");
+            if (!throughput) {
                 return std::string("N/A");
             }
-            return jst::fmt::format("{:.1f} MB/s", moduleImpl->getThroughput());
+            return jst::fmt::format("{:.1f} MB/s", *throughput);
         }));
 
     if (client) {
@@ -69,10 +68,11 @@ Result TcpTransmitterImpl::define() {
                                         "Whether the receiver is connected.",
                                         {{"type", "label"}},
             [this]() -> std::any {
-                if (!moduleImpl) {
+                const auto connected = moduleReadout<bool>("tcp_transmitter", "connected");
+                if (!connected) {
                     return std::string("N/A");
                 }
-                return std::string(moduleImpl->getConnected() ? "Connected" : "Connecting");
+                return std::string(*connected ? "Connected" : "Connecting");
             }));
     } else {
         JST_CHECK(defineInterfaceMetric("clients",
@@ -80,10 +80,11 @@ Result TcpTransmitterImpl::define() {
                                         "Clients connected right now.",
                                         {{"type", "label"}},
             [this]() -> std::any {
-                if (!moduleImpl) {
+                const auto clients = moduleReadout<U64>("tcp_transmitter", "clients");
+                if (!clients) {
                     return std::string("N/A");
                 }
-                return std::to_string(moduleImpl->getClients());
+                return std::to_string(*clients);
             }));
     }
 
@@ -94,8 +95,6 @@ Result TcpTransmitterImpl::create() {
     JST_CHECK(moduleCreate("tcp_transmitter", moduleConfig, {
         {"buffer", inputs().at("buffer")}
     }));
-
-    moduleImpl = moduleHandle("tcp_transmitter")->getImpl<Modules::TcpTransmitterImpl>();
 
     return Result::SUCCESS;
 }

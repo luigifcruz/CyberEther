@@ -21,10 +21,6 @@ struct TcpTransmitterImpl : public Module::Impl, public DynamicConfig<TcpTransmi
     Result create() override;
     Result destroy() override;
 
-    F32 getThroughput() const;
-    U64 getClients() const;
-    bool getConnected() const;
-
  protected:
     U64 send(const void* data, U64 size);
     void updateThroughput(const U64 deltaBytes);
@@ -35,8 +31,9 @@ struct TcpTransmitterImpl : public Module::Impl, public DynamicConfig<TcpTransmi
 
     std::atomic<bool> running{false};
     Platform::TcpSocket listener;
-    mutable std::mutex clientsMutex;
+    std::mutex clientsMutex;
     std::vector<std::unique_ptr<Platform::TcpSocket>> clients;
+    Tools::Snapshot<U64> clientCount{0};
 
     struct Peer {
         Platform::TcpSocket socket;

@@ -74,7 +74,6 @@ It holds only configuration: no functions, helpers, enums or constants. Those li
 #include <jetstream/detail/block_impl.hh>
 
 #include <jetstream/domains/dsp/squelch/module.hh>
-#include "module_impl.hh"
 
 namespace Jetstream::Blocks {
 
@@ -85,7 +84,6 @@ struct SquelchImpl : public Block::Impl, public DynamicConfig<Blocks::Squelch> {
 
  protected:
     std::shared_ptr<Modules::Squelch> moduleConfig = std::make_shared<Modules::Squelch>();
-    Modules::SquelchImpl* moduleImpl = nullptr;
 };
 
 Result SquelchImpl::configure() {
@@ -103,11 +101,12 @@ Result SquelchImpl::define() {
                                     "How strong the incoming signal is right now.",
                                     {{"type", "label"}},
         [this]() -> std::any {
-            if (!moduleImpl) {
+            const auto amplitude = moduleReadout<F32>("squelch", "amplitude");
+            if (!amplitude) {
                 return std::string("0.000");
             }
 
-            return jst::fmt::format("{:.2f}", moduleImpl->getAmplitude());
+            return jst::fmt::format("{:.2f}", *amplitude);
         }));
 
     JST_CHECK(defineInterfaceConfig("threshold",
@@ -124,8 +123,6 @@ Result SquelchImpl::create() {
     }));
     JST_CHECK(moduleExposeOutput("signal", {"squelch", "signal"}));
 
-    moduleImpl = moduleHandle("squelch")->getImpl<Modules::SquelchImpl>();
-
     return Result::SUCCESS;
 }
 
@@ -140,7 +137,7 @@ JST_REGISTER_BLOCK(SquelchImpl, {"squelch"});
 | `define()` | Declares ports, settings and readouts, in UI order. It runs **before** `validate()`, so anything that depends on config reads `candidate()`, has no side effects, and bounds candidate-controlled port counts | Touch modules |
 | `validate()` (optional) | Rules that belong to the block itself: interface choices, module selection, topology, cross-module constraints (`dsp/filter`, `dsp/decimator`) | Repeat a range, dtype, shape or axis check a module already does |
 | `reconfigure()` (optional) | Applies an edit in place, or returns `Result::RECREATE` | |
-| `create()` | `moduleCreate` per module in data order, `moduleExposeOutput`, then `moduleBindConfigEdit` when the view edits saved state, and `moduleHandle(...)->getImpl<>()` for readouts | Compute, or repeat a module's validation |
+| `create()` | `moduleCreate` per module in data order, `moduleExposeOutput`, then `moduleBindConfigEdit` when the view edits saved state | Compute, or repeat a module's validation |
 
 Validation of config and inputs belongs to the module, because a module can also be built directly or by another block. A block that checks a rule its module already checks is a duplicate. `docs/block-lifecycle.md` has the full split.
 
@@ -185,7 +182,7 @@ JST_REGISTER_BLOCK_NO_MODULES(NoteImpl);
 | Child module config, single module | `moduleConfig`, or `<camelModuleType>Config` | `moduleConfig`, `foldConfig` |
 | Child module config, several modules | `<camelModuleType>Config`, with a role prefix when one type repeats | `rrcFilterConfig`, `fftSignalConfig`, `castFilterConfig` |
 | Module instance name in `moduleCreate` | the module type, or `<type>_<role>` when it repeats | `"fold"`, `"cast_signal"`, `"reshape_filter"` |
-| Pointer for readouts | `moduleImpl` (one module) or `<camelModuleType>Impl` | `Modules::SquelchImpl* moduleImpl` |
+| Local holding a readout | the readout key | `const auto amplitude = moduleReadout<F32>("squelch", "amplitude");` |
 | Error tag | `[BLOCK_<TYPE>]` | `[BLOCK_FOLD]` |
 
 Never use generic names such as `plotConfig`, `demodConfig` or `tsConfig` when the module is `psk_demod` or `packet_deframer`.
@@ -205,12 +202,13 @@ Never use generic names such as `plotConfig`, `demodConfig` or `tsConfig` when t
                                   }}}));
   ```
 - **Help strings are plain sentences** for the user, with no dtype or shape in parentheses ("Recovered data bytes." not "Recovered data stream (U8, 64-byte frames).").
-- **Readouts read module getters,** not tensor attributes. The module exposes `getX()` backed by a `Tools::Snapshot`, the block stores `moduleImpl` in `create()`, and the lambda checks `if (!moduleImpl)` first.
+- **Readouts read module readouts by key,** never tensor attributes or the module's impl. The module declares them with `defineReadout` (see the `module` skill), and the metric lambda calls `moduleReadout<T>("<module>", "<key>")` and handles the empty optional first. It is empty until the module is created, and when the key or type is wrong.
+- **`getImpl` is only for settings.** A block may call `getImpl` on a module in its own folder to build setting formats from the module's applied state, as SDR does for its gain range and antennas. Never for readouts.
 - **Fixed values are named constants** in an anonymous namespace, with no explanatory comment. This covers roll-offs, tap counts, packet budgets and standard names.
 - **`JST_REGISTER_BLOCK` lists every module the block creates,** with continuation lines aligned under the first argument.
 - **One block per folder and per file.** `block.hh` declares one `JST_BLOCK_TYPE`, and `block_impl.cc` implements and registers that one block.
 - **No device logic in a block.** A block does not branch on device, except to pin a child module's target as shown above.
-- **A composite block only wires modules.** It creates children with `moduleCreate`, connects their tensors, and reads readouts through module getters. It never includes a module's implementation headers or helpers, never calls their code, and never reads their constants or tables. A value a child needs, such as an FFT size, is a named constant of the block or comes from another child's output.
+- **A composite block only wires modules.** It creates children with `moduleCreate`, connects their tensors, and reads their readouts with `moduleReadout`. It never includes a module's implementation headers or helpers, never calls their code, and never reads their constants or tables. A value a child needs, such as an FFT size, is a named constant of the block or comes from another child's output.
 
 ## Docs (`JST_BLOCK_DESCRIPTION`)
 
@@ -679,25 +677,26 @@ JST_CHECK(defineInterfaceMetric("bufferFill",
                                 "How full the internal buffer is. Near 100% means the chain is falling behind.",
                                 {{"type", "progressbar"}, {"warning_above", 0.5f}, {"error_above", 0.75f}},
     [this]() -> std::any {
-        if (!moduleImpl) {
+        const auto fill = moduleReadout<F32>("udp_receiver", "bufferFill");
+        if (!fill) {
             return std::pair<std::string, F32>{"0.0%", 0.0f};
         }
 
-        const F32 bufferFill = moduleImpl->getBufferFill();
+        const F32 bufferFill = *fill;
         return std::pair<std::string, F32>{jst::fmt::format("{:.1f}%", bufferFill * 100.0f),
                                            bufferFill};
     }));
 ```
 
-- **Key.** camelCase, matching the module getter (`bufferFill`, `getBufferFill()`, `Tools::Snapshot<F32> bufferFill`). Keys are not saved in flowgraphs, so renaming one only breaks tests and code that reads it.
+- **Key.** camelCase. A metric that shows one module readout as it is shares its key (`bufferFill`, `defineReadout("bufferFill", ...)`, `Tools::Snapshot<F32> bufferFill`). A metric that derives its text keeps its own key (Squelch's `state` shows the `passing` readout). Keys are not saved in flowgraphs, so renaming one only breaks tests and code that reads it.
 - **Label.** Title Case, two words at most when possible. It names the quantity, never a judgment ("Buffer Fill", not "Buffer Health").
 - **Help.** One or two sentences ending in a period. Say what is measured, and say which direction is bad whenever the label alone does not.
 - **Type.**
   - `label` returns a `std::string`.
   - `progressbar` returns `std::pair<std::string, F32>`, with a fraction from 0 to 1.
   - `table`.
-- **Value source.** Read a getter on the module through `moduleImpl`, never tensor attributes.
-- **No module yet.** Labels return `"N/A"`, or the neutral value in their own format when one reads better (Squelch returns `"Closed"` and `"0.000"`). Progress bars return their zero text and `0.0f`.
+- **Value source.** Call `moduleReadout<T>("<module>", "<key>")`, with `T` the exact type the module returns. Never tensor attributes or the module's impl.
+- **No module yet.** The `moduleReadout` call returns an empty optional. Labels return `"N/A"`, or the neutral value in their own format when one reads better (Squelch returns `"Closed"` and `"0.000"`). Progress bars return their zero text and `0.0f`.
 
 ### Attention thresholds
 
@@ -753,7 +752,7 @@ Variants:
 - **Rates computed in a module** use the shared shape:
   1. accumulate bytes;
   2. every 0.1 s, publish `0.3 * instant + 0.7 * previous` into a `Tools::Snapshot<F32> throughputMBs`;
-  3. `getThroughput()` reads it.
+  3. the `throughput` readout reads it.
 
   Receivers use `CircularBuffer::throughput()` instead, which measures what the chain pops.
 
@@ -784,7 +783,8 @@ New format keys get valid and malformed cases in `tests/core/serialization/inter
 | `rollOff = 0.35f`, `taps = 41`, `maxFramesPerTick = 512` inline | Named `k` constants |
 | A five-line comment deriving a sample rate | The constant's name says it, with no comment |
 | `defineInterfaceConfig("sampleRate", "Sample Rate", "...",` on one line | One argument per line |
-| Readouts parsed tensor attributes with `std::any_cast` and locals `mod`, `cnt`, `a` | A module getter through `moduleImpl`, full-word locals |
+| Readouts parsed tensor attributes with `std::any_cast` and locals `mod`, `cnt`, `a` | `moduleReadout`, full-word locals |
+| 15 blocks kept a `Modules::XImpl* moduleImpl` to call readout getters, so a composite block could not read a child in another folder without including its `module_impl.hh` | `defineReadout` in the module, `moduleReadout` in the block |
 | `if (!mod) return std::string("N/A");` | Braces |
 | Help text "Recovered data stream (U8, 64-byte frames)." | A plain sentence for the user |
 | Own block header included after the module headers | Own `block.hh`, `detail/block_impl.hh`, blank line, module headers |
@@ -800,7 +800,7 @@ New format keys get valid and malformed cases in `tests/core/serialization/inter
 - [ ] One block per folder and per file.
 - [ ] `block_impl.cc`: include order, child configs named after their module, `configure`/`define`/`create` doing only their own job.
 - [ ] `define()` formatting and help strings match the siblings.
-- [ ] Readouts use module getters and follow the table.
+- [ ] Readouts use `moduleReadout` and follow the table.
 - [ ] Every module listed in `JST_REGISTER_BLOCK` (or `JST_REGISTER_BLOCK_NO_MODULES`), with fixed targets in both places.
 - [ ] The block includes only its children's public `module.hh`, and uses none of their code or constants.
 - [ ] Block `validate()` only for block-owned rules. `define()` reads `candidate()` when config changes the ports.

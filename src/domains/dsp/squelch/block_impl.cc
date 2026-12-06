@@ -2,7 +2,6 @@
 #include <jetstream/detail/block_impl.hh>
 
 #include <jetstream/domains/dsp/squelch/module.hh>
-#include "module_impl.hh"
 
 namespace Jetstream::Blocks {
 
@@ -13,7 +12,6 @@ struct SquelchImpl : public Block::Impl, public DynamicConfig<Blocks::Squelch> {
 
   protected:
     std::shared_ptr<Modules::Squelch> moduleConfig = std::make_shared<Modules::Squelch>();
-    Modules::SquelchImpl* moduleImpl = nullptr;
 };
 
 Result SquelchImpl::configure() {
@@ -31,11 +29,12 @@ Result SquelchImpl::define() {
                                     "Whether the squelch is currently open or closed.",
                                     {{"type", "label"}},
         [this]() -> std::any {
-            if (!moduleImpl) {
+            const auto passing = moduleReadout<bool>("squelch", "passing");
+            if (!passing) {
                 return std::string("Closed");
             }
 
-            return std::string(moduleImpl->getPassing() ? "Open" : "Closed");
+            return std::string(*passing ? "Open" : "Closed");
         }));
 
     JST_CHECK(defineInterfaceMetric("amplitude",
@@ -43,11 +42,12 @@ Result SquelchImpl::define() {
                                     "How strong the incoming signal is right now.",
                                     {{"type", "label"}},
         [this]() -> std::any {
-            if (!moduleImpl) {
+            const auto amplitude = moduleReadout<F32>("squelch", "amplitude");
+            if (!amplitude) {
                 return std::string("0.000");
             }
 
-            return jst::fmt::format("{:.2f}", moduleImpl->getAmplitude());
+            return jst::fmt::format("{:.2f}", *amplitude);
         }));
 
     JST_CHECK(defineInterfaceConfig("threshold",
@@ -63,8 +63,6 @@ Result SquelchImpl::create() {
         {"signal", inputs().at("signal")}
     }));
     JST_CHECK(moduleExposeOutput("signal", {"squelch", "signal"}));
-
-    moduleImpl = moduleHandle("squelch")->getImpl<Modules::SquelchImpl>();
 
     return Result::SUCCESS;
 }

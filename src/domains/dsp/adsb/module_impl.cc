@@ -59,6 +59,9 @@ Result AdsbImpl::validate() {
 Result AdsbImpl::define() {
     JST_CHECK(defineTaint(Module::Taint::SURFACE));
     JST_CHECK(defineInterfaceInput("signal"));
+
+    JST_CHECK(defineReadout("aircraftTable", [this]() -> std::any { return aircraftTable.get(); }));
+
     return Result::SUCCESS;
 }
 
@@ -85,10 +88,6 @@ Result AdsbImpl::create() {
     }
     updateAircraftTable();
     return Result::SUCCESS;
-}
-
-Parser::Map AdsbImpl::getAircraftTable() const {
-    return aircraftTable.get();
 }
 
 void AdsbImpl::updateAircraftTable() {

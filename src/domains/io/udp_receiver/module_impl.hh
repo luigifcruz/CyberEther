@@ -18,10 +18,6 @@ struct UdpReceiverImpl : public Module::Impl, public DynamicConfig<UdpReceiver> 
     Result create() override;
     Result destroy() override;
 
-    F32 getBufferFill() const;
-    F64 getBufferLoss() const;
-    F32 getThroughput() const;
-
  protected:
     Tensor buffer;
 

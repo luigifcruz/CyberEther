@@ -22,9 +22,6 @@ struct FileWriterImpl : public Module::Impl, public DynamicConfig<FileWriter> {
     Result destroy() override;
     Result reconfigure() override;
 
-    U64 getBytesWritten() const;
-    F32 getThroughput() const;
-
  protected:
     void updateThroughput(const U64 deltaBytes);
     Result openRecording();

@@ -139,6 +139,21 @@ Result Module::Impl::defineInterfaceOutput(const std::string& key) {
     return Result::SUCCESS;
 }
 
+Result Module::Impl::defineReadout(const std::string& key, std::function<std::any()> source) {
+    if (!source) {
+        JST_ERROR("[MODULE] Readout '{}' has no source.", key);
+        return Result::ERROR;
+    }
+    if (_readoutSources.contains(key)) {
+        JST_ERROR("[MODULE] Readout '{}' already exists.", key);
+        return Result::ERROR;
+    }
+    _interface->impl->readouts.push_back(key);
+    _readoutSources.emplace(key, std::move(source));
+
+    return Result::SUCCESS;
+}
+
 const TensorMap& Module::Impl::inputs() const {
     return _inputs;
 }

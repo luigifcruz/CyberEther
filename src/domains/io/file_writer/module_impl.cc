@@ -35,6 +35,9 @@ Result FileWriterImpl::validate() {
 Result FileWriterImpl::define() {
     JST_CHECK(defineInterfaceInput("buffer"));
 
+    JST_CHECK(defineReadout("bytesWritten", [this]() -> std::any { return bytesWritten.get(); }));
+    JST_CHECK(defineReadout("throughput", [this]() -> std::any { return throughputMBs.get(); }));
+
     return Result::SUCCESS;
 }
 
@@ -171,14 +174,6 @@ void FileWriterImpl::closeRecording() {
 
     throughputMBs.publish(0.0f);
     bytesSinceLastMeasurement = 0;
-}
-
-U64 FileWriterImpl::getBytesWritten() const {
-    return bytesWritten.get();
-}
-
-F32 FileWriterImpl::getThroughput() const {
-    return throughputMBs.get();
 }
 
 void FileWriterImpl::updateThroughput(const U64 deltaBytes) {

@@ -455,7 +455,7 @@ JST_CHECK(ReadAttribute(segments, "segmentCount", segmentCount));
 - **The value is known on the host** when `computeSubmit()` returns. A value only a GPU kernel knows cannot be an attribute. Keep the bookkeeping that decides it on the host.
 - **Capture the state by value,** never `this`.
 - **Never pass control data** through a class or instance shared between modules, a getter one module calls on another, or an extra tensor whose only job is to carry a few values.
-- Block readouts still read module getters (see the `block` skill).
+- Values for the UI are readouts, not control data (see Readout state below).
 
 ## Names
 
@@ -529,7 +529,16 @@ The tag uses the type the code registers, not the folder it happens to sit in. W
   - a conditional backend is one line, `src_lst += files(['module_impl_native_cuda.cc'])`, inside its availability `if`;
   - a module with an optional dependency follows `io/audio`: gate on the loader flag, set `JETSTREAM_MODULE_<NAME>_AVAILABLE` (and `..._<DEVICE>_AVAILABLE`), and add `sum_lst += {'<Name>': ['CPU']}`;
   - blocks that need the module gate on that flag, never on raw OS checks.
-- **Readout state** is exposed as `getX()` getters on the shared impl, backed by `Tools::Snapshot<T>` members, because the UI reads them while compute writes them. Structs and lists go in a `Tools::Snapshot` too. A module never guards readout state with its own mutex.
+- **Readout state** is declared in `define()`, after the ports, with one `defineReadout` per value:
+
+  ```cpp
+  JST_CHECK(defineReadout("bufferFill", [this]() -> std::any { return bufferFill.get(); }));
+  ```
+
+  - The key is camelCase and names the value (`bufferFill`, `passing`, `connected`). A block metric key names what the node shows, so it can differ (Squelch's `state` metric shows `passing`). Composite blocks look up the readout key.
+  - The value has a public type: a scalar, `bool`, `std::string`, a `std::pair` of scalars, or `Parser::Map` for a table. Never a struct from `module_impl.hh`. Split one into several readouts instead.
+  - The source is a `Tools::Snapshot<T>` member, an atomic, or a statistics call that is safe while compute runs, because the UI reads it then. A module never guards readout state with its own mutex.
+  - There is no `getX()` getter for a readout. Blocks read it with `moduleReadout`, and tests with `module->readout(key, value)`.
 
 ### Samurai port
 
@@ -564,6 +573,7 @@ The tag uses the type the code registers, not the folder it happens to sit in. W
 | One `module.hh` declared two module types, and another declared three, none named after its folder | One type per folder, named after the folder |
 | `atsc3_transport/module_impl_native_cpu.cc` implemented `atsc3_alp` and `atsc3_transport`. `dab_transport/module_impl_native_cpu.cc` implemented `dab_multiplex` and `dab_service`, and `dab_transport/dab_audio.cc` a third module. | One module per folder and per file |
 | `mpegts_deframer` guarded its readout counters and program list with its own `std::mutex` | `Tools::Snapshot` members, as in `squelch` and the network receivers |
+| Readouts were `getX()` getters on the impl, reached with `getImpl`. The `sdr` module returned a `LossSnapshot` struct a block could only name through `module_impl.hh` | `defineReadout` per value, public types only |
 | `dab_transport` parsed its service selection during compute with `std::stoul` inside `catch (...)` | Parse in `validate()` with `std::from_chars` into a `validated*` value |
 | `atsc3_common` held one 2,349-line `Atsc3Phy` class (private FFT, resampler, LDPC, BCH, NUC demapping, deinterleaving, channel estimation). Three modules and a block used it directly, two through their own stateful instance, and 420 of its lines were never called. | Each step in its own module, or a mode of the shared module that already does it. No shared class, no helper folder, no dead code |
 | DAB transport carried its own K=7 Viterbi and RS(120,110), while `viterbi_decoder` has `dab_r1_4` and `outer_fec` has `dab_rs_120_110` | Wire `viterbi_decoder` and `outer_fec` |

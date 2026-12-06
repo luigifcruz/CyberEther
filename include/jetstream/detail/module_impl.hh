@@ -1,7 +1,9 @@
 #ifndef JETSTREAM_MODULE_IMPL_HH
 #define JETSTREAM_MODULE_IMPL_HH
 
+#include <any>
 #include <atomic>
+#include <functional>
 #include <mutex>
 #include <unordered_map>
 
@@ -74,6 +76,7 @@ struct JETSTREAM_API Module::Impl {
 
     Result defineInterfaceInput(const std::string& key);
     Result defineInterfaceOutput(const std::string& key);
+    Result defineReadout(const std::string& key, std::function<std::any()> source);
 
     // Components
 
@@ -113,6 +116,7 @@ struct JETSTREAM_API Module::Impl {
     TensorMap _inputs;
     TensorMap _outputs;
     std::shared_ptr<Interface> _interface;
+    std::unordered_map<std::string, std::function<std::any()>> _readoutSources;
 
     // Components
 

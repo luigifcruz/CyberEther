@@ -18,12 +18,6 @@ namespace Jetstream::Modules {
 
 struct JETSTREAM_API SdrImpl : public Module::Impl, public DynamicConfig<Sdr> {
  public:
-    struct LossSnapshot {
-        F64 bufferLoss = 0.0;
-        U64 deviceGaps = 0;
-        U64 deviceLostSamples = 0;
-    };
-
     ~SdrImpl() override;
 
     Result validate() override;
@@ -32,9 +26,6 @@ struct JETSTREAM_API SdrImpl : public Module::Impl, public DynamicConfig<Sdr> {
     Result destroy() override;
     Result reconfigure() override;
 
-    F32 getBufferFill() const;
-    LossSnapshot getLoss() const;
-    std::pair<F32, F32> getThroughput() const;
     std::vector<std::string> listAntennas() const;
     Radio::Stream::Applied getApplied() const;
     std::optional<Radio::Device::Range> getGainRange() const;

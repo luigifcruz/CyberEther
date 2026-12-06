@@ -2,7 +2,6 @@
 #include <jetstream/detail/block_impl.hh>
 
 #include <jetstream/domains/io/zeromq_transmitter/module.hh>
-#include "module_impl.hh"
 
 namespace Jetstream::Blocks {
 
@@ -15,7 +14,6 @@ struct ZeromqTransmitterImpl : public Block::Impl,
  protected:
     std::shared_ptr<Modules::ZeromqTransmitter> moduleConfig =
         std::make_shared<Modules::ZeromqTransmitter>();
-    Modules::ZeromqTransmitterImpl* moduleImpl = nullptr;
 };
 
 Result ZeromqTransmitterImpl::configure() {
@@ -73,10 +71,11 @@ Result ZeromqTransmitterImpl::define() {
                                     "Smoothed recent send rate.",
                                     {{"type", "label"}},
         [this]() -> std::any {
-            if (!moduleImpl) {
+            const auto throughput = moduleReadout<F32>("zeromq_transmitter", "throughput");
+            if (!throughput) {
                 return std::string("N/A");
             }
-            return jst::fmt::format("{:.1f} MB/s", moduleImpl->getThroughput());
+            return jst::fmt::format("{:.1f} MB/s", *throughput);
         }));
 
     JST_CHECK(defineInterfaceMetric("peers",
@@ -84,10 +83,11 @@ Result ZeromqTransmitterImpl::define() {
                                     "Receivers connected right now.",
                                     {{"type", "label"}},
         [this]() -> std::any {
-            if (!moduleImpl) {
+            const auto peers = moduleReadout<U64>("zeromq_transmitter", "peers");
+            if (!peers) {
                 return std::string("N/A");
             }
-            return std::to_string(moduleImpl->getPeers());
+            return std::to_string(*peers);
         }));
 
     if (push) {
@@ -96,10 +96,11 @@ Result ZeromqTransmitterImpl::define() {
                                         "Buffers dropped because no receiver was ready.",
                                         {{"type", "label"}},
             [this]() -> std::any {
-                if (!moduleImpl) {
+                const auto droppedBuffers = moduleReadout<U64>("zeromq_transmitter", "droppedBuffers");
+                if (!droppedBuffers) {
                     return std::string("N/A");
                 }
-                return std::to_string(moduleImpl->getDroppedBuffers());
+                return std::to_string(*droppedBuffers);
             }));
     }
 
@@ -110,8 +111,6 @@ Result ZeromqTransmitterImpl::create() {
     JST_CHECK(moduleCreate("zeromq_transmitter", moduleConfig, {
         {"buffer", inputs().at("buffer")}
     }));
-
-    moduleImpl = moduleHandle("zeromq_transmitter")->getImpl<Modules::ZeromqTransmitterImpl>();
 
     return Result::SUCCESS;
 }

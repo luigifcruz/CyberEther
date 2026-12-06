@@ -32,7 +32,6 @@ struct FileWriterImpl : public Block::Impl,
  protected:
     std::shared_ptr<Modules::FileWriter> moduleConfig =
         std::make_shared<Modules::FileWriter>();
-    Modules::FileWriterImpl* moduleImpl = nullptr;
 };
 
 Result FileWriterImpl::configure() {
@@ -81,10 +80,11 @@ Result FileWriterImpl::define() {
                                     "Current size of the output file on disk.",
                                     {{"type", "label"}},
         [this]() -> std::any {
-            if (!moduleImpl) {
+            const auto bytesWritten = moduleReadout<U64>("file_writer", "bytesWritten");
+            if (!bytesWritten) {
                 return std::string("0 B");
             }
-            return FormatBytes(moduleImpl->getBytesWritten());
+            return FormatBytes(*bytesWritten);
         }));
 
     JST_CHECK(defineInterfaceMetric("throughput",
@@ -92,10 +92,11 @@ Result FileWriterImpl::define() {
                                     "Smoothed recent write rate.",
                                     {{"type", "label"}},
         [this]() -> std::any {
-            if (!moduleImpl) {
+            const auto throughput = moduleReadout<F32>("file_writer", "throughput");
+            if (!throughput) {
                 return std::string("N/A");
             }
-            return jst::fmt::format("{:.1f} MB/s", moduleImpl->getThroughput());
+            return jst::fmt::format("{:.1f} MB/s", *throughput);
         }));
 
     return Result::SUCCESS;
@@ -105,8 +106,6 @@ Result FileWriterImpl::create() {
     JST_CHECK(moduleCreate("file_writer", moduleConfig, {
         {"buffer", inputs().at("buffer")}
     }));
-
-    moduleImpl = moduleHandle("file_writer")->getImpl<Modules::FileWriterImpl>();
 
     return Result::SUCCESS;
 }

@@ -2,7 +2,6 @@
 #include <jetstream/detail/block_impl.hh>
 
 #include <jetstream/domains/io/websocket_transmitter/module.hh>
-#include "module_impl.hh"
 
 namespace Jetstream::Blocks {
 
@@ -15,7 +14,6 @@ struct WebsocketTransmitterImpl : public Block::Impl,
  protected:
     std::shared_ptr<Modules::WebsocketTransmitter> moduleConfig =
         std::make_shared<Modules::WebsocketTransmitter>();
-    Modules::WebsocketTransmitterImpl* moduleImpl = nullptr;
 };
 
 Result WebsocketTransmitterImpl::configure() {
@@ -65,10 +63,11 @@ Result WebsocketTransmitterImpl::define() {
                                     "Smoothed recent send rate.",
                                     {{"type", "label"}},
         [this]() -> std::any {
-            if (!moduleImpl) {
+            const auto throughput = moduleReadout<F32>("websocket_transmitter", "throughput");
+            if (!throughput) {
                 return std::string("N/A");
             }
-            return jst::fmt::format("{:.1f} MB/s", moduleImpl->getThroughput());
+            return jst::fmt::format("{:.1f} MB/s", *throughput);
         }));
 
     if (client) {
@@ -77,10 +76,11 @@ Result WebsocketTransmitterImpl::define() {
                                         "Whether the server is connected.",
                                         {{"type", "label"}},
             [this]() -> std::any {
-                if (!moduleImpl) {
+                const auto connected = moduleReadout<bool>("websocket_transmitter", "connected");
+                if (!connected) {
                     return std::string("N/A");
                 }
-                return std::string(moduleImpl->getConnected() ? "Connected" : "Connecting");
+                return std::string(*connected ? "Connected" : "Connecting");
             }));
     } else {
         JST_CHECK(defineInterfaceMetric("clients",
@@ -88,10 +88,11 @@ Result WebsocketTransmitterImpl::define() {
                                         "Clients connected right now.",
                                         {{"type", "label"}},
             [this]() -> std::any {
-                if (!moduleImpl) {
+                const auto clients = moduleReadout<U64>("websocket_transmitter", "clients");
+                if (!clients) {
                     return std::string("N/A");
                 }
-                return std::to_string(moduleImpl->getClients());
+                return std::to_string(*clients);
             }));
     }
 
@@ -102,8 +103,6 @@ Result WebsocketTransmitterImpl::create() {
     JST_CHECK(moduleCreate("websocket_transmitter", moduleConfig, {
         {"buffer", inputs().at("buffer")}
     }));
-
-    moduleImpl = moduleHandle("websocket_transmitter")->getImpl<Modules::WebsocketTransmitterImpl>();
 
     return Result::SUCCESS;
 }

@@ -4,6 +4,7 @@
 #include <any>
 #include <atomic>
 #include <functional>
+#include <optional>
 #include <unordered_map>
 
 #include "jetstream/block.hh"
@@ -108,6 +109,21 @@ struct JETSTREAM_API Block::Impl {
                                 const std::string& moduleKey,
                                 const std::string& blockKey);
     std::shared_ptr<Module> moduleHandle(const std::string& name);
+
+    template<typename T>
+    std::optional<T> moduleReadout(const std::string& module, const std::string& key) {
+        const auto handle = moduleHandle(module);
+        if (!handle || handle->state() != Module::State::CREATED) {
+            return std::nullopt;
+        }
+
+        T value{};
+        if (handle->readout(key, value) != Result::SUCCESS) {
+            return std::nullopt;
+        }
+
+        return value;
+    }
 
  private:
     // Identity

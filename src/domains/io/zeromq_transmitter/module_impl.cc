@@ -38,6 +38,10 @@ Result ZeromqTransmitterImpl::validate() {
 Result ZeromqTransmitterImpl::define() {
     JST_CHECK(defineInterfaceInput("buffer"));
 
+    JST_CHECK(defineReadout("throughput", [this]() -> std::any { return throughputMBs.get(); }));
+    JST_CHECK(defineReadout("peers", [this]() -> std::any { return static_cast<U64>(link.peers()); }));
+    JST_CHECK(defineReadout("droppedBuffers", [this]() -> std::any { return droppedBuffers.load(); }));
+
     return Result::SUCCESS;
 }
 
@@ -142,18 +146,6 @@ void ZeromqTransmitterImpl::monitorLoop() {
             warned = true;
         }
     }
-}
-
-F32 ZeromqTransmitterImpl::getThroughput() const {
-    return throughputMBs.get();
-}
-
-U64 ZeromqTransmitterImpl::getPeers() const {
-    return link.peers();
-}
-
-U64 ZeromqTransmitterImpl::getDroppedBuffers() const {
-    return droppedBuffers;
 }
 
 void ZeromqTransmitterImpl::updateThroughput(const U64 deltaBytes) {

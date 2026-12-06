@@ -79,6 +79,15 @@ Result UdpReceiverImpl::validate() {
 Result UdpReceiverImpl::define() {
     JST_CHECK(defineInterfaceOutput("signal"));
 
+    JST_CHECK(defineReadout("bufferFill", [this]() -> std::any { return bufferFill.get(); }));
+    JST_CHECK(defineReadout("bufferLoss", [this]() -> std::any {
+        const auto stats = circularBuffer.statistics();
+        return stats.pushedElements > 0
+            ? static_cast<F64>(stats.overwrittenElements) / static_cast<F64>(stats.pushedElements)
+            : 0.0;
+    }));
+    JST_CHECK(defineReadout("throughput", [this]() -> std::any { return throughputMBs.get(); }));
+
     return Result::SUCCESS;
 }
 
@@ -181,21 +190,6 @@ void UdpReceiverImpl::receiveBinaryData(const I8* data, const U64 numBytes) {
     }
 
     throughputMBs.publish(static_cast<F32>(circularBuffer.throughput()) / 1e6f);
-}
-
-F32 UdpReceiverImpl::getBufferFill() const {
-    return bufferFill.get();
-}
-
-F64 UdpReceiverImpl::getBufferLoss() const {
-    const auto stats = circularBuffer.statistics();
-    return stats.pushedElements > 0
-        ? static_cast<F64>(stats.overwrittenElements) / static_cast<F64>(stats.pushedElements)
-        : 0.0;
-}
-
-F32 UdpReceiverImpl::getThroughput() const {
-    return throughputMBs.get();
 }
 
 }  // namespace Jetstream::Modules
