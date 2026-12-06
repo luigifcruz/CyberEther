@@ -43,7 +43,10 @@ struct HistoryActions {
     Result requestSteps(const std::string& id, I64 steps);
     void settleAfterQueuedEdits(const std::string& id);
     void settle(const std::string& id, const FlowgraphHistory::Entry& live);
-    void finishRestore(const std::string& id, const FlowgraphRestoreReport& report, Result result);
+    void finishRestore(const std::string& id,
+                       const FlowgraphRestoreReport& report,
+                       Result result,
+                       const std::string& diagnostic);
     void finish(const std::string& id, FlowgraphHistory& history);
 };
 

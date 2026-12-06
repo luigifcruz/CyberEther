@@ -1342,7 +1342,7 @@ Result Flowgraph::blockSetErroredFromModules(const std::unordered_set<std::strin
         return Result::ERROR;
     }
 
-    const std::string diagnostic = JST_LOG_LAST_ERROR();
+    const std::string diagnostic = Logging::LastError();
     std::lock_guard<std::recursive_mutex> mutationLock(impl->mutationMutex);
 
     std::vector<std::pair<std::string, std::shared_ptr<Block>>> failedBlocks;

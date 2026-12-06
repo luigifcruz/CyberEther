@@ -5,6 +5,7 @@
 #include <atomic>
 #include <functional>
 #include <mutex>
+#include <string>
 #include <unordered_map>
 
 #include "jetstream/module.hh"
@@ -39,6 +40,14 @@ struct JETSTREAM_API Module::Impl {
     virtual ~Impl() = default;
 
 #ifdef JST_OS_BROWSER
+    struct ProxyCall {
+        Impl* impl = nullptr;
+        Result result = Result::ERROR;
+        std::string lastWarning;
+        std::string lastError;
+        std::string lastFatal;
+    };
+
     static void proxyCreate(void* arg);
     static void proxyDestroy(void* arg);
 #endif

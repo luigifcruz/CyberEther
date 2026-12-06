@@ -6,9 +6,11 @@
 //   - Present has priority: compute parks at segment boundaries while present wants in,
 //     and never waits for a later frame. Pause releases a park before the first segment,
 //     a cycle that already started keeps yielding until it completes.
-//   - Present capture copies compute data under the data lock, submit runs every
-//     frame without it and is only excluded by state modifications.
-//   - State modifications (add/remove/reload) safely halt both threads.
+//   - Present capture copies compute data under each surface domain's data lock within
+//     one shared kPresentWait budget; submit runs every frame without it and is only
+//     excluded by state modifications.
+//   - State modifications (add/remove/reload) safely quiesce worker domains and halt
+//     compute and present before mutating topology.
 //   - Compute polling (hasPendingCompute) doesn't hold locks, allowing fast state changes.
 //   - Branches run independently: a module runs only when every input is fresh, and a
 //     producer waits until every consumer has read its output.
@@ -20,8 +22,11 @@
 //     receives one waits for a frame on every input and drops them all together, so every
 //     module consumes exactly one frame per input per step. A throttled module that is not
 //     due drops its frames the same way.
-//   - Idle cycles report their next throttle deadline instead of sleeping, so the instance
-//     sleeps once per round only when every flowgraph is idle.
+//   - Graphs are partitioned into independent clock domains cut at BUFFERED boundaries.
+//     Domain 0 runs on the Instance::compute() thread; extra domains run on parked
+//     Platform::WorkerThreads when started, crossing boundaries via an offer/ack channel.
+//   - Idle cycles report their next throttle deadline instead of sleeping, so each
+//     compute thread sleeps once per round only when idle.
 
 #include <jetstream/detail/scheduler_impl.hh>
 #include <jetstream/scheduler_context.hh>
@@ -29,18 +34,28 @@
 #include <jetstream/runtime.hh>
 #include <jetstream/module.hh>
 #include <jetstream/instance.hh>
+#include <jetstream/logger.hh>
+#include <jetstream/platform.hh>
 #include <jetstream/viewport/adapters/generic.hh>
 
-#include <atomic>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <deque>
+#include <exception>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <queue>
 #include <ranges>
 #include <shared_mutex>
+#include <string>
 #include <thread>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
 
 namespace Jetstream {
 
@@ -49,11 +64,27 @@ namespace {
 constexpr auto kPresentWait = std::chrono::milliseconds(2);
 constexpr auto kPresentPoll = std::chrono::microseconds(250);
 constexpr auto kReadWait = std::chrono::milliseconds(500);
+constexpr auto kWorkerIdleTimeout = std::chrono::milliseconds(100);
+constexpr U64 kNoDomain = ~static_cast<U64>(0);
+
+thread_local SynchronousScheduler* activeSchedulerCall = nullptr;
+
+struct SchedulerCallScope {
+    SynchronousScheduler* previous = nullptr;
+    explicit SchedulerCallScope(SynchronousScheduler* current) : previous(activeSchedulerCall) {
+        activeSchedulerCall = current;
+    }
+    ~SchedulerCallScope() {
+        activeSchedulerCall = previous;
+    }
+};
 
 }  // namespace
 
 struct SynchronousScheduler : public Scheduler::Impl {
  public:
+    ~SynchronousScheduler() override;
+
     Result create() override;
     Result destroy() override;
     Result start() override;
@@ -72,62 +103,13 @@ struct SynchronousScheduler : public Scheduler::Impl {
     Result compute(std::unordered_set<std::string>& failedModules) override;
 
  private:
-    Result capture(std::unordered_set<std::string>& failedModules);
-    Result submit(std::unordered_set<std::string>& failedModules);
-    void haltAll();
-    void resumeAll();
-    bool isComputeHalted() const;
-    bool isPresentHalted() const;
-    void waitComputeHalt();
-    U64 currentGeneration() const;
-    void incrementGeneration();
-    void requestPresentEntry();
-    void clearPresentRequest();
-    bool isPresentRequested() const;
-    void requestRead();
-    void clearReadRequest();
-    bool isReadRequested() const;
-    bool isStopping() const;
-    void setComputeActive();
-    void clearComputeActive();
-    bool isComputeActive() const;
-    void setPresentActive();
-    void clearPresentActive();
-    std::shared_lock<std::shared_mutex> sharedDataLock();
-    std::shared_lock<std::shared_mutex> trySharedDataLock();
-    std::unique_lock<std::mutex> exclusiveSharedLock();
-    std::unique_lock<std::mutex> tryExclusiveSharedLock();
-    void waitForPresentToFinish(std::unique_lock<std::mutex>& lock);
-    bool waitForPresentTurn(std::chrono::steady_clock::time_point deadline);
-    bool waitForReadTurn(std::chrono::steady_clock::time_point deadline);
-    void yieldToWaiters(bool started);
-    void notifyCompute();
-    void notifyPresent();
-    void wakePresent();
-    void wakeSurface();
-    Result lockState(const std::function<Result()>& func);
-
-    std::atomic_flag computeHalt = ATOMIC_FLAG_INIT;
-    std::atomic_flag presentHalt = ATOMIC_FLAG_INIT;
-    std::shared_mutex dataMutex;
-    std::mutex sharedMutex;
-    std::mutex surfaceMutex;
-    std::condition_variable presentCond;
-    std::condition_variable computeCond;
-    bool presentSync = false;
-    bool computeSync = false;
-    std::atomic<bool> presentWantsIn{false};
-    std::atomic<U64> readRequests{0};
-    std::atomic<bool> presentable{false};
-    std::mutex handoffMutex;
-    std::condition_variable handoffCond;
-    std::atomic<bool> stopping{false};
-    std::atomic<bool> pausing{false};
-    std::atomic<U64> generation{0};
-    std::weak_ptr<Viewport::Generic> viewport;
-
     using Clock = std::chrono::steady_clock;
     using Stamp = std::vector<std::pair<U64, U64>>;
+
+    struct BoundaryChannel {
+        std::atomic<U64> offeredSequence{0};
+        std::atomic<U64> ackedSequence{0};
+    };
 
     struct Node {
         std::string name;
@@ -136,6 +118,9 @@ struct SynchronousScheduler : public Scheduler::Impl {
         std::vector<U64> aliases;
         std::vector<U64> consumers;
         std::vector<U64> views;
+        BoundaryChannel* incomingChannel = nullptr;
+        std::vector<BoundaryChannel*> outgoingChannels;
+        U64 pendingAckSequence = 0;
         bool constant = false;
         bool fixed = false;
         bool settled = false;
@@ -151,96 +136,213 @@ struct SynchronousScheduler : public Scheduler::Impl {
         Clock::time_point deadline{};
     };
 
-    std::unordered_map<std::string, std::shared_ptr<Module>> modules;
-    std::vector<Node> nodes;
-    std::vector<U64> sourceNodes;
-    std::vector<std::string> presentModules;
-    std::unordered_set<std::string> settledModules;
-    std::unordered_map<std::string, Module::Timing> settledTimings;
-    std::vector<U8> selectedNodes;
-    std::vector<Stamp> projectedStamps;
-    std::unordered_set<std::string> skippedModules;
-    std::unordered_set<std::string> stalledModules;
-    Stamp newestStamp;
-    Stamp lostStamp;
-    U64 stateVersion = 1;
-    mutable std::vector<U64> heldVersions;
-    mutable std::vector<U8> heldValues;
-    mutable std::vector<U64> currentVersions;
-    mutable std::vector<U8> currentValues;
-
-    static constexpr std::chrono::milliseconds throttleInterval{100};
-
     struct RuntimeSegment {
         std::shared_ptr<Runtime> runtime;
         std::vector<U64> nodes;
     };
-    std::vector<RuntimeSegment> runtimes;
+
+    struct Domain {
+        std::shared_mutex dataMutex;
+        std::mutex sharedMutex;
+        std::condition_variable computeCond;
+        bool presentSync = false;
+        bool computeSync = false;
+        std::atomic<bool> presentWantsIn{false};
+        std::atomic<bool> retired{false};
+        std::atomic<bool> errored{false};
+
+        std::vector<Node> nodes;
+        std::vector<U64> sourceNodes;
+        std::vector<std::string> presentModules;
+        std::unordered_set<std::string> settledModules;
+        std::unordered_map<std::string, Module::Timing> settledTimings;
+        std::vector<U8> selectedNodes;
+        std::vector<Stamp> projectedStamps;
+        Stamp newestStamp;
+        Stamp lostStamp;
+        U64 stateVersion = 1;
+        mutable std::vector<U64> heldVersions;
+        mutable std::vector<U8> heldValues;
+        mutable std::vector<U64> currentVersions;
+        mutable std::vector<U8> currentValues;
+        std::vector<RuntimeSegment> runtimes;
+    };
+
+    struct Worker {
+        Platform::WorkerThread thread;
+        std::atomic<U64> assignedDomain{kNoDomain};
+        bool active = false;
+    };
+
+    struct PendingError {
+        Result result = Result::SUCCESS;
+        U64 generation = 0;
+        std::unordered_set<std::string> failedModules;
+        std::string diagnostic;
+    };
+
+    Result capture(std::unordered_set<std::string>& failedModules);
+    Result submit(std::unordered_set<std::string>& failedModules);
+    Result computeDomain(U64 domainIndex,
+                         std::unordered_set<std::string>& failedModules,
+                         bool reportRound,
+                         bool serialMode,
+                         bool& domainProgressed,
+                         Clock::time_point& domainDeadline);
+    void workerLoop(Worker& worker);
+    void quiesceWorkers();
+    void resumeWorkers(U64 domainCount);
+    Result syncWorkerCount(U64 neededWorkers);
+    void stopWorkers();
+    bool isWorkerQuiesceRequested() const;
+    void recordPendingError(Result result,
+                            U64 errorGeneration,
+                            std::unordered_set<std::string> failed,
+                            const std::string& diagnostic);
+    bool consumePendingError(Result& result, std::unordered_set<std::string>& failedModules);
+    void clearPendingErrors();
+
+    void haltAll();
+    void resumeAll();
+    bool isComputeHalted() const;
+    bool isPresentHalted() const;
+    void waitComputeHalt();
+    U64 currentGeneration() const;
+    void incrementGeneration();
+    void requestDomainPresentEntry(Domain& domain);
+    void clearDomainPresentRequest(Domain& domain);
+    void clearAllPresentRequestsLocked();
+    void wakeAllHandoffs();
+    void requestRead();
+    void clearReadRequest();
+    bool isReadRequested() const;
+    bool isStopping() const;
+    void waitForPresentToFinish(Domain& domain, std::unique_lock<std::mutex>& lock);
+    bool waitForPresentTurn(Clock::time_point deadline);
+    bool waitForReadTurn(Clock::time_point deadline);
+    void yieldToWaiters(Domain& domain, bool cycleStarted);
+    void notifyPresentWaiters();
+    void wakePresent();
+    void wakeSurface();
+    Result lockState(const std::function<Result()>& func);
 
     Result rebuildOrder();
     Result rebuildRuntimes();
-    void touch();
+    void destroyRuntimes();
+    void touch(Domain& domain);
     bool isDue(const Node& node, const Clock::time_point& now) const;
-    bool isCurrent(U64 index) const;
-    bool isFresh(const Node& node, U64 slot) const;
-    bool isAvailable(const Node& node, U64 slot) const;
-    bool isHeld(U64 index, const Clock::time_point& now) const;
-    const Stamp& stampOf(U64 index) const;
-    bool align(U64 index, const Clock::time_point& now, bool& progressed);
-    bool hasEmptyInput(const Node& node) const;
-    bool bubble(U64 index, bool whole);
-    bool isRunnable(U64 index,
+    bool isCurrent(const Domain& domain, U64 index) const;
+    bool isFresh(const Domain& domain, const Node& node, U64 slot) const;
+    bool isAvailable(const Domain& domain, const Node& node, U64 slot) const;
+    bool isHeld(const Domain& domain, U64 index, const Clock::time_point& now) const;
+    const Stamp& stampOf(const Domain& domain, U64 index) const;
+    bool align(Domain& domain, U64 index, const Clock::time_point& now, bool& progressed);
+    bool hasEmptyInput(const Domain& domain, const Node& node) const;
+    bool bubble(Domain& domain, U64 index, bool whole);
+    bool isRunnable(Domain& domain,
+                    U64 index,
                     const std::vector<U8>& readyNodes,
                     const std::vector<U8>& acceptInputNodes,
                     const Clock::time_point& now,
                     bool& progressed);
-    void project(U64 index);
-    bool advance(const RuntimeSegment& segment,
+    void project(Domain& domain, U64 index);
+    bool advance(Domain& domain,
+                 const RuntimeSegment& segment,
                  const std::unordered_set<std::string>& skippedModules,
                  const std::unordered_set<std::string>& stalledModules,
                  const Clock::time_point& now);
-    void settle(Node& node);
-    std::chrono::milliseconds idleTimeout(const Clock::time_point& cycleStart);
+    void settle(Domain& domain, Node& node);
+    Clock::time_point domainIdleDeadline(Domain& domain, const Clock::time_point& cycleStart);
+
+    std::mutex stateMutex;
+    std::shared_mutex topologyMutex;
+    std::mutex surfaceMutex;
+
+    std::atomic_flag computeHalt = ATOMIC_FLAG_INIT;
+    std::atomic_flag presentHalt = ATOMIC_FLAG_INIT;
+    std::atomic<U64> readRequests{0};
+    std::atomic<bool> presentable{false};
+    std::mutex handoffMutex;
+    std::condition_variable handoffCond;
+    std::mutex presentWaitMutex;
+    std::condition_variable presentWaitCond;
+    std::atomic<bool> stopping{false};
+    std::atomic<bool> started{false};
+    std::atomic<bool> pausing{false};
+    std::atomic<U64> generation{0};
+    std::weak_ptr<Viewport::Generic> viewport;
+
+    std::mutex workerMutex;
+    std::condition_variable workerCond;
+    std::condition_variable quiesceCond;
+    std::atomic<bool> workerQuiesceFlag{false};
+    bool workerQuiesceRequested = false;
+    bool workerShutdown = false;
+    U64 activeWorkerCount = 0;
+    std::vector<std::unique_ptr<Worker>> workers;
+
+    std::mutex errorMutex;
+    std::deque<PendingError> pendingErrors;
+
+    std::unordered_map<std::string, std::shared_ptr<Module>> modules;
+    std::vector<std::shared_ptr<Domain>> domains;
+    std::vector<std::unique_ptr<BoundaryChannel>> channels;
+    std::vector<std::string> presentModules;
+
+    static constexpr std::chrono::milliseconds throttleInterval{100};
 };
+
+SynchronousScheduler::~SynchronousScheduler() {
+    stopping.store(true, std::memory_order_release);
+    started.store(false, std::memory_order_release);
+    stopWorkers();
+}
 
 Result SynchronousScheduler::create() {
     JST_DEBUG("[SCHEDULER_SYNCHRONOUS] Creating scheduler.");
     stopping.store(false, std::memory_order_release);
+    started.store(false, std::memory_order_release);
+
     if (instance) {
         std::shared_ptr<Viewport::Generic> instanceViewport;
         JST_CHECK(instance->viewportGet(instanceViewport));
         viewport = instanceViewport;
     }
+
     return Result::SUCCESS;
 }
 
 Result SynchronousScheduler::destroy() {
-    JST_CHECK(lockState([&]{
+    {
+        std::lock_guard stateLock(stateMutex);
+        stopping.store(true, std::memory_order_release);
+        started.store(false, std::memory_order_release);
+        stopWorkers();
+    }
+
+    JST_CHECK(lockState([&] {
         JST_DEBUG("[SCHEDULER_SYNCHRONOUS] Destroying scheduler.");
 
-        // Destroy runtimes in reverse order.
-
         Result result = Result::SUCCESS;
-        for (auto& segment : std::ranges::reverse_view(runtimes)) {
-            if (segment.runtime) {
-                const auto destroyResult = segment.runtime->destroy();
-                if (result == Result::SUCCESS && 
-                    destroyResult != Result::SUCCESS &&
-                    destroyResult != Result::RELOAD) {
-                    result = destroyResult;
+        for (auto& domain : std::ranges::reverse_view(domains)) {
+            for (auto& segment : std::ranges::reverse_view(domain->runtimes)) {
+                if (segment.runtime) {
+                    const auto destroyResult = segment.runtime->destroy();
+                    if (result == Result::SUCCESS &&
+                        destroyResult != Result::SUCCESS &&
+                        destroyResult != Result::RELOAD) {
+                        result = destroyResult;
+                    }
                 }
             }
+            domain->runtimes.clear();
         }
 
-        runtimes.clear();
-        nodes.clear();
-        sourceNodes.clear();
+        domains.clear();
+        channels.clear();
         presentModules.clear();
-        settledModules.clear();
-        settledTimings.clear();
-        selectedNodes.clear();
-        projectedStamps.clear();
         modules.clear();
+        clearPendingErrors();
 
         return result;
     }));
@@ -249,14 +351,56 @@ Result SynchronousScheduler::destroy() {
 }
 
 Result SynchronousScheduler::start() {
-    stopping.store(false, std::memory_order_release);
-    clearPresentRequest();
+    std::lock_guard stateLock(stateMutex);
+
+    quiesceWorkers();
+    haltAll();
+
+    struct ResumeGuard {
+        SynchronousScheduler& scheduler;
+        U64 domainCount = 0;
+
+        ~ResumeGuard() {
+            scheduler.resumeAll();
+            scheduler.resumeWorkers(domainCount);
+        }
+    } resumeGuard{*this, 0};
+
+    U64 domainCount = 0;
+    {
+        std::unique_lock topoLock(topologyMutex);
+        domainCount = domains.size();
+    }
 
     {
-        auto lock = exclusiveSharedLock();
-        presentSync = false;
-        computeSync = false;
+        std::lock_guard lock(workerMutex);
+        workerShutdown = false;
     }
+
+    if (domainCount > 1) {
+        JST_CHECK(syncWorkerCount(domainCount - 1));
+    }
+
+    {
+        std::unique_lock topoLock(topologyMutex);
+        stopping.store(false, std::memory_order_release);
+        started.store(true, std::memory_order_release);
+        incrementGeneration();
+        domainCount = domains.size();
+
+        for (const auto& domain : domains) {
+            clearDomainPresentRequest(*domain);
+            {
+                std::lock_guard lock(domain->sharedMutex);
+                domain->presentSync = false;
+                domain->computeSync = false;
+            }
+            domain->errored.store(false, std::memory_order_release);
+        }
+    }
+
+    clearPendingErrors();
+    resumeGuard.domainCount = domainCount;
 
     Scheduler::Context::NotifyPendingCompute();
 
@@ -265,10 +409,33 @@ Result SynchronousScheduler::start() {
 
 Result SynchronousScheduler::stop() {
     stopping.store(true, std::memory_order_release);
-    clearPresentRequest();
-    notifyCompute();
-    notifyPresent();
+    started.store(false, std::memory_order_release);
+
+    wakeAllHandoffs();
+    notifyPresentWaiters();
+    workerCond.notify_all();
     Scheduler::Context::NotifyPendingCompute();
+
+    if (activeSchedulerCall == this) {
+        return Result::SUCCESS;
+    }
+
+    std::lock_guard stateLock(stateMutex);
+
+    stopping.store(true, std::memory_order_release);
+    started.store(false, std::memory_order_release);
+
+    {
+        std::shared_lock topoLock(topologyMutex, std::try_to_lock);
+        if (topoLock.owns_lock()) {
+            for (const auto& domain : domains) {
+                clearDomainPresentRequest(*domain);
+                domain->computeCond.notify_all();
+            }
+        }
+    }
+
+    stopWorkers();
 
     return Result::SUCCESS;
 }
@@ -279,12 +446,17 @@ Result SynchronousScheduler::pause() {
         pausing.store(true, std::memory_order_release);
     }
     handoffCond.notify_all();
+    Scheduler::Context::NotifyPendingCompute();
 
     return Result::SUCCESS;
 }
 
 Result SynchronousScheduler::resume() {
     pausing.store(false, std::memory_order_release);
+    {
+        std::lock_guard lock(workerMutex);
+    }
+    workerCond.notify_all();
     Scheduler::Context::NotifyPendingCompute();
 
     return Result::SUCCESS;
@@ -304,7 +476,8 @@ Result SynchronousScheduler::add(const std::shared_ptr<Module>& module) {
         JST_CHECK(ctx->scheduler()->presentInitialize());
     }
 
-    JST_CHECK(lockState([&]{
+    bool inserted = false;
+    const Result addResult = lockState([&] {
         if (modules.contains(module->name())) {
             JST_ERROR("[SCHEDULER_SYNCHRONOUS] Module '{}' already exists.", module->name());
             return Result::ERROR;
@@ -333,14 +506,23 @@ Result SynchronousScheduler::add(const std::shared_ptr<Module>& module) {
             return result;
         }
 
+        inserted = true;
+
         return Result::SUCCESS;
-    }));
+    });
+
+    if (addResult != Result::SUCCESS) {
+        if (inserted) {
+            (void)remove(module);
+        }
+        return addResult;
+    }
 
     return Result::SUCCESS;
 }
 
 Result SynchronousScheduler::remove(const std::shared_ptr<Module>& module) {
-    JST_CHECK(lockState([&]{
+    JST_CHECK(lockState([&] {
         if (!modules.contains(module->name())) {
             return Result::SUCCESS;
         }
@@ -348,12 +530,7 @@ Result SynchronousScheduler::remove(const std::shared_ptr<Module>& module) {
         modules.erase(module->name());
         const Result orderResult = this->rebuildOrder();
         if (orderResult != Result::SUCCESS) {
-            for (auto& segment : std::ranges::reverse_view(runtimes)) {
-                if (segment.runtime) {
-                    segment.runtime->destroy();
-                }
-            }
-            runtimes.clear();
+            destroyRuntimes();
             return orderResult;
         }
         JST_CHECK(this->rebuildRuntimes());
@@ -365,18 +542,14 @@ Result SynchronousScheduler::remove(const std::shared_ptr<Module>& module) {
 }
 
 Result SynchronousScheduler::reload(const std::shared_ptr<Module>&) {
-    JST_CHECK(lockState([&]{
+    JST_CHECK(lockState([&] {
         const Result orderResult = this->rebuildOrder();
         if (orderResult != Result::SUCCESS) {
-            for (auto& segment : std::ranges::reverse_view(runtimes)) {
-                if (segment.runtime) {
-                    segment.runtime->destroy();
-                }
-            }
-            runtimes.clear();
+            destroyRuntimes();
             return orderResult;
         }
         JST_CHECK(this->rebuildRuntimes());
+
         return Result::SUCCESS;
     }));
 
@@ -396,21 +569,48 @@ Result SynchronousScheduler::read(const std::function<Result()>& fn) {
         return Result::SUCCESS;
     }
 
+    SchedulerCallScope callScope(this);
+
     struct ReadRequest {
         SynchronousScheduler& scheduler;
-        explicit ReadRequest(SynchronousScheduler& scheduler) : scheduler(scheduler) { scheduler.requestRead(); }
-        ~ReadRequest() { scheduler.clearReadRequest(); }
+        explicit ReadRequest(SynchronousScheduler& scheduler) : scheduler(scheduler) {
+            scheduler.requestRead();
+        }
+        ~ReadRequest() {
+            scheduler.clearReadRequest();
+        }
     } request(*this);
 
     const auto deadline = Clock::now() + kReadWait;
 
     while (true) {
         {
-            auto dataLock = trySharedDataLock();
-            auto lock = dataLock.owns_lock() ? tryExclusiveSharedLock() : std::unique_lock<std::mutex>();
+            std::shared_lock topoLock(topologyMutex, std::try_to_lock);
+            if (topoLock.owns_lock()) {
+                std::vector<std::shared_lock<std::shared_mutex>> dataLocks;
+                std::vector<std::unique_lock<std::mutex>> sharedLocks;
+                dataLocks.reserve(domains.size());
+                sharedLocks.reserve(domains.size());
 
-            if (lock.owns_lock()) {
-                return fn();
+                bool acquiredAll = true;
+                for (const auto& domain : domains) {
+                    std::shared_lock dataLock(domain->dataMutex, std::try_to_lock);
+                    if (!dataLock.owns_lock()) {
+                        acquiredAll = false;
+                        break;
+                    }
+                    std::unique_lock sharedLock(domain->sharedMutex, std::try_to_lock);
+                    if (!sharedLock.owns_lock()) {
+                        acquiredAll = false;
+                        break;
+                    }
+                    dataLocks.push_back(std::move(dataLock));
+                    sharedLocks.push_back(std::move(sharedLock));
+                }
+
+                if (acquiredAll) {
+                    return fn();
+                }
             }
         }
 
@@ -421,6 +621,7 @@ Result SynchronousScheduler::read(const std::function<Result()>& fn) {
 }
 
 Result SynchronousScheduler::present(std::unordered_set<std::string>& failedModules) {
+    SchedulerCallScope callScope(this);
     failedModules.clear();
 
     if (isStopping() || isPresentHalted() || !presentable.load(std::memory_order_acquire)) {
@@ -428,71 +629,164 @@ Result SynchronousScheduler::present(std::unordered_set<std::string>& failedModu
     }
 
     JST_CHECK(capture(failedModules));
+
     return submit(failedModules);
 }
 
 Result SynchronousScheduler::capture(std::unordered_set<std::string>& failedModules) {
     const auto deadline = Clock::now() + kPresentWait;
 
-    while (true) {
-        {
-            auto dataLock = trySharedDataLock();
-            auto lock = dataLock.owns_lock() ? tryExclusiveSharedLock() : std::unique_lock<std::mutex>();
+    U64 localGeneration = 0;
+    std::vector<std::shared_ptr<Domain>> surfaceDomains;
+    {
+        std::shared_lock topoLock(topologyMutex, std::try_to_lock);
+        if (!topoLock.owns_lock() || isStopping() || isPresentHalted()) {
+            return Result::SUCCESS;
+        }
 
-            if (lock.owns_lock() && !isComputeActive()) {
-                if (presentModules.empty() || isStopping() || isPresentHalted()) {
-                    clearPresentRequest();
+        localGeneration = currentGeneration();
+        for (const auto& domain : domains) {
+            if (!domain->presentModules.empty()) {
+                surfaceDomains.push_back(domain);
+            }
+        }
+    }
+
+    if (surfaceDomains.empty()) {
+        return Result::SUCCESS;
+    }
+
+    std::vector<U8> captured(surfaceDomains.size(), 0);
+    U64 remaining = surfaceDomains.size();
+
+    struct RequestWithdrawGuard {
+        SynchronousScheduler& scheduler;
+        const std::vector<std::shared_ptr<Domain>>& domains;
+        const std::vector<U8>& captured;
+
+        ~RequestWithdrawGuard() {
+            for (U64 i = 0; i < domains.size(); ++i) {
+                if (captured[i] == 0) {
+                    scheduler.clearDomainPresentRequest(*domains[i]);
+                }
+            }
+        }
+    } withdrawGuard{*this, surfaceDomains, captured};
+
+    bool firstPass = true;
+
+    while (remaining > 0) {
+        if (!firstPass && Clock::now() >= deadline) {
+            wakePresent();
+            return Result::SUCCESS;
+        }
+        firstPass = false;
+
+        bool madeProgress = false;
+        {
+            std::shared_lock topoLock(topologyMutex, std::try_to_lock);
+            if (!topoLock.owns_lock() || isStopping() || isPresentHalted() ||
+                currentGeneration() != localGeneration) {
+                return Result::SUCCESS;
+            }
+
+            for (U64 i = 0; i < surfaceDomains.size(); ++i) {
+                if (captured[i] != 0) {
+                    continue;
+                }
+
+                auto& domain = *surfaceDomains[i];
+                std::shared_lock dataLock(domain.dataMutex, std::try_to_lock);
+                std::unique_lock sharedLock = dataLock.owns_lock()
+                    ? std::unique_lock(domain.sharedMutex, std::try_to_lock)
+                    : std::unique_lock<std::mutex>();
+
+                if (!sharedLock.owns_lock() || domain.computeSync) {
+                    continue;
+                }
+
+                if (isStopping() || isPresentHalted()) {
                     return Result::SUCCESS;
                 }
 
-                setPresentActive();
-                clearPresentRequest();
+                domain.presentSync = true;
+                clearDomainPresentRequest(domain);
 
-                Result res = Result::SUCCESS;
+                struct CaptureGuard {
+                    Domain& domain;
+                    std::unique_lock<std::mutex>& sharedLock;
+                    std::shared_lock<std::shared_mutex>& dataLock;
 
-                for (const auto& name : presentModules) {
+                    ~CaptureGuard() {
+                        domain.presentSync = false;
+                        if (sharedLock.owns_lock()) {
+                            sharedLock.unlock();
+                        }
+                        if (dataLock.owns_lock()) {
+                            dataLock.unlock();
+                        }
+                        domain.computeCond.notify_all();
+                    }
+                } captureGuard{domain, sharedLock, dataLock};
+
+                Result result = Result::SUCCESS;
+                for (const auto& name : domain.presentModules) {
                     const auto& mod = modules.at(name);
-                    res = mod->context()->scheduler()->presentCapture();
-                    if (res != Result::SUCCESS && res != Result::RELOAD) {
+                    result = mod->context()->scheduler()->presentCapture();
+                    if (result != Result::SUCCESS && result != Result::RELOAD) {
                         failedModules.insert(name);
                         break;
                     }
                 }
 
-                clearPresentActive();
+                captured[i] = 1;
+                remaining -= 1;
+                madeProgress = true;
 
-                if (res != Result::SUCCESS && res != Result::RELOAD) {
-                    return res;
+                if (result != Result::SUCCESS && result != Result::RELOAD) {
+                    return result;
                 }
+            }
 
+            if (remaining == 0) {
                 break;
+            }
+
+            if (Clock::now() >= deadline || isStopping() || isPresentHalted()) {
+                topoLock.unlock();
+                wakePresent();
+                return Result::SUCCESS;
+            }
+
+            for (U64 i = 0; i < surfaceDomains.size(); ++i) {
+                if (captured[i] == 0) {
+                    requestDomainPresentEntry(*surfaceDomains[i]);
+                }
             }
         }
 
-        if (!waitForPresentTurn(deadline)) {
-            clearPresentRequest();
+        if (!madeProgress && !waitForPresentTurn(deadline)) {
             wakePresent();
             return Result::SUCCESS;
         }
     }
 
-    notifyCompute();
-
     return Result::SUCCESS;
 }
 
 Result SynchronousScheduler::submit(std::unordered_set<std::string>& failedModules) {
-    std::unique_lock lock(surfaceMutex, std::try_to_lock);
-    if (!lock.owns_lock() || isStopping() || isPresentHalted()) {
+    std::unique_lock surfaceLock(surfaceMutex, std::try_to_lock);
+    std::shared_lock topoLock(topologyMutex, std::try_to_lock);
+    if (!surfaceLock.owns_lock() || !topoLock.owns_lock() || isStopping() || isPresentHalted()) {
         return Result::SUCCESS;
     }
 
     for (const auto& name : presentModules) {
         const auto& mod = modules.at(name);
-        const Result res = mod->context()->scheduler()->presentSubmit();
-        if (res != Result::SUCCESS && res != Result::RELOAD) {
+        const Result result = mod->context()->scheduler()->presentSubmit();
+        if (result != Result::SUCCESS && result != Result::RELOAD) {
             failedModules.insert(name);
-            return res;
+            return result;
         }
     }
 
@@ -500,7 +794,15 @@ Result SynchronousScheduler::submit(std::unordered_set<std::string>& failedModul
 }
 
 Result SynchronousScheduler::compute(std::unordered_set<std::string>& failedModules) {
+    SchedulerCallScope callScope(this);
     failedModules.clear();
+
+    {
+        Result pendingResult = Result::SUCCESS;
+        if (consumePendingError(pendingResult, failedModules)) {
+            return pendingResult;
+        }
+    }
 
     if (isComputeHalted()) {
         waitComputeHalt();
@@ -508,13 +810,113 @@ Result SynchronousScheduler::compute(std::unordered_set<std::string>& failedModu
     }
 
     if (isStopping()) {
-        clearPresentRequest();
+        std::shared_lock topoLock(topologyMutex, std::try_to_lock);
+        if (topoLock.owns_lock()) {
+            clearAllPresentRequestsLocked();
+        }
         return Result::SUCCESS;
     }
 
     if (paused()) {
         return Result::SUCCESS;
     }
+
+    const bool threaded = started.load(std::memory_order_acquire);
+
+    if (threaded) {
+        JST_LOG_LAST_ERROR().clear();
+        bool progressed = false;
+        Clock::time_point deadline = Clock::time_point::max();
+        const Result result = computeDomain(0, failedModules, true, false, progressed, deadline);
+        if (result != Result::SUCCESS) {
+            return result;
+        }
+
+        Result pendingResult = Result::SUCCESS;
+        if (consumePendingError(pendingResult, failedModules)) {
+            return pendingResult;
+        }
+
+        return Result::SUCCESS;
+    }
+
+    // Serial stepping mode (when start() was not called).
+
+    U64 domainCount = 0;
+    U64 serialGeneration = 0;
+    {
+        std::shared_lock topoLock(topologyMutex);
+        if (started.load(std::memory_order_acquire)) {
+            return Result::SUCCESS;
+        }
+        serialGeneration = currentGeneration();
+        domainCount = domains.size();
+    }
+
+    if (domainCount == 0) {
+        return Result::SUCCESS;
+    }
+
+    bool anyProgressed = false;
+    Clock::time_point minDeadline = Clock::time_point::max();
+
+    for (U64 domainIndex = 0; domainIndex < domainCount; ++domainIndex) {
+        if (started.load(std::memory_order_acquire) || currentGeneration() != serialGeneration) {
+            break;
+        }
+
+        bool domainProgressed = false;
+        Clock::time_point domainDeadline = Clock::time_point::max();
+        const Result result = computeDomain(domainIndex,
+                                            failedModules,
+                                            false,
+                                            true,
+                                            domainProgressed,
+                                            domainDeadline);
+        anyProgressed |= domainProgressed;
+        minDeadline = std::min(minDeadline, domainDeadline);
+
+        if (result != Result::SUCCESS) {
+            if (anyProgressed) {
+                ReportComputeProgress();
+            }
+            return result;
+        }
+
+        if (isStopping() || isComputeHalted() || paused() ||
+            started.load(std::memory_order_acquire) || currentGeneration() != serialGeneration) {
+            break;
+        }
+    }
+
+    if (anyProgressed) {
+        ReportComputeProgress();
+        return Result::SUCCESS;
+    }
+
+    if (isStopping()) {
+        std::shared_lock topoLock(topologyMutex, std::try_to_lock);
+        if (topoLock.owns_lock()) {
+            clearAllPresentRequestsLocked();
+        }
+        return Result::SUCCESS;
+    }
+
+    if (minDeadline < Clock::time_point::max()) {
+        ReportComputeDeadline(minDeadline);
+    }
+
+    return Result::SUCCESS;
+}
+
+Result SynchronousScheduler::computeDomain(const U64 domainIndex,
+                                           std::unordered_set<std::string>& failedModules,
+                                           const bool reportRound,
+                                           const bool serialMode,
+                                           bool& domainProgressed,
+                                           Clock::time_point& domainDeadline) {
+    domainProgressed = false;
+    domainDeadline = Clock::time_point::max();
 
     // Phase 1: Snapshot source modules.
 
@@ -524,30 +926,47 @@ Result SynchronousScheduler::compute(std::unordered_set<std::string>& failedModu
         bool async;
     };
 
+    std::shared_ptr<Domain> domain;
     std::vector<SourcePoll> localSourceModules;
     std::vector<U8> readyNodes;
     std::vector<U8> acceptInputNodes;
-    U64 localGeneration;
-    U64 localRuntimeCount;
+    U64 localGeneration = 0;
+    U64 localRuntimeCount = 0;
     {
-        auto lock = sharedDataLock();
+        std::shared_lock topoLock(topologyMutex);
 
-        localRuntimeCount = runtimes.size();
+        if (isComputeHalted() || isWorkerQuiesceRequested() || domainIndex >= domains.size()) {
+            return Result::SUCCESS;
+        }
+
+        if (serialMode && started.load(std::memory_order_acquire)) {
+            return Result::SUCCESS;
+        }
+
+        domain = domains[domainIndex];
+        localGeneration = currentGeneration();
+
+        std::shared_lock dataLock(domain->dataMutex);
+
+        localRuntimeCount = domain->runtimes.size();
         if (localRuntimeCount == 0) {
             return Result::SUCCESS;
         }
 
-        if (isComputeHalted()) {
+        if (isComputeHalted() || isWorkerQuiesceRequested()) {
             return Result::SUCCESS;
         }
 
-        localGeneration = currentGeneration();
-        readyNodes.assign(nodes.size(), 0);
-        acceptInputNodes.assign(nodes.size(), 1);
+        readyNodes.assign(domain->nodes.size(), 0);
+        acceptInputNodes.assign(domain->nodes.size(), 1);
 
-        for (const auto index : sourceNodes) {
-            if (!nodes[index].settled) {
-                localSourceModules.push_back({index, modules.at(nodes[index].name), nodes[index].async});
+        for (const auto index : domain->sourceNodes) {
+            if (!domain->nodes[index].settled) {
+                localSourceModules.push_back({
+                    index,
+                    modules.at(domain->nodes[index].name),
+                    domain->nodes[index].async,
+                });
             }
         }
     }
@@ -559,15 +978,16 @@ Result SynchronousScheduler::compute(std::unordered_set<std::string>& failedModu
         const auto& mod = entry.module;
 
         if (isStopping()) {
-            clearPresentRequest();
+            clearDomainPresentRequest(*domain);
             return Result::SUCCESS;
         }
 
-        if (isComputeHalted()) {
+        if (isComputeHalted() || isWorkerQuiesceRequested()) {
             return Result::SUCCESS;
         }
 
-        if (currentGeneration() != localGeneration || paused()) {
+        if (currentGeneration() != localGeneration || paused() ||
+            (serialMode && started.load(std::memory_order_acquire))) {
             return Result::SUCCESS;
         }
 
@@ -583,34 +1003,47 @@ Result SynchronousScheduler::compute(std::unordered_set<std::string>& failedModu
         }
 
         if (entry.async) {
-            acceptInputNodes[index] = ctx->scheduler()->bufferAcceptsInput() ? 1 : 0;
+            try {
+                acceptInputNodes[index] = ctx->scheduler()->bufferAcceptsInput() ? 1 : 0;
+            } catch (...) {
+                failedModules.insert(mod->name());
+                throw;
+            }
 
-            if (isComputeHalted()) {
+            if (isComputeHalted() || isWorkerQuiesceRequested()) {
                 return Result::SUCCESS;
             }
 
-            if (currentGeneration() != localGeneration || paused()) {
+            if (currentGeneration() != localGeneration || paused() ||
+                (serialMode && started.load(std::memory_order_acquire))) {
                 return Result::SUCCESS;
             }
         }
 
-        const auto& res = ctx->scheduler()->hasPendingCompute();
+        Result result = Result::SUCCESS;
+        try {
+            result = ctx->scheduler()->hasPendingCompute();
+        } catch (...) {
+            failedModules.insert(mod->name());
+            throw;
+        }
 
-        if (isComputeHalted()) {
+        if (isComputeHalted() || isWorkerQuiesceRequested()) {
             return Result::SUCCESS;
         }
 
-        if (currentGeneration() != localGeneration || paused()) {
+        if (currentGeneration() != localGeneration || paused() ||
+            (serialMode && started.load(std::memory_order_acquire))) {
             return Result::SUCCESS;
         }
 
-        if (res == Result::YIELD || res == Result::TIMEOUT) {
+        if (result == Result::YIELD || result == Result::TIMEOUT) {
             continue;
         }
 
-        if (res != Result::SUCCESS && res != Result::RELOAD) {
+        if (result != Result::SUCCESS && result != Result::RELOAD) {
             failedModules.insert(mod->name());
-            return res;
+            return result;
         }
 
         readyNodes[index] = 1;
@@ -618,54 +1051,73 @@ Result SynchronousScheduler::compute(std::unordered_set<std::string>& failedModu
 
     // Phase 3: Execute runnable modules with priority yield mechanism.
 
-    Result res = Result::SUCCESS;
-    skippedModules.clear();
-    stalledModules.clear();
+    Result result = Result::SUCCESS;
+    std::unordered_set<std::string> skippedModules;
+    std::unordered_set<std::string> stalledModules;
     bool progressed = false;
-    bool started = false;
+    bool cycleStarted = false;
     const auto now = Clock::now();
 
     {
-        auto lock = sharedDataLock();
-        touch();
+        std::shared_lock topoLock(topologyMutex);
+        if (currentGeneration() != localGeneration || isComputeHalted() || isWorkerQuiesceRequested() ||
+            (serialMode && started.load(std::memory_order_acquire))) {
+            return Result::SUCCESS;
+        }
+        std::unique_lock dataLock(domain->dataMutex);
+        touch(*domain);
     }
 
-    for (U64 i = 0; i < localRuntimeCount; i++) {
+    for (U64 i = 0; i < localRuntimeCount; ++i) {
         std::vector<std::string> pendingModules;
 
         // Priority Yield: Check if present or a reader wants in before each segment.
 
-        if (isPresentRequested() || isReadRequested()) {
-            yieldToWaiters(started);
+        if (domain->presentWantsIn.load(std::memory_order_acquire) || isReadRequested()) {
+            yieldToWaiters(*domain, cycleStarted);
 
             if (isStopping()) {
                 return Result::SUCCESS;
             }
 
-            if (isComputeHalted() || (!started && paused())) {
+            if (isComputeHalted() || isWorkerQuiesceRequested() ||
+                domain->retired.load(std::memory_order_acquire) ||
+                (!cycleStarted && paused()) ||
+                (serialMode && started.load(std::memory_order_acquire))) {
                 return Result::SUCCESS;
             }
         }
 
         {
-            std::unique_lock dataLock(dataMutex);
-
-            if (currentGeneration() != localGeneration || (!started && paused())) {
+            std::shared_lock topoLock(topologyMutex);
+            if (currentGeneration() != localGeneration || (!cycleStarted && paused()) ||
+                (serialMode && started.load(std::memory_order_acquire))) {
                 return Result::SUCCESS;
             }
 
-            if (isComputeHalted() || nodes.empty()) {
+            if (isComputeHalted() || isWorkerQuiesceRequested() || domain->nodes.empty()) {
                 return Result::SUCCESS;
             }
 
-            const auto& segment = runtimes[i];
+            std::unique_lock dataLock(domain->dataMutex);
+
+            if (currentGeneration() != localGeneration || (!cycleStarted && paused()) ||
+                (serialMode && started.load(std::memory_order_acquire))) {
+                return Result::SUCCESS;
+            }
+
+            if (isComputeHalted() || isWorkerQuiesceRequested() || domain->nodes.empty()) {
+                return Result::SUCCESS;
+            }
+
+            const auto& segment = domain->runtimes[i];
             pendingModules.reserve(segment.nodes.size());
 
             for (const auto index : segment.nodes) {
-                if (isRunnable(index, readyNodes, acceptInputNodes, now, progressed)) {
-                    selectedNodes[index] = 1;
-                    project(index);
-                    pendingModules.push_back(nodes[index].name);
+                if (isRunnable(*domain, index, readyNodes, acceptInputNodes, now, progressed)) {
+                    domain->selectedNodes[index] = 1;
+                    project(*domain, index);
+                    pendingModules.push_back(domain->nodes[index].name);
                 }
             }
 
@@ -673,46 +1125,60 @@ Result SynchronousScheduler::compute(std::unordered_set<std::string>& failedModu
                 continue;
             }
 
-            const auto clearSelection = [&]() {
-                for (const auto index : segment.nodes) {
-                    selectedNodes[index] = 0;
-                    if (nodes[index].async) {
-                        modules.at(nodes[index].name)->context()->scheduler()->setBufferHasInput(true);
-                    }
-                }
-            };
+            struct SegmentGuard {
+                Domain& domain;
+                const RuntimeSegment& segment;
+                const std::unordered_map<std::string, std::shared_ptr<Module>>& modules;
 
-            auto lock = exclusiveSharedLock();
-            waitForPresentToFinish(lock);
+                ~SegmentGuard() {
+                    for (const auto index : segment.nodes) {
+                        domain.selectedNodes[index] = 0;
+                        if (domain.nodes[index].async) {
+                            modules.at(domain.nodes[index].name)->context()->scheduler()->setBufferHasInput(true);
+                        }
+                    }
+                    domain.computeSync = false;
+                }
+            } segmentGuard{*domain, segment, modules};
+
+            std::unique_lock sharedLock(domain->sharedMutex);
+            waitForPresentToFinish(*domain, sharedLock);
 
             if (isStopping()) {
-                clearSelection();
-                clearPresentRequest();
+                clearDomainPresentRequest(*domain);
                 return Result::SUCCESS;
             }
 
-            if (isComputeHalted()) {
-                clearSelection();
+            if (isComputeHalted() || isWorkerQuiesceRequested()) {
                 return Result::SUCCESS;
             }
 
-            setComputeActive();
+            domain->computeSync = true;
+            cycleStarted = true;
 
-            started = true;
-            res = segment.runtime->compute(pendingModules, skippedModules, stalledModules, failedModules);
-
-            if (res == Result::SUCCESS) {
-                progressed |= advance(segment, skippedModules, stalledModules, now);
+            try {
+                result = segment.runtime->compute(pendingModules,
+                                                  skippedModules,
+                                                  stalledModules,
+                                                  failedModules);
+            } catch (...) {
+                if (failedModules.empty()) {
+                    for (const auto& name : pendingModules) {
+                        failedModules.insert(name);
+                    }
+                }
+                throw;
             }
 
-            clearSelection();
-            clearComputeActive();
+            if (result == Result::SUCCESS) {
+                progressed |= advance(*domain, segment, skippedModules, stalledModules, now);
+            }
         }
 
-        notifyPresent();
+        notifyPresentWaiters();
 
-        if (res != Result::SUCCESS) {
-            if (res == Result::ERROR && failedModules.empty()) {
+        if (result != Result::SUCCESS) {
+            if (result == Result::ERROR && failedModules.empty()) {
                 for (const auto& name : pendingModules) {
                     failedModules.insert(name);
                 }
@@ -721,22 +1187,314 @@ Result SynchronousScheduler::compute(std::unordered_set<std::string>& failedModu
         }
     }
 
-    if (progressed) {
+    domainProgressed = progressed;
+
+    if (reportRound && progressed) {
         ReportComputeProgress();
     }
 
-    if (res != Result::SUCCESS || progressed) {
-        return res;
+    if (result != Result::SUCCESS || progressed) {
+        return result;
     }
 
     if (isStopping()) {
-        clearPresentRequest();
+        clearDomainPresentRequest(*domain);
         return Result::SUCCESS;
     }
 
-    ReportComputeDeadline(Clock::now() + idleTimeout(now));
+    {
+        std::shared_lock topoLock(topologyMutex);
+        if (currentGeneration() == localGeneration) {
+            domainDeadline = domainIdleDeadline(*domain, now);
+        }
+    }
+
+    if (reportRound && domainDeadline < Clock::time_point::max()) {
+        ReportComputeDeadline(domainDeadline);
+    }
 
     return Result::SUCCESS;
+}
+
+void SynchronousScheduler::workerLoop(Worker& worker) {
+    SchedulerCallScope callScope(this);
+
+    while (true) {
+        U64 domainIndex = kNoDomain;
+        {
+            std::unique_lock lock(workerMutex);
+            if (worker.active) {
+                worker.active = false;
+                activeWorkerCount -= 1;
+                if (activeWorkerCount == 0) {
+                    quiesceCond.notify_all();
+                }
+            }
+
+            workerCond.wait(lock, [&] {
+                if (workerShutdown) {
+                    return true;
+                }
+                if (workerQuiesceRequested || pausing.load(std::memory_order_acquire) || isStopping()) {
+                    return false;
+                }
+                return worker.assignedDomain.load(std::memory_order_acquire) != kNoDomain;
+            });
+
+            if (workerShutdown) {
+                return;
+            }
+
+            domainIndex = worker.assignedDomain.load(std::memory_order_acquire);
+            worker.active = true;
+            activeWorkerCount += 1;
+        }
+
+        while (!isStopping() && !paused() && !isWorkerQuiesceRequested()) {
+            const U64 epoch = BeginComputeRound();
+
+            std::unordered_set<std::string> failedModules;
+            U64 domainGeneration = 0;
+            bool domainErrored = false;
+
+            {
+                std::shared_lock topoLock(topologyMutex);
+                domainGeneration = currentGeneration();
+                if (domainIndex >= domains.size()) {
+                    break;
+                }
+                if (domains[domainIndex]->errored.load(std::memory_order_acquire)) {
+                    domainErrored = true;
+                }
+            }
+
+            if (domainErrored) {
+                std::unique_lock lock(workerMutex);
+                if (worker.active) {
+                    worker.active = false;
+                    activeWorkerCount -= 1;
+                    if (activeWorkerCount == 0) {
+                        quiesceCond.notify_all();
+                    }
+                }
+
+                workerCond.wait(lock, [&] {
+                    return workerShutdown ||
+                           workerQuiesceRequested ||
+                           isStopping() ||
+                           currentGeneration() != domainGeneration;
+                });
+
+                if (workerShutdown) {
+                    return;
+                }
+                break;
+            }
+
+            JST_LOG_LAST_ERROR().clear();
+
+            bool progressed = false;
+            Clock::time_point deadline = Clock::time_point::max();
+            Result result = Result::SUCCESS;
+            try {
+                result = computeDomain(domainIndex,
+                                       failedModules,
+                                       true,
+                                       false,
+                                       progressed,
+                                       deadline);
+            } catch (const Result& err) {
+                result = err == Result::SUCCESS ? Result::ERROR : err;
+                if (JST_LOG_LAST_ERROR().empty()) {
+                    JST_ERROR("[SCHEDULER_SYNCHRONOUS] Worker domain {} threw result {}.", domainIndex, result);
+                }
+            } catch (const std::exception& err) {
+                result = Result::ERROR;
+                JST_ERROR("[SCHEDULER_SYNCHRONOUS] Worker domain {} threw exception: {}.", domainIndex, err.what());
+            } catch (...) {
+                result = Result::ERROR;
+                JST_ERROR("[SCHEDULER_SYNCHRONOUS] Worker domain {} threw an unknown exception.", domainIndex);
+            }
+
+            if (result != Result::SUCCESS && result != Result::RELOAD) {
+                std::string diagnostic = JST_LOG_LAST_ERROR();
+                {
+                    std::shared_lock topoLock(topologyMutex);
+                    if (domainIndex < domains.size() && currentGeneration() == domainGeneration) {
+                        auto& domain = *domains[domainIndex];
+                        domain.errored.store(true, std::memory_order_release);
+                        if (failedModules.empty()) {
+                            for (const auto& node : domain.nodes) {
+                                failedModules.insert(node.name);
+                            }
+                        }
+                    }
+                }
+                if (diagnostic.empty()) {
+                    if (!failedModules.empty()) {
+                        diagnostic = jst::fmt::format("[SCHEDULER_SYNCHRONOUS] Module '{}' failed with result {}.",
+                                                      *failedModules.begin(), result);
+                    } else {
+                        diagnostic = jst::fmt::format("[SCHEDULER_SYNCHRONOUS] Worker domain {} failed with result {}.",
+                                                      domainIndex, result);
+                    }
+                }
+                recordPendingError(result, domainGeneration, std::move(failedModules), diagnostic);
+                notifyPresentWaiters();
+                Scheduler::Context::NotifyPendingCompute();
+                continue;
+            }
+
+            if (isStopping() || paused() || isWorkerQuiesceRequested()) {
+                break;
+            }
+
+            WaitComputeRound(epoch, kWorkerIdleTimeout);
+        }
+    }
+}
+
+void SynchronousScheduler::quiesceWorkers() {
+    {
+        std::lock_guard lock(workerMutex);
+        workerQuiesceRequested = true;
+        workerQuiesceFlag.store(true, std::memory_order_release);
+    }
+
+    wakeAllHandoffs();
+    workerCond.notify_all();
+    Scheduler::Context::NotifyPendingCompute();
+
+    std::unique_lock lock(workerMutex);
+    quiesceCond.wait(lock, [&] {
+        return activeWorkerCount == 0;
+    });
+}
+
+void SynchronousScheduler::resumeWorkers(const U64 domainCount) {
+    {
+        std::lock_guard lock(workerMutex);
+        const U64 neededWorkers = domainCount > 1 ? domainCount - 1 : 0;
+        for (U64 i = 0; i < workers.size(); ++i) {
+            if (i < neededWorkers && started.load(std::memory_order_acquire) && !isStopping()) {
+                workers[i]->assignedDomain.store(i + 1, std::memory_order_release);
+            } else {
+                workers[i]->assignedDomain.store(kNoDomain, std::memory_order_release);
+            }
+        }
+        workerQuiesceRequested = false;
+        workerQuiesceFlag.store(false, std::memory_order_release);
+    }
+
+    workerCond.notify_all();
+}
+
+Result SynchronousScheduler::syncWorkerCount(const U64 neededWorkers) {
+    if (workers.size() >= neededWorkers) {
+        return Result::SUCCESS;
+    }
+
+    workers.reserve(neededWorkers);
+
+    while (workers.size() < neededWorkers) {
+        auto worker = std::make_unique<Worker>();
+        Worker* workerPtr = worker.get();
+        try {
+            worker->thread.start([this, workerPtr] {
+                workerLoop(*workerPtr);
+            });
+        } catch (const std::exception& err) {
+            JST_ERROR("[SCHEDULER_SYNCHRONOUS] Failed to start worker thread: {}.", err.what());
+            return Result::ERROR;
+        } catch (...) {
+            JST_ERROR("[SCHEDULER_SYNCHRONOUS] Failed to start worker thread.");
+            return Result::ERROR;
+        }
+        workers.push_back(std::move(worker));
+    }
+
+    return Result::SUCCESS;
+}
+
+void SynchronousScheduler::stopWorkers() {
+    {
+        std::lock_guard lock(workerMutex);
+        workerShutdown = true;
+        workerQuiesceRequested = true;
+        workerQuiesceFlag.store(true, std::memory_order_release);
+        for (const auto& worker : workers) {
+            worker->assignedDomain.store(kNoDomain, std::memory_order_release);
+        }
+    }
+
+    wakeAllHandoffs();
+    workerCond.notify_all();
+    Scheduler::Context::NotifyPendingCompute();
+
+    for (const auto& worker : workers) {
+        if (worker->thread.joinable()) {
+            worker->thread.join();
+        }
+    }
+    workers.clear();
+
+    {
+        std::lock_guard lock(workerMutex);
+        workerShutdown = false;
+        workerQuiesceRequested = false;
+        workerQuiesceFlag.store(false, std::memory_order_release);
+        activeWorkerCount = 0;
+    }
+}
+
+bool SynchronousScheduler::isWorkerQuiesceRequested() const {
+    return workerQuiesceFlag.load(std::memory_order_acquire);
+}
+
+void SynchronousScheduler::recordPendingError(const Result result,
+                                              const U64 errorGeneration,
+                                              std::unordered_set<std::string> failed,
+                                              const std::string& diagnostic) {
+    std::lock_guard lock(errorMutex);
+    for (const auto& existing : pendingErrors) {
+        if (existing.generation == errorGeneration && existing.failedModules == failed) {
+            return;
+        }
+    }
+
+    pendingErrors.push_back({
+        result,
+        errorGeneration,
+        std::move(failed),
+        diagnostic,
+    });
+}
+
+bool SynchronousScheduler::consumePendingError(Result& result,
+                                               std::unordered_set<std::string>& failedModules) {
+    std::lock_guard lock(errorMutex);
+    const U64 expectedGeneration = currentGeneration();
+
+    while (!pendingErrors.empty()) {
+        auto entry = std::move(pendingErrors.front());
+        pendingErrors.pop_front();
+
+        if (entry.generation != expectedGeneration || entry.failedModules.empty()) {
+            continue;
+        }
+
+        result = entry.result;
+        failedModules = std::move(entry.failedModules);
+        JST_LOG_LAST_ERROR() = entry.diagnostic;
+        return true;
+    }
+
+    return false;
+}
+
+void SynchronousScheduler::clearPendingErrors() {
+    std::lock_guard lock(errorMutex);
+    pendingErrors.clear();
 }
 
 std::shared_ptr<Scheduler::Impl> SynchronousSchedulerFactory() {
@@ -745,20 +1503,21 @@ std::shared_ptr<Scheduler::Impl> SynchronousSchedulerFactory() {
 
 Result SynchronousScheduler::rebuildOrder() {
     std::unordered_map<std::string, Clock::time_point> deadlines;
-    for (const auto& node : nodes) {
-        deadlines[node.name] = node.deadline;
+    for (const auto& domain : domains) {
+        for (const auto& node : domain->nodes) {
+            deadlines[node.name] = node.deadline;
+        }
     }
 
-    nodes.clear();
-    sourceNodes.clear();
+    destroyRuntimes();
+    domains.clear();
+    channels.clear();
     presentModules.clear();
-    selectedNodes.clear();
-    projectedStamps.clear();
 
     // Build adjacency lists and calculate in-degrees for topological sort.
 
     std::unordered_map<std::string, std::vector<std::string>> consumerNames;
-    std::unordered_map<std::string, size_t> inDegree;
+    std::unordered_map<std::string, std::size_t> inDegree;
 
     for (const auto& [name, _] : modules) {
         inDegree[name] = 0;
@@ -811,25 +1570,29 @@ Result SynchronousScheduler::rebuildOrder() {
         return Result::ERROR;
     }
 
-    // Lay nodes out in topological order and resolve their connections.
-
-    std::unordered_map<std::string, U64> indices;
-    nodes.resize(order.size());
-
-    for (U64 index = 0; index < order.size(); ++index) {
-        indices[order[index]] = index;
-        nodes[index].name = order[index];
+    if (order.empty()) {
+        return Result::SUCCESS;
     }
 
-    for (U64 index = 0; index < order.size(); ++index) {
-        auto& node = nodes[index];
+    // Lay out global nodes in topological order and validate contracts.
+
+    const U64 count = order.size();
+    std::unordered_map<std::string, U64> indices;
+    std::vector<Node> globalNodes(count);
+
+    for (U64 index = 0; index < count; ++index) {
+        indices[order[index]] = index;
+        globalNodes[index].name = order[index];
+    }
+
+    for (U64 index = 0; index < count; ++index) {
+        auto& node = globalNodes[index];
         const auto& mod = modules.at(node.name);
         const auto taint = mod->taint();
 
         node.async = (taint & Module::Taint::BUFFERED) != Module::Taint::CLEAN;
         node.throttled = (taint & Module::Taint::THROTTLED) != Module::Taint::CLEAN;
         node.surface = (taint & Module::Taint::SURFACE) != Module::Taint::CLEAN;
-        node.settled = settledModules.contains(node.name);
 
         if (node.async) {
             const auto& ctx = mod->context();
@@ -890,7 +1653,7 @@ Result SynchronousScheduler::rebuildOrder() {
                 if (aliasesInput) {
                     node.aliases.push_back(node.producers.size());
 
-                    auto& views = nodes[producer].views;
+                    auto& views = globalNodes[producer].views;
                     if (std::ranges::find(views, index) == views.end()) {
                         views.push_back(index);
                     }
@@ -900,31 +1663,20 @@ Result SynchronousScheduler::rebuildOrder() {
             node.producers.push_back(producer);
             node.reads.push_back(0);
 
-            auto& consumers = nodes[producer].consumers;
+            auto& consumers = globalNodes[producer].consumers;
             if (std::ranges::find(consumers, index) == consumers.end()) {
                 consumers.push_back(index);
             }
         }
 
         if (node.producers.empty()) {
-            sourceNodes.push_back(index);
             node.constant = (taint & Module::Taint::STATIC_OUTPUT) != Module::Taint::CLEAN;
-        } else if (node.async) {
-            sourceNodes.push_back(index);
         }
 
         if (node.throttled && deadlines.contains(node.name)) {
             node.deadline = deadlines.at(node.name);
         }
     }
-
-    selectedNodes.assign(nodes.size(), 0);
-    projectedStamps.resize(nodes.size());
-    heldVersions.assign(nodes.size(), 0);
-    heldValues.assign(nodes.size(), 0);
-    currentVersions.assign(nodes.size(), 0);
-    currentValues.assign(nodes.size(), 0);
-    touch();
 
     // Input mutation can invalidate retained or aliased static buffers. Disable
     // settling until the scheduler has enough alias information to prove safety.
@@ -937,7 +1689,7 @@ Result SynchronousScheduler::rebuildOrder() {
         // Derive static descendants from explicit roots. STATELESS modules only inherit
         // staticness when every input has a known static producer in this graph.
 
-        for (auto& node : nodes) {
+        for (auto& node : globalNodes) {
             if (node.async) {
                 continue;
             }
@@ -958,24 +1710,23 @@ Result SynchronousScheduler::rebuildOrder() {
                 const auto& link = entry.second;
                 return link.producer.has_value() &&
                        indices.contains(link.producer->module) &&
-                       nodes[indices.at(link.producer->module)].fixed;
+                       globalNodes[indices.at(link.producer->module)].fixed;
             });
         }
     }
 
     // Reject joins that reconverge branches across a BUFFERED boundary.
 
-    const bool hasAsyncNode = std::ranges::any_of(nodes, [](const Node& node) {
+    const bool hasAsyncNode = std::ranges::any_of(globalNodes, [](const Node& node) {
         return node.async;
     });
 
     if (hasAsyncNode) {
-        const U64 count = nodes.size();
         std::vector<std::vector<U8>> directAncestors(count, std::vector<U8>(count, 0));
         std::vector<std::vector<U8>> asyncAncestors(count, std::vector<U8>(count, 0));
 
         for (U64 index = 0; index < count; ++index) {
-            const auto& node = nodes[index];
+            const auto& node = globalNodes[index];
             if (node.fixed) {
                 continue;
             }
@@ -1010,7 +1761,7 @@ Result SynchronousScheduler::rebuildOrder() {
 
                             bool sharedBufferedDominator = false;
                             for (U64 mid = 0; mid < count; ++mid) {
-                                if (nodes[mid].async &&
+                                if (globalNodes[mid].async &&
                                     directAncestors[leftProducer][mid] &&
                                     directAncestors[rightProducer][mid] &&
                                     (directAncestors[mid][ancestor] || asyncAncestors[mid][ancestor])) {
@@ -1021,7 +1772,7 @@ Result SynchronousScheduler::rebuildOrder() {
 
                             if (!sharedBufferedDominator) {
                                 JST_ERROR("[SCHEDULER_SYNCHRONOUS] Module '{}' joins reconvergent branches across a BUFFERED boundary from '{}'.",
-                                          node.name, nodes[ancestor].name);
+                                          node.name, globalNodes[ancestor].name);
                                 presentModules.clear();
                                 return Result::ERROR;
                             }
@@ -1043,141 +1794,370 @@ Result SynchronousScheduler::rebuildOrder() {
         }
     }
 
+    // Partition nodes into clock domains by cutting incoming edges to BUFFERED nodes.
+    // All non-BUFFERED components share Domain 0 so graphs without BUFFERED remain
+    // single-threaded. Co-locate a BUFFERED consumer with its producer if a sibling
+    // IN_PLACE writer can mutate the offered storage.
+
+    std::vector<U64> parent(count);
+    for (U64 i = 0; i < count; ++i) {
+        parent[i] = i;
+    }
+
+    const auto findRoot = [&](U64 node) {
+        while (parent[node] != node) {
+            parent[node] = parent[parent[node]];
+            node = parent[node];
+        }
+        return node;
+    };
+
+    const auto unite = [&](const U64 a, const U64 b) {
+        const U64 rootA = findRoot(a);
+        const U64 rootB = findRoot(b);
+        if (rootA != rootB) {
+            if (rootA < rootB) {
+                parent[rootB] = rootA;
+            } else {
+                parent[rootA] = rootB;
+            }
+        }
+    };
+
+    if (hasAsyncNode) {
+        const auto hasInPlaceStorageWriter = [&](const U64 producer) {
+            if (!hasInPlaceModule) {
+                return false;
+            }
+
+            std::vector<U8> visited(count, 0);
+            std::queue<U64> queue;
+            queue.push(producer);
+            visited[producer] = 1;
+
+            while (!queue.empty()) {
+                const U64 current = queue.front();
+                queue.pop();
+
+                for (const auto consumer : globalNodes[current].consumers) {
+                    const auto& mod = modules.at(globalNodes[consumer].name);
+                    if ((mod->taint() & Module::Taint::IN_PLACE) != Module::Taint::CLEAN) {
+                        return true;
+                    }
+                }
+
+                for (const auto view : globalNodes[current].views) {
+                    if (visited[view] == 0) {
+                        visited[view] = 1;
+                        queue.push(view);
+                    }
+                }
+
+                for (const auto slot : globalNodes[current].aliases) {
+                    const U64 base = globalNodes[current].producers[slot];
+                    if (visited[base] == 0) {
+                        visited[base] = 1;
+                        queue.push(base);
+                    }
+                }
+            }
+
+            return false;
+        };
+
+        for (U64 index = 0; index < count; ++index) {
+            if (globalNodes[index].async) {
+                for (const auto producer : globalNodes[index].producers) {
+                    if (hasInPlaceStorageWriter(producer)) {
+                        unite(producer, index);
+                    }
+                }
+                continue;
+            }
+
+            for (const auto producer : globalNodes[index].producers) {
+                unite(producer, index);
+            }
+        }
+    } else {
+        for (U64 index = 1; index < count; ++index) {
+            unite(0, index);
+        }
+    }
+
+    std::vector<U8> rootHasAsync(count, 0);
+    for (U64 index = 0; index < count; ++index) {
+        if (globalNodes[index].async) {
+            rootHasAsync[findRoot(index)] = 1;
+        }
+    }
+
+    std::vector<U64> nodeDomain(count, 0);
+    std::unordered_map<U64, U64> rootToDomain;
+    bool hasBaseDomain = false;
+    for (U64 index = 0; index < count; ++index) {
+        if (rootHasAsync[findRoot(index)] == 0) {
+            hasBaseDomain = true;
+            break;
+        }
+    }
+
+    U64 nextDomain = hasBaseDomain ? 1 : 0;
+    for (U64 index = 0; index < count; ++index) {
+        const U64 root = findRoot(index);
+        if (rootHasAsync[root] == 0) {
+            nodeDomain[index] = 0;
+        } else {
+            auto [it, inserted] = rootToDomain.emplace(root, nextDomain);
+            if (inserted) {
+                nextDomain += 1;
+            }
+            nodeDomain[index] = it->second;
+        }
+    }
+
+    const U64 domainCount = nextDomain;
+    domains.reserve(domainCount);
+    for (U64 domainIndex = 0; domainIndex < domainCount; ++domainIndex) {
+        domains.push_back(std::make_shared<Domain>());
+    }
+
+    // Assign local node indices within each domain (preserving topological order).
+
+    std::vector<U64> localIndex(count, 0);
+    for (U64 index = 0; index < count; ++index) {
+        auto& domain = *domains[nodeDomain[index]];
+        localIndex[index] = domain.nodes.size();
+
+        Node localNode;
+        localNode.name = globalNodes[index].name;
+        localNode.constant = globalNodes[index].constant;
+        localNode.fixed = globalNodes[index].fixed;
+        localNode.throttled = globalNodes[index].throttled;
+        localNode.async = globalNodes[index].async;
+        localNode.surface = globalNodes[index].surface;
+        localNode.deadline = globalNodes[index].deadline;
+        domain.nodes.push_back(std::move(localNode));
+
+        if (globalNodes[index].surface) {
+            domain.presentModules.push_back(globalNodes[index].name);
+        }
+    }
+
+    // Wire intra-domain edges and cross-domain boundary channels.
+
+    for (U64 index = 0; index < count; ++index) {
+        const U64 consumerDomainIndex = nodeDomain[index];
+        const U64 consumerLocal = localIndex[index];
+        auto& consumerDomain = *domains[consumerDomainIndex];
+        auto& consumerNode = consumerDomain.nodes[consumerLocal];
+
+        for (U64 slot = 0; slot < globalNodes[index].producers.size(); ++slot) {
+            const U64 producerGlobal = globalNodes[index].producers[slot];
+            const U64 producerDomainIndex = nodeDomain[producerGlobal];
+            const U64 producerLocal = localIndex[producerGlobal];
+
+            if (producerDomainIndex == consumerDomainIndex) {
+                const U64 localSlot = consumerNode.producers.size();
+                consumerNode.producers.push_back(producerLocal);
+                consumerNode.reads.push_back(0);
+
+                auto& producerConsumers = consumerDomain.nodes[producerLocal].consumers;
+                if (std::ranges::find(producerConsumers, consumerLocal) == producerConsumers.end()) {
+                    producerConsumers.push_back(consumerLocal);
+                }
+
+                if (std::ranges::find(globalNodes[index].aliases, slot) != globalNodes[index].aliases.end()) {
+                    consumerNode.aliases.push_back(localSlot);
+                    auto& producerViews = consumerDomain.nodes[producerLocal].views;
+                    if (std::ranges::find(producerViews, consumerLocal) == producerViews.end()) {
+                        producerViews.push_back(consumerLocal);
+                    }
+                }
+            } else {
+                auto channel = std::make_unique<BoundaryChannel>();
+                BoundaryChannel* channelPtr = channel.get();
+                channels.push_back(std::move(channel));
+
+                domains[producerDomainIndex]->nodes[producerLocal].outgoingChannels.push_back(channelPtr);
+                consumerNode.incomingChannel = channelPtr;
+            }
+        }
+
+        if (consumerNode.producers.empty() || consumerNode.async) {
+            consumerDomain.sourceNodes.push_back(consumerLocal);
+        }
+    }
+
+    for (const auto& domain : domains) {
+        const U64 domainSize = domain->nodes.size();
+        domain->selectedNodes.assign(domainSize, 0);
+        domain->projectedStamps.resize(domainSize);
+        domain->heldVersions.assign(domainSize, 0);
+        domain->heldValues.assign(domainSize, 0);
+        domain->currentVersions.assign(domainSize, 0);
+        domain->currentValues.assign(domainSize, 0);
+        touch(*domain);
+    }
+
     return Result::SUCCESS;
+}
+
+void SynchronousScheduler::destroyRuntimes() {
+    for (auto& domain : std::ranges::reverse_view(domains)) {
+        for (auto& segment : std::ranges::reverse_view(domain->runtimes)) {
+            if (segment.runtime) {
+                segment.runtime->destroy();
+            }
+        }
+        domain->runtimes.clear();
+    }
 }
 
 Result SynchronousScheduler::rebuildRuntimes() {
-    for (auto& segment : std::ranges::reverse_view(runtimes)) {
-        if (segment.runtime) {
-            segment.runtime->destroy();
+    destroyRuntimes();
+
+    for (U64 domainIndex = 0; domainIndex < domains.size(); ++domainIndex) {
+        const auto& domain = domains[domainIndex];
+        if (domain->nodes.empty()) {
+            continue;
         }
-    }
-    runtimes.clear();
 
-    if (nodes.empty()) {
-        return Result::SUCCESS;
-    }
+        U64 segmentIndex = 0;
+        DeviceType currentDevice = modules.at(domain->nodes.front().name)->device();
+        RuntimeType currentRuntime = modules.at(domain->nodes.front().name)->runtime();
+        Runtime::Modules segmentModules;
+        std::vector<U64> segmentNodes;
 
-    DeviceType currentDevice = modules.at(nodes.front().name)->device();
-    RuntimeType currentRuntime = modules.at(nodes.front().name)->runtime();
-    Runtime::Modules segmentModules;
-    std::vector<U64> segmentNodes;
+        auto flushSegment = [&]() -> Result {
+            if (segmentModules.empty()) {
+                return Result::SUCCESS;
+            }
 
-    auto flushSegment = [&]() -> Result {
-        if (segmentModules.empty()) {
+            const bool isBuffered = segmentNodes.size() == 1 && domain->nodes[segmentNodes[0]].async;
+            const std::string runtimeName = isBuffered
+                ? jst::fmt::format("T{}:{}, Buffered", domainIndex, segmentIndex++)
+                : jst::fmt::format("T{}:{}", domainIndex, segmentIndex++);
+            auto runtime = std::make_shared<Runtime>(runtimeName, currentDevice, currentRuntime);
+            JST_CHECK(runtime->create(segmentModules));
+
+            domain->runtimes.push_back({std::move(runtime), std::move(segmentNodes)});
+            segmentModules.clear();
+            segmentNodes.clear();
+
             return Result::SUCCESS;
+        };
+
+        for (U64 index = 0; index < domain->nodes.size(); ++index) {
+            const auto& mod = modules.at(domain->nodes[index].name);
+            const DeviceType dev = mod->device();
+            const RuntimeType run = mod->runtime();
+
+            if (dev != currentDevice || run != currentRuntime || domain->nodes[index].async) {
+                JST_CHECK(flushSegment());
+                currentDevice = dev;
+                currentRuntime = run;
+            }
+
+            segmentModules[domain->nodes[index].name] = mod;
+            segmentNodes.push_back(index);
+
+            if (domain->nodes[index].async) {
+                JST_CHECK(flushSegment());
+            }
         }
 
-        const std::string runtimeName = jst::fmt::format("{}", runtimes.size());
-        auto runtime = std::make_shared<Runtime>(runtimeName, currentDevice, currentRuntime);
-        JST_CHECK(runtime->create(segmentModules));
-
-        runtimes.push_back({std::move(runtime), std::move(segmentNodes)});
-        segmentModules.clear();
-        segmentNodes.clear();
-
-        return Result::SUCCESS;
-    };
-
-    for (U64 index = 0; index < nodes.size(); ++index) {
-        const auto& mod = modules.at(nodes[index].name);
-        const DeviceType dev = mod->device();
-        const RuntimeType run = mod->runtime();
-
-        if (dev != currentDevice || run != currentRuntime || nodes[index].async) {
-            JST_CHECK(flushSegment());
-            currentDevice = dev;
-            currentRuntime = run;
-        }
-
-        segmentModules[nodes[index].name] = mod;
-        segmentNodes.push_back(index);
-
-        if (nodes[index].async) {
-            JST_CHECK(flushSegment());
-        }
+        JST_CHECK(flushSegment());
     }
-
-    JST_CHECK(flushSegment());
 
     return Result::SUCCESS;
 }
 
-void SynchronousScheduler::touch() {
-    stateVersion += 1;
+void SynchronousScheduler::touch(Domain& domain) {
+    domain.stateVersion += 1;
 }
 
 bool SynchronousScheduler::isDue(const Node& node, const Clock::time_point& now) const {
     return !node.throttled || now >= node.deadline;
 }
 
-bool SynchronousScheduler::isCurrent(const U64 index) const {
-    if (currentVersions[index] == stateVersion) {
-        return currentValues[index];
+bool SynchronousScheduler::isCurrent(const Domain& domain, const U64 index) const {
+    if (domain.currentVersions[index] == domain.stateVersion) {
+        return domain.currentValues[index];
     }
 
-    const auto& node = nodes[index];
+    const auto& node = domain.nodes[index];
     const bool current = !node.empty && std::ranges::all_of(node.aliases, [&](const auto slot) {
         const U64 producer = node.producers[slot];
-        return isCurrent(producer) && node.reads[slot] == nodes[producer].sequence;
+        return isCurrent(domain, producer) && node.reads[slot] == domain.nodes[producer].sequence;
     });
 
-    currentVersions[index] = stateVersion;
-    currentValues[index] = current;
+    domain.currentVersions[index] = domain.stateVersion;
+    domain.currentValues[index] = current;
     return current;
 }
 
-bool SynchronousScheduler::isFresh(const Node& node, const U64 slot) const {
+bool SynchronousScheduler::isFresh(const Domain& domain, const Node& node, const U64 slot) const {
     const U64 producer = node.producers[slot];
-    return node.reads[slot] != nodes[producer].sequence &&
-           (nodes[producer].empty || isCurrent(producer));
+    return node.reads[slot] != domain.nodes[producer].sequence &&
+           (domain.nodes[producer].empty || isCurrent(domain, producer));
 }
 
-bool SynchronousScheduler::isAvailable(const Node& node, const U64 slot) const {
+bool SynchronousScheduler::isAvailable(const Domain& domain, const Node& node, const U64 slot) const {
     const U64 producer = node.producers[slot];
-    return nodes[producer].settled || selectedNodes[producer] || isFresh(node, slot);
+    return domain.nodes[producer].settled || domain.selectedNodes[producer] || isFresh(domain, node, slot);
 }
 
-bool SynchronousScheduler::isHeld(const U64 index, const Clock::time_point& now) const {
-    if (heldVersions[index] == stateVersion) {
-        return heldValues[index];
+bool SynchronousScheduler::isHeld(const Domain& domain, const U64 index, const Clock::time_point& now) const {
+    if (domain.heldVersions[index] == domain.stateVersion) {
+        return domain.heldValues[index];
     }
 
     const auto direct = [&]() {
-        for (const auto consumer : nodes[index].consumers) {
-            const auto& node = nodes[consumer];
+        for (const auto consumer : domain.nodes[index].consumers) {
+            const auto& node = domain.nodes[consumer];
 
             if (node.settled) {
                 continue;
             }
 
             for (U64 slot = 0; slot < node.producers.size(); ++slot) {
-                if (node.producers[slot] == index && isFresh(node, slot)) {
+                if (node.producers[slot] == index && isFresh(domain, node, slot)) {
                     return true;
                 }
+            }
+        }
+
+        for (const auto* channel : domain.nodes[index].outgoingChannels) {
+            if (channel->offeredSequence.load(std::memory_order_acquire) !=
+                channel->ackedSequence.load(std::memory_order_acquire)) {
+                return true;
             }
         }
 
         return false;
     };
 
-    const bool held = direct() || std::ranges::any_of(nodes[index].views, [&](const auto view) {
-        return isHeld(view, now);
+    const bool held = direct() || std::ranges::any_of(domain.nodes[index].views, [&](const auto view) {
+        return isHeld(domain, view, now);
     });
 
-    heldVersions[index] = stateVersion;
-    heldValues[index] = held;
+    domain.heldVersions[index] = domain.stateVersion;
+    domain.heldValues[index] = held;
     return held;
 }
 
-const SynchronousScheduler::Stamp& SynchronousScheduler::stampOf(const U64 index) const {
-    return selectedNodes[index] ? projectedStamps[index] : nodes[index].stamp;
+const SynchronousScheduler::Stamp& SynchronousScheduler::stampOf(const Domain& domain, const U64 index) const {
+    return domain.selectedNodes[index] ? domain.projectedStamps[index] : domain.nodes[index].stamp;
 }
 
-bool SynchronousScheduler::align(const U64 index, const Clock::time_point& now, bool& progressed) {
-    auto& node = nodes[index];
+bool SynchronousScheduler::align(Domain& domain,
+                                 const U64 index,
+                                 const Clock::time_point& now,
+                                 bool& progressed) {
+    auto& node = domain.nodes[index];
 
-    if (node.producers.size() < 2 || isHeld(index, now)) {
+    if (node.producers.size() < 2 || isHeld(domain, index, now)) {
         return node.producers.size() < 2;
     }
 
@@ -1190,18 +2170,18 @@ bool SynchronousScheduler::align(const U64 index, const Clock::time_point& now, 
         }
     };
 
-    lostStamp.clear();
+    domain.lostStamp.clear();
     bool discarded = false;
 
     while (true) {
-        newestStamp.clear();
+        domain.newestStamp.clear();
 
         for (U64 slot = 0; slot < node.producers.size(); ++slot) {
             const U64 producer = node.producers[slot];
-            const bool available = isAvailable(node, slot);
+            const bool available = isAvailable(domain, node, slot);
 
-            for (const auto& [source, frame] : stampOf(producer)) {
-                raise(newestStamp, source, available ? frame : frame + 1);
+            for (const auto& [source, frame] : stampOf(domain, producer)) {
+                raise(domain.newestStamp, source, available ? frame : frame + 1);
             }
         }
 
@@ -1209,13 +2189,13 @@ bool SynchronousScheduler::align(const U64 index, const Clock::time_point& now, 
         bool changed = false;
 
         for (U64 slot = 0; slot < node.producers.size(); ++slot) {
-            if (!isAvailable(node, slot)) {
+            if (!isAvailable(domain, node, slot)) {
                 continue;
             }
 
             const U64 producer = node.producers[slot];
-            const bool behind = std::ranges::any_of(stampOf(producer), [&](const auto& entry) {
-                return std::ranges::find(newestStamp, entry.first, &Stamp::value_type::first)->second > entry.second;
+            const bool behind = std::ranges::any_of(stampOf(domain, producer), [&](const auto& entry) {
+                return std::ranges::find(domain.newestStamp, entry.first, &Stamp::value_type::first)->second > entry.second;
             });
 
             if (!behind) {
@@ -1224,14 +2204,14 @@ bool SynchronousScheduler::align(const U64 index, const Clock::time_point& now, 
 
             aligned = false;
 
-            if (!nodes[producer].settled && !selectedNodes[producer]) {
-                for (const auto& [source, frame] : nodes[producer].stamp) {
-                    raise(lostStamp, source, frame);
+            if (!domain.nodes[producer].settled && !domain.selectedNodes[producer]) {
+                for (const auto& [source, frame] : domain.nodes[producer].stamp) {
+                    raise(domain.lostStamp, source, frame);
                 }
-                node.reads[slot] = nodes[producer].sequence;
+                node.reads[slot] = domain.nodes[producer].sequence;
                 discarded = true;
                 changed = true;
-                touch();
+                touch(domain);
             }
         }
 
@@ -1243,21 +2223,21 @@ bool SynchronousScheduler::align(const U64 index, const Clock::time_point& now, 
             return aligned;
         }
 
-        node.stamp = lostStamp;
+        node.stamp = domain.lostStamp;
         node.sequence += 1;
         node.empty = true;
         node.retrying = false;
         progressed = true;
-        touch();
+        touch(domain);
 
         return false;
     }
 }
 
-bool SynchronousScheduler::hasEmptyInput(const Node& node) const {
+bool SynchronousScheduler::hasEmptyInput(const Domain& domain, const Node& node) const {
     for (U64 slot = 0; slot < node.producers.size(); ++slot) {
         const U64 producer = node.producers[slot];
-        if (!selectedNodes[producer] && nodes[producer].empty && isFresh(node, slot)) {
+        if (!domain.selectedNodes[producer] && domain.nodes[producer].empty && isFresh(domain, node, slot)) {
             return true;
         }
     }
@@ -1265,22 +2245,22 @@ bool SynchronousScheduler::hasEmptyInput(const Node& node) const {
     return false;
 }
 
-bool SynchronousScheduler::bubble(const U64 index, const bool whole) {
-    auto& node = nodes[index];
+bool SynchronousScheduler::bubble(Domain& domain, const U64 index, const bool whole) {
+    auto& node = domain.nodes[index];
 
     bool lost = whole;
 
     for (U64 slot = 0; slot < node.producers.size(); ++slot) {
         const U64 producer = node.producers[slot];
-        if (nodes[producer].settled) {
+        if (domain.nodes[producer].settled) {
             continue;
         }
 
-        if (selectedNodes[producer] || !isFresh(node, slot)) {
+        if (domain.selectedNodes[producer] || !isFresh(domain, node, slot)) {
             return false;
         }
 
-        if (!whole && nodes[producer].empty && isFresh(node, slot)) {
+        if (!whole && domain.nodes[producer].empty && isFresh(domain, node, slot)) {
             lost = true;
         }
     }
@@ -1289,18 +2269,18 @@ bool SynchronousScheduler::bubble(const U64 index, const bool whole) {
         return false;
     }
 
-    auto& stamp = projectedStamps[index];
+    auto& stamp = domain.projectedStamps[index];
     stamp.clear();
 
     lost = false;
 
     for (U64 slot = 0; slot < node.producers.size(); ++slot) {
         const U64 producer = node.producers[slot];
-        if (nodes[producer].settled || !isFresh(node, slot)) {
+        if (domain.nodes[producer].settled || !isFresh(domain, node, slot)) {
             continue;
         }
 
-        for (const auto& [source, frame] : nodes[producer].stamp) {
+        for (const auto& [source, frame] : domain.nodes[producer].stamp) {
             const auto entry = std::ranges::find(stamp, source, &Stamp::value_type::first);
             if (entry == stamp.end()) {
                 stamp.emplace_back(source, frame);
@@ -1309,7 +2289,7 @@ bool SynchronousScheduler::bubble(const U64 index, const bool whole) {
             }
         }
 
-        node.reads[slot] = nodes[producer].sequence;
+        node.reads[slot] = domain.nodes[producer].sequence;
         lost = true;
     }
 
@@ -1321,31 +2301,39 @@ bool SynchronousScheduler::bubble(const U64 index, const bool whole) {
     node.sequence += 1;
     node.empty = true;
     node.retrying = false;
-    touch();
+    touch(domain);
 
     return true;
 }
 
-bool SynchronousScheduler::isRunnable(const U64 index,
+bool SynchronousScheduler::isRunnable(Domain& domain,
+                                      const U64 index,
                                       const std::vector<U8>& readyNodes,
                                       const std::vector<U8>& acceptInputNodes,
                                       const Clock::time_point& now,
                                       bool& progressed) {
-    const auto& node = nodes[index];
+    auto& node = domain.nodes[index];
 
-    if (node.settled || isHeld(index, now)) {
+    if (node.settled || isHeld(domain, index, now)) {
         return false;
     }
 
     if (node.async) {
         bool inputsFresh = false;
-        if (!node.producers.empty()) {
+        if (node.incomingChannel != nullptr) {
+            const U64 offered = node.incomingChannel->offeredSequence.load(std::memory_order_acquire);
+            const U64 acked = node.incomingChannel->ackedSequence.load(std::memory_order_relaxed);
+            if (offered != acked && acceptInputNodes[index] != 0) {
+                inputsFresh = true;
+                node.pendingAckSequence = offered;
+            }
+        } else if (!node.producers.empty()) {
             const U64 producer = node.producers[0];
-            if (isFresh(node, 0)) {
-                if (nodes[producer].empty) {
-                    nodes[index].reads[0] = nodes[producer].sequence;
+            if (isFresh(domain, node, 0)) {
+                if (domain.nodes[producer].empty) {
+                    node.reads[0] = domain.nodes[producer].sequence;
                     progressed = true;
-                    touch();
+                    touch(domain);
                 } else if (acceptInputNodes[index] != 0) {
                     inputsFresh = true;
                 }
@@ -1357,7 +2345,7 @@ bool SynchronousScheduler::isRunnable(const U64 index,
             return false;
         }
 
-        nodes[index].ranWithFreshInputs = inputsFresh;
+        node.ranWithFreshInputs = inputsFresh;
         modules.at(node.name)->context()->scheduler()->setBufferHasInput(inputsFresh);
         return true;
     }
@@ -1368,29 +2356,29 @@ bool SynchronousScheduler::isRunnable(const U64 index,
 
     if (!isDue(node, now)) {
         if (!node.retrying) {
-            progressed |= bubble(index, true);
+            progressed |= bubble(domain, index, true);
         }
         return false;
     }
 
-    if (hasEmptyInput(node) && bubble(index, false)) {
+    if (hasEmptyInput(domain, node) && bubble(domain, index, false)) {
         progressed = true;
         return false;
     }
 
-    const bool aligned = align(index, now, progressed);
+    const bool aligned = align(domain, index, now, progressed);
 
-    if (isHeld(index, now)) {
+    if (isHeld(domain, index, now)) {
         return false;
     }
 
     for (U64 slot = 0; slot < node.producers.size(); ++slot) {
-        if (!isAvailable(node, slot)) {
+        if (!isAvailable(domain, node, slot)) {
             return false;
         }
 
         const U64 producer = node.producers[slot];
-        if (!selectedNodes[producer] && !nodes[producer].settled && nodes[producer].empty) {
+        if (!domain.selectedNodes[producer] && !domain.nodes[producer].settled && domain.nodes[producer].empty) {
             return false;
         }
     }
@@ -1398,9 +2386,9 @@ bool SynchronousScheduler::isRunnable(const U64 index,
     return aligned;
 }
 
-void SynchronousScheduler::project(const U64 index) {
-    const auto& node = nodes[index];
-    auto& stamp = projectedStamps[index];
+void SynchronousScheduler::project(Domain& domain, const U64 index) {
+    const auto& node = domain.nodes[index];
+    auto& stamp = domain.projectedStamps[index];
     stamp.clear();
 
     if (node.fixed) {
@@ -1420,7 +2408,7 @@ void SynchronousScheduler::project(const U64 index) {
     }
 
     for (const auto producer : node.producers) {
-        for (const auto& [source, frame] : stampOf(producer)) {
+        for (const auto& [source, frame] : stampOf(domain, producer)) {
             const auto entry = std::ranges::find(stamp, source, &Stamp::value_type::first);
             if (entry == stamp.end()) {
                 stamp.emplace_back(source, frame);
@@ -1435,40 +2423,42 @@ void SynchronousScheduler::project(const U64 index) {
     }
 }
 
-bool SynchronousScheduler::advance(const RuntimeSegment& segment,
+bool SynchronousScheduler::advance(Domain& domain,
+                                   const RuntimeSegment& segment,
                                    const std::unordered_set<std::string>& skippedModules,
                                    const std::unordered_set<std::string>& stalledModules,
                                    const Clock::time_point& now) {
     bool progressed = false;
     bool freshSurface = false;
+    bool boundaryActivity = false;
     const auto submitted = Clock::now();
 
     for (const auto index : segment.nodes) {
-        auto& node = nodes[index];
+        auto& node = domain.nodes[index];
 
-        if (!selectedNodes[index]) {
+        if (!domain.selectedNodes[index]) {
             if (node.settled || node.async) {
                 continue;
             }
 
-            if (isHeld(index, now)) {
+            if (isHeld(domain, index, now)) {
                 continue;
             }
 
             if (!isDue(node, now)) {
                 if (!node.retrying) {
-                    progressed |= bubble(index, true);
+                    progressed |= bubble(domain, index, true);
                 }
-            } else if (hasEmptyInput(node) && bubble(index, false)) {
+            } else if (hasEmptyInput(domain, node) && bubble(domain, index, false)) {
                 progressed = true;
             } else {
-                align(index, now, progressed);
+                align(domain, index, now, progressed);
             }
             continue;
         }
 
-        selectedNodes[index] = 0;
-        touch();
+        domain.selectedNodes[index] = 0;
+        touch(domain);
 
         if (node.async) {
             const bool ingested = node.ranWithFreshInputs;
@@ -1479,8 +2469,13 @@ bool SynchronousScheduler::advance(const RuntimeSegment& segment,
             }
 
             if (ingested) {
-                for (U64 slot = 0; slot < node.producers.size(); ++slot) {
-                    node.reads[slot] = nodes[node.producers[slot]].sequence;
+                if (node.incomingChannel != nullptr) {
+                    node.incomingChannel->ackedSequence.store(node.pendingAckSequence, std::memory_order_release);
+                    boundaryActivity = true;
+                } else {
+                    for (U64 slot = 0; slot < node.producers.size(); ++slot) {
+                        node.reads[slot] = domain.nodes[node.producers[slot]].sequence;
+                    }
                 }
                 progressed = true;
             }
@@ -1491,17 +2486,23 @@ bool SynchronousScheduler::advance(const RuntimeSegment& segment,
 
             progressed = true;
             node.frame += 1;
-            node.stamp = projectedStamps[index];
+            node.stamp = domain.projectedStamps[index];
             node.sequence += 1;
             node.empty = false;
             freshSurface |= node.surface;
+
+            for (auto* channel : node.outgoingChannels) {
+                channel->offeredSequence.store(node.sequence, std::memory_order_release);
+                boundaryActivity = true;
+            }
 
             continue;
         }
 
         if (stalledModules.contains(node.name)) {
             const bool attempted = std::ranges::none_of(node.producers, [&](const auto producer) {
-                return skippedModules.contains(nodes[producer].name) || stalledModules.contains(nodes[producer].name);
+                return skippedModules.contains(domain.nodes[producer].name) ||
+                       stalledModules.contains(domain.nodes[producer].name);
             });
 
             if (attempted) {
@@ -1511,7 +2512,7 @@ bool SynchronousScheduler::advance(const RuntimeSegment& segment,
                 }
             }
 
-            progressed |= bubble(index, false);
+            progressed |= bubble(domain, index, false);
             continue;
         }
 
@@ -1522,19 +2523,30 @@ bool SynchronousScheduler::advance(const RuntimeSegment& segment,
         }
 
         for (U64 slot = 0; slot < node.producers.size(); ++slot) {
-            node.reads[slot] = nodes[node.producers[slot]].sequence;
+            node.reads[slot] = domain.nodes[node.producers[slot]].sequence;
         }
 
         node.frame += 1;
-        node.stamp = projectedStamps[index];
+        node.stamp = domain.projectedStamps[index];
         node.sequence += 1;
         node.retrying = false;
         node.empty = skippedModules.contains(node.name);
         freshSurface |= node.surface && !node.empty;
 
-        if (!node.empty && node.fixed) {
-            settle(node);
+        if (!node.empty && !node.outgoingChannels.empty()) {
+            for (auto* channel : node.outgoingChannels) {
+                channel->offeredSequence.store(node.sequence, std::memory_order_release);
+                boundaryActivity = true;
+            }
         }
+
+        if (!node.empty && node.fixed) {
+            settle(domain, node);
+        }
+    }
+
+    if (boundaryActivity) {
+        Scheduler::Context::NotifyPendingCompute();
     }
 
     if (freshSurface) {
@@ -1544,44 +2556,43 @@ bool SynchronousScheduler::advance(const RuntimeSegment& segment,
     return progressed;
 }
 
-void SynchronousScheduler::settle(Node& node) {
+void SynchronousScheduler::settle(Domain& domain, Node& node) {
     node.settled = true;
-    touch();
+    touch(domain);
 
-    if (!settledModules.insert(node.name).second) {
+    if (!domain.settledModules.insert(node.name).second) {
         return;
     }
 
     const auto& mod = modules.at(node.name);
     auto timing = mod->timing();
-    settledTimings[node.name] = timing;
+    domain.settledTimings[node.name] = timing;
     timing.computeTime = 0.0;
     timing.settled = true;
     mod->timing(timing);
 }
 
-std::chrono::milliseconds SynchronousScheduler::idleTimeout(const Clock::time_point& cycleStart) {
-    auto lock = sharedDataLock();
+SynchronousScheduler::Clock::time_point SynchronousScheduler::domainIdleDeadline(Domain& domain,
+                                                                                 const Clock::time_point& cycleStart) {
+    std::shared_lock dataLock(domain.dataMutex);
 
     const auto now = Clock::now();
     auto deadline = now + throttleInterval;
 
-    for (const auto& node : nodes) {
+    for (const auto& node : domain.nodes) {
         if (node.throttled && !node.settled && node.deadline > cycleStart) {
             deadline = std::min(deadline, node.deadline);
         }
     }
 
-    if (deadline <= now) {
-        return std::chrono::milliseconds(0);
-    }
-
-    return std::chrono::ceil<std::chrono::milliseconds>(deadline - now);
+    return deadline;
 }
 
 void SynchronousScheduler::haltAll() {
     computeHalt.test_and_set();
     presentHalt.test_and_set();
+    wakeAllHandoffs();
+    notifyPresentWaiters();
 }
 
 void SynchronousScheduler::resumeAll() {
@@ -1611,15 +2622,32 @@ void SynchronousScheduler::incrementGeneration() {
     generation.fetch_add(1, std::memory_order_release);
 }
 
-void SynchronousScheduler::requestPresentEntry() {
+void SynchronousScheduler::requestDomainPresentEntry(Domain& domain) {
     std::lock_guard lock(handoffMutex);
-    presentWantsIn.store(true, std::memory_order_release);
+    domain.presentWantsIn.store(true, std::memory_order_release);
 }
 
-void SynchronousScheduler::clearPresentRequest() {
+void SynchronousScheduler::clearDomainPresentRequest(Domain& domain) {
     {
         std::lock_guard lock(handoffMutex);
-        presentWantsIn.store(false, std::memory_order_release);
+        domain.presentWantsIn.store(false, std::memory_order_release);
+    }
+    handoffCond.notify_all();
+}
+
+void SynchronousScheduler::clearAllPresentRequestsLocked() {
+    {
+        std::lock_guard lock(handoffMutex);
+        for (const auto& domain : domains) {
+            domain->presentWantsIn.store(false, std::memory_order_release);
+        }
+    }
+    handoffCond.notify_all();
+}
+
+void SynchronousScheduler::wakeAllHandoffs() {
+    {
+        std::lock_guard lock(handoffMutex);
     }
     handoffCond.notify_all();
 }
@@ -1641,53 +2669,13 @@ bool SynchronousScheduler::isReadRequested() const {
     return readRequests.load(std::memory_order_acquire) != 0;
 }
 
-bool SynchronousScheduler::isPresentRequested() const {
-    return presentWantsIn.load(std::memory_order_acquire);
-}
-
 bool SynchronousScheduler::isStopping() const {
     return stopping.load(std::memory_order_acquire);
 }
 
-void SynchronousScheduler::setComputeActive() {
-    computeSync = true;
-}
-
-void SynchronousScheduler::clearComputeActive() {
-    computeSync = false;
-}
-
-bool SynchronousScheduler::isComputeActive() const {
-    return computeSync;
-}
-
-void SynchronousScheduler::setPresentActive() {
-    presentSync = true;
-}
-
-void SynchronousScheduler::clearPresentActive() {
-    presentSync = false;
-}
-
-std::shared_lock<std::shared_mutex> SynchronousScheduler::sharedDataLock() {
-    return std::shared_lock(dataMutex);
-}
-
-std::shared_lock<std::shared_mutex> SynchronousScheduler::trySharedDataLock() {
-    return std::shared_lock(dataMutex, std::try_to_lock);
-}
-
-std::unique_lock<std::mutex> SynchronousScheduler::exclusiveSharedLock() {
-    return std::unique_lock(sharedMutex);
-}
-
-std::unique_lock<std::mutex> SynchronousScheduler::tryExclusiveSharedLock() {
-    return std::unique_lock(sharedMutex, std::try_to_lock);
-}
-
-void SynchronousScheduler::waitForPresentToFinish(std::unique_lock<std::mutex>& lock) {
-    computeCond.wait(lock, [&] {
-        return !presentSync || computeHalt.test() || isStopping();
+void SynchronousScheduler::waitForPresentToFinish(Domain& domain, std::unique_lock<std::mutex>& lock) {
+    domain.computeCond.wait(lock, [&] {
+        return !domain.presentSync || computeHalt.test() || isWorkerQuiesceRequested() || isStopping();
     });
 }
 
@@ -1696,10 +2684,8 @@ bool SynchronousScheduler::waitForPresentTurn(const Clock::time_point deadline) 
         return false;
     }
 
-    requestPresentEntry();
-
-    std::unique_lock lock(handoffMutex);
-    presentCond.wait_until(lock, std::min(deadline, Clock::now() + kPresentPoll));
+    std::unique_lock lock(presentWaitMutex);
+    presentWaitCond.wait_until(lock, std::min(deadline, Clock::now() + kPresentPoll));
     return !isStopping() && !isPresentHalted();
 }
 
@@ -1708,28 +2694,25 @@ bool SynchronousScheduler::waitForReadTurn(const Clock::time_point deadline) {
         return false;
     }
 
-    std::unique_lock lock(handoffMutex);
-    presentCond.wait_until(lock, std::min(deadline, Clock::now() + kPresentPoll));
+    std::unique_lock lock(presentWaitMutex);
+    presentWaitCond.wait_until(lock, std::min(deadline, Clock::now() + kPresentPoll));
     return true;
 }
 
-void SynchronousScheduler::yieldToWaiters(const bool started) {
+void SynchronousScheduler::yieldToWaiters(Domain& domain, const bool cycleStarted) {
     std::unique_lock lock(handoffMutex);
     handoffCond.wait(lock, [&] {
-        return (!isPresentRequested() && !isReadRequested()) ||
-               isStopping() || isComputeHalted() || (!started && paused());
+        return (!domain.presentWantsIn.load(std::memory_order_acquire) && !isReadRequested()) ||
+               domain.retired.load(std::memory_order_acquire) ||
+               isStopping() || isComputeHalted() || isWorkerQuiesceRequested() || (!cycleStarted && paused());
     });
 }
 
-void SynchronousScheduler::notifyCompute() {
-    computeCond.notify_all();
-}
-
-void SynchronousScheduler::notifyPresent() {
+void SynchronousScheduler::notifyPresentWaiters() {
     {
-        std::lock_guard lock(handoffMutex);
+        std::lock_guard lock(presentWaitMutex);
     }
-    presentCond.notify_all();
+    presentWaitCond.notify_all();
 }
 
 void SynchronousScheduler::wakePresent() {
@@ -1745,54 +2728,142 @@ void SynchronousScheduler::wakeSurface() {
 }
 
 Result SynchronousScheduler::lockState(const std::function<Result()>& func) {
+    std::lock_guard stateLock(stateMutex);
+    SchedulerCallScope callScope(this);
+
+    quiesceWorkers();
     haltAll();
 
-    std::unique_lock dataLock(dataMutex);
-    std::unique_lock surfaceLock(surfaceMutex);
+    struct ResumeGuard {
+        SynchronousScheduler& scheduler;
+        U64 domainCount = 0;
 
-    sharedMutex.lock();
-    presentSync = true;
-    computeSync = true;
+        ~ResumeGuard() {
+            scheduler.resumeAll();
+            scheduler.resumeWorkers(domainCount);
+            Scheduler::Context::NotifyPendingCompute();
+        }
+    } resumeGuard{*this, 0};
 
-    for (const auto& [name, timing] : settledTimings) {
-        if (!modules.contains(name)) {
-            continue;
+    Result result = Result::SUCCESS;
+    {
+        std::unique_lock topoLock(topologyMutex);
+        std::unique_lock surfaceLock(surfaceMutex);
+
+        std::vector<std::shared_ptr<Domain>> oldDomains = domains;
+
+        for (const auto& domain : domains) {
+            domain->presentSync = true;
+            domain->computeSync = true;
+            domain->errored.store(false, std::memory_order_release);
+
+            for (const auto& [name, timing] : domain->settledTimings) {
+                if (!modules.contains(name)) {
+                    continue;
+                }
+
+                modules.at(name)->timing(timing);
+            }
+
+            domain->settledTimings.clear();
+            domain->settledModules.clear();
+
+            for (auto& node : domain->nodes) {
+                node.settled = false;
+                node.retrying = false;
+                for (U64 slot = 0; slot < node.producers.size(); ++slot) {
+                    node.reads[slot] = domain->nodes[node.producers[slot]].sequence;
+                }
+            }
+            touch(*domain);
         }
 
-        modules.at(name)->timing(timing);
+        for (const auto& channel : channels) {
+            const U64 offered = channel->offeredSequence.load(std::memory_order_relaxed);
+            channel->ackedSequence.store(offered, std::memory_order_relaxed);
+        }
+
+        struct TopologyExitGuard {
+            SynchronousScheduler& scheduler;
+            std::vector<std::shared_ptr<Domain>>& oldDomains;
+            U64& resumeDomainCount;
+
+            ~TopologyExitGuard() {
+                {
+                    std::lock_guard handoffLock(scheduler.handoffMutex);
+                    for (const auto& oldDomain : oldDomains) {
+                        if (std::ranges::find(scheduler.domains, oldDomain) == scheduler.domains.end()) {
+                            oldDomain->retired.store(true, std::memory_order_release);
+                            oldDomain->presentWantsIn.store(false, std::memory_order_release);
+                        }
+                    }
+                    for (const auto& domain : scheduler.domains) {
+                        domain->presentWantsIn.store(false, std::memory_order_release);
+                    }
+                }
+                scheduler.handoffCond.notify_all();
+
+                scheduler.presentable.store(!scheduler.presentModules.empty(), std::memory_order_release);
+
+                for (const auto& domain : scheduler.domains) {
+                    domain->computeSync = false;
+                    domain->presentSync = false;
+                    domain->errored.store(false, std::memory_order_release);
+                    domain->computeCond.notify_all();
+                }
+
+                {
+                    std::lock_guard errorLock(scheduler.errorMutex);
+                    scheduler.incrementGeneration();
+                    const U64 newGeneration = scheduler.currentGeneration();
+                    std::deque<PendingError> preserved;
+
+                    for (auto& entry : scheduler.pendingErrors) {
+                        std::unordered_set<std::string> remaining;
+                        for (const auto& name : entry.failedModules) {
+                            if (scheduler.modules.contains(name)) {
+                                remaining.insert(name);
+                            }
+                        }
+
+                        if (remaining.empty()) {
+                            continue;
+                        }
+
+                        for (const auto& domain : scheduler.domains) {
+                            for (const auto& node : domain->nodes) {
+                                if (remaining.contains(node.name)) {
+                                    domain->errored.store(true, std::memory_order_release);
+                                    break;
+                                }
+                            }
+                        }
+
+                        entry.failedModules = std::move(remaining);
+                        entry.generation = newGeneration;
+                        preserved.push_back(std::move(entry));
+                    }
+
+                    scheduler.pendingErrors = std::move(preserved);
+                }
+
+                resumeDomainCount = scheduler.domains.size();
+            }
+        } topologyGuard{*this, oldDomains, resumeGuard.domainCount};
+
+        result = func();
     }
 
-    settledTimings.clear();
-    settledModules.clear();
+    notifyPresentWaiters();
 
-    for (auto& node : nodes) {
-        node.settled = false;
-        node.retrying = false;
-        for (U64 slot = 0; slot < node.producers.size(); ++slot) {
-            node.reads[slot] = nodes[node.producers[slot]].sequence;
+    if (started.load(std::memory_order_acquire) && !isStopping() && resumeGuard.domainCount > 1) {
+        const Result workerResult = syncWorkerCount(resumeGuard.domainCount - 1);
+        if (result == Result::SUCCESS && workerResult != Result::SUCCESS) {
+            result = workerResult;
         }
     }
-    touch();
 
-    Result res = func();
-
-    presentable.store(!presentModules.empty(), std::memory_order_release);
-    incrementGeneration();
-    clearPresentRequest();
-    computeSync = false;
-    presentSync = false;
-    sharedMutex.unlock();
-    surfaceLock.unlock();
-    dataLock.unlock();
-
-    notifyCompute();
-    notifyPresent();
-
-    resumeAll();
-
-    Scheduler::Context::NotifyPendingCompute();
-
-    return res;
+    return result;
 }
 
 }  // namespace Jetstream

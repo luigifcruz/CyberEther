@@ -16,27 +16,48 @@ namespace Jetstream {
 
 #ifdef JST_OS_BROWSER
 void Module::Impl::proxyCreate(void* arg) {
-    auto* ctx = static_cast<std::pair<Impl*, Result*>*>(arg);
-    *ctx->second = ctx->first->create();
+    auto* ctx = static_cast<ProxyCall*>(arg);
+    JST_LOG_LAST_WARNING().clear();
+    JST_LOG_LAST_ERROR().clear();
+    JST_LOG_LAST_FATAL().clear();
+    ctx->result = ctx->impl->create();
+    ctx->lastWarning = JST_LOG_LAST_WARNING();
+    ctx->lastError = JST_LOG_LAST_ERROR();
+    ctx->lastFatal = JST_LOG_LAST_FATAL();
 }
 
 void Module::Impl::proxyDestroy(void* arg) {
-    auto* ctx = static_cast<std::pair<Impl*, Result*>*>(arg);
-    *ctx->second = ctx->first->destroy();
+    auto* ctx = static_cast<ProxyCall*>(arg);
+    JST_LOG_LAST_WARNING().clear();
+    JST_LOG_LAST_ERROR().clear();
+    JST_LOG_LAST_FATAL().clear();
+    ctx->result = ctx->impl->destroy();
+    ctx->lastWarning = JST_LOG_LAST_WARNING();
+    ctx->lastError = JST_LOG_LAST_ERROR();
+    ctx->lastFatal = JST_LOG_LAST_FATAL();
 }
 #endif
 
 Result Module::Impl::destroyImplementation() {
 #ifdef JST_OS_BROWSER
     if ((_taint & Taint::BROWSER_MAIN_THREAD) == Taint::BROWSER_MAIN_THREAD) {
-        Result result;
-        std::pair<Impl*, Result*> ctx{this, &result};
+        ProxyCall ctx;
+        ctx.impl = this;
         emscripten_proxy_sync(
             emscripten_proxy_get_system_queue(),
             emscripten_main_runtime_thread_id(),
             Impl::proxyDestroy,
             &ctx);
-        return result;
+        if (!ctx.lastWarning.empty()) {
+            JST_LOG_LAST_WARNING() = ctx.lastWarning;
+        }
+        if (!ctx.lastError.empty()) {
+            JST_LOG_LAST_ERROR() = ctx.lastError;
+        }
+        if (!ctx.lastFatal.empty()) {
+            JST_LOG_LAST_FATAL() = ctx.lastFatal;
+        }
+        return ctx.result;
     }
 #endif
 

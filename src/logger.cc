@@ -42,17 +42,17 @@ bool InitialColorEnabled() {
 }  // namespace
 
 std::string& JST_LOG_LAST_WARNING() {
-    static std::string __JST_LOG_LAST_WARNING;
+    thread_local std::string __JST_LOG_LAST_WARNING;
     return __JST_LOG_LAST_WARNING;
 }
 
 std::string& JST_LOG_LAST_ERROR() {
-    static std::string __JST_LOG_LAST_ERROR;
+    thread_local std::string __JST_LOG_LAST_ERROR;
     return __JST_LOG_LAST_ERROR;
 }
 
 std::string& JST_LOG_LAST_FATAL() {
-    static std::string __JST_LOG_LAST_FATAL;
+    thread_local std::string __JST_LOG_LAST_FATAL;
     return __JST_LOG_LAST_FATAL;
 }
 
@@ -73,6 +73,9 @@ void JST_LOG_SET_DEBUG_LEVEL(int level) {
 namespace {
     std::atomic<std::ostream*> g_sink{&std::cout};
     std::atomic<int> g_color_override{-1};
+    std::string g_last_warning;
+    std::string g_last_error;
+    std::string g_last_fatal;
 
     bool ColorEnabled() {
         const int colorOverride = g_color_override.load(std::memory_order_acquire);
@@ -295,17 +298,20 @@ void Jetstream::Logging::Write(Level level, jst::fmt::string_view format, jst::f
         case Level::Warn:
             label = "[WARN]  ";
             style = fg(color::yellow);
-            JST_LOG_LAST_WARNING() = jst::fmt::vformat(format, args);
+            g_last_warning = jst::fmt::vformat(format, args);
+            JST_LOG_LAST_WARNING() = g_last_warning;
             break;
         case Level::Error:
             label = "[ERROR] ";
             style = fg(color::red);
-            JST_LOG_LAST_ERROR() = jst::fmt::vformat(format, args);
+            g_last_error = jst::fmt::vformat(format, args);
+            JST_LOG_LAST_ERROR() = g_last_error;
             break;
         case Level::Fatal:
             label = "[FATAL] ";
             style = fg(color::fuchsia);
-            JST_LOG_LAST_FATAL() = jst::fmt::vformat(format, args);
+            g_last_fatal = jst::fmt::vformat(format, args);
+            JST_LOG_LAST_FATAL() = g_last_fatal;
             break;
     }
 
@@ -315,4 +321,28 @@ void Jetstream::Logging::Write(Level level, jst::fmt::string_view format, jst::f
                       << jst::fmt::format(bold, "| ")
                       << jst::fmt::vformat(JST_LOG_STYLE(style), format, args)
                       << std::endl;
+}
+
+std::string Jetstream::Logging::LastWarning() {
+    if (!JST_LOG_LAST_WARNING().empty()) {
+        return JST_LOG_LAST_WARNING();
+    }
+    std::lock_guard<std::mutex> lock(_JST_LOG_MUTEX());
+    return g_last_warning;
+}
+
+std::string Jetstream::Logging::LastError() {
+    if (!JST_LOG_LAST_ERROR().empty()) {
+        return JST_LOG_LAST_ERROR();
+    }
+    std::lock_guard<std::mutex> lock(_JST_LOG_MUTEX());
+    return g_last_error;
+}
+
+std::string Jetstream::Logging::LastFatal() {
+    if (!JST_LOG_LAST_FATAL().empty()) {
+        return JST_LOG_LAST_FATAL();
+    }
+    std::lock_guard<std::mutex> lock(_JST_LOG_MUTEX());
+    return g_last_fatal;
 }

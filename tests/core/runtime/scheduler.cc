@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdlib>
 #include <functional>
 #include <future>
@@ -4416,4 +4417,933 @@ TEST_CASE("Scheduler enforces buffered boundary contract rules",
 
         REQUIRE(fixture.shutdown() == Result::SUCCESS);
     }
+}
+
+namespace {
+
+struct Domain0Runner {
+    Scheduler& scheduler;
+    std::function<void()> onCleanup;
+    std::atomic<bool> stopRequested{false};
+    std::atomic<Result> lastResult{Result::SUCCESS};
+    std::thread thread;
+
+    Domain0Runner(Scheduler& scheduler,
+                  std::chrono::milliseconds waitTimeout,
+                  std::function<void()> onCleanup = {})
+        : scheduler(scheduler), onCleanup(std::move(onCleanup)) {
+        thread = std::thread([this, waitTimeout] {
+            std::unordered_set<std::string> failedModules;
+            while (!stopRequested.load(std::memory_order_acquire)) {
+                const U64 epoch = Scheduler::Impl::BeginComputeRound();
+                const Result result = this->scheduler.compute(failedModules);
+                if (result != Result::SUCCESS) {
+                    lastResult.store(result, std::memory_order_release);
+                    break;
+                }
+                Scheduler::Impl::WaitComputeRound(epoch, waitTimeout);
+            }
+        });
+    }
+
+    ~Domain0Runner() {
+        stop();
+    }
+
+    void stop() {
+        stopRequested.store(true, std::memory_order_release);
+        if (onCleanup) {
+            onCleanup();
+        }
+        Scheduler::Context::NotifyPendingCompute();
+        if (thread.joinable()) {
+            (void)scheduler.stop();
+            thread.join();
+        }
+    }
+};
+
+}  // namespace
+
+TEST_CASE("Scheduler runs downstream buffered domain while upstream domain is blocked",
+          "[core][runtime][scheduler][buffered][multidomain]") {
+    auto& state = syntheticState();
+    state.reset();
+
+    std::mutex syncMutex;
+    std::condition_variable syncCond;
+    bool rfBlocked = false;
+    bool releaseRf = false;
+    U64 rfStep = 0;
+
+    std::mutex queueMutex;
+    std::vector<F32> queue;
+    std::vector<F32> sinkValues;
+    std::atomic<U64> publishedWhileBlocked{0};
+
+    state.configure("iso_rf").customCompute = [&](const bool,
+                                                  const TensorMap&,
+                                                  Tensor& output) {
+        U64 currentStep = 0;
+        {
+            std::lock_guard lock(syncMutex);
+            currentStep = rfStep++;
+        }
+
+        if (currentStep == 0) {
+            output.at<F32>(0) = 1.0f;
+            return Result::SUCCESS;
+        }
+
+        {
+            std::unique_lock lock(syncMutex);
+            rfBlocked = true;
+            syncCond.notify_all();
+            Scheduler::Context::NotifyPendingCompute();
+            syncCond.wait_for(lock, std::chrono::seconds(2), [&] {
+                return releaseRf;
+            });
+            rfBlocked = false;
+        }
+
+        return Result::YIELD;
+    };
+
+    state.configure("iso_decoder").taint = Module::Taint::BUFFERED;
+    state.configure("iso_decoder").inputs = {"in"};
+    state.configure("iso_decoder").pendingCompute = [&]() {
+        bool upstreamBlocked = false;
+        {
+            std::lock_guard lock(syncMutex);
+            upstreamBlocked = rfBlocked;
+        }
+        std::lock_guard queueLock(queueMutex);
+        return (upstreamBlocked && !queue.empty()) ? Result::SUCCESS : Result::TIMEOUT;
+    };
+    state.configure("iso_decoder").customCompute = [&](const bool freshInputs,
+                                                       const TensorMap& inputs,
+                                                       Tensor& output) {
+        std::lock_guard queueLock(queueMutex);
+        if (freshInputs) {
+            const F32 base = inputs.at("in").tensor.at<F32>(0) * 10.0f;
+            for (U64 i = 0; i < 4; ++i) {
+                queue.push_back(base + static_cast<F32>(i));
+            }
+            return Result::SKIP;
+        }
+        if (queue.empty()) {
+            return Result::SKIP;
+        }
+        output.at<F32>(0) = queue.front();
+        queue.erase(queue.begin());
+        return Result::SUCCESS;
+    };
+
+    state.configure("iso_sink").inputs = {"in"};
+    state.configure("iso_sink").customCompute = [&](const bool,
+                                                    const TensorMap& inputs,
+                                                    Tensor&) {
+        bool upstreamBlocked = false;
+        {
+            std::lock_guard lock(syncMutex);
+            upstreamBlocked = rfBlocked;
+        }
+        if (upstreamBlocked) {
+            publishedWhileBlocked.fetch_add(1, std::memory_order_acq_rel);
+        }
+        {
+            std::lock_guard queueLock(queueMutex);
+            sinkValues.push_back(inputs.at("in").tensor.at<F32>(0));
+        }
+        if (publishedWhileBlocked.load(std::memory_order_acquire) >= 4) {
+            std::lock_guard lock(syncMutex);
+            releaseRf = true;
+            syncCond.notify_all();
+        }
+        return Result::SUCCESS;
+    };
+
+    SchedulerFixture fixture;
+    auto source = fixture.module("iso_rf");
+    auto decoder = fixture.module("iso_decoder", linkOutputs({{"in", source}}));
+    auto sink = fixture.module("iso_sink", linkOutputs({{"in", decoder}}));
+    for (const auto& module : {source, decoder, sink}) {
+        REQUIRE(fixture.scheduler.add(module) == Result::SUCCESS);
+    }
+
+    REQUIRE(fixture.scheduler.start() == Result::SUCCESS);
+
+    Domain0Runner runner(fixture.scheduler, std::chrono::milliseconds(10), [&] {
+        std::lock_guard lock(syncMutex);
+        releaseRf = true;
+        syncCond.notify_all();
+    });
+
+    {
+        std::unique_lock lock(syncMutex);
+        REQUIRE(syncCond.wait_for(lock, std::chrono::seconds(2), [&] {
+            return releaseRf;
+        }));
+    }
+
+    runner.stop();
+    REQUIRE(runner.lastResult.load(std::memory_order_acquire) == Result::SUCCESS);
+    REQUIRE(publishedWhileBlocked.load(std::memory_order_acquire) == 4);
+    REQUIRE(sinkValues == std::vector<F32>{10.0f, 11.0f, 12.0f, 13.0f});
+    REQUIRE(fixture.shutdown() == Result::SUCCESS);
+}
+
+TEST_CASE("Scheduler captures ready downstream surface domain while upstream domain is blocked",
+          "[core][runtime][scheduler][buffered][multidomain][present]") {
+    auto& state = syntheticState();
+    state.reset();
+
+    std::mutex syncMutex;
+    std::condition_variable syncCond;
+    bool rfEntered = false;
+    bool releaseRf = false;
+    std::atomic<U64> downstreamCaptures{0};
+    std::atomic<U64> upstreamCaptures{0};
+
+    state.configure("pres_rf").surface = true;
+    state.configure("pres_rf").customCompute = [&](const bool,
+                                                   const TensorMap&,
+                                                   Tensor&) {
+        std::unique_lock lock(syncMutex);
+        rfEntered = true;
+        syncCond.notify_all();
+        syncCond.wait_for(lock, std::chrono::seconds(2), [&] {
+            return releaseRf;
+        });
+        return Result::YIELD;
+    };
+    state.configure("pres_rf").captureAction = [&] {
+        upstreamCaptures.fetch_add(1, std::memory_order_relaxed);
+    };
+
+    state.configure("pres_decoder").taint = Module::Taint::BUFFERED;
+    state.configure("pres_decoder").inputs = {"in"};
+    state.configure("pres_decoder").pendingCompute = [&]() {
+        return Result::TIMEOUT;
+    };
+    state.configure("pres_decoder").customCompute = [&](const bool,
+                                                        const TensorMap&,
+                                                        Tensor&) {
+        return Result::SKIP;
+    };
+
+    state.configure("pres_frame").surface = true;
+    state.configure("pres_frame").inputs = {"in"};
+    state.configure("pres_frame").captureAction = [&] {
+        downstreamCaptures.fetch_add(1, std::memory_order_relaxed);
+    };
+
+    SchedulerFixture fixture;
+    auto source = fixture.module("pres_rf");
+    auto decoder = fixture.module("pres_decoder", linkOutputs({{"in", source}}));
+    auto frame = fixture.module("pres_frame", linkOutputs({{"in", decoder}}));
+    for (const auto& module : {source, decoder, frame}) {
+        REQUIRE(fixture.scheduler.add(module) == Result::SUCCESS);
+    }
+
+    REQUIRE(fixture.scheduler.start() == Result::SUCCESS);
+
+    Domain0Runner runner(fixture.scheduler, std::chrono::milliseconds(10), [&] {
+        std::lock_guard lock(syncMutex);
+        releaseRf = true;
+        syncCond.notify_all();
+    });
+
+    {
+        std::unique_lock lock(syncMutex);
+        REQUIRE(syncCond.wait_for(lock, std::chrono::seconds(2), [&] {
+            return rfEntered;
+        }));
+    }
+
+    for (U64 iteration = 0; iteration < 3; ++iteration) {
+        std::unordered_set<std::string> failedModules;
+        REQUIRE(fixture.scheduler.present(failedModules) == Result::SUCCESS);
+        REQUIRE(failedModules.empty());
+    }
+
+    REQUIRE(downstreamCaptures.load(std::memory_order_relaxed) == 3);
+    REQUIRE(upstreamCaptures.load(std::memory_order_relaxed) == 0);
+
+    runner.stop();
+    REQUIRE(runner.lastResult.load(std::memory_order_acquire) == Result::SUCCESS);
+    REQUIRE(state.count("present", "pres_frame") == 3);
+    REQUIRE(state.count("present", "pres_rf") == 3);
+    REQUIRE(fixture.shutdown() == Result::SUCCESS);
+}
+
+TEST_CASE("Scheduler reloads, removes, and reconfigures multi-domain graphs under load",
+          "[core][runtime][scheduler][buffered][multidomain][lifecycle]") {
+    auto& state = syntheticState();
+    state.reset();
+
+    std::atomic<U64> rfCount{0};
+    std::mutex countMutex;
+    std::condition_variable countCond;
+    U64 sinkCount = 0;
+    std::mutex queueMutex;
+    std::vector<F32> queue;
+
+    state.configure("load_rf").customCompute = [&](const bool,
+                                                   const TensorMap&,
+                                                   Tensor& output) {
+        const U64 value = rfCount.fetch_add(1, std::memory_order_acq_rel) + 1;
+        output.at<F32>(0) = static_cast<F32>(value);
+        return Result::SUCCESS;
+    };
+
+    state.configure("load_decoder").taint = Module::Taint::BUFFERED;
+    state.configure("load_decoder").inputs = {"in"};
+    state.configure("load_decoder").pendingCompute = [&]() {
+        std::lock_guard lock(queueMutex);
+        return queue.empty() ? Result::TIMEOUT : Result::SUCCESS;
+    };
+    state.configure("load_decoder").customCompute = [&](const bool freshInputs,
+                                                        const TensorMap& inputs,
+                                                        Tensor& output) {
+        std::lock_guard lock(queueMutex);
+        if (freshInputs) {
+            queue.push_back(inputs.at("in").tensor.at<F32>(0));
+        }
+        if (queue.empty()) {
+            return Result::SKIP;
+        }
+        output.at<F32>(0) = queue.front();
+        queue.erase(queue.begin());
+        return Result::SUCCESS;
+    };
+
+    state.configure("load_sink").inputs = {"in"};
+    state.configure("load_sink").customCompute = [&](const bool,
+                                                     const TensorMap&,
+                                                     Tensor&) {
+        {
+            std::lock_guard lock(countMutex);
+            sinkCount += 1;
+        }
+        countCond.notify_all();
+        return Result::SUCCESS;
+    };
+
+    SchedulerFixture fixture;
+    auto source = fixture.module("load_rf");
+    auto decoder = fixture.module("load_decoder", linkOutputs({{"in", source}}));
+    auto sink = fixture.module("load_sink", linkOutputs({{"in", decoder}}));
+    for (const auto& module : {source, decoder, sink}) {
+        REQUIRE(fixture.scheduler.add(module) == Result::SUCCESS);
+    }
+
+    REQUIRE(fixture.scheduler.start() == Result::SUCCESS);
+
+    Domain0Runner runner(fixture.scheduler, std::chrono::milliseconds(5));
+
+    const auto waitForSinkCount = [&](const U64 target) {
+        std::unique_lock lock(countMutex);
+        return countCond.wait_for(lock, std::chrono::seconds(2), [&] {
+            return sinkCount >= target;
+        });
+    };
+
+    REQUIRE(waitForSinkCount(3));
+
+    bool synchronized = false;
+    REQUIRE(fixture.scheduler.synchronize([&] {
+        synchronized = true;
+        return Result::SUCCESS;
+    }) == Result::SUCCESS);
+    REQUIRE(synchronized);
+
+    REQUIRE(fixture.scheduler.reload(decoder) == Result::SUCCESS);
+
+    bool readCompleted = false;
+    REQUIRE(fixture.scheduler.read([&] {
+        readCompleted = true;
+        return Result::SUCCESS;
+    }) == Result::SUCCESS);
+    REQUIRE(readCompleted);
+
+    U64 countBefore = 0;
+    {
+        std::lock_guard lock(countMutex);
+        countBefore = sinkCount;
+    }
+    REQUIRE(waitForSinkCount(countBefore + 3));
+
+    REQUIRE(fixture.scheduler.remove(sink) == Result::SUCCESS);
+    REQUIRE(fixture.scheduler.remove(decoder) == Result::SUCCESS);
+    REQUIRE(fixture.scheduler.remove(source) == Result::SUCCESS);
+
+    runner.stop();
+    REQUIRE(runner.lastResult.load(std::memory_order_acquire) == Result::SUCCESS);
+    REQUIRE(fixture.shutdown() == Result::SUCCESS);
+}
+
+TEST_CASE("Scheduler attributes background domain errors and diagnostics to Domain 0",
+          "[core][runtime][scheduler][buffered][multidomain][error]") {
+    auto& state = syntheticState();
+    state.reset();
+
+    std::atomic<U64> sinkAttempts{0};
+    std::mutex queueMutex;
+    std::vector<F32> queue;
+
+    state.configure("err_rf").customCompute = [&](const bool,
+                                                  const TensorMap&,
+                                                  Tensor& output) {
+        output.at<F32>(0) = 1.0f;
+        return Result::SUCCESS;
+    };
+
+    state.configure("err_decoder").taint = Module::Taint::BUFFERED;
+    state.configure("err_decoder").inputs = {"in"};
+    state.configure("err_decoder").pendingCompute = [&]() {
+        std::lock_guard lock(queueMutex);
+        return queue.empty() ? Result::TIMEOUT : Result::SUCCESS;
+    };
+    state.configure("err_decoder").customCompute = [&](const bool freshInputs,
+                                                       const TensorMap& inputs,
+                                                       Tensor& output) {
+        std::lock_guard lock(queueMutex);
+        if (freshInputs) {
+            queue.push_back(inputs.at("in").tensor.at<F32>(0));
+        }
+        if (queue.empty()) {
+            return Result::SKIP;
+        }
+        output.at<F32>(0) = queue.front();
+        queue.erase(queue.begin());
+        return Result::SUCCESS;
+    };
+
+    state.configure("err_sink").inputs = {"in"};
+    state.configure("err_sink").customCompute = [&](const bool,
+                                                    const TensorMap&,
+                                                    Tensor&) {
+        sinkAttempts.fetch_add(1, std::memory_order_acq_rel);
+        JST_ERROR("[TEST_MULTIDOMAIN] Background domain failure diagnostic.");
+        return Result::ERROR;
+    };
+
+    SchedulerFixture fixture;
+    auto source = fixture.module("err_rf");
+    auto decoder = fixture.module("err_decoder", linkOutputs({{"in", source}}));
+    auto sink = fixture.module("err_sink", linkOutputs({{"in", decoder}}));
+    for (const auto& module : {source, decoder, sink}) {
+        REQUIRE(fixture.scheduler.add(module) == Result::SUCCESS);
+    }
+
+    REQUIRE(fixture.scheduler.start() == Result::SUCCESS);
+
+    JST_LOG_LAST_ERROR().clear();
+
+    Result observedResult = Result::SUCCESS;
+    std::unordered_set<std::string> failedModules;
+    for (U64 attempt = 0; attempt < 2000; ++attempt) {
+        const U64 epoch = Scheduler::Impl::BeginComputeRound();
+        observedResult = fixture.scheduler.compute(failedModules);
+        if (observedResult != Result::SUCCESS) {
+            break;
+        }
+        Scheduler::Impl::WaitComputeRound(epoch, std::chrono::milliseconds(5));
+    }
+
+    REQUIRE(observedResult == Result::ERROR);
+    REQUIRE(failedModules == std::unordered_set<std::string>{"err_sink"});
+    REQUIRE(JST_LOG_LAST_ERROR().find("[TEST_MULTIDOMAIN] Background domain failure diagnostic.") !=
+            std::string::npos);
+    REQUIRE(sinkAttempts.load(std::memory_order_acquire) == 1);
+
+    REQUIRE(fixture.scheduler.remove(sink) == Result::SUCCESS);
+    failedModules.clear();
+    REQUIRE(fixture.scheduler.compute(failedModules) == Result::SUCCESS);
+    REQUIRE(failedModules.empty());
+
+    REQUIRE(fixture.scheduler.stop() == Result::SUCCESS);
+    REQUIRE(fixture.shutdown() == Result::SUCCESS);
+}
+
+TEST_CASE("Scheduler handles worker-initiated stop from source polling cleanly",
+          "[core][runtime][scheduler][buffered][multidomain][stop]") {
+    auto& state = syntheticState();
+    state.reset();
+
+    std::mutex syncMutex;
+    std::condition_variable syncCond;
+    bool stopTriggered = false;
+    bool stopCompleted = false;
+    Result workerStopResult = Result::ERROR;
+
+    state.configure("wstop_rf").customCompute = [&](const bool,
+                                                    const TensorMap&,
+                                                    Tensor& output) {
+        output.at<F32>(0) = 1.0f;
+        return Result::SUCCESS;
+    };
+
+    SchedulerFixture fixture;
+    state.configure("wstop_decoder").taint = Module::Taint::BUFFERED;
+    state.configure("wstop_decoder").inputs = {"in"};
+    state.configure("wstop_decoder").pendingCompute = [&]() {
+        bool shouldStop = false;
+        {
+            std::lock_guard lock(syncMutex);
+            if (!stopTriggered) {
+                stopTriggered = true;
+                shouldStop = true;
+            }
+        }
+        if (shouldStop) {
+            const Result result = fixture.scheduler.stop();
+            {
+                std::lock_guard lock(syncMutex);
+                workerStopResult = result;
+                stopCompleted = true;
+            }
+            syncCond.notify_all();
+        }
+        return Result::YIELD;
+    };
+    state.configure("wstop_decoder").customCompute = [&](const bool,
+                                                         const TensorMap&,
+                                                         Tensor&) {
+        return Result::SKIP;
+    };
+
+    auto source = fixture.module("wstop_rf");
+    auto decoder = fixture.module("wstop_decoder", linkOutputs({{"in", source}}));
+    REQUIRE(fixture.scheduler.add(source) == Result::SUCCESS);
+    REQUIRE(fixture.scheduler.add(decoder) == Result::SUCCESS);
+
+    REQUIRE(fixture.scheduler.start() == Result::SUCCESS);
+
+    {
+        std::unique_lock lock(syncMutex);
+        REQUIRE(syncCond.wait_for(lock, std::chrono::seconds(2), [&] {
+            return stopCompleted;
+        }));
+    }
+
+    REQUIRE(workerStopResult == Result::SUCCESS);
+    REQUIRE(fixture.scheduler.stop() == Result::SUCCESS);
+    REQUIRE(fixture.shutdown() == Result::SUCCESS);
+}
+
+TEST_CASE("Scheduler preserves simultaneous failures across independent background domains",
+          "[core][runtime][scheduler][buffered][multidomain][error]") {
+    auto& state = syntheticState();
+    state.reset();
+
+    std::mutex queueMutexA;
+    std::vector<F32> queueA;
+    std::mutex queueMutexB;
+    std::vector<F32> queueB;
+    std::atomic<U64> failCount{0};
+    std::mutex failMutex;
+    std::condition_variable failCond;
+
+    state.configure("sim_rf").customCompute = [&](const bool,
+                                                  const TensorMap&,
+                                                  Tensor& output) {
+        output.at<F32>(0) = 1.0f;
+        return Result::SUCCESS;
+    };
+
+    state.configure("sim_dec_a").taint = Module::Taint::BUFFERED;
+    state.configure("sim_dec_a").inputs = {"in"};
+    state.configure("sim_dec_a").pendingCompute = [&]() {
+        std::lock_guard lock(queueMutexA);
+        return queueA.empty() ? Result::TIMEOUT : Result::SUCCESS;
+    };
+    state.configure("sim_dec_a").customCompute = [&](const bool freshInputs,
+                                                     const TensorMap& inputs,
+                                                     Tensor& output) {
+        std::lock_guard lock(queueMutexA);
+        if (freshInputs) {
+            queueA.push_back(inputs.at("in").tensor.at<F32>(0));
+        }
+        if (queueA.empty()) {
+            return Result::SKIP;
+        }
+        output.at<F32>(0) = queueA.front();
+        queueA.erase(queueA.begin());
+        return Result::SUCCESS;
+    };
+
+    state.configure("sim_sink_a").inputs = {"in"};
+    state.configure("sim_sink_a").customCompute = [&](const bool,
+                                                      const TensorMap&,
+                                                      Tensor&) {
+        JST_ERROR("[TEST_SIM_A] Failure A.");
+        failCount.fetch_add(1, std::memory_order_acq_rel);
+        failCond.notify_all();
+        return Result::ERROR;
+    };
+
+    state.configure("sim_dec_b").taint = Module::Taint::BUFFERED;
+    state.configure("sim_dec_b").inputs = {"in"};
+    state.configure("sim_dec_b").pendingCompute = [&]() {
+        std::lock_guard lock(queueMutexB);
+        return queueB.empty() ? Result::TIMEOUT : Result::SUCCESS;
+    };
+    state.configure("sim_dec_b").customCompute = [&](const bool freshInputs,
+                                                     const TensorMap& inputs,
+                                                     Tensor& output) {
+        std::lock_guard lock(queueMutexB);
+        if (freshInputs) {
+            queueB.push_back(inputs.at("in").tensor.at<F32>(0));
+        }
+        if (queueB.empty()) {
+            return Result::SKIP;
+        }
+        output.at<F32>(0) = queueB.front();
+        queueB.erase(queueB.begin());
+        return Result::SUCCESS;
+    };
+
+    state.configure("sim_sink_b").inputs = {"in"};
+    state.configure("sim_sink_b").customCompute = [&](const bool,
+                                                      const TensorMap&,
+                                                      Tensor&) {
+        JST_ERROR("[TEST_SIM_B] Failure B.");
+        failCount.fetch_add(1, std::memory_order_acq_rel);
+        failCond.notify_all();
+        return Result::ERROR;
+    };
+
+    SchedulerFixture fixture;
+    auto source = fixture.module("sim_rf");
+    auto decA = fixture.module("sim_dec_a", linkOutputs({{"in", source}}));
+    auto sinkA = fixture.module("sim_sink_a", linkOutputs({{"in", decA}}));
+    auto decB = fixture.module("sim_dec_b", linkOutputs({{"in", source}}));
+    auto sinkB = fixture.module("sim_sink_b", linkOutputs({{"in", decB}}));
+    for (const auto& module : {source, decA, sinkA, decB, sinkB}) {
+        REQUIRE(fixture.scheduler.add(module) == Result::SUCCESS);
+    }
+
+    REQUIRE(fixture.scheduler.start() == Result::SUCCESS);
+
+    std::unordered_set<std::string> failedModules;
+    std::unordered_map<std::string, std::string> observedDiagnostics;
+    std::string deferredRemoval;
+    const Result firstResult = fixture.scheduler.compute(failedModules);
+    if (firstResult == Result::ERROR) {
+        REQUIRE(failedModules.size() == 1);
+        deferredRemoval = *failedModules.begin();
+        observedDiagnostics[deferredRemoval] = JST_LOG_LAST_ERROR();
+    } else {
+        REQUIRE(firstResult == Result::SUCCESS);
+    }
+
+    {
+        std::unique_lock lock(failMutex);
+        REQUIRE(failCond.wait_for(lock, std::chrono::seconds(2), [&] {
+            return failCount.load(std::memory_order_acquire) >= 2;
+        }));
+    }
+
+    if (deferredRemoval == "sim_sink_a") {
+        REQUIRE(fixture.scheduler.remove(sinkA) == Result::SUCCESS);
+    } else if (deferredRemoval == "sim_sink_b") {
+        REQUIRE(fixture.scheduler.remove(sinkB) == Result::SUCCESS);
+    }
+
+    while (observedDiagnostics.size() < 2) {
+        failedModules.clear();
+        Result result = Result::SUCCESS;
+        for (U64 attempt = 0; attempt < 200; ++attempt) {
+            result = fixture.scheduler.compute(failedModules);
+            if (result != Result::SUCCESS) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        REQUIRE(result == Result::ERROR);
+        REQUIRE(failedModules.size() == 1);
+        const std::string failedName = *failedModules.begin();
+        observedDiagnostics[failedName] = JST_LOG_LAST_ERROR();
+        if (failedName == "sim_sink_a") {
+            REQUIRE(fixture.scheduler.remove(sinkA) == Result::SUCCESS);
+        } else if (failedName == "sim_sink_b") {
+            REQUIRE(fixture.scheduler.remove(sinkB) == Result::SUCCESS);
+        }
+    }
+
+    REQUIRE(observedDiagnostics.contains("sim_sink_a"));
+    REQUIRE(observedDiagnostics.contains("sim_sink_b"));
+    REQUIRE(observedDiagnostics["sim_sink_a"].find("[TEST_SIM_A] Failure A.") != std::string::npos);
+    REQUIRE(observedDiagnostics["sim_sink_b"].find("[TEST_SIM_B] Failure B.") != std::string::npos);
+
+    REQUIRE(fixture.scheduler.stop() == Result::SUCCESS);
+    REQUIRE(fixture.shutdown() == Result::SUCCESS);
+}
+
+TEST_CASE("Scheduler retains offered frame across threaded YIELD retry on buffered boundary",
+          "[core][runtime][scheduler][buffered][multidomain]") {
+    auto& state = syntheticState();
+    state.reset();
+
+    std::atomic<U64> producedFrames{0};
+    std::atomic<U64> decoderAttempts{0};
+    std::atomic<bool> allFreshInputs{true};
+    std::atomic<bool> yieldSawFirstFrame{false};
+    std::mutex doneMutex;
+    std::condition_variable doneCond;
+    std::vector<F32> ingestedValues;
+
+    state.configure("retry_rf").pendingCompute = [&]() {
+        return producedFrames.load(std::memory_order_acquire) < 2 ? Result::SUCCESS : Result::TIMEOUT;
+    };
+    state.configure("retry_rf").customCompute = [&](const bool,
+                                                    const TensorMap&,
+                                                    Tensor& output) {
+        const U64 frame = producedFrames.fetch_add(1, std::memory_order_acq_rel) + 1;
+        output.at<F32>(0) = static_cast<F32>(frame * 100);
+        return Result::SUCCESS;
+    };
+
+    state.configure("retry_decoder").taint = Module::Taint::BUFFERED;
+    state.configure("retry_decoder").inputs = {"in"};
+    state.configure("retry_decoder").pendingCompute = [&]() {
+        return Result::TIMEOUT;
+    };
+    state.configure("retry_decoder").customCompute = [&](const bool freshInputs,
+                                                         const TensorMap& inputs,
+                                                         Tensor& output) {
+        if (!freshInputs) {
+            allFreshInputs.store(false, std::memory_order_release);
+        }
+        const U64 attempt = decoderAttempts.fetch_add(1, std::memory_order_acq_rel);
+        const F32 value = inputs.at("in").tensor.at<F32>(0);
+        if (attempt == 0) {
+            yieldSawFirstFrame.store(value == 100.0f, std::memory_order_release);
+            return Result::YIELD;
+        }
+        {
+            std::lock_guard lock(doneMutex);
+            ingestedValues.push_back(value);
+        }
+        doneCond.notify_all();
+        output.at<F32>(0) = value;
+        return Result::SUCCESS;
+    };
+
+    SchedulerFixture fixture;
+    auto source = fixture.module("retry_rf");
+    auto decoder = fixture.module("retry_decoder", linkOutputs({{"in", source}}));
+    REQUIRE(fixture.scheduler.add(source) == Result::SUCCESS);
+    REQUIRE(fixture.scheduler.add(decoder) == Result::SUCCESS);
+
+    REQUIRE(fixture.scheduler.start() == Result::SUCCESS);
+
+    Domain0Runner runner(fixture.scheduler, std::chrono::milliseconds(5));
+
+    {
+        std::unique_lock lock(doneMutex);
+        REQUIRE(doneCond.wait_for(lock, std::chrono::seconds(2), [&] {
+            return ingestedValues.size() >= 2;
+        }));
+    }
+
+    runner.stop();
+    REQUIRE(runner.lastResult.load(std::memory_order_acquire) == Result::SUCCESS);
+    REQUIRE(allFreshInputs.load(std::memory_order_acquire));
+    REQUIRE(yieldSawFirstFrame.load(std::memory_order_acquire));
+    REQUIRE(decoderAttempts.load(std::memory_order_acquire) == 3);
+    REQUIRE(ingestedValues == std::vector<F32>{100.0f, 200.0f});
+    REQUIRE(fixture.shutdown() == Result::SUCCESS);
+}
+
+TEST_CASE("Scheduler co-locates buffered consumer with sibling in-place writer",
+          "[core][runtime][scheduler][buffered][multidomain][inplace]") {
+    auto& state = syntheticState();
+    state.reset();
+
+    std::atomic<U64> activeAccesses{0};
+    std::atomic<bool> overlapDetected{false};
+    std::mutex countMutex;
+    std::condition_variable countCond;
+    U64 decoderRuns = 0;
+    std::thread::id writerThreadId;
+    std::thread::id decoderThreadId;
+
+    state.configure("ip_source").customCompute = [&](const bool,
+                                                     const TensorMap&,
+                                                     Tensor& output) {
+        output.at<F32>(0) = 1.0f;
+        return Result::SUCCESS;
+    };
+
+    state.configure("ip_writer").taint = Module::Taint::IN_PLACE;
+    state.configure("ip_writer").inputs = {"in"};
+    state.configure("ip_writer").customCompute = [&](const bool,
+                                                     const TensorMap&,
+                                                     Tensor&) {
+        {
+            std::lock_guard lock(countMutex);
+            writerThreadId = std::this_thread::get_id();
+        }
+        if (activeAccesses.fetch_add(1, std::memory_order_acq_rel) != 0) {
+            overlapDetected.store(true, std::memory_order_release);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        activeAccesses.fetch_sub(1, std::memory_order_acq_rel);
+        return Result::SUCCESS;
+    };
+
+    state.configure("ip_decoder").taint = Module::Taint::BUFFERED;
+    state.configure("ip_decoder").inputs = {"in"};
+    state.configure("ip_decoder").pendingCompute = [&]() {
+        return Result::TIMEOUT;
+    };
+    state.configure("ip_decoder").customCompute = [&](const bool,
+                                                      const TensorMap&,
+                                                      Tensor&) {
+        if (activeAccesses.fetch_add(1, std::memory_order_acq_rel) != 0) {
+            overlapDetected.store(true, std::memory_order_release);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        activeAccesses.fetch_sub(1, std::memory_order_acq_rel);
+        {
+            std::lock_guard lock(countMutex);
+            decoderThreadId = std::this_thread::get_id();
+            decoderRuns += 1;
+        }
+        countCond.notify_all();
+        return Result::SUCCESS;
+    };
+
+    SchedulerFixture fixture;
+    auto source = fixture.module("ip_source");
+    auto writer = fixture.module("ip_writer", linkOutputs({{"in", source}}));
+    auto decoder = fixture.module("ip_decoder", linkOutputs({{"in", source}}));
+    for (const auto& module : {source, writer, decoder}) {
+        REQUIRE(fixture.scheduler.add(module) == Result::SUCCESS);
+    }
+
+    REQUIRE(fixture.scheduler.start() == Result::SUCCESS);
+
+    Domain0Runner runner(fixture.scheduler, std::chrono::milliseconds(5));
+
+    {
+        std::unique_lock lock(countMutex);
+        REQUIRE(countCond.wait_for(lock, std::chrono::seconds(2), [&] {
+            return decoderRuns >= 6;
+        }));
+    }
+
+    runner.stop();
+    REQUIRE(runner.lastResult.load(std::memory_order_acquire) == Result::SUCCESS);
+    REQUIRE_FALSE(overlapDetected.load(std::memory_order_acquire));
+    REQUIRE(writerThreadId != std::thread::id{});
+    REQUIRE(writerThreadId == decoderThreadId);
+    REQUIRE(fixture.shutdown() == Result::SUCCESS);
+}
+
+TEST_CASE("Scheduler pauses, resumes, stops, and restarts multi-domain workers cleanly",
+          "[core][runtime][scheduler][buffered][multidomain][pause]") {
+    auto& state = syntheticState();
+    state.reset();
+
+    std::mutex queueMutex;
+    std::vector<F32> queue;
+    std::mutex countMutex;
+    std::condition_variable countCond;
+    U64 sinkCount = 0;
+
+    state.configure("pr_source").customCompute = [&](const bool,
+                                                     const TensorMap&,
+                                                     Tensor& output) {
+        output.at<F32>(0) = 1.0f;
+        return Result::SUCCESS;
+    };
+
+    state.configure("pr_decoder").taint = Module::Taint::BUFFERED;
+    state.configure("pr_decoder").inputs = {"in"};
+    state.configure("pr_decoder").pendingCompute = [&]() {
+        std::lock_guard lock(queueMutex);
+        return queue.empty() ? Result::TIMEOUT : Result::SUCCESS;
+    };
+    state.configure("pr_decoder").customCompute = [&](const bool freshInputs,
+                                                      const TensorMap& inputs,
+                                                      Tensor& output) {
+        std::lock_guard lock(queueMutex);
+        if (freshInputs) {
+            queue.push_back(inputs.at("in").tensor.at<F32>(0));
+        }
+        if (queue.empty()) {
+            return Result::SKIP;
+        }
+        output.at<F32>(0) = queue.front();
+        queue.erase(queue.begin());
+        return Result::SUCCESS;
+    };
+
+    state.configure("pr_sink").inputs = {"in"};
+    state.configure("pr_sink").customCompute = [&](const bool,
+                                                   const TensorMap&,
+                                                   Tensor&) {
+        {
+            std::lock_guard lock(countMutex);
+            sinkCount += 1;
+        }
+        countCond.notify_all();
+        return Result::SUCCESS;
+    };
+
+    SchedulerFixture fixture;
+    auto source = fixture.module("pr_source");
+    auto decoder = fixture.module("pr_decoder", linkOutputs({{"in", source}}));
+    auto sink = fixture.module("pr_sink", linkOutputs({{"in", decoder}}));
+    for (const auto& module : {source, decoder, sink}) {
+        REQUIRE(fixture.scheduler.add(module) == Result::SUCCESS);
+    }
+
+    const auto waitForSinkCount = [&](const U64 target) {
+        std::unique_lock lock(countMutex);
+        return countCond.wait_for(lock, std::chrono::seconds(2), [&] {
+            return sinkCount >= target;
+        });
+    };
+
+    REQUIRE(fixture.scheduler.start() == Result::SUCCESS);
+
+    {
+        Domain0Runner runner(fixture.scheduler, std::chrono::milliseconds(5));
+        REQUIRE(waitForSinkCount(3));
+
+        REQUIRE(fixture.scheduler.pause() == Result::SUCCESS);
+        REQUIRE(fixture.scheduler.paused());
+
+        REQUIRE(fixture.scheduler.resume() == Result::SUCCESS);
+        REQUIRE_FALSE(fixture.scheduler.paused());
+
+        U64 afterResume = 0;
+        {
+            std::lock_guard lock(countMutex);
+            afterResume = sinkCount;
+        }
+        REQUIRE(waitForSinkCount(afterResume + 3));
+        runner.stop();
+        REQUIRE(runner.lastResult.load(std::memory_order_acquire) == Result::SUCCESS);
+    }
+
+    REQUIRE(fixture.scheduler.start() == Result::SUCCESS);
+    {
+        Domain0Runner runner(fixture.scheduler, std::chrono::milliseconds(5));
+        U64 beforeRestart = 0;
+        {
+            std::lock_guard lock(countMutex);
+            beforeRestart = sinkCount;
+        }
+        REQUIRE(waitForSinkCount(beforeRestart + 3));
+        runner.stop();
+        REQUIRE(runner.lastResult.load(std::memory_order_acquire) == Result::SUCCESS);
+    }
+
+    REQUIRE(fixture.shutdown() == Result::SUCCESS);
 }
