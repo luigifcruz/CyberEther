@@ -282,7 +282,7 @@ Result Atsc1TrellisDecoderImplNativeCpu::computeSubmit() {
     packetState->packetCount.store(emitted, std::memory_order_relaxed);
     packetState->firstFieldPacket.store(firstFieldPacket, std::memory_order_relaxed);
 
-    return (emitted > 0) ? Result::SUCCESS : Result::SKIP;
+    return Result::SUCCESS;
 }
 
 JST_REGISTER_MODULE(Atsc1TrellisDecoderImplNativeCpu, DeviceType::CPU, RuntimeType::NATIVE, "generic");

@@ -230,7 +230,7 @@ Result DeinterleaverImplNativeCpu::deinterleaveBytes() {
     packetState->packetCount.store(emitted, std::memory_order_relaxed);
     packetState->firstFieldPacket.store(firstOutputFieldPacket, std::memory_order_relaxed);
 
-    return (emitted > 0) ? Result::SUCCESS : Result::SKIP;
+    return Result::SUCCESS;
 }
 
 Result DeinterleaverImplNativeCpu::deinterleaveCifs() {
@@ -260,7 +260,7 @@ Result DeinterleaverImplNativeCpu::deinterleaveCifs() {
     std::fill(outputRows + produced * rowLength, outputRows + rowCount * rowLength, 0.0f);
     packetState->packetCount.store(produced, std::memory_order_relaxed);
 
-    return (produced > 0) ? Result::SUCCESS : Result::SKIP;
+    return Result::SUCCESS;
 }
 
 template<typename T>
