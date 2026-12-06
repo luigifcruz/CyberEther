@@ -460,9 +460,27 @@ class VulkanBackend final : public VulkanBufferBackend, public Backend {
             return Result::SUCCESS;
         }
 
-        if (!mappedPtr) {
-            JST_ERROR("[MEMORY:BUFFER:VULKAN] Buffer is not host accessible for copy.");
-            return Result::ERROR;
+        if (!mappedPtr || source.hostAddress() == nullptr) {
+            if (source.device() != DeviceType::Vulkan) {
+                JST_ERROR("[MEMORY:BUFFER:VULKAN] Buffer is not host accessible for cross-device copy.");
+                return Result::ERROR;
+            }
+
+            const auto& state = Jetstream::Backend::State<DeviceType::Vulkan>();
+            if (!state->isAvailable()) {
+                JST_ERROR("[MEMORY:BUFFER:VULKAN] Vulkan is not available.");
+                return Result::ERROR;
+            }
+
+            auto& device = state->getDevice();
+            auto& physicalDevice = state->getPhysicalDevice();
+            auto& queue = state->getGraphicsQueue();
+            return Jetstream::Backend::SubmitOnce(device,
+                                                  physicalDevice,
+                                                  queue,
+                                                  [&](VkCommandBuffer& commandBuffer) {
+                return copyFrom(source, static_cast<void*>(commandBuffer));
+            });
         }
 
         std::memcpy(mappedPtr, source.rawHandle(), source.size());

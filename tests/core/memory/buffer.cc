@@ -352,4 +352,37 @@ TEST_CASE("Buffer rejects allocation size overflow atomically", "[core][memory][
     REQUIRE(buffer.create(DeviceType::CPU, 4) == Result::SUCCESS);
 }
 
+TEST_CASE("Vulkan Buffer copies through device-local memory", "[core][memory][buffer][vulkan][copy]") {
+    Buffer::Config sharedConfig{};
+    sharedConfig.residency = Residency::Shared;
+    Buffer::Config deviceConfig{};
+    deviceConfig.residency = Residency::Device;
+
+    Buffer source;
+    if (source.create(DeviceType::Vulkan, kBufferBytes, sharedConfig) != Result::SUCCESS) {
+        SUCCEED("Vulkan is unavailable in this build or on this host.");
+        return;
+    }
+    REQUIRE(Bytes(source) != nullptr);
+    for (U64 i = 0; i < kBufferBytes; ++i) {
+        Bytes(source)[i] = static_cast<U8>(i * 3);
+    }
+
+    Buffer deviceBuffer;
+    REQUIRE(deviceBuffer.create(DeviceType::Vulkan, kBufferBytes, deviceConfig) == Result::SUCCESS);
+    REQUIRE(deviceBuffer.copyFrom(source) == Result::SUCCESS);
+
+    Buffer destination;
+    REQUIRE(destination.create(DeviceType::Vulkan, kBufferBytes, sharedConfig) == Result::SUCCESS);
+    REQUIRE(destination.copyFrom(deviceBuffer) == Result::SUCCESS);
+    REQUIRE(Bytes(destination) != nullptr);
+    REQUIRE(std::equal(Bytes(source), Bytes(source) + kBufferBytes, Bytes(destination)));
+
+    if (deviceBuffer.hostData() == nullptr) {
+        Buffer cpuSource;
+        REQUIRE(cpuSource.create(DeviceType::CPU, kBufferBytes) == Result::SUCCESS);
+        REQUIRE(deviceBuffer.copyFrom(cpuSource) == Result::ERROR);
+    }
+}
+
 }  // namespace
