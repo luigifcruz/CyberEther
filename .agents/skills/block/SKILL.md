@@ -337,7 +337,7 @@ Sections appear in this order. Drop a section that would be empty, and never pad
 
 #### Title
 
-The H1 is exactly the block's display name, the first argument of `JST_BLOCK_DESCRIPTION`. The second argument is the summary shown in the block picker. It is one sentence that starts with a verb ("Demodulates a frequency modulated signal.").
+The H1 is exactly the block's display name, the first argument of `JST_BLOCK_DESCRIPTION`. The second argument is the summary shown in the block picker. It is one sentence that starts with a verb ("Demodulates a frequency modulated signal."). Aim for about 7 words and 40 characters, the average of the existing blocks ("Resamples a signal by a rational factor.", "Decimates a signal along its sample axis."). Never exceed 12 words or 70 characters. `blockdoc.py check` warns above the target and fails above the limit.
 
 #### Intro
 
