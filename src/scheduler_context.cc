@@ -41,6 +41,18 @@ Result Scheduler::Context::hasPendingCompute() {
     return Result::SUCCESS;
 }
 
+bool Scheduler::Context::bufferAcceptsInput() {
+    return true;
+}
+
+bool Scheduler::Context::bufferHasInput() const {
+    return bufferInput;
+}
+
+void Scheduler::Context::setBufferHasInput(const bool fresh) {
+    bufferInput = fresh;
+}
+
 void Scheduler::Context::NotifyPendingCompute() {
     PendingComputeSignal().notify();
 }

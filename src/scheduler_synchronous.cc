@@ -140,6 +140,8 @@ struct SynchronousScheduler : public Scheduler::Impl {
         bool fixed = false;
         bool settled = false;
         bool throttled = false;
+        bool async = false;
+        bool ranWithFreshInputs = false;
         bool retrying = false;
         bool empty = true;
         bool surface = false;
@@ -189,6 +191,7 @@ struct SynchronousScheduler : public Scheduler::Impl {
     bool bubble(U64 index, bool whole);
     bool isRunnable(U64 index,
                     const std::vector<U8>& readyNodes,
+                    const std::vector<U8>& acceptInputNodes,
                     const Clock::time_point& now,
                     bool& progressed);
     void project(U64 index);
@@ -293,7 +296,12 @@ bool SynchronousScheduler::paused() const {
 
 Result SynchronousScheduler::add(const std::shared_ptr<Module>& module) {
     if ((module->taint() & Module::Taint::SURFACE) != Module::Taint::CLEAN) {
-        JST_CHECK(module->context()->scheduler()->presentInitialize());
+        const auto& ctx = module->context();
+        if (!ctx || !ctx->scheduler()) {
+            JST_ERROR("[SCHEDULER_SYNCHRONOUS] Surface module '{}' requires a scheduler context.", module->name());
+            return Result::ERROR;
+        }
+        JST_CHECK(ctx->scheduler()->presentInitialize());
     }
 
     JST_CHECK(lockState([&]{
@@ -338,7 +346,16 @@ Result SynchronousScheduler::remove(const std::shared_ptr<Module>& module) {
         }
 
         modules.erase(module->name());
-        JST_CHECK(this->rebuildOrder());
+        const Result orderResult = this->rebuildOrder();
+        if (orderResult != Result::SUCCESS) {
+            for (auto& segment : std::ranges::reverse_view(runtimes)) {
+                if (segment.runtime) {
+                    segment.runtime->destroy();
+                }
+            }
+            runtimes.clear();
+            return orderResult;
+        }
         JST_CHECK(this->rebuildRuntimes());
 
         return Result::SUCCESS;
@@ -349,7 +366,16 @@ Result SynchronousScheduler::remove(const std::shared_ptr<Module>& module) {
 
 Result SynchronousScheduler::reload(const std::shared_ptr<Module>&) {
     JST_CHECK(lockState([&]{
-        JST_CHECK(this->rebuildOrder());
+        const Result orderResult = this->rebuildOrder();
+        if (orderResult != Result::SUCCESS) {
+            for (auto& segment : std::ranges::reverse_view(runtimes)) {
+                if (segment.runtime) {
+                    segment.runtime->destroy();
+                }
+            }
+            runtimes.clear();
+            return orderResult;
+        }
         JST_CHECK(this->rebuildRuntimes());
         return Result::SUCCESS;
     }));
@@ -492,8 +518,15 @@ Result SynchronousScheduler::compute(std::unordered_set<std::string>& failedModu
 
     // Phase 1: Snapshot source modules.
 
-    std::vector<std::pair<U64, std::shared_ptr<Module>>> localSourceModules;
+    struct SourcePoll {
+        U64 index;
+        std::shared_ptr<Module> module;
+        bool async;
+    };
+
+    std::vector<SourcePoll> localSourceModules;
     std::vector<U8> readyNodes;
+    std::vector<U8> acceptInputNodes;
     U64 localGeneration;
     U64 localRuntimeCount;
     {
@@ -510,17 +543,21 @@ Result SynchronousScheduler::compute(std::unordered_set<std::string>& failedModu
 
         localGeneration = currentGeneration();
         readyNodes.assign(nodes.size(), 0);
+        acceptInputNodes.assign(nodes.size(), 1);
 
         for (const auto index : sourceNodes) {
             if (!nodes[index].settled) {
-                localSourceModules.emplace_back(index, modules.at(nodes[index].name));
+                localSourceModules.push_back({index, modules.at(nodes[index].name), nodes[index].async});
             }
         }
     }
 
     // Phase 2: Poll source modules (no lock held, must return promptly).
 
-    for (const auto& [index, mod] : localSourceModules) {
+    for (const auto& entry : localSourceModules) {
+        const U64 index = entry.index;
+        const auto& mod = entry.module;
+
         if (isStopping()) {
             clearPresentRequest();
             return Result::SUCCESS;
@@ -537,8 +574,24 @@ Result SynchronousScheduler::compute(std::unordered_set<std::string>& failedModu
         const auto& ctx = mod->context();
 
         if (!ctx || !ctx->scheduler()) {
-            readyNodes[index] = 1;
+            if (entry.async) {
+                acceptInputNodes[index] = 0;
+            } else {
+                readyNodes[index] = 1;
+            }
             continue;
+        }
+
+        if (entry.async) {
+            acceptInputNodes[index] = ctx->scheduler()->bufferAcceptsInput() ? 1 : 0;
+
+            if (isComputeHalted()) {
+                return Result::SUCCESS;
+            }
+
+            if (currentGeneration() != localGeneration || paused()) {
+                return Result::SUCCESS;
+            }
         }
 
         const auto& res = ctx->scheduler()->hasPendingCompute();
@@ -609,7 +662,7 @@ Result SynchronousScheduler::compute(std::unordered_set<std::string>& failedModu
             pendingModules.reserve(segment.nodes.size());
 
             for (const auto index : segment.nodes) {
-                if (isRunnable(index, readyNodes, now, progressed)) {
+                if (isRunnable(index, readyNodes, acceptInputNodes, now, progressed)) {
                     selectedNodes[index] = 1;
                     project(index);
                     pendingModules.push_back(nodes[index].name);
@@ -623,6 +676,9 @@ Result SynchronousScheduler::compute(std::unordered_set<std::string>& failedModu
             const auto clearSelection = [&]() {
                 for (const auto index : segment.nodes) {
                     selectedNodes[index] = 0;
+                    if (nodes[index].async) {
+                        modules.at(nodes[index].name)->context()->scheduler()->setBufferHasInput(true);
+                    }
                 }
             };
 
@@ -768,27 +824,76 @@ Result SynchronousScheduler::rebuildOrder() {
     for (U64 index = 0; index < order.size(); ++index) {
         auto& node = nodes[index];
         const auto& mod = modules.at(node.name);
+        const auto taint = mod->taint();
+
+        node.async = (taint & Module::Taint::BUFFERED) != Module::Taint::CLEAN;
+        node.throttled = (taint & Module::Taint::THROTTLED) != Module::Taint::CLEAN;
+        node.surface = (taint & Module::Taint::SURFACE) != Module::Taint::CLEAN;
+        node.settled = settledModules.contains(node.name);
+
+        if (node.async) {
+            const auto& ctx = mod->context();
+            if (!ctx || !ctx->scheduler()) {
+                JST_ERROR("[SCHEDULER_SYNCHRONOUS] Buffered module '{}' requires a scheduler context.", node.name);
+                presentModules.clear();
+                return Result::ERROR;
+            }
+
+            const auto disallowed = Module::Taint::IN_PLACE |
+                                    Module::Taint::STATIC_OUTPUT |
+                                    Module::Taint::STATELESS |
+                                    Module::Taint::THROTTLED;
+            if ((taint & disallowed) != Module::Taint::CLEAN) {
+                JST_ERROR("[SCHEDULER_SYNCHRONOUS] Buffered module '{}' cannot combine BUFFERED with IN_PLACE, STATIC_OUTPUT, STATELESS, or THROTTLED.",
+                          node.name);
+                presentModules.clear();
+                return Result::ERROR;
+            }
+            if (mod->inputs().size() > 1) {
+                JST_ERROR("[SCHEDULER_SYNCHRONOUS] Buffered module '{}' supports at most one input ({}).",
+                          node.name, mod->inputs().size());
+                presentModules.clear();
+                return Result::ERROR;
+            }
+        }
 
         for (const auto& [slot, link] : mod->inputs()) {
             (void)slot;
+
+            if (node.async) {
+                const bool aliasesStorageOrAttributes = std::ranges::any_of(mod->outputs(), [&tensor = link.tensor](const auto& entry) {
+                    return entry.second.tensor.sharesStorage(tensor) ||
+                           entry.second.tensor.inheritsAttributes(tensor);
+                });
+
+                if (aliasesStorageOrAttributes) {
+                    JST_ERROR("[SCHEDULER_SYNCHRONOUS] Buffered module '{}' cannot share storage with or inherit attributes from its input.",
+                              node.name);
+                    presentModules.clear();
+                    return Result::ERROR;
+                }
+            }
 
             if (!link.producer.has_value() || !modules.contains(link.producer->module)) {
                 continue;
             }
 
             const U64 producer = indices.at(link.producer->module);
-            const bool aliasesInput = std::ranges::any_of(mod->outputs(), [&tensor = link.tensor](const auto& entry) {
-                return entry.second.tensor.sharesStorage(tensor) ||
-                       entry.second.tensor.inheritsAttributes(tensor) ||
-                       entry.second.tensor.derivesAttributes();
-            });
 
-            if (aliasesInput) {
-                node.aliases.push_back(node.producers.size());
+            if (!node.async) {
+                const bool aliasesInput = std::ranges::any_of(mod->outputs(), [&tensor = link.tensor](const auto& entry) {
+                    return entry.second.tensor.sharesStorage(tensor) ||
+                           entry.second.tensor.inheritsAttributes(tensor) ||
+                           entry.second.tensor.derivesAttributes();
+                });
 
-                auto& views = nodes[producer].views;
-                if (std::ranges::find(views, index) == views.end()) {
-                    views.push_back(index);
+                if (aliasesInput) {
+                    node.aliases.push_back(node.producers.size());
+
+                    auto& views = nodes[producer].views;
+                    if (std::ranges::find(views, index) == views.end()) {
+                        views.push_back(index);
+                    }
                 }
             }
 
@@ -803,12 +908,10 @@ Result SynchronousScheduler::rebuildOrder() {
 
         if (node.producers.empty()) {
             sourceNodes.push_back(index);
-            node.constant = (mod->taint() & Module::Taint::STATIC_OUTPUT) != Module::Taint::CLEAN;
+            node.constant = (taint & Module::Taint::STATIC_OUTPUT) != Module::Taint::CLEAN;
+        } else if (node.async) {
+            sourceNodes.push_back(index);
         }
-
-        node.throttled = (mod->taint() & Module::Taint::THROTTLED) != Module::Taint::CLEAN;
-        node.surface = (mod->taint() & Module::Taint::SURFACE) != Module::Taint::CLEAN;
-        node.settled = settledModules.contains(node.name);
 
         if (node.throttled && deadlines.contains(node.name)) {
             node.deadline = deadlines.at(node.name);
@@ -830,32 +933,114 @@ Result SynchronousScheduler::rebuildOrder() {
         return (entry.second->taint() & Module::Taint::IN_PLACE) != Module::Taint::CLEAN;
     });
 
-    if (hasInPlaceModule) {
-        return Result::SUCCESS;
+    if (!hasInPlaceModule) {
+        // Derive static descendants from explicit roots. STATELESS modules only inherit
+        // staticness when every input has a known static producer in this graph.
+
+        for (auto& node : nodes) {
+            if (node.async) {
+                continue;
+            }
+
+            const auto& mod = modules.at(node.name);
+
+            if ((mod->taint() & Module::Taint::STATIC_OUTPUT) != Module::Taint::CLEAN) {
+                node.fixed = true;
+                continue;
+            }
+
+            if ((mod->taint() & Module::Taint::STATELESS) == Module::Taint::CLEAN ||
+                mod->inputs().empty()) {
+                continue;
+            }
+
+            node.fixed = std::ranges::all_of(mod->inputs(), [&](const auto& entry) {
+                const auto& link = entry.second;
+                return link.producer.has_value() &&
+                       indices.contains(link.producer->module) &&
+                       nodes[indices.at(link.producer->module)].fixed;
+            });
+        }
     }
 
-    // Derive static descendants from explicit roots. STATELESS modules only inherit
-    // staticness when every input has a known static producer in this graph.
+    // Reject joins that reconverge branches across a BUFFERED boundary.
 
-    for (auto& node : nodes) {
-        const auto& mod = modules.at(node.name);
+    const bool hasAsyncNode = std::ranges::any_of(nodes, [](const Node& node) {
+        return node.async;
+    });
 
-        if ((mod->taint() & Module::Taint::STATIC_OUTPUT) != Module::Taint::CLEAN) {
-            node.fixed = true;
-            continue;
+    if (hasAsyncNode) {
+        const U64 count = nodes.size();
+        std::vector<std::vector<U8>> directAncestors(count, std::vector<U8>(count, 0));
+        std::vector<std::vector<U8>> asyncAncestors(count, std::vector<U8>(count, 0));
+
+        for (U64 index = 0; index < count; ++index) {
+            const auto& node = nodes[index];
+            if (node.fixed) {
+                continue;
+            }
+            directAncestors[index][index] = 1;
+
+            if (node.async) {
+                for (const auto producer : node.producers) {
+                    for (U64 ancestor = 0; ancestor < count; ++ancestor) {
+                        if (directAncestors[producer][ancestor] || asyncAncestors[producer][ancestor]) {
+                            asyncAncestors[index][ancestor] = 1;
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if (node.producers.size() >= 2) {
+                for (U64 left = 0; left < node.producers.size(); ++left) {
+                    for (U64 right = left + 1; right < node.producers.size(); ++right) {
+                        const U64 leftProducer = node.producers[left];
+                        const U64 rightProducer = node.producers[right];
+                        for (U64 ancestor = 0; ancestor < count; ++ancestor) {
+                            const bool leftReaches = directAncestors[leftProducer][ancestor] ||
+                                                     asyncAncestors[leftProducer][ancestor];
+                            const bool rightReaches = directAncestors[rightProducer][ancestor] ||
+                                                      asyncAncestors[rightProducer][ancestor];
+                            const bool crossesBuffered = asyncAncestors[leftProducer][ancestor] ||
+                                                         asyncAncestors[rightProducer][ancestor];
+                            if (!leftReaches || !rightReaches || !crossesBuffered) {
+                                continue;
+                            }
+
+                            bool sharedBufferedDominator = false;
+                            for (U64 mid = 0; mid < count; ++mid) {
+                                if (nodes[mid].async &&
+                                    directAncestors[leftProducer][mid] &&
+                                    directAncestors[rightProducer][mid] &&
+                                    (directAncestors[mid][ancestor] || asyncAncestors[mid][ancestor])) {
+                                    sharedBufferedDominator = true;
+                                    break;
+                                }
+                            }
+
+                            if (!sharedBufferedDominator) {
+                                JST_ERROR("[SCHEDULER_SYNCHRONOUS] Module '{}' joins reconvergent branches across a BUFFERED boundary from '{}'.",
+                                          node.name, nodes[ancestor].name);
+                                presentModules.clear();
+                                return Result::ERROR;
+                            }
+                        }
+                    }
+                }
+            }
+
+            for (const auto producer : node.producers) {
+                for (U64 ancestor = 0; ancestor < count; ++ancestor) {
+                    if (directAncestors[producer][ancestor]) {
+                        directAncestors[index][ancestor] = 1;
+                    }
+                    if (asyncAncestors[producer][ancestor]) {
+                        asyncAncestors[index][ancestor] = 1;
+                    }
+                }
+            }
         }
-
-        if ((mod->taint() & Module::Taint::STATELESS) == Module::Taint::CLEAN ||
-            mod->inputs().empty()) {
-            continue;
-        }
-
-        node.fixed = std::ranges::all_of(mod->inputs(), [&](const auto& entry) {
-            const auto& link = entry.second;
-            return link.producer.has_value() &&
-                   indices.contains(link.producer->module) &&
-                   nodes[indices.at(link.producer->module)].fixed;
-        });
     }
 
     return Result::SUCCESS;
@@ -899,7 +1084,7 @@ Result SynchronousScheduler::rebuildRuntimes() {
         const DeviceType dev = mod->device();
         const RuntimeType run = mod->runtime();
 
-        if (dev != currentDevice || run != currentRuntime) {
+        if (dev != currentDevice || run != currentRuntime || nodes[index].async) {
             JST_CHECK(flushSegment());
             currentDevice = dev;
             currentRuntime = run;
@@ -907,6 +1092,10 @@ Result SynchronousScheduler::rebuildRuntimes() {
 
         segmentModules[nodes[index].name] = mod;
         segmentNodes.push_back(index);
+
+        if (nodes[index].async) {
+            JST_CHECK(flushSegment());
+        }
     }
 
     JST_CHECK(flushSegment());
@@ -1139,12 +1328,38 @@ bool SynchronousScheduler::bubble(const U64 index, const bool whole) {
 
 bool SynchronousScheduler::isRunnable(const U64 index,
                                       const std::vector<U8>& readyNodes,
+                                      const std::vector<U8>& acceptInputNodes,
                                       const Clock::time_point& now,
                                       bool& progressed) {
     const auto& node = nodes[index];
 
     if (node.settled || isHeld(index, now)) {
         return false;
+    }
+
+    if (node.async) {
+        bool inputsFresh = false;
+        if (!node.producers.empty()) {
+            const U64 producer = node.producers[0];
+            if (isFresh(node, 0)) {
+                if (nodes[producer].empty) {
+                    nodes[index].reads[0] = nodes[producer].sequence;
+                    progressed = true;
+                    touch();
+                } else if (acceptInputNodes[index] != 0) {
+                    inputsFresh = true;
+                }
+            }
+        }
+
+        const bool pendingOutput = readyNodes[index] != 0;
+        if (!inputsFresh && !pendingOutput) {
+            return false;
+        }
+
+        nodes[index].ranWithFreshInputs = inputsFresh;
+        modules.at(node.name)->context()->scheduler()->setBufferHasInput(inputsFresh);
+        return true;
     }
 
     if (node.producers.empty()) {
@@ -1192,6 +1407,11 @@ void SynchronousScheduler::project(const U64 index) {
         return;
     }
 
+    if (node.async) {
+        stamp.emplace_back(index, node.frame + 1);
+        return;
+    }
+
     if (node.producers.empty()) {
         if (!node.constant) {
             stamp.emplace_back(index, node.frame + 1);
@@ -1227,7 +1447,7 @@ bool SynchronousScheduler::advance(const RuntimeSegment& segment,
         auto& node = nodes[index];
 
         if (!selectedNodes[index]) {
-            if (node.settled) {
+            if (node.settled || node.async) {
                 continue;
             }
 
@@ -1249,6 +1469,35 @@ bool SynchronousScheduler::advance(const RuntimeSegment& segment,
 
         selectedNodes[index] = 0;
         touch();
+
+        if (node.async) {
+            const bool ingested = node.ranWithFreshInputs;
+            node.ranWithFreshInputs = false;
+
+            if (stalledModules.contains(node.name)) {
+                continue;
+            }
+
+            if (ingested) {
+                for (U64 slot = 0; slot < node.producers.size(); ++slot) {
+                    node.reads[slot] = nodes[node.producers[slot]].sequence;
+                }
+                progressed = true;
+            }
+
+            if (skippedModules.contains(node.name)) {
+                continue;
+            }
+
+            progressed = true;
+            node.frame += 1;
+            node.stamp = projectedStamps[index];
+            node.sequence += 1;
+            node.empty = false;
+            freshSurface |= node.surface;
+
+            continue;
+        }
 
         if (stalledModules.contains(node.name)) {
             const bool attempted = std::ranges::none_of(node.producers, [&](const auto producer) {

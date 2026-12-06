@@ -72,6 +72,7 @@ class JETSTREAM_API Module {
         THROTTLED           = 1 << 5, ///< Compute runs at a slow fixed cadence instead of the loop rate.
         STATIC_OUTPUT       = 1 << 6, ///< Output remains valid and unchanged after a successful compute.
         STATELESS           = 1 << 7, ///< Deterministic and side-effect-free for fixed inputs and configuration.
+        BUFFERED            = 1 << 8, ///< Decouples input and output rates behind an internal buffer or clock.
     };
 
     // Constructor

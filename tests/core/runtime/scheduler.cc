@@ -35,6 +35,7 @@ struct SyntheticSpec {
     std::string aliasInput;
     std::string inheritInput;
     std::string deriveFrame;
+    bool deriveOwn = false;
     bool publishClone = false;
     std::string forwardInput;
     bool readsFrame = false;
@@ -57,6 +58,8 @@ struct SyntheticSpec {
     std::function<void()> pendingAction;
     std::function<void()> pollAction;
     std::function<Result()> pendingCompute;
+    std::function<bool()> acceptInput;
+    std::function<Result(bool, const TensorMap&, Tensor&)> customCompute;
 };
 
 struct SyntheticState {
@@ -188,6 +191,12 @@ struct SyntheticModuleBase : Module::Impl,
                 return source.attribute("frame");
             }));
         }
+        if (spec.deriveOwn) {
+            auto ownValue = std::make_shared<std::atomic<U64>>(1);
+            JST_CHECK(output.setDerivedAttribute("ownCount", [ownValue] {
+                return ownValue->load(std::memory_order_relaxed);
+            }));
+        }
         outputs()["out"].produced(name(), "out", spec.publishClone ? output.clone() : output);
         return Result::SUCCESS;
     }
@@ -208,6 +217,10 @@ struct SyntheticModuleBase : Module::Impl,
 
     Result computeSubmit() override {
         const auto& spec = syntheticState().spec(name());
+        if (spec.customCompute) {
+            syntheticState().invoke("compute", name(), {});
+            return spec.customCompute(bufferHasInput(), inputs(), output);
+        }
         if (spec.computeAction) {
             spec.computeAction();
         }
@@ -301,6 +314,15 @@ struct SyntheticModuleBase : Module::Impl,
         }
 
         return syntheticState().invoke("pending_compute", name(), spec.pendingComputeResults);
+    }
+
+    bool bufferAcceptsInput() override {
+        const auto& spec = syntheticState().spec(name());
+        if (spec.acceptInput) {
+            return spec.acceptInput();
+        }
+
+        return true;
     }
 
     Tensor output;
@@ -3924,5 +3946,474 @@ TEST_CASE("Scheduler keeps derived metadata of a held frame on the frame it was 
 
             REQUIRE(fixture.shutdown() == Result::SUCCESS);
         }
+    }
+}
+
+TEST_CASE("Scheduler drains multiple outputs from a single input across an buffered boundary",
+          "[core][runtime][scheduler][dataflow][buffered]") {
+    auto& state = syntheticState();
+    state.reset();
+
+    U64 sourceRemaining = 1;
+    std::vector<F32> queue;
+
+    state.configure("async_source").counter = true;
+    state.configure("async_source").pendingCompute = [&]() {
+        if (sourceRemaining == 0) {
+            return Result::TIMEOUT;
+        }
+        --sourceRemaining;
+        return Result::SUCCESS;
+    };
+
+    state.configure("async_boundary").taint = Module::Taint::BUFFERED;
+    state.configure("async_boundary").inputs = {"in"};
+    state.configure("async_boundary").deriveOwn = true;
+    state.configure("async_boundary").pendingCompute = [&]() {
+        return queue.empty() ? Result::TIMEOUT : Result::SUCCESS;
+    };
+    state.configure("async_boundary").customCompute = [&](const bool freshInputs,
+                                                          const TensorMap& inputs,
+                                                          Tensor& output) {
+        if (freshInputs) {
+            const F32 base = inputs.at("in").tensor.at<F32>(0) * 10.0f;
+            for (U64 i = 0; i < 4; ++i) {
+                queue.push_back(base + static_cast<F32>(i));
+            }
+        }
+        if (queue.empty()) {
+            return Result::SKIP;
+        }
+        output.at<F32>(0) = queue.front();
+        queue.erase(queue.begin());
+        return Result::SUCCESS;
+    };
+
+    state.configure("async_sink").inputs = {"in"};
+
+    SchedulerFixture fixture;
+    auto source = fixture.module("async_source");
+    auto boundary = fixture.module("async_boundary", linkOutputs({{"in", source}}));
+    auto sink = fixture.module("async_sink", linkOutputs({{"in", boundary}}));
+    for (const auto& module : {source, boundary, sink}) {
+        REQUIRE(fixture.scheduler.add(module) == Result::SUCCESS);
+    }
+
+    state.clearEvents();
+    computeCycles(fixture.scheduler, 6);
+
+    REQUIRE(state.count("compute", "async_source") == 1);
+    REQUIRE(state.count("compute", "async_boundary") == 4);
+    REQUIRE(state.count("compute", "async_sink") == 4);
+
+    const auto& sinkReads = state.reads["async_sink"];
+    REQUIRE(sinkReads.size() == 4);
+    REQUIRE(sinkReads[0][0] == 10.0f);
+    REQUIRE(sinkReads[1][0] == 11.0f);
+    REQUIRE(sinkReads[2][0] == 12.0f);
+    REQUIRE(sinkReads[3][0] == 13.0f);
+
+    REQUIRE(fixture.shutdown() == Result::SUCCESS);
+}
+
+TEST_CASE("Scheduler drains buffered output while the module declines new input",
+          "[core][runtime][scheduler][dataflow][buffered]") {
+    auto& state = syntheticState();
+    state.reset();
+
+    U64 sourceRemaining = 2;
+    std::vector<F32> queue;
+    bool canAccept = true;
+    U64 ingestedCount = 0;
+    U64 drainWhileDeclining = 0;
+
+    state.configure("held_source").counter = true;
+    state.configure("held_source").pendingCompute = [&]() {
+        if (sourceRemaining == 0) {
+            return Result::TIMEOUT;
+        }
+        --sourceRemaining;
+        return Result::SUCCESS;
+    };
+
+    state.configure("held_boundary").taint = Module::Taint::BUFFERED;
+    state.configure("held_boundary").inputs = {"in"};
+    state.configure("held_boundary").acceptInput = [&]() {
+        return canAccept;
+    };
+    state.configure("held_boundary").pendingCompute = [&]() {
+        return queue.empty() ? Result::TIMEOUT : Result::SUCCESS;
+    };
+    state.configure("held_boundary").customCompute = [&](const bool freshInputs,
+                                                         const TensorMap& inputs,
+                                                         Tensor& output) {
+        if (!canAccept) {
+            REQUIRE_FALSE(freshInputs);
+            ++drainWhileDeclining;
+        }
+        if (freshInputs) {
+            const F32 value = inputs.at("in").tensor.at<F32>(0);
+            ++ingestedCount;
+            queue.push_back(value * 10.0f + 1.0f);
+            queue.push_back(value * 10.0f + 2.0f);
+            canAccept = false;
+        }
+        if (queue.empty()) {
+            return Result::SKIP;
+        }
+        output.at<F32>(0) = queue.front();
+        queue.erase(queue.begin());
+        if (queue.empty()) {
+            canAccept = true;
+        }
+        return Result::SUCCESS;
+    };
+
+    state.configure("held_sink").inputs = {"in"};
+
+    SchedulerFixture fixture;
+    auto source = fixture.module("held_source");
+    auto boundary = fixture.module("held_boundary", linkOutputs({{"in", source}}));
+    auto sink = fixture.module("held_sink", linkOutputs({{"in", boundary}}));
+    for (const auto& module : {source, boundary, sink}) {
+        REQUIRE(fixture.scheduler.add(module) == Result::SUCCESS);
+    }
+
+    state.clearEvents();
+    computeCycles(fixture.scheduler, 6);
+
+    REQUIRE(ingestedCount == 2);
+    REQUIRE(drainWhileDeclining == 2);
+    REQUIRE(state.count("compute", "held_source") == 2);
+
+    const auto& sinkReads = state.reads["held_sink"];
+    REQUIRE(sinkReads.size() == 4);
+    REQUIRE(sinkReads[0][0] == 11.0f);
+    REQUIRE(sinkReads[1][0] == 12.0f);
+    REQUIRE(sinkReads[2][0] == 21.0f);
+    REQUIRE(sinkReads[3][0] == 22.0f);
+
+    REQUIRE(fixture.shutdown() == Result::SUCCESS);
+}
+
+TEST_CASE("Scheduler isolates buffered boundary from upstream skips and ingests settled producer once",
+          "[core][runtime][scheduler][dataflow][buffered]") {
+    SECTION("Upstream skip does not suppress pending drain and ingest-only skip does not run sink") {
+        auto& state = syntheticState();
+        state.reset();
+
+        std::vector<F32> queue;
+        bool emitReady = false;
+        U64 freshSeen = 0;
+
+        state.configure("skip_source").counter = true;
+        state.configure("skip_source").computeResults = {Result::SUCCESS, Result::SKIP, Result::SKIP};
+
+        state.configure("skip_boundary").taint = Module::Taint::BUFFERED;
+        state.configure("skip_boundary").inputs = {"in"};
+        state.configure("skip_boundary").pendingCompute = [&]() {
+            return (emitReady && !queue.empty()) ? Result::SUCCESS : Result::TIMEOUT;
+        };
+        state.configure("skip_boundary").customCompute = [&](const bool freshInputs,
+                                                             const TensorMap& inputs,
+                                                             Tensor& output) {
+            if (freshInputs) {
+                ++freshSeen;
+                queue.push_back(inputs.at("in").tensor.at<F32>(0));
+                return Result::SKIP;
+            }
+            if (!emitReady || queue.empty()) {
+                return Result::SKIP;
+            }
+            output.at<F32>(0) = queue.front();
+            queue.erase(queue.begin());
+            return Result::SUCCESS;
+        };
+
+        state.configure("skip_sink").inputs = {"in"};
+
+        SchedulerFixture fixture;
+        auto source = fixture.module("skip_source");
+        auto boundary = fixture.module("skip_boundary", linkOutputs({{"in", source}}));
+        auto sink = fixture.module("skip_sink", linkOutputs({{"in", boundary}}));
+        for (const auto& module : {source, boundary, sink}) {
+            REQUIRE(fixture.scheduler.add(module) == Result::SUCCESS);
+        }
+
+        state.clearEvents();
+        std::unordered_set<std::string> failed;
+        REQUIRE(fixture.scheduler.compute(failed) == Result::SUCCESS);
+        REQUIRE(failed.empty());
+        REQUIRE(freshSeen == 1);
+        REQUIRE(state.count("compute", "skip_sink") == 0);
+
+        emitReady = true;
+        REQUIRE(fixture.scheduler.compute(failed) == Result::SUCCESS);
+        REQUIRE(failed.empty());
+        REQUIRE(freshSeen == 1);
+        REQUIRE(state.count("compute", "skip_sink") == 1);
+        REQUIRE(state.reads["skip_sink"][0][0] == 1.0f);
+
+        REQUIRE(fixture.shutdown() == Result::SUCCESS);
+    }
+
+    SECTION("Settled producer is ingested once") {
+        auto& state = syntheticState();
+        state.reset();
+
+        U64 freshSeen = 0;
+        U64 pendingRemaining = 2;
+
+        state.configure("static_source").taint = Module::Taint::STATIC_OUTPUT;
+        state.configure("static_boundary").taint = Module::Taint::BUFFERED;
+        state.configure("static_boundary").inputs = {"in"};
+        state.configure("static_boundary").pendingCompute = [&]() {
+            return pendingRemaining > 0 ? Result::SUCCESS : Result::TIMEOUT;
+        };
+        state.configure("static_boundary").customCompute = [&](const bool freshInputs,
+                                                               const TensorMap&,
+                                                               Tensor& output) {
+            if (freshInputs) {
+                ++freshSeen;
+            }
+            if (pendingRemaining == 0) {
+                return Result::SKIP;
+            }
+            --pendingRemaining;
+            output.at<F32>(0) = static_cast<F32>(pendingRemaining + 1);
+            return Result::SUCCESS;
+        };
+
+        SchedulerFixture fixture;
+        auto source = fixture.module("static_source");
+        auto boundary = fixture.module("static_boundary", linkOutputs({{"in", source}}));
+        REQUIRE(fixture.scheduler.add(source) == Result::SUCCESS);
+        REQUIRE(fixture.scheduler.add(boundary) == Result::SUCCESS);
+
+        state.clearEvents();
+        computeCycles(fixture.scheduler, 4);
+
+        REQUIRE(freshSeen == 1);
+        REQUIRE(state.count("compute", "static_boundary") == 2);
+
+        REQUIRE(fixture.shutdown() == Result::SUCCESS);
+    }
+}
+
+TEST_CASE("Scheduler enforces buffered boundary contract rules",
+          "[core][runtime][scheduler][dataflow][buffered]") {
+    SECTION("Rejects disallowed taint combinations") {
+        for (const auto badTaint : {Module::Taint::IN_PLACE,
+                                    Module::Taint::STATIC_OUTPUT,
+                                    Module::Taint::STATELESS,
+                                    Module::Taint::THROTTLED}) {
+            auto& state = syntheticState();
+            state.reset();
+            state.configure("bad_src");
+            state.configure("bad_async").taint = Module::Taint::BUFFERED | badTaint;
+            state.configure("bad_async").inputs = {"in"};
+
+            SchedulerFixture fixture;
+            auto source = fixture.module("bad_src");
+            auto boundary = fixture.module("bad_async", linkOutputs({{"in", source}}));
+            REQUIRE(fixture.scheduler.add(source) == Result::SUCCESS);
+            REQUIRE(fixture.scheduler.add(boundary) == Result::ERROR);
+            REQUIRE(fixture.shutdown() == Result::SUCCESS);
+        }
+    }
+
+    SECTION("Rejects more than one connected input") {
+        auto& state = syntheticState();
+        state.reset();
+        state.configure("multi_a");
+        state.configure("multi_b");
+        state.configure("multi_async").taint = Module::Taint::BUFFERED;
+        state.configure("multi_async").inputs = {"a", "b"};
+
+        SchedulerFixture fixture;
+        auto sourceA = fixture.module("multi_a");
+        auto sourceB = fixture.module("multi_b");
+        auto boundary = fixture.module("multi_async", linkOutputs({{"a", sourceA}, {"b", sourceB}}));
+        REQUIRE(fixture.scheduler.add(sourceA) == Result::SUCCESS);
+        REQUIRE(fixture.scheduler.add(sourceB) == Result::SUCCESS);
+        REQUIRE(fixture.scheduler.add(boundary) == Result::ERROR);
+        REQUIRE(fixture.shutdown() == Result::SUCCESS);
+    }
+
+    SECTION("Rejects storage aliasing and inherited attributes") {
+        for (const bool inherit : {false, true}) {
+            auto& state = syntheticState();
+            state.reset();
+            state.configure("alias_src").counter = true;
+            state.configure("alias_async").taint = Module::Taint::BUFFERED;
+            state.configure("alias_async").inputs = {"in"};
+            if (inherit) {
+                state.configure("alias_async").inheritInput = "in";
+            } else {
+                state.configure("alias_async").aliasInput = "in";
+            }
+
+            SchedulerFixture fixture;
+            auto source = fixture.module("alias_src");
+            auto boundary = fixture.module("alias_async", linkOutputs({{"in", source}}));
+            REQUIRE(fixture.scheduler.add(source) == Result::SUCCESS);
+            REQUIRE(fixture.scheduler.add(boundary) == Result::ERROR);
+            REQUIRE(fixture.shutdown() == Result::SUCCESS);
+        }
+    }
+
+    SECTION("Rejects causally reconvergent joins across buffered boundaries but allows shared-boundary and independent joins") {
+        auto& state = syntheticState();
+        state.reset();
+        state.configure("reconv_src");
+        state.configure("reconv_other");
+        state.configure("reconv_async").taint = Module::Taint::BUFFERED;
+        state.configure("reconv_async").inputs = {"in"};
+        state.configure("reconv_async_b").taint = Module::Taint::BUFFERED;
+        state.configure("reconv_async_b").inputs = {"in"};
+        state.configure("reconv_branch_a").inputs = {"in"};
+        state.configure("reconv_branch_b").inputs = {"in"};
+        state.configure("reconv_bad_join").inputs = {"a", "b"};
+        state.configure("reconv_two_buffered_join").inputs = {"a", "b"};
+        state.configure("reconv_same_buffered_join").inputs = {"a", "b"};
+        state.configure("reconv_good_join").inputs = {"a", "b"};
+        state.configure("reconv_const").taint = Module::Taint::STATIC_OUTPUT;
+        state.configure("reconv_const_direct").inputs = {"a", "b"};
+        state.configure("reconv_const_buffered_in").inputs = {"a", "b"};
+        state.configure("reconv_const_buffered").taint = Module::Taint::BUFFERED;
+        state.configure("reconv_const_buffered").inputs = {"in"};
+        state.configure("reconv_const_join").inputs = {"a", "b"};
+
+        SchedulerFixture fixture;
+        auto source = fixture.module("reconv_src");
+        auto other = fixture.module("reconv_other");
+        auto constant = fixture.module("reconv_const");
+        auto boundary = fixture.module("reconv_async", linkOutputs({{"in", source}}));
+        auto boundaryB = fixture.module("reconv_async_b", linkOutputs({{"in", source}}));
+        auto branchA = fixture.module("reconv_branch_a", linkOutputs({{"in", boundary}}));
+        auto branchB = fixture.module("reconv_branch_b", linkOutputs({{"in", boundary}}));
+        auto badJoin = fixture.module("reconv_bad_join", linkOutputs({{"a", source}, {"b", boundary}}));
+        auto twoBufferedJoin = fixture.module("reconv_two_buffered_join", linkOutputs({{"a", boundary}, {"b", boundaryB}}));
+        auto sameBufferedJoin = fixture.module("reconv_same_buffered_join", linkOutputs({{"a", branchA}, {"b", branchB}}));
+        auto goodJoin = fixture.module("reconv_good_join", linkOutputs({{"a", other}, {"b", boundary}}));
+        auto constDirect = fixture.module("reconv_const_direct", linkOutputs({{"a", other}, {"b", constant}}));
+        auto constBufferedIn = fixture.module("reconv_const_buffered_in", linkOutputs({{"a", source}, {"b", constant}}));
+        auto constBuffered = fixture.module("reconv_const_buffered", linkOutputs({{"in", constBufferedIn}}));
+        auto constJoin = fixture.module("reconv_const_join", linkOutputs({{"a", constDirect}, {"b", constBuffered}}));
+
+        REQUIRE(fixture.scheduler.add(source) == Result::SUCCESS);
+        REQUIRE(fixture.scheduler.add(other) == Result::SUCCESS);
+        REQUIRE(fixture.scheduler.add(constant) == Result::SUCCESS);
+        REQUIRE(fixture.scheduler.add(boundary) == Result::SUCCESS);
+        REQUIRE(fixture.scheduler.add(boundaryB) == Result::SUCCESS);
+        REQUIRE(fixture.scheduler.add(branchA) == Result::SUCCESS);
+        REQUIRE(fixture.scheduler.add(branchB) == Result::SUCCESS);
+        REQUIRE(fixture.scheduler.add(badJoin) == Result::ERROR);
+        REQUIRE(fixture.scheduler.add(twoBufferedJoin) == Result::ERROR);
+        REQUIRE(fixture.scheduler.add(sameBufferedJoin) == Result::SUCCESS);
+        REQUIRE(fixture.scheduler.add(goodJoin) == Result::SUCCESS);
+        REQUIRE(fixture.scheduler.add(constDirect) == Result::SUCCESS);
+        REQUIRE(fixture.scheduler.add(constBufferedIn) == Result::SUCCESS);
+        REQUIRE(fixture.scheduler.add(constBuffered) == Result::SUCCESS);
+        REQUIRE(fixture.scheduler.add(constJoin) == Result::SUCCESS);
+        REQUIRE(fixture.shutdown() == Result::SUCCESS);
+    }
+
+    SECTION("Rejects buffered surface module without scheduler context") {
+        auto& state = syntheticState();
+        state.reset();
+        state.configure("no_ctx_surface").taint = Module::Taint::BUFFERED | Module::Taint::SURFACE;
+
+        SchedulerFixture fixture;
+        auto impl = std::make_shared<SyntheticModuleBase<NativeCpuRuntimeContext>>();
+        auto context = std::make_shared<Module::Context>(impl, nullptr, nullptr, nullptr);
+        auto module = std::make_shared<Module>(DeviceType::CPU,
+                                               RuntimeType::NATIVE,
+                                               "generic",
+                                               impl,
+                                               context,
+                                               std::make_shared<SyntheticConfig>(),
+                                               std::make_shared<SyntheticConfig>());
+        REQUIRE(module->create("no_ctx_surface", SyntheticConfig{}, {}) == Result::SUCCESS);
+        REQUIRE(fixture.scheduler.add(module) == Result::ERROR);
+        REQUIRE(module->destroy() == Result::SUCCESS);
+        REQUIRE(fixture.shutdown() == Result::SUCCESS);
+    }
+
+    SECTION("Resets fresh input grant after drain and commits ingest independently of downstream errors") {
+        auto& state = syntheticState();
+        state.reset();
+
+        U64 sourceRemaining = 1;
+        U64 ingestedCount = 0;
+        std::vector<F32> queue;
+
+        state.configure("commit_src").counter = true;
+        state.configure("commit_src").pendingCompute = [&]() {
+            if (sourceRemaining == 0) {
+                return Result::TIMEOUT;
+            }
+            --sourceRemaining;
+            return Result::SUCCESS;
+        };
+
+        state.configure("commit_buffered").taint = Module::Taint::BUFFERED;
+        state.configure("commit_buffered").inputs = {"in"};
+        state.configure("commit_buffered").pendingCompute = [&]() {
+            return queue.empty() ? Result::TIMEOUT : Result::SUCCESS;
+        };
+        state.configure("commit_buffered").customCompute = [&](const bool freshInputs,
+                                                               const TensorMap& inputs,
+                                                               Tensor& output) {
+            if (freshInputs) {
+                ++ingestedCount;
+                const F32 value = inputs.at("in").tensor.at<F32>(0);
+                queue.push_back(value * 10.0f + 1.0f);
+                queue.push_back(value * 10.0f + 2.0f);
+            }
+            if (queue.empty()) {
+                return Result::SKIP;
+            }
+            output.at<F32>(0) = queue.front();
+            queue.erase(queue.begin());
+            return Result::SUCCESS;
+        };
+
+        state.configure("commit_sink").inputs = {"in"};
+        state.configure("commit_sink").computeResults = {Result::ERROR, Result::SUCCESS, Result::SUCCESS};
+
+        SchedulerFixture fixture;
+        auto source = fixture.module("commit_src");
+        auto boundary = fixture.module("commit_buffered", linkOutputs({{"in", source}}));
+        auto sink = fixture.module("commit_sink", linkOutputs({{"in", boundary}}));
+        for (const auto& module : {source, boundary, sink}) {
+            REQUIRE(fixture.scheduler.add(module) == Result::SUCCESS);
+        }
+
+        state.clearEvents();
+        std::unordered_set<std::string> failed;
+        REQUIRE(fixture.scheduler.compute(failed) == Result::ERROR);
+        REQUIRE(failed.contains("commit_sink"));
+        REQUIRE(ingestedCount == 1);
+
+        REQUIRE(fixture.scheduler.compute(failed) == Result::SUCCESS);
+        REQUIRE(failed.empty());
+        REQUIRE(ingestedCount == 1);
+        REQUIRE(boundary->context()->scheduler()->bufferHasInput());
+
+        REQUIRE(fixture.scheduler.compute(failed) == Result::SUCCESS);
+        REQUIRE(failed.empty());
+        REQUIRE(boundary->context()->scheduler()->bufferHasInput());
+
+        Runtime directRuntime("direct", DeviceType::CPU, RuntimeType::NATIVE);
+        REQUIRE(directRuntime.create({{"commit_buffered", boundary}}) == Result::SUCCESS);
+        std::unordered_set<std::string> skipped = {"commit_src"};
+        std::unordered_set<std::string> stalled;
+        std::unordered_set<std::string> directFailed;
+        REQUIRE(directRuntime.compute({"commit_buffered"}, skipped, stalled, directFailed) == Result::SUCCESS);
+        REQUIRE(stalled.contains("commit_buffered"));
+        REQUIRE(directRuntime.destroy() == Result::SUCCESS);
+
+        REQUIRE(fixture.shutdown() == Result::SUCCESS);
     }
 }

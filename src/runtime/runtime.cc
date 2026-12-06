@@ -1,6 +1,8 @@
 #include "jetstream/runtime.hh"
 #include "jetstream/detail/runtime_impl.hh"
 #include "jetstream/module.hh"
+#include "jetstream/module_context.hh"
+#include "jetstream/scheduler_context.hh"
 #include "jetstream/runtime_context.hh"
 
 namespace Jetstream {
@@ -119,6 +121,13 @@ bool Runtime::Impl::hasSkippedInputs(const std::shared_ptr<Module>& module,
                                      const std::unordered_set<std::string>& stalledModules) {
     if (skippedModules.empty() && stalledModules.empty()) {
         return false;
+    }
+
+    if ((module->taint() & Module::Taint::BUFFERED) != Module::Taint::CLEAN) {
+        const auto& context = module->context();
+        if (context && context->scheduler() && !context->scheduler()->bufferHasInput()) {
+            return false;
+        }
     }
 
     for (const auto& [_, link] : module->inputs()) {

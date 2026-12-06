@@ -98,7 +98,7 @@ Queued patches apply through standard block reconfiguration before the next comp
 
 ## Compute Contract
 
-Runtime contexts supply compute hooks (such as `computeInitialize`, `computeSubmit`, and `computeDeinitialize` on `NativeCpuRuntimeContext`). On each cycle, the scheduler executes eligible modules in topological order at most once per cycle whenever every input carries an unread frame.
+Runtime contexts supply compute hooks (such as `computeInitialize`, `computeSubmit`, and `computeDeinitialize` on `NativeCpuRuntimeContext`). On each cycle, the scheduler executes eligible modules in topological order at most once per cycle whenever every input carries an unread frame. A `BUFFERED` module also runs without fresh input while it has buffered work (see [Module Taints](#module-taints)).
 
 ### `computeSubmit()` Return Codes
 
@@ -106,7 +106,7 @@ Runtime contexts supply compute hooks (such as `computeInitialize`, `computeSubm
 |---|---|
 | `SUCCESS` | Normal completion. Downstream consumers receive a fresh output frame. |
 | `RELOAD` | Accepted as successful progress by the runtime. |
-| `SKIP` | Nothing to emit this cycle (for example, a decimator accumulating input). Emits an empty frame causing downstream modules to drop their held frames without running. Writing partial output before returning `SKIP` is safe because empty frames are never read. |
+| `SKIP` | Nothing to emit this cycle (for example, a decimator accumulating input). Emits an empty frame causing downstream modules to drop their held frames without running. Writing partial output before returning `SKIP` is safe because empty frames are never read. A `BUFFERED` module emits nothing on `SKIP`, so its consumers keep waiting for its next real output. |
 | `YIELD` | Not ready yet. Inputs stay unread, dependent modules wait, and the scheduler retries on a later cycle while the rest of the graph continues. |
 | `TIMEOUT` | Equivalent to `YIELD`. Sources return `TIMEOUT` from `hasPendingCompute()` when no full batch is ready. |
 | `ERROR` | Runtime failure. Marks the owning block **Errored** (with the last log line as diagnostic) and recreates downstream blocks as **Incomplete**, while unrelated branches keep running. |
@@ -137,6 +137,7 @@ Taints are opt-in capability flags declared inside `define()` with `defineTaint(
 | `THROTTLED` | Runs on the scheduler's slower fixed cadence instead of every cycle. | Executes at most once per throttle interval, consuming and dropping intermediate frames like a skip so producers keep flowing and consumers receive empty frames. |
 | `STATIC_OUTPUT` | After one successful compute, outputs remain valid and unchanged for the current scheduler epoch, with no side effects from skipping later calls. | Treats the module as an explicit static root, omitting it from later compute and source polling once materialized. |
 | `STATELESS` | Outputs and return codes depend purely on config and input values, with zero observable side effects. | Propagates staticness when every input comes from a known static producer. Does not make a zero-input module a static root on its own. |
+| `BUFFERED` | Decouples input and output rates behind an internal buffer or clock, accepting at most one connected input, without sharing input storage or inheriting input attributes, and only reading inputs when `bufferHasInput()` is `true`. Derived output attributes must read module-owned state (never capture live input tensors), and both `hasPendingCompute()` and `bufferAcceptsInput()` are polled lock-free on lifecycle-safe state. | Polls `hasPendingCompute()` and `bufferAcceptsInput()` each cycle, isolates the module in its own runtime segment, starts a new root `Stamp` (cannot reconverge branches across a `BUFFERED` boundary), consumes inputs only when granted, and never emits empty frames on `SKIP`. Cannot combine with `IN_PLACE`, `STATIC_OUTPUT`, `STATELESS`, or `THROTTLED`. |
 
 Combine multiple flags with bitwise OR:
 
