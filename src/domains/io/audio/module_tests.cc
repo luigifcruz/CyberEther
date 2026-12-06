@@ -1,6 +1,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <limits>
 #include <unordered_set>
 
@@ -81,7 +83,8 @@ TEST_CASE("Audio module rejects malformed or unsupported signal layouts",
 
     for (const auto& impl : implementations) {
         DYNAMIC_SECTION("Device: " << impl.device
-                        << " Runtime: " << impl.runtime) {
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             Modules::Audio config;
 
             SECTION("multi-axis sample role is required") {
@@ -142,7 +145,8 @@ TEST_CASE("Audio module interleaves batched planar stereo input",
 
     for (const auto& impl : implementations) {
         DYNAMIC_SECTION("Device: " << impl.device
-                        << " Runtime: " << impl.runtime) {
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             Tensor input;
             REQUIRE(input.create(impl.device, DataType::F32, {2, 2, 4}) ==
                     Result::SUCCESS);
@@ -211,7 +215,8 @@ TEST_CASE("Audio module preserves stereo frames across downsampling calls",
 
     for (const auto& impl : implementations) {
         DYNAMIC_SECTION("Device: " << impl.device
-                        << " Runtime: " << impl.runtime) {
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             constexpr U64 framesPerChunk = 64;
             Tensor input;
             REQUIRE(input.create(impl.device, DataType::F32,
@@ -329,6 +334,91 @@ TEST_CASE("Audio module preserves stereo frames across downsampling calls",
     }
 }
 
+TEST_CASE("Audio module plays only the frames counted by sampleCount",
+          "[modules][audio][stereo][resampling]") {
+    const auto implementations = Registry::ListAvailableModules("audio");
+    if (implementations.empty()) {
+        SUCCEED("Audio module is unavailable in this build.");
+        return;
+    }
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            constexpr U64 framesPerChunk = 64;
+            constexpr U64 validFrames = 40;
+            Tensor input;
+            REQUIRE(input.create(impl.device, DataType::F32,
+                                 {2, framesPerChunk}) == Result::SUCCESS);
+            REQUIRE(SetSignalAxes(input, {
+                .sample = Index{1},
+                .channel = Index{0},
+            }) == Result::SUCCESS);
+            constexpr F32 discarded = 1e6f;
+            for (U64 frame = 0; frame < framesPerChunk; ++frame) {
+                const bool valid = frame < validFrames;
+                input.data<F32>()[frame] = valid ? 1.0f : discarded;
+                input.data<F32>()[framesPerChunk + frame] = valid ? -1.0f : discarded;
+            }
+            REQUIRE(input.setAttribute("sampleCount", validFrames) ==
+                    Result::SUCCESS);
+
+            TensorMap inputs;
+            inputs["buffer"].requested("test", "buffer");
+            inputs["buffer"].tensor = input;
+
+            Modules::Audio config;
+            config.inSampleRate = 48e3f;
+            config.outSampleRate = 24e3f;
+            config.volume = 0.0f;
+
+            std::shared_ptr<Module> module;
+            REQUIRE(Registry::BuildModule("audio", impl.device, impl.runtime,
+                                          impl.provider, module) ==
+                    Result::SUCCESS);
+            REQUIRE(module->create("test", config, inputs) == Result::SUCCESS);
+
+            auto* audio = module->getImpl<Modules::AudioImpl>();
+            REQUIRE(audio != nullptr);
+
+            const auto peak = [&]() {
+                const auto& output = audio->*AudioImplAccess::bufferMember();
+                F32 maximum = 0.0f;
+                for (U64 index = 0; index < output.size(); ++index) {
+                    maximum = std::max(maximum, std::abs(output.at<F32>(index)));
+                }
+                return maximum;
+            };
+
+            Runtime runtime("test", impl.device, impl.runtime);
+            REQUIRE(runtime.create({{"test", module}}) == Result::SUCCESS);
+            std::unordered_set<std::string> skippedModules;
+            std::unordered_set<std::string> stalledModules;
+            std::unordered_set<std::string> failedModules;
+            REQUIRE(runtime.compute({}, skippedModules, stalledModules, failedModules) ==
+                    Result::SUCCESS);
+            REQUIRE(peak() > 0.5f);
+            REQUIRE(peak() < 2.0f);
+
+            REQUIRE(input.setAttribute("sampleCount", U64{0}) ==
+                    Result::SUCCESS);
+            REQUIRE(runtime.compute({}, skippedModules, stalledModules, failedModules) ==
+                    Result::SUCCESS);
+            REQUIRE(peak() < 2.0f);
+
+            REQUIRE(input.setAttribute("sampleCount", framesPerChunk) ==
+                    Result::SUCCESS);
+            REQUIRE(runtime.compute({}, skippedModules, stalledModules, failedModules) ==
+                    Result::SUCCESS);
+            REQUIRE(peak() > discarded / 2.0f);
+
+            REQUIRE(runtime.destroy() == Result::SUCCESS);
+            REQUIRE(module->destroy() == Result::SUCCESS);
+        }
+    }
+}
+
 TEST_CASE("Audio module rejects invalid candidates before create",
           "[modules][audio][validation]") {
     auto implementations = Registry::ListAvailableModules("audio");
@@ -339,7 +429,8 @@ TEST_CASE("Audio module rejects invalid candidates before create",
 
     for (const auto& impl : implementations) {
         DYNAMIC_SECTION("Device: " << impl.device
-                        << " Runtime: " << impl.runtime) {
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             SECTION("input rate must convert to a nonzero U32") {
                 for (const F32 rate : {
                          -1.0f,

@@ -7,6 +7,7 @@
 #include <numeric>
 
 #include <jetstream/tools/numeric.hh>
+#include <jetstream/memory/attributes.hh>
 #include <jetstream/memory/axis.hh>
 
 #include <miniaudio.h>
@@ -589,8 +590,13 @@ Result AudioImpl::resample() {
         }
     }
 
+    std::optional<U64> sampleCount;
+    JST_CHECK(ReadAttribute(input, "sampleCount", sampleCount));
+    const U64 inputFrameCount = input.size() / channelCount;
+
     const F32* currentInput = gatherInput ? orderedInput.data() : inputData;
-    const U64 currentFrameCount = input.size() / channelCount;
+    const U64 currentFrameCount = std::min(sampleCount.value_or(inputFrameCount), inputFrameCount);
+    const U64 currentSampleCount = currentFrameCount * channelCount;
     const U64 outputFrameCapacity = buffer.size() / channelCount;
     U64 outputFrameCount = 0;
 
@@ -630,7 +636,7 @@ Result AudioImpl::resample() {
                            pendingInput.begin() + consumedPendingSampleCount);
         if (!pendingInput.empty()) {
             pendingInput.insert(pendingInput.end(), currentInput,
-                                currentInput + input.size());
+                                currentInput + currentSampleCount);
             JST_CHECK(circularBuffer.push(
                 reinterpret_cast<F32*>(buffer.data()),
                 outputFrameCount * channelCount));
@@ -645,7 +651,7 @@ Result AudioImpl::resample() {
         const U64 consumedCurrentSampleCount =
             consumedCurrentFrameCount * channelCount;
         pendingInput.assign(currentInput + consumedCurrentSampleCount,
-                            currentInput + input.size());
+                            currentInput + currentSampleCount);
     }
 
     JST_CHECK(circularBuffer.push(
