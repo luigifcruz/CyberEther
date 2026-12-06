@@ -208,6 +208,7 @@ Never use generic names such as `plotConfig`, `demodConfig` or `tsConfig` when t
 - **`JST_REGISTER_BLOCK` lists every module the block creates,** with continuation lines aligned under the first argument.
 - **One block per folder and per file.** `block.hh` declares one `JST_BLOCK_TYPE`, and `block_impl.cc` implements and registers that one block.
 - **No device logic in a block.** A block does not branch on device, except to pin a child module's target as shown above.
+- **Switch devices sparingly.** A device change usually adds a `duplicate` copy, so prefer keeping the chain on one device. When a stage really has to run elsewhere, place the change where the data is smallest, and consider porting a CPU-only stage before wiring a round trip around it.
 - **A composite block only wires modules.** It creates children with `moduleCreate`, connects their tensors, and reads their readouts with `moduleReadout`. It never includes a module's implementation headers or helpers, never calls their code, and never reads their constants or tables. A value a child needs, such as an FFT size, is a named constant of the block or comes from another child's output.
 
 ## Docs (`JST_BLOCK_DESCRIPTION`)

@@ -494,9 +494,10 @@ The tag uses the type the code registers, not the folder it happens to sit in. W
   Code that several modules need is a missing module, or a mode of an existing one. It is never a helper-only folder (`*_common/`) or a shared class.
 - **Reuse before you write.** Before writing a signal-processing step, search `src/domains` for a module that already does it: FFT, resampling, filtering, demapping, deinterleaving, Viterbi, LDPC, BCH, Reed-Solomon, CRC, descrambling. Wire that module in the block, or add a mode to it with its own tests. Never write a second implementation inside another module.
 - **Standard-specific modules hold only what the standard defines:** its tables, framing and signaling. The generic math around them comes from the generic modules.
+- **Don't over-split.** Split out a step only when it is a meaningful stage that other chains would plausibly reuse, or when a generic module or a `BUFFERED` boundary has to sit before it. Small steps that support a module's own job stay inside it. Likewise, a new mode should fit its module, and one that keeps needing exceptions to the module's state or taints probably wants its own module.
 - **No dead code.** A private function that nothing calls is deleted, not kept for later.
 - **Control data rides on the frame.** Values a later module needs for the same frame are derived attributes on the tensor that carries it, as in [Control data between modules](#control-data-between-modules).
-- **Every module has its own block,** in the same folder and change, so it can be used on its own: in a custom chain, or to tap one stage of a larger block. This holds for stages that only one standard uses (`atsc3_frame_sync`, `dab_demod`). The only exception is a surface module drawn by other blocks (`signal_view`).
+- **Reusable modules have their own block,** in the same folder and change, so they can be used on their own in custom chains. Internal stages that only one standard uses, such as `atsc3_frame_sync` and `dab_demod`, stay module-only. They split into separate modules only when a generic module or a `BUFFERED` boundary sits between them. The user-facing entry points for a standard are its composite `*_receiver` and `*_channel` blocks. Surface modules drawn by other blocks, such as `signal_view`, also stay module-only.
 - **Validation ownership.**
   - Shared `validate()` checks config ranges, axes, rank and derived sizes.
   - Backend `validate() final` calls the shared one first, tolerates an invalid or empty input, then checks dtypes, device limits and representable sizes. A value narrowed to a smaller type for a kernel (`U64` to `U32`) is checked here first.
@@ -525,7 +526,7 @@ The tag uses the type the code registers, not the folder it happens to sit in. W
 - **Taints** are declared in `define()`. They are the only way to relax the framework checks (`DISCONTIGUOUS`, `CROSS_DEVICE`). Use `STATELESS` and `STATIC_OUTPUT` only when strictly true.
 - **One registration line per target,** at the end of the backend file. Hand-written kernels are `"generic"`, and Samurai ports are `"samurai"`.
 - **meson:**
-  - sources go in the block's `files([...])` list;
+  - sources go in the folder's `files([...])` list;
   - a conditional backend is one line, `src_lst += files(['module_impl_native_cuda.cc'])`, inside its availability `if`;
   - a module with an optional dependency follows `io/audio`: gate on the loader flag, set `JETSTREAM_MODULE_<NAME>_AVAILABLE` (and `..._<DEVICE>_AVAILABLE`), and add `sum_lst += {'<Name>': ['CPU']}`;
   - blocks that need the module gate on that flag, never on raw OS checks.
@@ -579,7 +580,7 @@ The tag uses the type the code registers, not the folder it happens to sit in. W
 | DAB transport carried its own K=7 Viterbi and RS(120,110), while `viterbi_decoder` has `dab_r1_4` and `outer_fec` has `dab_rs_120_110` | Wire `viterbi_decoder` and `outer_fec` |
 | ATSC 3.0 stages shared L1 parameters through their own `Atsc3Phy` instances | Derived attributes on the tensor that carries the frame |
 | Control attributes named `atsc1SegCount`, `atsc1PktCount` | `segmentCount`, `packetCount` |
-| 13 stashed modules (`atsc1_demod`, `atsc3_framer`, `dab_demod`, `mpegts_deframer`, ...) had no block and ran only inside receivers | A block for every module |
+| Reusable modules such as `mpegts_deframer` had no block and ran only inside receivers | A block for every reusable module |
 | `[RECEIVER]` in a module's CPU backend | `[MODULE_<TYPE>_NATIVE_CPU]` |
 | `numTaps`, `numChannels` | `tapCount`, `channelCount` |
 | A module rejected nonzero-offset views in shared code | Handle the offset in every backend |
@@ -602,7 +603,7 @@ The tag uses the type the code registers, not the folder it happens to sit in. W
 ## Checklist
 
 - [ ] One module type per folder and one module per file, named after the folder. `module.hh` has only fields and macros, and constants live in `src/`.
-- [ ] The module has its own block (see the `block` skill), unless it is a surface module drawn by other blocks.
+- [ ] A reusable module has its own block (see the `block` skill). Single-standard internal stages and surface modules drawn by other blocks stay module-only.
 - [ ] Self-contained: no `#include "../` in `src/domains`, no class or state shared with another module, no other module's constants.
 - [ ] No algorithm that an existing module already implements (search `src/domains` for it), and no dead code.
 - [ ] Control data for a frame travels as derived attributes on that frame's tensor, with keys from the Names table.
