@@ -99,7 +99,7 @@ enum class OpCode : U8 {
     Bitcast,
 
     // Math intrinsics
-    Abs, Sqrt, Sin, Cos, Tanh, Pow, Floor, Rint, Hypot, Min, Max,
+    Abs, Sqrt, Sin, Cos, Tanh, Log2, Exp2, Pow, Floor, Rint, Hypot, Min, Max,
     IsFinite, FrexpFrac, FrexpExp,
 
     // DSP / GPU hardware intrinsics

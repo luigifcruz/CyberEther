@@ -633,6 +633,14 @@ class Emitter {
                 res = emitOp(spv::OpExtInst, getType(in.type),
                              {glslExt, spv::GLSL_Tanh, val(in.args[0])});
                 break;
+            case OpCode::Log2:
+                res = emitOp(spv::OpExtInst, getType(in.type),
+                             {glslExt, spv::GLSL_Log2, val(in.args[0])});
+                break;
+            case OpCode::Exp2:
+                res = emitOp(spv::OpExtInst, getType(in.type),
+                             {glslExt, spv::GLSL_Exp2, val(in.args[0])});
+                break;
             case OpCode::IsFinite: {
                 const U32 isNan = emitOp(spv::OpIsNan, tBool, {val(in.args[0])});
                 const U32 isInf = emitOp(spv::OpIsInf, tBool, {val(in.args[0])});

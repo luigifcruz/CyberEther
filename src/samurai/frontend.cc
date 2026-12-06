@@ -1318,10 +1318,13 @@ class FrontendCompiler {
             return Result::SUCCESS;
         }
 
-        if (head == "sin" || head == "cos" || head == "tanh") {
+        if (head == "sin" || head == "cos" || head == "tanh" || head == "log2" || head == "exp2") {
             ValueId x;
             JST_CHECK(compileScalarArg(expr, 1, blk, IRType::F32, x));
-            const OpCode op = (head == "sin") ? OpCode::Sin : (head == "cos") ? OpCode::Cos : OpCode::Tanh;
+            const OpCode op = (head == "sin")  ? OpCode::Sin  :
+                              (head == "cos")  ? OpCode::Cos  :
+                              (head == "tanh") ? OpCode::Tanh :
+                              (head == "log2") ? OpCode::Log2 : OpCode::Exp2;
             out = FrontendVal::Scalar(ValueType::F32, ir.emit(blk, Inst{kInvalidValue, op, IRType::F32, {x}}));
             return Result::SUCCESS;
         }

@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <clocale>
 #include <cmath>
 #include <filesystem>
@@ -10,6 +11,8 @@
 
 #include <jetstream/config.hh>
 #include <jetstream/samurai.hh>
+
+#include "samurai/spirv/constants.hh"
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
 #include <cuda.h>
@@ -94,6 +97,34 @@ constexpr const char* kAddrFoldKernel = R"samurai(
         (b (load in (+ idx 4u64))))
     (store out idx (max a b))))
 )samurai";
+
+constexpr const char* kLog2Exp2Kernel = R"samurai(
+(kernel log2_exp2
+  (workgroup 256 1 1)
+  (spec (N U64))
+  (params
+    (in     (Buf F32))
+    (logOut (MutBuf F32))
+    (expOut (MutBuf F32)))
+  (let ((idx gid.x))
+    (when (< idx N)
+      (let ((x (load in idx)))
+        (store logOut idx (log2 x))
+        (store expOut idx (exp2 x))))))
+)samurai";
+
+namespace spv = detail::samurai::Spirv::spv;
+
+bool HasGlslExtInst(const std::vector<U32>& spirv, const U32 instruction) {
+    constexpr U32 kExtInstWordCount = 6;
+    constexpr U32 kExtInstHeader = (kExtInstWordCount << spv::WordCountShift) | spv::OpExtInst;
+    for (U64 index = 5; index + 5 < spirv.size(); ++index) {
+        if (spirv[index] == kExtInstHeader && spirv[index + 4] == instruction) {
+            return true;
+        }
+    }
+    return false;
+}
 
 }  // namespace
 
@@ -230,6 +261,33 @@ TEST_CASE("Samurai output does not depend on the process locale",
     REQUIRE(spirvNumeric == spirv);
 }
 
+TEST_CASE("Samurai lowers log2 and exp2 for PTX and SPIR-V", "[core][samurai][compiler]") {
+    Samurai samurai;
+    const Samurai::SpecMap specs = {
+        {"N", U64(1024)},
+    };
+
+    SECTION("PTX uses the approximate base-2 instructions") {
+        Samurai::Options options;
+        options.target = Samurai::Target::PTX;
+
+        Samurai::Artifact artifact;
+        REQUIRE(samurai.compile(kLog2Exp2Kernel, specs, options, artifact) == Result::SUCCESS);
+        REQUIRE(artifact.ptx.find("lg2.approx.f32") != std::string::npos);
+        REQUIRE(artifact.ptx.find("ex2.approx.f32") != std::string::npos);
+    }
+
+    SECTION("SPIR-V calls the GLSL Log2 and Exp2 instructions") {
+        Samurai::Options options;
+        options.target = Samurai::Target::SPIRV;
+
+        Samurai::Artifact artifact;
+        REQUIRE(samurai.compile(kLog2Exp2Kernel, specs, options, artifact) == Result::SUCCESS);
+        REQUIRE(HasGlslExtInst(artifact.spirv, spv::GLSL_Log2));
+        REQUIRE(HasGlslExtInst(artifact.spirv, spv::GLSL_Exp2));
+    }
+}
+
 TEST_CASE("Samurai cache and file loading work without leaking exceptions",
           "[core][samurai][cache]") {
     Samurai samurai;
@@ -331,5 +389,61 @@ TEST_CASE("Samurai PTX kernels run on the native CUDA runtime context",
     REQUIRE(runtime.destroyKernel("scale_cf32") == Result::SUCCESS);
     cudaFree(deviceInput);
     cudaFree(deviceOutput);
+}
+
+TEST_CASE("Samurai log2 and exp2 match the CPU on the native CUDA runtime context",
+          "[core][samurai][cuda]") {
+    try {
+        if (Backend::Initialize<DeviceType::CUDA>({}) != Result::SUCCESS) {
+            SKIP("CUDA backend unavailable on this host");
+        }
+    } catch (...) {
+        SKIP("CUDA backend unavailable on this host");
+    }
+
+    constexpr U64 kElementCount = 1024;
+    std::vector<F32> hostInput(kElementCount);
+    for (U64 index = 0; index < kElementCount; ++index) {
+        hostInput[index] = 0.01f + static_cast<F32>(index) * 0.03f;
+    }
+
+    F32* deviceInput = nullptr;
+    F32* deviceLog = nullptr;
+    F32* deviceExp = nullptr;
+    REQUIRE(cudaMalloc(&deviceInput, kElementCount * sizeof(F32)) == cudaSuccess);
+    REQUIRE(cudaMalloc(&deviceLog, kElementCount * sizeof(F32)) == cudaSuccess);
+    REQUIRE(cudaMalloc(&deviceExp, kElementCount * sizeof(F32)) == cudaSuccess);
+    REQUIRE(cudaMemcpy(deviceInput, hostInput.data(), kElementCount * sizeof(F32), cudaMemcpyHostToDevice) == cudaSuccess);
+
+    NativeCudaRuntimeContext runtime;
+    const Samurai::SpecMap specs = {
+        {"N", kElementCount},
+    };
+    REQUIRE(runtime.createKernelFromSamurai("log2_exp2", kLog2Exp2Kernel, specs) == Result::SUCCESS);
+
+    void* args[] = {&deviceInput, &deviceLog, &deviceExp};
+    REQUIRE(runtime.scheduleKernel("log2_exp2",
+                                   nullptr,
+                                   {(kElementCount + 255) / 256, 1, 1},
+                                   {256, 1, 1},
+                                   args) == Result::SUCCESS);
+    REQUIRE(cudaDeviceSynchronize() == cudaSuccess);
+
+    std::vector<F32> hostLog(kElementCount, 0.0f);
+    std::vector<F32> hostExp(kElementCount, 0.0f);
+    REQUIRE(cudaMemcpy(hostLog.data(), deviceLog, kElementCount * sizeof(F32), cudaMemcpyDeviceToHost) == cudaSuccess);
+    REQUIRE(cudaMemcpy(hostExp.data(), deviceExp, kElementCount * sizeof(F32), cudaMemcpyDeviceToHost) == cudaSuccess);
+
+    for (U64 index = 0; index < kElementCount; ++index) {
+        const F32 expectedLog = std::log2(hostInput[index]);
+        const F32 expectedExp = std::exp2(hostInput[index]);
+        REQUIRE(std::abs(hostLog[index] - expectedLog) < 1e-5f);
+        REQUIRE(std::abs(hostExp[index] - expectedExp) < 1e-5f * std::max(1.0f, std::abs(expectedExp)));
+    }
+
+    REQUIRE(runtime.destroyKernel("log2_exp2") == Result::SUCCESS);
+    cudaFree(deviceInput);
+    cudaFree(deviceLog);
+    cudaFree(deviceExp);
 }
 #endif
