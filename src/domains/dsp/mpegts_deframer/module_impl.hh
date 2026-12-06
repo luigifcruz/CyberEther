@@ -4,6 +4,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <jetstream/domains/dsp/mpegts_deframer/module.hh>
@@ -14,9 +15,11 @@
 
 namespace Jetstream::Modules {
 
-struct MpegtsProgram {
+struct MpegtsProgramEntry {
     U16 number = 0;
     U16 mapPid = 0;
+    U16 pcrPid = 0;
+    std::vector<U16> elementaryPids;
     U16 majorChannel = 0;
     U16 minorChannel = 0;
     std::string shortName;
@@ -60,7 +63,8 @@ struct MpegtsDeframerImpl : public Module::Impl, public DynamicConfig<MpegtsDefr
     Tools::CircularBuffer<U8> pendingPackets;
     MpegtsSection patSection;
     MpegtsSection psipSection;
-    std::vector<MpegtsProgram> programs;
+    std::unordered_map<U16, MpegtsSection> pmtSections;
+    std::vector<MpegtsProgramEntry> programs;
     U64 programListVersion = 0;
     std::optional<U16> transportStreamId;
     std::shared_ptr<MpegtsDeframerState> state;
@@ -73,7 +77,8 @@ struct MpegtsDeframerImpl : public Module::Impl, public DynamicConfig<MpegtsDefr
  private:
     void parsePat(const MpegtsSection& section);
     void parseTvct(const MpegtsSection& section);
-    MpegtsProgram& findProgram(U16 number, bool& changed);
+    void parsePmt(const MpegtsSection& section, U16 pid);
+    MpegtsProgramEntry& findProgram(U16 number, bool& changed);
     void publishPrograms();
 };
 

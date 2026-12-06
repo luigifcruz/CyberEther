@@ -35,8 +35,20 @@ constexpr U32 kCrcTopBit = 0x80000000;
 constexpr U8 kPatTableId = 0x00;
 constexpr U64 kPatEntriesOffset = 8;
 constexpr U64 kTransportStreamIdOffset = 3;
+constexpr U64 kCurrentNextOffset = 5;
+constexpr U64 kSectionNumberOffset = 6;
+constexpr U64 kLastSectionNumberOffset = 7;
+constexpr U8 kCurrentNextBit = 0x01;
 constexpr U64 kPatEntryBytes = 4;
 constexpr U16 kPidMask = 0x1FFF;
+
+constexpr U8 kPmtTableId = 0x02;
+constexpr U64 kPmtProgramNumberOffset = 3;
+constexpr U64 kPmtPcrPidOffset = 8;
+constexpr U64 kPmtInfoLengthOffset = 10;
+constexpr U64 kPmtStreamsOffset = 12;
+constexpr U64 kPmtStreamHeaderBytes = 5;
+constexpr U16 kInfoLengthMask = 0x0FFF;
 
 constexpr U8 kTvctTableId = 0xC8;
 constexpr U64 kTvctChannelCountOffset = 9;
@@ -172,6 +184,7 @@ Result MpegtsDeframerImpl::create() {
     ResetSection(psipSection);
     patSection.bytes.reserve(kMaxSectionBytes);
     psipSection.bytes.reserve(kMaxSectionBytes);
+    pmtSections.clear();
     programs.clear();
     programListVersion = 0;
     transportStreamId.reset();
@@ -225,7 +238,11 @@ void MpegtsDeframerImpl::inspectPacket(const U8* packet) {
     }
 
     const U16 pid = static_cast<U16>((static_cast<U16>(packet[1] & kPidHighMask) << 8) | packet[2]);
-    if (pid != kPatPid && pid != kPsipPid) {
+    const bool pmtPid = pid != kPatPid && std::any_of(programs.begin(), programs.end(),
+                                                        [pid](const MpegtsProgramEntry& entry) {
+                                                            return entry.mapPid == pid;
+                                                        });
+    if (pid != kPatPid && pid != kPsipPid && !pmtPid) {
         return;
     }
 
@@ -242,15 +259,17 @@ void MpegtsDeframerImpl::inspectPacket(const U8* packet) {
         return;
     }
 
-    MpegtsSection& section = (pid == kPatPid) ? patSection : psipSection;
+    MpegtsSection& section = (pid == kPatPid) ? patSection : (pid == kPsipPid) ? psipSection : pmtSections[pid];
     const U8* data = packet + offset;
     const U64 length = kPacketBytes - offset;
     const auto finish = [&]() {
         if (SectionCrcValid(section)) {
             if (pid == kPatPid) {
                 parsePat(section);
-            } else {
+            } else if (pid == kPsipPid) {
                 parseTvct(section);
+            } else {
+                parsePmt(section, pid);
             }
         }
         ResetSection(section);
@@ -290,9 +309,9 @@ void MpegtsDeframerImpl::inspectPacket(const U8* packet) {
     }
 }
 
-MpegtsProgram& MpegtsDeframerImpl::findProgram(const U16 number, bool& changed) {
+MpegtsProgramEntry& MpegtsDeframerImpl::findProgram(const U16 number, bool& changed) {
     auto program = std::find_if(programs.begin(), programs.end(),
-                                [number](const MpegtsProgram& entry) { return entry.number == number; });
+                                [number](const MpegtsProgramEntry& entry) { return entry.number == number; });
     if (program != programs.end()) {
         return *program;
     }
@@ -308,19 +327,43 @@ void MpegtsDeframerImpl::parsePat(const MpegtsSection& section) {
         return;
     }
 
-    transportStreamId = ReadU16(bytes + kTransportStreamIdOffset);
-
+    const U16 streamId = ReadU16(bytes + kTransportStreamIdOffset);
     bool changed = false;
+    if (transportStreamId.has_value() && *transportStreamId != streamId && !programs.empty()) {
+        programs.clear();
+        changed = true;
+    }
+    transportStreamId = streamId;
+
     const U64 end = section.expectedLength - kCrcBytes;
+    const bool complete = (bytes[kCurrentNextOffset] & kCurrentNextBit) != 0 &&
+                          bytes[kSectionNumberOffset] == 0 && bytes[kLastSectionNumberOffset] == 0;
+    if (complete) {
+        const auto removed = std::remove_if(programs.begin(), programs.end(), [&](const MpegtsProgramEntry& program) {
+            for (U64 position = kPatEntriesOffset; position + kPatEntryBytes <= end; position += kPatEntryBytes) {
+                if (ReadU16(bytes + position) == program.number) {
+                    return false;
+                }
+            }
+            return true;
+        });
+        if (removed != programs.end()) {
+            programs.erase(removed, programs.end());
+            changed = true;
+        }
+    }
+
     for (U64 position = kPatEntriesOffset; position + kPatEntryBytes <= end; position += kPatEntryBytes) {
         const U16 number = ReadU16(bytes + position);
         if (number == 0) {
             continue;
         }
-        MpegtsProgram& program = findProgram(number, changed);
+        MpegtsProgramEntry& program = findProgram(number, changed);
         const U16 mapPid = ReadU16(bytes + position + 2) & kPidMask;
         if (program.mapPid != mapPid) {
             program.mapPid = mapPid;
+            program.pcrPid = 0;
+            program.elementaryPids.clear();
             changed = true;
         }
     }
@@ -386,7 +429,7 @@ void MpegtsDeframerImpl::parseTvct(const MpegtsSection& section) {
             continue;
         }
 
-        MpegtsProgram& program = findProgram(number, changed);
+        MpegtsProgramEntry& program = findProgram(number, changed);
         if (program.majorChannel != majorChannel || program.minorChannel != minorChannel) {
             program.majorChannel = majorChannel;
             program.minorChannel = minorChannel;
@@ -403,8 +446,42 @@ void MpegtsDeframerImpl::parseTvct(const MpegtsSection& section) {
     }
 }
 
+void MpegtsDeframerImpl::parsePmt(const MpegtsSection& section, const U16 pid) {
+    const U8* bytes = section.bytes.data();
+    const U64 end = section.expectedLength - kCrcBytes;
+    if (bytes[0] != kPmtTableId || end < kPmtStreamsOffset) {
+        return;
+    }
+
+    const U16 number = ReadU16(bytes + kPmtProgramNumberOffset);
+    auto program = std::find_if(programs.begin(), programs.end(), [&](const MpegtsProgramEntry& entry) {
+        return entry.number == number && entry.mapPid == pid;
+    });
+    if (program == programs.end()) {
+        return;
+    }
+
+    const U16 pcrPid = ReadU16(bytes + kPmtPcrPidOffset) & kPidMask;
+    U64 position = kPmtStreamsOffset + (ReadU16(bytes + kPmtInfoLengthOffset) & kInfoLengthMask);
+    std::vector<U16> elementaryPids;
+    while (position + kPmtStreamHeaderBytes <= end) {
+        const U64 infoLength = ReadU16(bytes + position + 3) & kInfoLengthMask;
+        if (position + kPmtStreamHeaderBytes + infoLength > end) {
+            break;
+        }
+        elementaryPids.push_back(ReadU16(bytes + position + 1) & kPidMask);
+        position += kPmtStreamHeaderBytes + infoLength;
+    }
+
+    if (program->pcrPid != pcrPid || program->elementaryPids != elementaryPids) {
+        program->pcrPid = pcrPid;
+        program->elementaryPids = std::move(elementaryPids);
+        publishPrograms();
+    }
+}
+
 void MpegtsDeframerImpl::publishPrograms() {
-    std::sort(programs.begin(), programs.end(), [](const MpegtsProgram& a, const MpegtsProgram& b) {
+    std::sort(programs.begin(), programs.end(), [](const MpegtsProgramEntry& a, const MpegtsProgramEntry& b) {
         if (a.majorChannel != b.majorChannel) {
             return a.majorChannel < b.majorChannel;
         }
@@ -426,6 +503,8 @@ void MpegtsDeframerImpl::publishPrograms() {
         entries.emplace_back(Parser::Map{
             {"number", U64{program.number}},
             {"mapPid", U64{program.mapPid}},
+            {"pcrPid", U64{program.pcrPid}},
+            {"elementaryPids", std::vector<U64>(program.elementaryPids.begin(), program.elementaryPids.end())},
             {"majorChannel", U64{program.majorChannel}},
             {"minorChannel", U64{program.minorChannel}},
             {"name", program.shortName},
