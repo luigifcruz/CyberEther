@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <vector>
 
 #include "module_impl.hh"
@@ -15,44 +16,31 @@ namespace Jetstream::Modules {
 namespace {
 
 constexpr U64 kEncoders = 12;
+constexpr U64 kLanes = 4;
+constexpr U64 kBatches = kEncoders / kLanes;
 constexpr U64 kStates = 8;
-constexpr U64 kInputs = 4;
-constexpr U64 kTracebackDepth = 16;
+constexpr U64 kHalfStates = kStates / 2;
+constexpr U64 kLookaheadSymbols = 32;
 constexpr U64 kSyncSymbols = 4;
 constexpr U64 kDataSymbols = 828;
-constexpr U64 kDecoderDelay = kDataSymbols - (kTracebackDepth - 1);
 constexpr U64 kEncoderShift = 4;
-constexpr U64 kBitsPerDibit = 2;
 constexpr U64 kDibitsPerByte = 4;
-constexpr U64 kShiftBits = 3;
-constexpr U64 kShiftMask = (1u << kShiftBits) - 1;
-constexpr U8 kDibitMask = 0x03;
+constexpr U64 kBytesPerEncoder = kDataSymbols / kDibitsPerByte;
 constexpr I64 kFieldSegments = 312;
-constexpr F32 kInfiniteMetric = 1e30f;
 constexpr F32 kSymbolLimit = 16.0f;
-
-constexpr std::array<U8, kStates * kInputs> kNextState = {
-    0, 1, 4, 5, 2, 3, 6, 7, 1, 0, 5, 4, 3, 2, 7, 6,
-    4, 5, 0, 1, 6, 7, 2, 3, 5, 4, 1, 0, 7, 6, 3, 2,
-};
-
-constexpr std::array<U8, kStates * kInputs> kOutputSymbol = {
-    0, 2, 4, 6, 1, 3, 5, 7, 0, 2, 4, 6, 1, 3, 5, 7,
-    4, 6, 0, 2, 5, 7, 1, 3, 4, 6, 0, 2, 5, 7, 1, 3,
-};
-
-F32 SymbolLevel(const U8 symbol) {
-    return static_cast<F32>(2 * static_cast<I32>(symbol) - 7);
-}
+constexpr F32 kMetricScale = 64.0f;
+constexpr I32 kMetricOffset1 = 32;
+constexpr I32 kMetricOffset3 = 288;
+constexpr I32 kMetricOffset5 = 800;
+constexpr I32 kMetricOffset7 = 1568;
 
 struct SymbolMap {
     std::array<std::array<U16, kDataSymbols>, kEncoders> symbols = {};
-    std::array<std::array<U16, kDataSymbols>, kEncoders> dibits = {};
+    std::array<std::array<U16, kBytesPerEncoder>, kEncoders> byteTargets = {};
 };
 
 SymbolMap BuildSymbolMap(const U64 groupBytes) {
     SymbolMap map;
-    std::array<U64, kEncoders> encoderBytes = {};
     std::array<U64, kEncoders> encoderCounts = {};
     U64 encoder = kEncoders - kEncoderShift;
     bool skipShift = false;
@@ -65,12 +53,11 @@ SymbolMap BuildSymbolMap(const U64 groupBytes) {
             skipShift = true;
         }
         for (U64 index = 0; index < kEncoders; ++index) {
-            encoderBytes[encoder] = chunk + index;
+            map.byteTargets[encoder][chunk / kEncoders] = static_cast<U16>(chunk + index);
             encoder = (encoder + 1) % kEncoders;
         }
 
         for (U64 dibit = 0; dibit < kDibitsPerByte; ++dibit) {
-            const U64 shift = (kDibitsPerByte - 1 - dibit) * kBitsPerDibit;
             if (symbolPosition >= nextSegment) {
                 symbolPosition += kSyncSymbols;
                 nextSegment = symbolPosition + kDataSymbols;
@@ -82,7 +69,6 @@ SymbolMap BuildSymbolMap(const U64 groupBytes) {
             for (U64 index = 0; index < kEncoders; ++index) {
                 const U64 slot = encoderCounts[encoder]++;
                 map.symbols[encoder][slot] = static_cast<U16>(symbolPosition++);
-                map.dibits[encoder][slot] = static_cast<U16>((encoderBytes[encoder] << kShiftBits) | shift);
                 encoder = (encoder + 1) % kEncoders;
             }
         }
@@ -91,55 +77,18 @@ SymbolMap BuildSymbolMap(const U64 groupBytes) {
     return map;
 }
 
-class TrellisViterbi {
- public:
+inline I32 QuantizeSymbol(const F32 sample) {
+    const F32 clamped = std::isfinite(sample) ? std::clamp(sample, -kSymbolLimit, kSymbolLimit) : 0.0f;
+
+    return static_cast<I32>(clamped * kMetricScale);
+}
+
+struct ViterbiBatchState {
+    alignas(16) I32 metrics[kStates][kLanes] = {};
+
     void reset() {
-        metrics.fill(0.0f);
-        position = 0;
+        std::memset(metrics, 0, sizeof(metrics));
     }
-
-    U8 decode(const F32 sample) {
-        const F32 symbol = std::isfinite(sample) ? std::clamp(sample, -kSymbolLimit, kSymbolLimit) : 0.0f;
-        std::array<F32, kStates> next;
-        next.fill(kInfiniteMetric);
-        for (U64 state = 0; state < kStates; ++state) {
-            for (U64 input = 0; input < kInputs; ++input) {
-                const U64 branch = state * kInputs + input;
-                const U8 nextState = kNextState[branch];
-                const F32 distance = symbol - SymbolLevel(kOutputSymbol[branch]);
-                const F32 metric = metrics[state] + distance * distance;
-                if (metric < next[nextState]) {
-                    next[nextState] = metric;
-                    previousStates[position][nextState] = static_cast<U8>(state);
-                    inputs[position][nextState] = static_cast<U8>(input);
-                }
-            }
-        }
-
-        const auto best = std::min_element(next.begin(), next.end());
-        const F32 bestMetric = *best;
-        for (U64 state = 0; state < kStates; ++state) {
-            metrics[state] = next[state] - bestMetric;
-        }
-
-        U64 state = static_cast<U64>(best - next.begin());
-        U64 step = position;
-        U8 decoded = 0;
-        for (U64 depth = 0; depth < kTracebackDepth; ++depth) {
-            decoded = inputs[step][state];
-            state = previousStates[step][state];
-            step = (step + kTracebackDepth - 1) % kTracebackDepth;
-        }
-        position = (position + 1) % kTracebackDepth;
-
-        return decoded;
-    }
-
- private:
-    std::array<F32, kStates> metrics = {};
-    std::array<std::array<U8, kStates>, kTracebackDepth> previousStates = {};
-    std::array<std::array<U8, kStates>, kTracebackDepth> inputs = {};
-    U64 position = 0;
 };
 
 }  // namespace
@@ -155,14 +104,14 @@ struct Atsc1TrellisDecoderImplNativeCpu : public Atsc1TrellisDecoderImpl,
 
  private:
     void restartGroups();
+    void runForwardBatch(U64 batch, const F32* groupData, U16* survivorsOut, U8* lookaheadStates);
     void decodeGroup(U64& emitted, I64& firstFieldPacket);
 
     SymbolMap symbolMap;
-    std::array<TrellisViterbi, kEncoders> decoders;
-    std::vector<U8> decoderDelays;
-    std::array<U64, kEncoders> delayHeads = {};
+    std::array<ViterbiBatchState, kBatches> decoders;
+    std::array<std::array<std::array<U16, kDataSymbols>, kEncoders>, 2> survivorBanks = {};
+    U64 currentBank = 0;
     std::vector<F32> groupSymbols;
-    std::vector<U8> groupBytes;
     std::array<I64, kGroupSegments> groupPositions = {};
     std::array<I64, kGroupSegments> pendingPositions = {};
     U64 groupFill = 0;
@@ -191,9 +140,7 @@ Result Atsc1TrellisDecoderImplNativeCpu::create() {
     JST_CHECK(Atsc1TrellisDecoderImpl::create());
 
     symbolMap = BuildSymbolMap(kGroupSegments * kCodewordBytes);
-    decoderDelays.assign(kEncoders * kDecoderDelay, 0);
     groupSymbols.assign(kGroupSegments * kSegmentSymbols, 0.0f);
-    groupBytes.assign(kGroupSegments * kCodewordBytes, 0);
     fieldPosition = -1;
     restartGroups();
 
@@ -203,44 +150,235 @@ Result Atsc1TrellisDecoderImplNativeCpu::create() {
 }
 
 void Atsc1TrellisDecoderImplNativeCpu::restartGroups() {
-    std::fill(decoderDelays.begin(), decoderDelays.end(), U8{0});
-    delayHeads.fill(0);
     for (auto& decoder : decoders) {
         decoder.reset();
     }
+    currentBank = 0;
     groupFill = 0;
     primed = false;
 }
 
-void Atsc1TrellisDecoderImplNativeCpu::decodeGroup(U64& emitted, I64& firstFieldPacket) {
-    std::fill(groupBytes.begin(), groupBytes.end(), U8{0});
-    for (U64 encoder = 0; encoder < kEncoders; ++encoder) {
-        U8* delay = decoderDelays.data() + encoder * kDecoderDelay;
-        U64& head = delayHeads[encoder];
-        for (U64 slot = 0; slot < kDataSymbols; ++slot) {
-            const U8 decoded = decoders[encoder].decode(groupSymbols[symbolMap.symbols[encoder][slot]]);
-            const U8 delayed = delay[head];
-            delay[head] = decoded;
-            head = (head + 1) % kDecoderDelay;
+void Atsc1TrellisDecoderImplNativeCpu::runForwardBatch(const U64 batch,
+                                                       const F32* groupData,
+                                                       U16* survivorsOut,
+                                                       U8* lookaheadStates) {
+    const U64 baseEncoder = batch * kLanes;
+    const U16* symbols0 = symbolMap.symbols[baseEncoder + 0].data();
+    const U16* symbols1 = symbolMap.symbols[baseEncoder + 1].data();
+    const U16* symbols2 = symbolMap.symbols[baseEncoder + 2].data();
+    const U16* symbols3 = symbolMap.symbols[baseEncoder + 3].data();
 
-            const U16 target = symbolMap.dibits[encoder][slot];
-            const U64 shift = target & kShiftMask;
-            U8& byte = groupBytes[target >> kShiftBits];
-            byte = static_cast<U8>((byte & ~(kDibitMask << shift)) | ((delayed & kDibitMask) << shift));
+    U16* survivors0 = survivorsOut + 0 * kDataSymbols;
+    U16* survivors1 = survivorsOut + 1 * kDataSymbols;
+    U16* survivors2 = survivorsOut + 2 * kDataSymbols;
+    U16* survivors3 = survivorsOut + 3 * kDataSymbols;
+
+    alignas(16) I32 metrics[kStates][kLanes];
+    std::memcpy(metrics, decoders[batch].metrics, sizeof(metrics));
+
+    for (U64 slot = 0; slot < kDataSymbols; ++slot) {
+        alignas(16) I32 symbol[kLanes];
+        symbol[0] = QuantizeSymbol(groupData[symbols0[slot]]);
+        symbol[1] = QuantizeSymbol(groupData[symbols1[slot]]);
+        symbol[2] = QuantizeSymbol(groupData[symbols2[slot]]);
+        symbol[3] = QuantizeSymbol(groupData[symbols3[slot]]);
+
+        alignas(16) I32 distances[kStates][kLanes];
+        alignas(16) I32 baseMetric[kHalfStates][kLanes];
+        alignas(16) U32 mask[kLanes];
+        for (U64 lane = 0; lane < kLanes; ++lane) {
+            const I32 symbol1 = symbol[lane];
+            const I32 symbol3 = 3 * symbol1;
+            const I32 symbol5 = 5 * symbol1;
+            const I32 symbol7 = 7 * symbol1;
+            distances[0][lane] = kMetricOffset7 + symbol7;
+            distances[1][lane] = kMetricOffset5 + symbol5;
+            distances[2][lane] = kMetricOffset3 + symbol3;
+            distances[3][lane] = kMetricOffset1 + symbol1;
+            distances[4][lane] = kMetricOffset1 - symbol1;
+            distances[5][lane] = kMetricOffset3 - symbol3;
+            distances[6][lane] = kMetricOffset5 - symbol5;
+            distances[7][lane] = kMetricOffset7 - symbol7;
+
+            U32 bits = 0;
+            {
+                const I32 low = metrics[0][lane];
+                const I32 high = metrics[4][lane];
+                const bool highWins = high < low;
+                baseMetric[0][lane] = highWins ? high : low;
+                bits |= highWins ? 1u : 0u;
+            }
+            {
+                const I32 low = metrics[1][lane];
+                const I32 high = metrics[5][lane];
+                const bool highWins = high < low;
+                baseMetric[1][lane] = highWins ? high : low;
+                bits |= highWins ? 2u : 0u;
+            }
+            {
+                const I32 low = metrics[2][lane];
+                const I32 high = metrics[6][lane];
+                const bool highWins = high < low;
+                baseMetric[2][lane] = highWins ? high : low;
+                bits |= highWins ? 4u : 0u;
+            }
+            {
+                const I32 low = metrics[3][lane];
+                const I32 high = metrics[7][lane];
+                const bool highWins = high < low;
+                baseMetric[3][lane] = highWins ? high : low;
+                bits |= highWins ? 8u : 0u;
+            }
+
+            {
+                const I32 first = baseMetric[0][lane] + distances[0][lane];
+                const I32 second = baseMetric[2][lane] + distances[2][lane];
+                const bool selectSecond = second < first;
+                metrics[0][lane] = selectSecond ? second : first;
+                bits |= selectSecond ? (1u << 4) : 0u;
+            }
+            {
+                const I32 first = baseMetric[2][lane] + distances[0][lane];
+                const I32 second = baseMetric[0][lane] + distances[2][lane];
+                const bool selectSecond = second < first;
+                metrics[1][lane] = selectSecond ? second : first;
+                bits |= selectSecond ? (1u << 5) : 0u;
+            }
+            {
+                const I32 first = baseMetric[1][lane] + distances[1][lane];
+                const I32 second = baseMetric[3][lane] + distances[3][lane];
+                const bool selectSecond = second < first;
+                metrics[2][lane] = selectSecond ? second : first;
+                bits |= selectSecond ? (1u << 6) : 0u;
+            }
+            {
+                const I32 first = baseMetric[3][lane] + distances[1][lane];
+                const I32 second = baseMetric[1][lane] + distances[3][lane];
+                const bool selectSecond = second < first;
+                metrics[3][lane] = selectSecond ? second : first;
+                bits |= selectSecond ? (1u << 7) : 0u;
+            }
+            {
+                const I32 first = baseMetric[0][lane] + distances[4][lane];
+                const I32 second = baseMetric[2][lane] + distances[6][lane];
+                const bool selectSecond = second < first;
+                metrics[4][lane] = selectSecond ? second : first;
+                bits |= selectSecond ? (1u << 8) : 0u;
+            }
+            {
+                const I32 first = baseMetric[2][lane] + distances[4][lane];
+                const I32 second = baseMetric[0][lane] + distances[6][lane];
+                const bool selectSecond = second < first;
+                metrics[5][lane] = selectSecond ? second : first;
+                bits |= selectSecond ? (1u << 9) : 0u;
+            }
+            {
+                const I32 first = baseMetric[1][lane] + distances[5][lane];
+                const I32 second = baseMetric[3][lane] + distances[7][lane];
+                const bool selectSecond = second < first;
+                metrics[6][lane] = selectSecond ? second : first;
+                bits |= selectSecond ? (1u << 10) : 0u;
+            }
+            {
+                const I32 first = baseMetric[3][lane] + distances[5][lane];
+                const I32 second = baseMetric[1][lane] + distances[7][lane];
+                const bool selectSecond = second < first;
+                metrics[7][lane] = selectSecond ? second : first;
+                bits |= selectSecond ? (1u << 11) : 0u;
+            }
+
+            mask[lane] = bits;
+        }
+
+        survivors0[slot] = static_cast<U16>(mask[0]);
+        survivors1[slot] = static_cast<U16>(mask[1]);
+        survivors2[slot] = static_cast<U16>(mask[2]);
+        survivors3[slot] = static_cast<U16>(mask[3]);
+
+        if (slot == kLookaheadSymbols - 1) {
+            for (U64 lane = 0; lane < kLanes; ++lane) {
+                U8 bestState = 0;
+                I32 bestMetric = metrics[0][lane];
+                for (U64 state = 1; state < kStates; ++state) {
+                    if (metrics[state][lane] < bestMetric) {
+                        bestMetric = metrics[state][lane];
+                        bestState = static_cast<U8>(state);
+                    }
+                }
+                lookaheadStates[lane] = bestState;
+            }
         }
     }
 
+    for (U64 lane = 0; lane < kLanes; ++lane) {
+        I32 minimum = metrics[0][lane];
+        for (U64 state = 1; state < kStates; ++state) {
+            if (metrics[state][lane] < minimum) {
+                minimum = metrics[state][lane];
+            }
+        }
+        for (U64 state = 0; state < kStates; ++state) {
+            metrics[state][lane] -= minimum;
+        }
+    }
+
+    std::memcpy(decoders[batch].metrics, metrics, sizeof(metrics));
+}
+
+void Atsc1TrellisDecoderImplNativeCpu::decodeGroup(U64& emitted, I64& firstFieldPacket) {
+    const F32* groupData = groupSymbols.data();
+    auto& currentSurvivors = survivorBanks[currentBank];
+    auto& previousSurvivors = survivorBanks[currentBank ^ 1];
+    std::array<U8, kEncoders> lookaheadStates = {};
+    for (U64 batch = 0; batch < kBatches; ++batch) {
+        runForwardBatch(batch,
+                        groupData,
+                        currentSurvivors[batch * kLanes].data(),
+                        lookaheadStates.data() + batch * kLanes);
+    }
+
     if (!primed) {
+        currentBank ^= 1;
         primed = true;
         pendingPositions = groupPositions;
         return;
     }
 
-    U8* rows = codewords.data<U8>();
+    U8* outputBase = codewords.data<U8>() + emitted * kCodewordBytes;
+    for (U64 encoder = 0; encoder < kEncoders; ++encoder) {
+        U32 state = lookaheadStates[encoder];
+        const U16* lookahead = currentSurvivors[encoder].data();
+        for (U64 step = kLookaheadSymbols; step-- > 0;) {
+            const U32 bits = lookahead[step];
+            const U32 winB = (bits >> (kHalfStates + state)) & 1u;
+            const U32 pair = ((state & 2u) >> 1) | (((state & 1u) ^ winB) << 1);
+            const U32 high = (bits >> pair) & 1u;
+            state = pair | (high << 2);
+        }
+
+        const U16* survivors = previousSurvivors[encoder].data();
+        const U16* targets = symbolMap.byteTargets[encoder].data();
+        for (U64 byteIndex = kBytesPerEncoder; byteIndex-- > 0;) {
+            const U64 baseSlot = byteIndex * kDibitsPerByte;
+            U32 byteValue = 0;
+
+            for (U64 dibit = kDibitsPerByte; dibit-- > 0;) {
+                const U32 bits = survivors[baseSlot + dibit];
+                const U32 winB = (bits >> (kHalfStates + state)) & 1u;
+                const U32 pair = ((state & 2u) >> 1) | (((state & 1u) ^ winB) << 1);
+                const U32 high = (bits >> pair) & 1u;
+                const U32 value = ((high ^ (state >> 2)) << 1) | winB;
+                byteValue |= value << ((kDibitsPerByte - 1 - dibit) * 2);
+                state = pair | (high << 2);
+            }
+
+            outputBase[targets[byteIndex]] = static_cast<U8>(byteValue);
+        }
+    }
+
+    currentBank ^= 1;
+
     for (U64 segment = 0; segment < kGroupSegments; ++segment) {
-        std::copy(groupBytes.begin() + static_cast<std::ptrdiff_t>(segment * kCodewordBytes),
-                  groupBytes.begin() + static_cast<std::ptrdiff_t>((segment + 1) * kCodewordBytes),
-                  rows + emitted * kCodewordBytes);
         if (pendingPositions[segment] == 0 && firstFieldPacket < 0) {
             firstFieldPacket = static_cast<I64>(emitted);
         }
@@ -268,8 +406,9 @@ Result Atsc1TrellisDecoderImplNativeCpu::computeSubmit() {
             continue;
         }
 
-        std::copy(rows + row * kSegmentSymbols, rows + (row + 1) * kSegmentSymbols,
-                  groupSymbols.begin() + static_cast<std::ptrdiff_t>(groupFill * kSegmentSymbols));
+        std::memcpy(groupSymbols.data() + groupFill * kSegmentSymbols,
+                    rows + row * kSegmentSymbols,
+                    kSegmentSymbols * sizeof(F32));
         groupPositions[groupFill] = fieldPosition;
         fieldPosition = (fieldPosition + 1) % kFieldSegments;
 
