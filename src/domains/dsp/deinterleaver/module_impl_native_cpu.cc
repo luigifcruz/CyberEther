@@ -43,13 +43,13 @@ struct DeinterleaverImplNativeCpu : public DeinterleaverImpl,
     Result permute();
     Result deinterleaveBytes();
     void resetBytes();
-    U8 delayByte(U8 value);
     template<typename T>
     Result deinterleaveTime();
     Result deinterleaveCifs();
 
     std::vector<U8> branchStorage;
     std::array<U64, kBranches> branchOffsets = {};
+    std::array<U64, kBranches> branchLengths = {};
     std::array<U64, kBranches> branchHeads = {};
     U64 branch = 0;
     std::vector<U8> alignment;
@@ -133,8 +133,10 @@ Result DeinterleaverImplNativeCpu::create() {
 void DeinterleaverImplNativeCpu::resetBytes() {
     U64 storageBytes = 0;
     for (U64 index = 0; index < kBranches; ++index) {
+        const U64 length = BranchLength(index);
         branchOffsets[index] = storageBytes;
-        storageBytes += BranchLength(index);
+        branchLengths[index] = length;
+        storageBytes += length;
     }
     branchStorage.assign(storageBytes, 0);
     branchHeads.fill(0);
@@ -164,24 +166,6 @@ Result DeinterleaverImplNativeCpu::permute() {
     return Result::SUCCESS;
 }
 
-U8 DeinterleaverImplNativeCpu::delayByte(const U8 value) {
-    U8 delayed = value;
-    const U64 length = BranchLength(branch);
-    if (length > 0) {
-        U8& slot = branchStorage[branchOffsets[branch] + branchHeads[branch]];
-        delayed = slot;
-        slot = value;
-        branchHeads[branch] = (branchHeads[branch] + 1) % length;
-    }
-    branch = (branch + 1) % kBranches;
-
-    const U8 aligned = alignment[alignmentHead];
-    alignment[alignmentHead] = delayed;
-    alignmentHead = (alignmentHead + 1) % alignment.size();
-
-    return aligned;
-}
-
 Result DeinterleaverImplNativeCpu::deinterleaveBytes() {
     U64 packetCount = 0;
     I64 firstFieldPacket = -1;
@@ -192,30 +176,98 @@ Result DeinterleaverImplNativeCpu::deinterleaveBytes() {
     U64 emitted = 0;
     I64 firstOutputFieldPacket = -1;
 
+    U8* storageData = branchStorage.data();
+    const U64* offsets = branchOffsets.data();
+    const U64* lengths = branchLengths.data();
+    U64* heads = branchHeads.data();
+    U8* alignmentData = alignment.data();
+    const U64 alignmentSize = alignment.size();
+    I64* positionDelayData = positionDelay.data();
+
+    U64 localBranch = branch;
+    U64 localAlignmentHead = alignmentHead;
+    U64 localPositionHead = positionHead;
+    U64 localRowsSeen = rowsSeen;
+    I64 localFieldPosition = fieldPosition;
+
     for (U64 row = 0; row < packetCount; ++row) {
         if (static_cast<I64>(row) == firstFieldPacket) {
-            if (fieldPosition < 0) {
+            if (localFieldPosition < 0) {
                 resetBytes();
+                storageData = branchStorage.data();
+                alignmentData = alignment.data();
+                localAlignmentHead = 0;
+                localPositionHead = 0;
+                localRowsSeen = 0;
             }
-            fieldPosition = 0;
-            branch = 0;
+            localFieldPosition = 0;
+            localBranch = 0;
         }
 
         const U8* source = rows + row * kAtsc1CodewordBytes;
         U8* destination = outputRows + emitted * kAtsc1CodewordBytes;
-        const bool ready = rowsSeen >= kBranches;
-        for (U64 byte = 0; byte < kAtsc1CodewordBytes; ++byte) {
-            const U8 value = delayByte(source[byte]);
-            if (ready) {
-                destination[byte] = value;
+        const bool ready = localRowsSeen >= kBranches;
+        if (ready) {
+            for (U64 byte = 0; byte < kAtsc1CodewordBytes; ++byte) {
+                U8 delayed = source[byte];
+                const U64 length = lengths[localBranch];
+                if (length > 0) {
+                    U64 head = heads[localBranch];
+                    U8& slot = storageData[offsets[localBranch] + head];
+                    const U8 previous = slot;
+                    slot = delayed;
+                    delayed = previous;
+                    if (++head == length) {
+                        head = 0;
+                    }
+                    heads[localBranch] = head;
+                }
+                if (++localBranch == kBranches) {
+                    localBranch = 0;
+                }
+
+                const U8 aligned = alignmentData[localAlignmentHead];
+                alignmentData[localAlignmentHead] = delayed;
+                if (++localAlignmentHead == alignmentSize) {
+                    localAlignmentHead = 0;
+                }
+                destination[byte] = aligned;
+            }
+        } else {
+            for (U64 byte = 0; byte < kAtsc1CodewordBytes; ++byte) {
+                U8 delayed = source[byte];
+                const U64 length = lengths[localBranch];
+                if (length > 0) {
+                    U64 head = heads[localBranch];
+                    U8& slot = storageData[offsets[localBranch] + head];
+                    const U8 previous = slot;
+                    slot = delayed;
+                    delayed = previous;
+                    if (++head == length) {
+                        head = 0;
+                    }
+                    heads[localBranch] = head;
+                }
+                if (++localBranch == kBranches) {
+                    localBranch = 0;
+                }
+
+                alignmentData[localAlignmentHead] = delayed;
+                if (++localAlignmentHead == alignmentSize) {
+                    localAlignmentHead = 0;
+                }
             }
         }
 
-        const I64 outputPosition = positionDelay[positionHead];
-        positionDelay[positionHead] = fieldPosition;
-        positionHead = (positionHead + 1) % kBranches;
-        if (fieldPosition >= 0) {
-            fieldPosition = (fieldPosition + 1) % kFieldPackets;
+        const I64 outputPosition = positionDelayData[localPositionHead];
+        positionDelayData[localPositionHead] = localFieldPosition;
+        if (++localPositionHead == kBranches) {
+            localPositionHead = 0;
+        }
+        if (localFieldPosition >= 0) {
+            if (++localFieldPosition == kFieldPackets) {
+                localFieldPosition = 0;
+            }
         }
 
         if (ready) {
@@ -224,8 +276,14 @@ Result DeinterleaverImplNativeCpu::deinterleaveBytes() {
             }
             ++emitted;
         }
-        ++rowsSeen;
+        ++localRowsSeen;
     }
+
+    branch = localBranch;
+    alignmentHead = localAlignmentHead;
+    positionHead = localPositionHead;
+    rowsSeen = localRowsSeen;
+    fieldPosition = localFieldPosition;
 
     packetState->packetCount.store(emitted, std::memory_order_relaxed);
     packetState->firstFieldPacket.store(firstOutputFieldPacket, std::memory_order_relaxed);
