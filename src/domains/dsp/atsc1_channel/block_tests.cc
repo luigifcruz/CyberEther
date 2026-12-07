@@ -145,9 +145,7 @@ TEST_CASE_METHOD(FlowgraphFixture,
 
             TensorMap inputs;
             inputs["stream"].requested("receiver", "stream");
-            Blocks::Atsc1Channel channelConfig;
-            channelConfig.bufferMs = 0;
-            REQUIRE(flowgraph->blockCreate("channel", channelConfig, inputs,
+            REQUIRE(flowgraph->blockCreate("channel", Blocks::Atsc1Channel{}, inputs,
                                            target.device, target.runtime, target.provider) == Result::SUCCESS);
             if (DecoderUnavailable(viewBlock("channel"))) {
                 SUCCEED(viewBlock("channel").diagnostic);

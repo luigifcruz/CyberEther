@@ -11,12 +11,11 @@ struct Atsc1Channel : public Block::Config {
     std::string service = "auto";
     U64 width = 1280;
     U64 height = 720;
-    U64 bufferMs = 750;
 
     JST_BLOCK_TYPE(atsc1_channel);
     JST_BLOCK_DOMAIN("DSP");
     JST_BLOCK_NODE_SIZE(M);
-    JST_BLOCK_PARAMS(service, width, height, bufferMs);
+    JST_BLOCK_PARAMS(service, width, height);
     JST_BLOCK_DESCRIPTION(
         "ATSC 1.0 Channel",
         "Plays one program of an ATSC stream.",
@@ -32,6 +31,8 @@ struct Atsc1Channel : public Block::Config {
         "`CYBERETHER_FFMPEG_DIRECTORY` to the folder of its libraries.\n"
         "- **Pictures keep their shape.** Each one is scaled to fit **Width** by "
         "**Height**, with black bars.\n"
+        "- **Playback starts after a short buffer.** It holds 750 ms of media first, "
+        "and again after the stream runs dry.\n"
         "\n"
         "## Ports\n"
         "\n"
@@ -55,8 +56,6 @@ struct Atsc1Channel : public Block::Config {
         "stays known. |\n"
         "| **Width** | 1,280 px | 1 to 8,192 px | Width of the output frame. |\n"
         "| **Height** | 720 px | 1 to 8,192 px | Height of the output frame. |\n"
-        "| **Buffer** | 750 ms | 0 to 10,000 ms | Media held before playback starts, "
-        "and again after the stream runs dry. |\n"
         "\n"
         "## Readouts\n"
         "\n"
@@ -74,7 +73,7 @@ struct Atsc1Channel : public Block::Config {
         "\n"
         "| Goal | Settings | Input | Output |\n"
         "|---|---|---|---|\n"
-        "| Watch the first channel | Defaults | 384 packets of 188 bytes per buffer | "
+        "| Watch the first channel | Defaults | Packets of 188 bytes | "
         "1,280 by 720 pictures and 48 kHz stereo audio |\n"
         "| Watch a channel | Service `10.1` | Same stream | Pictures and audio of "
         "channel 10.1 |\n"

@@ -12,6 +12,8 @@ namespace Jetstream::Blocks {
 
 namespace {
 
+constexpr U64 kBufferMs = 750;
+
 Parser::Sequence AutoOption() {
     return {Parser::Map{{"label", std::string("Auto")}, {"value", std::string("auto")}}};
 }
@@ -87,7 +89,7 @@ Result Atsc1ChannelImpl::configure() {
     videoDecoderConfig->width = width;
     videoDecoderConfig->height = height;
     videoDecoderConfig->inputFormat = "mpegts";
-    videoDecoderConfig->bufferMs = bufferMs;
+    videoDecoderConfig->bufferMs = kBufferMs;
 
     return Result::SUCCESS;
 }
@@ -112,11 +114,6 @@ Result Atsc1ChannelImpl::define() {
                                     "Height",
                                     "Height of the output frame.",
                                     {{"type", "uint"}, {"unit", "px"}}));
-
-    JST_CHECK(defineInterfaceConfig("bufferMs",
-                                    "Buffer",
-                                    "Media held before playback starts, to ride out gaps in the stream.",
-                                    {{"type", "uint"}, {"unit", "ms"}}));
 
     JST_CHECK(defineInterfaceMetric("service",
                                     "Service",
