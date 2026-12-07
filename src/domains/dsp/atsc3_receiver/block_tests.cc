@@ -189,6 +189,16 @@ TEST_CASE_METHOD(FlowgraphFixture,
             const auto services = std::any_cast<Parser::Map>(MetricValue(metrics, "services"));
             REQUIRE(Parser::Get<std::vector<std::vector<std::string>>>(services, "rows").size() == kKronServices);
 
+            const auto configs = viewBlock("receiver").interfaceConfigs;
+            const auto plpConfig = std::find_if(configs.begin(), configs.end(),
+                                                [](const auto& entry) { return entry.name == "plp"; });
+            REQUIRE(plpConfig != configs.end());
+            const auto options = Parser::Get<Parser::Sequence>(plpConfig->format, "options");
+            REQUIRE(!options.empty());
+            const auto& first = std::any_cast<const Parser::Map&>(options.front());
+            REQUIRE(Parser::Get<std::string>(first, "value") == "0");
+            REQUIRE(Parser::Get<std::string>(first, "label").starts_with("PLP 0 ("));
+
             Parser::Map missing;
             missing["plp"] = std::string("1");
             REQUIRE(flowgraph->blockReconfigure("receiver", missing) == Result::SUCCESS);

@@ -17,6 +17,9 @@
 #include <jetstream/domains/dsp/soft_demapper/module.hh>
 #include <jetstream/memory/attributes.hh>
 
+#include <charconv>
+#include <map>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -56,6 +59,12 @@ struct Atsc3ReceiverImpl : public Block::Impl, public DynamicConfig<Blocks::Atsc
 
  protected:
     std::string unsupportedMode();
+    Parser::Sequence plpOptions(U64 selected);
+
+    std::mutex optionsMutex;
+    std::optional<U64> cachedSelected;
+    Parser::Map cachedTable;
+    Parser::Sequence cachedOptions;
 
     std::shared_ptr<Modules::Atsc3FrameSync> atsc3FrameSyncConfig = std::make_shared<Modules::Atsc3FrameSync>();
     std::shared_ptr<Modules::OfdmSync> ofdmSyncConfig = std::make_shared<Modules::OfdmSync>();
@@ -207,15 +216,45 @@ std::string Atsc3ReceiverImpl::unsupportedMode() {
     return jst::fmt::format("{}", jst::fmt::join(issues, ", "));
 }
 
+Parser::Sequence Atsc3ReceiverImpl::plpOptions(const U64 selected) {
+    const auto table = moduleReadout<Parser::Map>("atsc3_signaling_detail", "plpTable").value_or(Parser::Map{});
+
+    std::lock_guard lock(optionsMutex);
+    if (cachedSelected == selected && Parser::Equal(std::any(table), std::any(cachedTable))) {
+        return cachedOptions;
+    }
+
+    std::map<U64, std::string> entries = {{selected, jst::fmt::format("PLP {}", selected)}};
+    if (table.contains("rows")) {
+        for (const auto& row : Parser::Get<std::vector<std::vector<std::string>>>(table, "rows")) {
+            U64 id = 0;
+            if (row.size() < 3 || std::from_chars(row[0].data(), row[0].data() + row[0].size(), id).ec != std::errc{}) {
+                continue;
+            }
+            entries[id] = jst::fmt::format("PLP {} ({} {})", id, row[1], row[2]);
+        }
+    }
+
+    cachedSelected = selected;
+    cachedTable = table;
+    cachedOptions.clear();
+    for (const auto& [id, label] : entries) {
+        cachedOptions.push_back(Parser::Map{{"label", label}, {"value", jst::fmt::format("{}", id)}});
+    }
+    return cachedOptions;
+}
+
 Result Atsc3ReceiverImpl::define() {
     JST_CHECK(defineInterfaceInput("signal", "Signal", "Complex baseband of one ATSC 3.0 channel."));
     JST_CHECK(defineInterfaceOutput("packets", "Packets", "IPv4 datagrams of the selected pipe, each after its length."));
     JST_CHECK(defineInterfaceOutput("constellation", "Constellation", "Equalized cells of the selected pipe."));
 
+    const U64 selectedPlp = candidate()->plp;
     JST_CHECK(defineInterfaceConfig("plp",
                                     "PLP",
-                                    "Physical layer pipe to decode.",
-                                    {{"type", "uint"}}));
+                                    "Physical layer pipe to decode, from the pipes the frame carries.",
+                                    {{"type", "dropdown"}, {"options", plpOptions(selectedPlp)}},
+                                    [this, selectedPlp]() { return plpOptions(selectedPlp); }));
 
     JST_CHECK(defineInterfaceMetric("locked",
                                     "Lock",
