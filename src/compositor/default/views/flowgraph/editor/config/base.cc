@@ -24,9 +24,9 @@ void FlowgraphConfigFieldInstance::update(FlowgraphConfigFieldConfig config) {
     if (nextKind != builtKind || config.id != builtId) {
         replaced = {std::move(dropdown), std::move(floatField), std::move(intField), std::move(uintField),
                     std::move(vectorField), std::move(vectorInline), std::move(path), std::move(playback),
-                    std::move(recording), std::move(audio), std::move(boolField), std::move(range),
-                    std::move(tensor), std::move(markdown), std::move(python), std::move(pythonConsole),
-                    std::move(multiline), std::move(text)};
+                    std::move(recording), std::move(audio), std::move(squelch), std::move(boolField),
+                    std::move(range), std::move(tensor), std::move(markdown), std::move(python),
+                    std::move(pythonConsole), std::move(multiline), std::move(text)};
         reset();
         builtId = config.id;
         builtKind = nextKind;
@@ -78,6 +78,9 @@ void FlowgraphConfigFieldInstance::update(FlowgraphConfigFieldConfig config) {
             break;
         case Kind::Audio:
             result = ensure(audio).update(std::move(config));
+            break;
+        case Kind::Squelch:
+            result = ensure(squelch).update(std::move(config));
             break;
         case Kind::Bool:
             result = ensure(boolField).update(std::move(config));
@@ -173,6 +176,8 @@ Sakura::Component& FlowgraphConfigFieldInstance::component() {
             return recording ? recording->component() : unknownFrame;
         case Kind::Audio:
             return audio ? audio->component() : unknownFrame;
+        case Kind::Squelch:
+            return squelch ? squelch->component() : unknownFrame;
         case Kind::Bool:
             return boolField ? boolField->component() : unknownFrame;
         case Kind::Range:
@@ -208,6 +213,7 @@ FlowgraphConfigFieldInstance::Kind FlowgraphConfigFieldInstance::ParseKind(const
         {"playback", Kind::Playback},
         {"recording", Kind::Recording},
         {"audio", Kind::Audio},
+        {"squelch", Kind::Squelch},
         {"bool", Kind::Bool},
         {"range", Kind::Range},
         {"tensor-config", Kind::Tensor},
@@ -232,6 +238,7 @@ void FlowgraphConfigFieldInstance::reset() {
     playback.reset();
     recording.reset();
     audio.reset();
+    squelch.reset();
     boolField.reset();
     range.reset();
     tensor.reset();

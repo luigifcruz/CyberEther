@@ -15,6 +15,7 @@
 #include "python.hh"
 #include "range.hh"
 #include "recording.hh"
+#include "squelch.hh"
 #include "tensor.hh"
 #include "text.hh"
 #include "types.hh"
@@ -43,6 +44,7 @@ struct FlowgraphConfigFieldInstance {
         Playback,
         Recording,
         Audio,
+        Squelch,
         Bool,
         Range,
         Tensor,
@@ -87,6 +89,7 @@ struct FlowgraphConfigFieldInstance {
     std::unique_ptr<FlowgraphConfigPlaybackField> playback;
     std::unique_ptr<FlowgraphConfigRecordingField> recording;
     std::unique_ptr<FlowgraphConfigAudioField> audio;
+    std::unique_ptr<FlowgraphConfigSquelchField> squelch;
     std::unique_ptr<FlowgraphConfigBoolField> boolField;
     std::unique_ptr<FlowgraphConfigRangeField> range;
     std::unique_ptr<FlowgraphConfigTensorField> tensor;

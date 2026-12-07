@@ -28,7 +28,7 @@ Result Block::Interface::ValidateFormat(const Parser::Map& format, const bool me
     }
     static const std::set<std::string> controls{
         "bool", "int", "uint", "float", "range", "dropdown", "text", "multiline",
-        "vector", "vector-inline", "filepicker", "filesave", "playback", "recording", "audio", "tensor-config",
+        "vector", "vector-inline", "filepicker", "filesave", "playback", "recording", "audio", "squelch", "tensor-config",
         "markdown", "python", "python-console",
     };
     if ((!metric && !controls.contains(type)) ||

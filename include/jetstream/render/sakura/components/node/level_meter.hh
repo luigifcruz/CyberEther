@@ -5,7 +5,9 @@
 #include <jetstream/types.hh>
 
 #include <memory>
+#include <optional>
 #include <string>
+#include <vector>
 
 namespace Jetstream::Sakura {
 
@@ -17,6 +19,12 @@ struct NodeLevelMeter : public Component {
         F32 levelRight = 0.0f;
         F32 peakLeft = 0.0f;
         F32 peakRight = 0.0f;
+        F32 floorDb = -60.0f;
+        F32 ceilingDb = 0.0f;
+        std::vector<F32> legendDb = {-48.0f, -36.0f, -24.0f, -12.0f, -6.0f, 0.0f};
+        std::string litColorKey;
+        std::optional<F32> marker;
+        bool hold = true;
 
         bool operator==(const Config&) const = default;
     };
@@ -25,6 +33,7 @@ struct NodeLevelMeter : public Component {
     ~NodeLevelMeter();
 
     void update(Config config);
+    F32 levelAt(F32 x) const;
 
  protected:
     Extent2D<F32> measure(const Context& ctx, Extent2D<F32> available) override;
