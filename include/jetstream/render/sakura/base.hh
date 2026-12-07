@@ -106,6 +106,7 @@
 #include <jetstream/render/sakura/components/node/surface.hh>
 #include <jetstream/render/sakura/components/node/table.hh>
 #include <jetstream/render/sakura/components/node/text_input.hh>
+#include <jetstream/render/sakura/components/node/tuner.hh>
 #include <jetstream/render/sakura/components/node/uint_input.hh>
 
 #endif  // JETSTREAM_RENDER_SAKURA_BASE_HH

@@ -183,6 +183,7 @@ TEST_CASE("Components measure to finite sizes within the available space", "[cor
         .sampleRate = 100.0f,
         .sampleSize = sizeof(CF32),
     }));
+    subjects.push_back(Make<Sakura::NodeTuner>("node tuner", {.value = 96.9e6, .step = 1.0e6}));
     subjects.push_back(Make<Sakura::NodeInputRow>("node input row", {
         .shape = "[8]",
         .axes = "0",

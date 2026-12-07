@@ -1157,6 +1157,53 @@ TEST_CASE("Node range inputs switch to a focused text editor on double click and
     CHECK(changes.back() == 7.5f);
 }
 
+TEST_CASE("Node tuners draft typed digits in place and commit them with the step when focus leaves", kTags) {
+    Typist typist;
+    std::vector<F64> changes;
+    std::vector<F64> steps;
+    Sakura::NodeTuner tuner;
+    tuner.update({.id = "tuner-edit", .value = 96.9e6, .step = 1.0e6,
+                  .onChange = [&](F64 next) { changes.push_back(next); },
+                  .onStepChange = [&](F64 next) { steps.push_back(next); }});
+    Host host(tuner);
+    typist.place = [&] { host.place(typist.ctx, {0.0f, 0.0f, 320.0f, 60.0f}); };
+    typist.root = &host;
+    typist.frame();
+
+    CHECK(host.send(Mouse(MouseEventType::Click, 160.0f, 25.0f)));
+    typist.frame();
+    CHECK(FocusOwner(host) != nullptr);
+    for (U64 i = 0; i < 12; ++i) {
+        typist.press(KeyCode::LeftArrow);
+    }
+    typist.type("0100500000");
+    CHECK(changes.empty());
+    CHECK(steps.empty());
+
+    typist.press(KeyCode::Enter);
+    CHECK(FocusOwner(host) == nullptr);
+    CHECK(changes == std::vector<F64>{100.5e6});
+    CHECK(steps == std::vector<F64>{1.0});
+}
+
+TEST_CASE("Node tuners drop a held step button press on cancel", kTags) {
+    const Scene scene;
+    std::vector<F64> changes;
+    Sakura::NodeTuner tuner;
+    tuner.update({.id = "tuner-cancel", .value = 96.9e6, .step = 1.0e6,
+                  .onChange = [&](F64 next) { changes.push_back(next); }});
+    Host host(tuner);
+    host.place(scene.ctx, {0.0f, 0.0f, 320.0f, 60.0f});
+
+    CHECK(host.send(Mouse(MouseEventType::Click, 15.0f, 30.0f)));
+    host.send(Mouse(MouseEventType::Cancel, 15.0f, 30.0f));
+    host.send(Mouse(MouseEventType::Release, 15.0f, 30.0f));
+    CHECK(changes.empty());
+
+    CHECK(host.click(15.0f, 30.0f));
+    CHECK(changes == std::vector<F64>{95.9e6});
+}
+
 TEST_CASE("Stepped node float inputs nudge the value by the step when the buttons are released", kTags) {
     const Scene scene;
     std::vector<F32> changes;
@@ -2644,6 +2691,30 @@ TEST_CASE("Node range input knobs and unit insets scale with the pixel ratio", k
     }
 }
 
+TEST_CASE("Node tuner buttons, well and step underline scale with the pixel ratio", kTags) {
+    const Scene scene;
+    for (const F32 scale : {1.0f, 2.0f}) {
+        CAPTURE(scale);
+        auto ctx = scene.ctx;
+        ctx.pixelRatio = scale;
+        Sakura::NodeTuner tuner;
+        tuner.update({.id = "tuner", .value = 96.9e6, .step = 1.0e6});
+        Host host(tuner);
+        CHECK(host.measureOf(ctx, {320.0f * scale, kInfinite}) == Extent2D<F32>{320.0f * scale, 57.0f * scale});
+        host.place(ctx, {0.0f, 0.0f, 320.0f * scale, 57.0f * scale});
+
+        const auto boxes = ChildrenOf<Sakura::Box>(tuner);
+        REQUIRE(boxes.size() == 6);
+        REQUIRE(boxes[1]->config().instances.size() == 2);
+        CHECK(boxes[1]->config().instances[0].rect == Rect{6.0f * scale, 3.0f * scale, 30.0f * scale, 48.0f * scale});
+        CHECK(boxes[1]->config().instances[1].rect ==
+              Rect{(320.0f - 36.0f) * scale, 3.0f * scale, 30.0f * scale, 48.0f * scale});
+        REQUIRE(boxes[5]->config().instances.size() == 1);
+        CHECK(boxes[5]->config().instances[0].rect.height == 2.0f * scale);
+        CHECK(boxes[5]->config().instances[0].rect.bottom() == 46.0f * scale);
+    }
+}
+
 TEST_CASE("Node combos at a pixel ratio of two hit test a doubled frame and open a doubled dropdown", kTags) {
     const Scene scene;
     auto ctx = scene.ctx;
@@ -2938,6 +3009,28 @@ TEST_CASE("Node playback controls transport seeking and bounds interactively", k
     const auto scaledMeasured = host.measureOf(scaledCtx, {520.0f, kInfinite});
     CHECK(std::abs(scaledMeasured.y - measured.y * 2.0f) < 0.01f);
     host.place(scaledCtx, {0.0f, 0.0f, 520.0f, scaledMeasured.y});
+}
+
+TEST_CASE("Node tuners settle and repaint only when the frequency, step or hovered digit changes", kRetentionTags) {
+    Sakura::NodeTuner tuner;
+    Bench bench(tuner, {10.0f, 10.0f, 320.0f, 57.0f});
+    F64 value = 96.9e6;
+    F64 step = 1.0e6;
+    const auto update = [&] {
+        tuner.update({.id = "tuner", .value = value, .step = step});
+    };
+    REQUIRE(bench.settle(update));
+    CHECK(QuietMoves(bench.frames, update, {{600.0f, 400.0f}, {610.0f, 410.0f}}, bench.sender()));
+    bench.pointer.send(Mouse(MouseEventType::Move, 120.0f, 38.0f));
+    CheckRepaintOnly(bench.frames, update);
+    CHECK(QuietMoves(bench.frames, update, {{121.0f, 38.0f}}, bench.sender()));
+    bench.pointer.send(Mouse(MouseEventType::Leave, 600.0f, 400.0f));
+    CheckRepaintOnly(bench.frames, update);
+    value = 100.5e6;
+    CheckRepaintOnly(bench.frames, update);
+    step = 1.0e3;
+    CheckRepaintOnly(bench.frames, update);
+    CHECK(bench.unchanged());
 }
 
 TEST_CASE("Node playback settles and repaints only when playback state changes", kRetentionTags) {

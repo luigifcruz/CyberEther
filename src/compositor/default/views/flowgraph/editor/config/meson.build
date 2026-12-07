@@ -18,6 +18,7 @@ src_lst += files([
     'stack.cc',
     'tensor.cc',
     'text.cc',
+    'tuner.cc',
     'uint.cc',
     'vector.cc',
     'vector_inline.cc',

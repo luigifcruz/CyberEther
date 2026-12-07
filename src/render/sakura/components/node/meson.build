@@ -21,5 +21,6 @@ src_lst += files([
     'surface.cc',
     'table.cc',
     'text_input.cc',
+    'tuner.cc',
     'uint_input.cc',
 ])

@@ -18,6 +18,7 @@
 #include "squelch.hh"
 #include "tensor.hh"
 #include "text.hh"
+#include "tuner.hh"
 #include "types.hh"
 #include "uint.hh"
 #include "vector.hh"
@@ -45,6 +46,7 @@ struct FlowgraphConfigFieldInstance {
         Recording,
         Audio,
         Squelch,
+        Tuner,
         Bool,
         Range,
         Tensor,
@@ -90,6 +92,7 @@ struct FlowgraphConfigFieldInstance {
     std::unique_ptr<FlowgraphConfigRecordingField> recording;
     std::unique_ptr<FlowgraphConfigAudioField> audio;
     std::unique_ptr<FlowgraphConfigSquelchField> squelch;
+    std::unique_ptr<FlowgraphConfigTunerField> tuner;
     std::unique_ptr<FlowgraphConfigBoolField> boolField;
     std::unique_ptr<FlowgraphConfigRangeField> range;
     std::unique_ptr<FlowgraphConfigTensorField> tensor;
