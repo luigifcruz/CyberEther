@@ -278,7 +278,7 @@ TEST_CASE("DabMultiplex - FIGs build the audio services of the ensemble", "[modu
             REQUIRE(totalFibs == 12);
             const auto tableRows = Parser::Get<std::vector<std::vector<std::string>>>(table, "rows");
             REQUIRE(tableRows.size() == 3);
-            REQUIRE(tableRows[0] == std::vector<std::string>{"C221", "Radio One", "DAB", "48 kbps", "UEP 2"});
+            REQUIRE(tableRows[0] == std::vector<std::string>{"C221", "Radio One", "DAB", "48 kbps"});
 
             run.run(PackFibs({Fig(0, {0x00, 0xCE, 0x16, 0x00, 0x00})}), {1});
             REQUIRE(Parser::Get<U64>(run.ensemble(), "id") == 0xCE16);

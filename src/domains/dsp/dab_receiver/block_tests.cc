@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <any>
-#include <charconv>
 #include <cstdlib>
 #include <string>
 #include <utility>
@@ -22,7 +21,6 @@ namespace {
 constexpr U64 kBatch = 131072;
 constexpr U64 kRecordingBuffers = 160;
 constexpr U64 kMinimumServices = 10;
-constexpr F32 kMinimumValidPercent = 90.0f;
 
 std::any MetricValue(const std::vector<Flowgraph::View::MetricEntry>& metrics, const std::string& name) {
     const auto metric = std::find_if(metrics.begin(), metrics.end(),
@@ -60,10 +58,8 @@ TEST_CASE_METHOD(FlowgraphFixture,
             REQUIRE(flowgraph->view().metrics("receiver", metrics) == Result::SUCCESS);
             const std::vector<std::pair<std::string, Parser::Map>> formats{
                 {"locked", {{"type", "label"}}},
-                {"carrierOffset", {{"type", "label"}}},
                 {"ensemble", {{"type", "label"}}},
                 {"services", {{"type", "table"}}},
-                {"validFibs", {{"type", "label"}}},
             };
             for (const auto& [name, format] : formats) {
                 INFO(name);
@@ -115,13 +111,8 @@ TEST_CASE_METHOD(FlowgraphFixture,
 
             std::vector<Flowgraph::View::MetricEntry> metrics;
             REQUIRE(flowgraph->view().metrics("receiver", metrics) == Result::SUCCESS);
-            const auto validFibs = std::any_cast<std::string>(MetricValue(metrics, "validFibs"));
-            INFO("Valid FIBs " << validFibs);
             REQUIRE(std::any_cast<std::string>(MetricValue(metrics, "locked")) == "Locked");
             REQUIRE(std::any_cast<std::string>(MetricValue(metrics, "ensemble")) == "BBC National DAB");
-            F32 validPercent = 0.0f;
-            std::from_chars(validFibs.data(), validFibs.data() + validFibs.size(), validPercent);
-            REQUIRE(validPercent >= kMinimumValidPercent);
 
             const auto table = std::any_cast<Parser::Map>(MetricValue(metrics, "services"));
             REQUIRE(Parser::Get<std::vector<std::vector<std::string>>>(table, "rows").size() >= kMinimumServices);

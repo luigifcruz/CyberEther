@@ -62,22 +62,6 @@ Result DabChannelImpl::define() {
             return moduleReadout<std::string>("dab_service", "service").value_or(std::string("None"));
         }));
 
-    JST_CHECK(defineInterfaceMetric("audio",
-                                    "Audio",
-                                    "Coding of the service's audio.",
-                                    {{"type", "label"}},
-        [this]() -> std::any {
-            return moduleReadout<std::string>("dab_superframe", "audio").value_or(std::string("N/A"));
-        }));
-
-    JST_CHECK(defineInterfaceMetric("accessUnits",
-                                    "Audio Frames",
-                                    "Audio frames written since the block started.",
-                                    {{"type", "label"}},
-        [this]() -> std::any {
-            return jst::fmt::format("{}", moduleReadout<U64>("dab_superframe", "accessUnits").value_or(0));
-        }));
-
     JST_CHECK(defineInterfaceMetric("status",
                                     "Status",
                                     "Whether the decoder waits, buffers or plays, or why it cannot.",
@@ -86,12 +70,12 @@ Result DabChannelImpl::define() {
             return moduleReadout<std::string>("video_decoder", "status").value_or(std::string("N/A"));
         }));
 
-    JST_CHECK(defineInterfaceMetric("failedUnits",
-                                    "Failed",
-                                    "Superframes and audio frames that failed their checks.",
+    JST_CHECK(defineInterfaceMetric("audio",
+                                    "Audio",
+                                    "Coding of the service's audio.",
                                     {{"type", "label"}},
         [this]() -> std::any {
-            return jst::fmt::format("{}", moduleReadout<U64>("dab_superframe", "failedUnits").value_or(0));
+            return moduleReadout<std::string>("dab_superframe", "audio").value_or(std::string("N/A"));
         }));
 
     return Result::SUCCESS;

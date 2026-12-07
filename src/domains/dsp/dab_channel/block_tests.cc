@@ -60,7 +60,7 @@ TEST_CASE_METHOD(FlowgraphFixture,
     REQUIRE(std::any_cast<U64>(audio.attribute("sampleCount")) == 0);
     std::vector<Flowgraph::View::MetricEntry> metrics;
     REQUIRE(flowgraph->view().metrics("channel", metrics) == Result::SUCCESS);
-    for (const auto* name : {"service", "audio", "accessUnits", "status", "failedUnits"}) {
+    for (const auto* name : {"service", "status", "audio"}) {
         INFO(name);
         REQUIRE(std::any_of(metrics.begin(), metrics.end(), [name](const auto& entry) {
             return entry.name == name && entry.format == Parser::Map{{"type", "label"}};

@@ -470,8 +470,7 @@ void DabMultiplexImplNativeCpu::publishEnsemble() {
         rows.push_back({jst::fmt::format("{:04X}", service),
                         name.empty() ? std::string("-") : name,
                         audio,
-                        jst::fmt::format("{} kbps", entry.bitrate),
-                        entry.protection});
+                        jst::fmt::format("{} kbps", entry.bitrate)});
     }
 
     Parser::Map ensemble;
@@ -480,7 +479,7 @@ void DabMultiplexImplNativeCpu::publishEnsemble() {
     ensemble["services"] = std::move(services);
     state->ensemble.publish(std::move(ensemble));
 
-    const std::vector<std::string> columns = {"Service", "Label", "Audio", "Bitrate", "Protection"};
+    const std::vector<std::string> columns = {"Service", "Label", "Audio", "Bitrate"};
     Parser::Map table;
     (void)Parser::Serialize(table, "columns", columns);
     (void)Parser::Serialize(table, "rows", rows);

@@ -13,8 +13,6 @@
 #include <jetstream/domains/dsp/soft_demapper/module.hh>
 #include <jetstream/domains/dsp/viterbi_decoder/module.hh>
 
-#include <algorithm>
-
 namespace Jetstream::Blocks {
 
 namespace {
@@ -96,20 +94,6 @@ Result DabReceiverImpl::define() {
             return std::string((locked && *locked) ? "Locked" : "Searching");
         }));
 
-    JST_CHECK(defineInterfaceMetric("carrierOffset",
-                                    "Carrier Offset",
-                                    "Frequency error of the tuner against the ensemble.",
-                                    {{"type", "label"}},
-        [this]() -> std::any {
-            const auto locked = moduleReadout<bool>("dab_frame_sync", "locked");
-            const auto carrierOffset = moduleReadout<F32>("dab_frame_sync", "carrierOffset");
-            if (!locked || !*locked || !carrierOffset) {
-                return std::string("N/A");
-            }
-
-            return jst::fmt::format("{:.0f} Hz", *carrierOffset);
-        }));
-
     JST_CHECK(defineInterfaceMetric("ensemble",
                                     "Ensemble",
                                     "Name of the ensemble.",
@@ -121,24 +105,10 @@ Result DabReceiverImpl::define() {
 
     JST_CHECK(defineInterfaceMetric("services",
                                     "Services",
-                                    "Audio services in the ensemble, with their rate and protection.",
+                                    "Audio services in the ensemble, with their audio type and rate.",
                                     {{"type", "table"}},
         [this]() -> std::any {
             return moduleReadout<Parser::Map>("dab_multiplex", "serviceTable").value_or(Parser::Map{});
-        }));
-
-    JST_CHECK(defineInterfaceMetric("validFibs",
-                                    "Valid FIBs",
-                                    "Share of information blocks that passed their check.",
-                                    {{"type", "label"}},
-        [this]() -> std::any {
-            const auto valid = moduleReadout<U64>("dab_multiplex", "validFibs");
-            const auto total = moduleReadout<U64>("dab_multiplex", "totalFibs");
-            if (!valid || !total || *total == 0) {
-                return std::string("N/A");
-            }
-
-            return jst::fmt::format("{:.1f}%", 100.0 * static_cast<F64>(std::min(*valid, *total)) / static_cast<F64>(*total));
         }));
 
     return Result::SUCCESS;
