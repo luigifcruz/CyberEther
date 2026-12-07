@@ -374,6 +374,7 @@ TEST_CASE("VideoDecoder - Plays a looped MPEG-TS stream", "[modules][video_decod
             const Tensor& audio = run.module->outputs().at("audio").tensor;
             REQUIRE(frame.shape() == Shape{kFrameHeight, kFrameWidth, 3});
             REQUIRE(audio.shape() == Shape{static_cast<U64>(kSampleRate), static_cast<U64>(kChannelCount)});
+            REQUIRE(std::any_cast<F32>(audio.attribute("sampleRate")) == static_cast<F32>(kSampleRate));
 
             U64 offset = 0;
             bool accepted = true;
