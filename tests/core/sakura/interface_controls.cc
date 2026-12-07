@@ -589,3 +589,72 @@ TEST_CASE("Numeric fields keep F64 values exact through scaled edits and steps",
     }
     CHECK(std::any_cast<F64>(edits.back().at("frequency")) == Frequency);
 }
+
+TEST_CASE("Playback config presenter attaches telemetry and field emits patches", "[core][sakura][interface]") {
+    Flowgraph::View::BlockData block;
+    block.config = {
+        {"playing", true},
+        {"loop", true},
+        {"startPosition", 0.0f},
+        {"endPosition", 1.0f},
+    };
+    block.interfaceConfigs = {
+        {.name = "playback", .label = "Playback", .format = {{"type", "playback"}}},
+    };
+    Parser::Map telemetry{
+        {"loaded", true},
+        {"streaming", false},
+        {"progress", 0.5f},
+        {"fileSize", U64{4096}},
+        {"currentPosition", U64{2048}},
+        {"sampleRate", 1000.0f},
+        {"sampleSize", U64{8}},
+    };
+    block.metrics.push_back({
+        .name = "playbackState",
+        .format = {{"type", "playback-state"}, {"visibility", "internal"}},
+        .value = telemetry,
+    });
+
+    const auto fields = BuildFlowgraphConfigFields("node", block);
+    REQUIRE(fields.size() == 1);
+    CHECK(Parser::Get<bool>(fields.front().playbackState, "loaded", false));
+    CHECK(Parser::Get<F32>(fields.front().playbackState, "progress", 0.0f) == Catch::Approx(0.5f));
+
+    FlowgraphConfigFieldInstance instance;
+    std::vector<Parser::Map> edits;
+    std::vector<std::pair<std::string, Parser::Map>> actions;
+    auto config = fields.front();
+    config.onApply = [&](Parser::Map patch, bool, Sakura::Callback<void(Result)> onComplete) {
+        edits.push_back(std::move(patch));
+        if (onComplete) {
+            onComplete(Result::SUCCESS);
+        }
+    };
+    config.onInvoke = [&](std::string action, Parser::Map args, Sakura::Callback<void(Result)> onComplete) {
+        actions.emplace_back(std::move(action), std::move(args));
+        if (onComplete) {
+            onComplete(Result::SUCCESS);
+        }
+    };
+    instance.update(config);
+    CHECK_FALSE(instance.isSimple());
+
+    SakuraTest::Host host(instance.component());
+    auto ctx = SakuraTest::MakeContext();
+    const auto measured = host.measureOf(ctx, {280.0f, 400.0f});
+    host.place(ctx, {0.0f, 0.0f, 280.0f, measured.y});
+
+    const auto controls = SakuraTest::Find<Sakura::NodePlayback>(instance.component());
+    REQUIRE(controls.size() == 1);
+    const auto bounds = SakuraTest::Peek::Frame(*controls.front());
+
+    REQUIRE(host.click(bounds.x + 18.0f, bounds.y + 16.0f));
+    REQUIRE(edits.size() == 1);
+    CHECK_FALSE(std::any_cast<bool>(edits.back().at("playing")));
+
+    REQUIRE(host.click(bounds.x + 44.0f, bounds.y + 16.0f));
+    REQUIRE(actions.size() == 1);
+    CHECK(actions.back().first == "seek");
+    CHECK(std::any_cast<F32>(actions.back().second.at("position")) == 0.0f);
+}

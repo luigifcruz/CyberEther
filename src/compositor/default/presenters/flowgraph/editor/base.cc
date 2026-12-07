@@ -83,6 +83,14 @@ FlowgraphEditor::Config FlowgraphEditorPresenter::build(const std::string& flowg
                                          std::move(blockConfig), silent,
                                          std::move(onComplete)});
         },
+        .onInvokeBlockAction = [enqueue, flowgraphId](const std::string& blockName,
+                                                      std::string action,
+                                                      Parser::Map args,
+                                                      Sakura::Callback<void(Result)> onComplete) {
+            enqueue(MailInvokeBlockAction{flowgraphId, blockName,
+                                          std::move(action), std::move(args),
+                                          std::move(onComplete)});
+        },
         .onConfigError =
             [enqueue](const Result result, const std::string& message) {
                 enqueue(MailNotifyResult{.result = result, .message = message});

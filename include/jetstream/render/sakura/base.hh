@@ -96,6 +96,7 @@
 #include <jetstream/render/sakura/components/node/int_input.hh>
 #include <jetstream/render/sakura/components/node/label.hh>
 #include <jetstream/render/sakura/components/node/path_input.hh>
+#include <jetstream/render/sakura/components/node/playback.hh>
 #include <jetstream/render/sakura/components/node/progress_bar.hh>
 #include <jetstream/render/sakura/components/node/range_input.hh>
 #include <jetstream/render/sakura/components/node/surface.hh>

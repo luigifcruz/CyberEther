@@ -56,6 +56,17 @@ std::vector<FlowgraphConfigFieldConfig> BuildFlowgraphConfigFields(
                 field.consoleOutput = {block.diagnostic};
                 field.consoleVisible = true;
             }
+        } else if (type == "playback") {
+            for (const auto& metric : block.metrics) {
+                if (Parser::Get<std::string>(metric.format, "type") != "playback-state" ||
+                    Parser::Get<std::string>(metric.format, "visibility") != "internal") {
+                    continue;
+                }
+                if (const auto* state = std::any_cast<Parser::Map>(&metric.value)) {
+                    field.playbackState = *state;
+                }
+                break;
+            }
         }
         fields.push_back(std::move(field));
     }
@@ -129,6 +140,15 @@ std::vector<FlowgraphConfigFieldConfig> BuildFlowgraphDetachedConfigFields(
                                          std::move(patch),
                                          silent,
                                          std::move(onComplete)});
+        };
+        field.onInvoke = [enqueue, flowgraphId, blockName](std::string action,
+                                                           Parser::Map args,
+                                                           Sakura::Callback<void(Result)> onComplete) {
+            enqueue(MailInvokeBlockAction{flowgraphId,
+                                          blockName,
+                                          std::move(action),
+                                          std::move(args),
+                                          std::move(onComplete)});
         };
         field.onError = [enqueue](const Result result, const std::string& message) {
             enqueue(MailNotifyResult{.result = result, .message = message});

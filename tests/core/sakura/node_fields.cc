@@ -18,6 +18,7 @@
 #include <jetstream/render/sakura/components/node/int_input.hh>
 #include <jetstream/render/sakura/components/node/label.hh>
 #include <jetstream/render/sakura/components/node/path_input.hh>
+#include <jetstream/render/sakura/components/node/playback.hh>
 #include <jetstream/render/sakura/components/node/progress_bar.hh>
 #include <jetstream/render/sakura/components/node/range_input.hh>
 #include <jetstream/render/sakura/components/node/surface.hh>
@@ -2755,4 +2756,220 @@ TEST_CASE("Stepped node float inputs forget a press when the pointer leaves", kT
     host.send(Mouse(MouseEventType::Leave, 10.0f, 30.0f));
     host.send(Mouse(MouseEventType::Release, 10.0f, 30.0f));
     CHECK(changes == 0);
+}
+
+TEST_CASE("Node playback controls transport seeking and bounds interactively", kTags) {
+    MonoFontWindow window;
+    const auto ctx = NodeContext(&window);
+
+    bool playing = true;
+    bool loop = true;
+    F32 position = 0.5f;
+    F32 startBound = 0.0f;
+    F32 endBound = 1.0f;
+    std::vector<bool> playingChanges;
+    std::vector<bool> loopChanges;
+    std::vector<F32> seeks;
+    std::vector<std::pair<F32, F32>> boundChanges;
+
+    Sakura::NodePlayback playback;
+    const auto pushConfig = [&](const bool streaming = false) {
+        playback.update({
+            .id = "playback",
+            .playing = playing,
+            .loop = loop,
+            .loaded = true,
+            .streaming = streaming,
+            .position = position,
+            .startPosition = startBound,
+            .endPosition = endBound,
+            .fileSize = 1000 * sizeof(CF32),
+            .currentBytes = 500 * sizeof(CF32),
+            .sampleRate = 100.0f,
+            .sampleSize = sizeof(CF32),
+            .onPlayingChange = [&](bool next) {
+                playing = next;
+                playingChanges.push_back(next);
+            },
+            .onLoopChange = [&](bool next) {
+                loop = next;
+                loopChanges.push_back(next);
+            },
+            .onSeek = [&](F32 next) {
+                position = next;
+                seeks.push_back(next);
+            },
+            .onBoundsChange = [&](F32 nextStart, F32 nextEnd) {
+                startBound = nextStart;
+                endBound = nextEnd;
+                boundChanges.emplace_back(nextStart, nextEnd);
+            },
+        });
+    };
+
+    pushConfig();
+    Host host(playback);
+    const auto measured = host.measureOf(ctx, {260.0f, kInfinite});
+    REQUIRE(measured.x == 260.0f);
+    REQUIRE(measured.y > 0.0f);
+    host.place(ctx, {0.0f, 0.0f, 260.0f, measured.y});
+
+    CHECK(host.click(18.0f, 16.0f));
+    REQUIRE(playingChanges == std::vector<bool>{false});
+
+    pushConfig();
+    host.place(ctx, {0.0f, 0.0f, 260.0f, measured.y});
+    CHECK(host.click(68.0f, 16.0f));
+    REQUIRE(loopChanges == std::vector<bool>{false});
+
+    const F32 trackY = measured.y - 15.0f;
+    const F32 trackLeft = 6.0f;
+    const F32 trackRight = 260.0f - 6.0f;
+    const F32 trackWidth = trackRight - trackLeft;
+
+    CHECK(Sakura::Access::cursor(host, {trackLeft, trackY}) == SurfaceCursor::ResizeEW);
+    CHECK(Sakura::Access::cursor(host, {trackRight - 1.0f, trackY}) == SurfaceCursor::ResizeEW);
+    CHECK(Sakura::Access::cursor(host, {trackLeft + trackWidth * 0.5f, trackY}) == SurfaceCursor::Hand);
+
+    host.send(Mouse(MouseEventType::Click, trackLeft, trackY));
+    host.send(Mouse(MouseEventType::Move, trackLeft + trackWidth * 0.25f, trackY));
+    host.send(Mouse(MouseEventType::Release, trackLeft + trackWidth * 0.25f, trackY));
+    REQUIRE(!boundChanges.empty());
+    CHECK(std::abs(startBound - 0.25f) < 0.02f);
+    CHECK(endBound == 1.0f);
+
+    pushConfig();
+    host.place(ctx, {0.0f, 0.0f, 260.0f, measured.y});
+    host.send(Mouse(MouseEventType::Click, trackRight - 1.0f, trackY));
+    host.send(Mouse(MouseEventType::Move, trackLeft + trackWidth * 0.75f, trackY));
+    host.send(Mouse(MouseEventType::Release, trackLeft + trackWidth * 0.75f, trackY));
+    CHECK(std::abs(endBound - 0.75f) < 0.02f);
+
+    pushConfig();
+    host.place(ctx, {0.0f, 0.0f, 260.0f, measured.y});
+    CHECK(host.click(44.0f, 16.0f));
+    REQUIRE(!seeks.empty());
+    CHECK(std::abs(seeks.back() - startBound) < 0.02f);
+
+    pushConfig();
+    host.place(ctx, {0.0f, 0.0f, 260.0f, measured.y});
+    host.send(Mouse(MouseEventType::Click, trackLeft + trackWidth * 0.6f, trackY));
+    host.send(Mouse(MouseEventType::Release, trackLeft + trackWidth * 0.6f, trackY));
+    CHECK(std::abs(position - 0.6f) < 0.02f);
+
+    pushConfig();
+    host.place(ctx, {0.0f, 0.0f, 260.0f, measured.y});
+    CHECK(host.click(92.0f, 16.0f));
+    CHECK(startBound == 0.0f);
+    CHECK(endBound == 1.0f);
+
+    pushConfig(true);
+    host.place(ctx, {0.0f, 0.0f, 260.0f, measured.y});
+    const U64 loopCountBefore = loopChanges.size();
+    const U64 seekCountBefore = seeks.size();
+    host.click(68.0f, 16.0f);
+    host.click(trackLeft + trackWidth * 0.5f, trackY);
+    CHECK(loopChanges.size() == loopCountBefore);
+    CHECK(seeks.size() == seekCountBefore);
+
+    pushConfig(false);
+    host.place(ctx, {0.0f, 0.0f, 260.0f, measured.y});
+    const U64 playingCountBefore = playingChanges.size();
+    host.send(Mouse(MouseEventType::Click, 18.0f, 16.0f));
+    host.send(Mouse(MouseEventType::Move, 240.0f, 16.0f));
+    host.send(Mouse(MouseEventType::Release, 240.0f, 16.0f));
+    CHECK(playingChanges.size() == playingCountBefore);
+
+    const U64 boundsCountBefore = boundChanges.size();
+    host.send(Mouse(MouseEventType::Click, trackLeft, trackY));
+    host.send(Mouse(MouseEventType::Cancel, trackLeft, trackY));
+    host.send(Mouse(MouseEventType::Move, trackLeft + trackWidth * 0.4f, trackY));
+    CHECK(boundChanges.size() == boundsCountBefore);
+
+    host.send(Mouse(MouseEventType::Click, trackLeft + trackWidth * 0.5f, trackY));
+    const U64 seekBeforeStream = seeks.size();
+    pushConfig(true);
+    host.send(Mouse(MouseEventType::Move, trackLeft + trackWidth * 0.7f, trackY));
+    CHECK(seeks.size() == seekBeforeStream);
+
+    playback.update({
+        .id = "playback",
+        .playing = playing,
+        .loop = loop,
+        .loaded = false,
+        .streaming = false,
+        .position = 0.0f,
+        .startPosition = 0.0f,
+        .endPosition = 1.0f,
+        .onSeek = [&](F32 next) { seeks.push_back(next); },
+    });
+    host.place(ctx, {0.0f, 0.0f, 260.0f, measured.y});
+    const U64 seekBeforeUnloaded = seeks.size();
+    host.click(44.0f, 16.0f);
+    host.click(trackLeft + trackWidth * 0.5f, trackY);
+    CHECK(seeks.size() == seekBeforeUnloaded);
+
+    playback.update({
+        .id = "playback",
+        .playing = true,
+        .loop = true,
+        .loaded = true,
+        .streaming = false,
+        .position = 0.5f,
+        .startPosition = 0.48f,
+        .endPosition = 0.52f,
+        .fileSize = 16,
+        .currentBytes = 8,
+        .sampleRate = 1e-20f,
+        .sampleSize = 8,
+    });
+    for (const F32 width : {0.0f, 140.0f, 260.0f, 420.0f}) {
+        const auto m = host.measureOf(ctx, {width, kInfinite});
+        CHECK(m.x == width);
+        CHECK(m.y == measured.y);
+        host.place(ctx, {0.0f, 0.0f, width, m.y});
+    }
+    const F32 narrowCenter = 6.0f + (260.0f - 12.0f) * 0.5f;
+    host.place(ctx, {0.0f, 0.0f, 260.0f, measured.y});
+    CHECK(Sakura::Access::cursor(host, {narrowCenter, trackY}) == SurfaceCursor::Hand);
+
+    Sakura::Context scaledCtx = ctx;
+    scaledCtx.pixelRatio = 2.0f;
+    const auto scaledMeasured = host.measureOf(scaledCtx, {520.0f, kInfinite});
+    CHECK(std::abs(scaledMeasured.y - measured.y * 2.0f) < 0.01f);
+    host.place(scaledCtx, {0.0f, 0.0f, 520.0f, scaledMeasured.y});
+}
+
+TEST_CASE("Node playback settles and repaints only when playback state changes", kRetentionTags) {
+    Sakura::NodePlayback playback;
+    Bench bench(playback, {10.0f, 10.0f, 260.0f, 58.0f});
+    bool playing = true;
+    F32 position = 0.25f;
+    const auto update = [&] {
+        playback.update({
+            .id = "playback",
+            .playing = playing,
+            .loop = true,
+            .loaded = true,
+            .streaming = false,
+            .position = position,
+            .startPosition = 0.0f,
+            .endPosition = 1.0f,
+            .fileSize = 1000 * sizeof(CF32),
+            .currentBytes = 250 * sizeof(CF32),
+            .sampleRate = 100.0f,
+            .sampleSize = sizeof(CF32),
+        });
+    };
+    REQUIRE(bench.settle(update));
+    CHECK(QuietMoves(bench.frames, update, {{220.0f, 20.0f}, {250.0f, 20.0f}, {600.0f, 400.0f}}, bench.sender()));
+    bench.pointer.send(Mouse(MouseEventType::Move, 26.0f, 24.0f));
+    CheckRepaintOnly(bench.frames, update);
+    bench.pointer.send(Mouse(MouseEventType::Leave, 600.0f, 400.0f));
+    CheckRepaintOnly(bench.frames, update);
+    playing = false;
+    CheckRepaintOnly(bench.frames, update);
+    position = 0.5f;
+    CheckRepaintOnly(bench.frames, update);
+    CHECK(bench.unchanged());
 }

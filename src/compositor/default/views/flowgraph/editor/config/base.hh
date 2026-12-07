@@ -10,6 +10,7 @@
 #include "markdown.hh"
 #include "multiline.hh"
 #include "path.hh"
+#include "playback.hh"
 #include "python.hh"
 #include "range.hh"
 #include "tensor.hh"
@@ -37,6 +38,7 @@ struct FlowgraphConfigFieldInstance {
         Vector,
         VectorInline,
         Path,
+        Playback,
         Bool,
         Range,
         Tensor,
@@ -78,6 +80,7 @@ struct FlowgraphConfigFieldInstance {
     std::unique_ptr<FlowgraphConfigVectorField> vectorField;
     std::unique_ptr<FlowgraphConfigVectorInlineField> vectorInline;
     std::unique_ptr<FlowgraphConfigPathField> path;
+    std::unique_ptr<FlowgraphConfigPlaybackField> playback;
     std::unique_ptr<FlowgraphConfigBoolField> boolField;
     std::unique_ptr<FlowgraphConfigRangeField> range;
     std::unique_ptr<FlowgraphConfigTensorField> tensor;

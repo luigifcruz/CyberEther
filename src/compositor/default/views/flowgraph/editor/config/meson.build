@@ -9,6 +9,7 @@ src_lst += files([
     'markdown.cc',
     'multiline.cc',
     'path.cc',
+    'playback.cc',
     'python.cc',
     'range.cc',
     'stack.cc',

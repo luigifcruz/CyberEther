@@ -356,3 +356,120 @@ TEST_CASE("FileReader module playing=false is a no-op success",
 
     Cleanup(path);
 }
+
+TEST_CASE("FileReader module playback bounds restrict reading and looping",
+          "[modules][file_reader][state][bounds]") {
+    auto implementations = Registry::ListAvailableModules("file_reader");
+    REQUIRE(!implementations.empty());
+
+    const auto path = TestFilePath("bounds");
+    Cleanup(path);
+    WriteRawFile(path, std::vector<F32>{0.0f, 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f});
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            TestContext ctx("file_reader", impl.device, impl.runtime, impl.provider);
+            Modules::FileReader config;
+            config.filepath = Platform::PathToUtf8(path);
+            config.dataType = "F32";
+            config.batchSize = 2;
+            config.loop = true;
+            config.playing = true;
+            config.startPosition = 0.25f;
+            config.endPosition = 0.75f;
+            ctx.setConfig(config);
+
+            REQUIRE(ctx.start() == Result::SUCCESS);
+            REQUIRE(ctx.compute() == Result::SUCCESS);
+            auto& out = ctx.output("signal");
+            REQUIRE(out.at<F32>(0) == 2.0f);
+            REQUIRE(out.at<F32>(1) == 3.0f);
+
+            REQUIRE(ctx.compute() == Result::SUCCESS);
+            REQUIRE(out.at<F32>(0) == 4.0f);
+            REQUIRE(out.at<F32>(1) == 5.0f);
+
+            REQUIRE(ctx.compute() == Result::SUCCESS);
+            REQUIRE(out.at<F32>(0) == 2.0f);
+            REQUIRE(out.at<F32>(1) == 3.0f);
+            REQUIRE(ctx.stop() == Result::SUCCESS);
+        }
+    }
+
+    Cleanup(path);
+}
+
+TEST_CASE("FileReader module validation rejects invalid playback bounds",
+          "[modules][file_reader][validation][bounds]") {
+    auto implementations = Registry::ListAvailableModules("file_reader");
+    REQUIRE(!implementations.empty());
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            Modules::FileReader config;
+            config.startPosition = -0.1f;
+            RequireFileReaderValidationError(impl, config);
+
+            config = {};
+            config.endPosition = 1.5f;
+            RequireFileReaderValidationError(impl, config);
+
+            config = {};
+            config.startPosition = 0.5f;
+            config.endPosition = 0.5f;
+            RequireFileReaderValidationError(impl, config);
+
+            config = {};
+            config.startPosition = 0.7f;
+            config.endPosition = 0.3f;
+            RequireFileReaderValidationError(impl, config);
+        }
+    }
+}
+
+TEST_CASE("FileReader module zeroes short trimmed frames",
+          "[modules][file_reader][bounds]") {
+    auto implementations = Registry::ListAvailableModules("file_reader");
+    REQUIRE(!implementations.empty());
+
+    const auto path = TestFilePath("short_trim");
+    Cleanup(path);
+    WriteRawFile(path, std::vector<F32>{10.0f, 20.0f, 30.0f, 40.0f});
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            TestContext ctx("file_reader", impl.device, impl.runtime, impl.provider);
+            Modules::FileReader config;
+            config.filepath = Platform::PathToUtf8(path);
+            config.dataType = "F32";
+            config.batchSize = 2;
+            config.loop = false;
+            config.playing = true;
+            config.startPosition = 0.0f;
+            config.endPosition = 1.0f;
+            ctx.setConfig(config);
+
+            REQUIRE(ctx.start() == Result::SUCCESS);
+            REQUIRE(ctx.compute() == Result::SUCCESS);
+            auto& out = ctx.output("signal");
+            REQUIRE(out.at<F32>(0) == 10.0f);
+            REQUIRE(out.at<F32>(1) == 20.0f);
+
+            config.startPosition = 0.5f;
+            config.endPosition = 0.75f;
+            REQUIRE(ctx.reconfigure(config) == Result::SUCCESS);
+            REQUIRE(ctx.compute() == Result::SUCCESS);
+            REQUIRE(out.at<F32>(0) == 30.0f);
+            REQUIRE(out.at<F32>(1) == 0.0f);
+            REQUIRE(ctx.stop() == Result::SUCCESS);
+        }
+    }
+
+    Cleanup(path);
+}

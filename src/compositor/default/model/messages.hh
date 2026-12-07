@@ -680,6 +680,14 @@ struct MailReconfigureBlock {
     Sakura::Callback<void(Result)> onComplete;
 };
 
+struct MailInvokeBlockAction {
+    std::string flowgraph;
+    std::string blockId;
+    std::string action;
+    Parser::Map args;
+    Sakura::Callback<void(Result)> onComplete;
+};
+
 struct MailSetConfigDraft {
     std::string flowgraph;
     std::string block;
@@ -991,6 +999,7 @@ struct Mail final : TaggedBox<MailInlineBytes,
                           MailConnectBlock,
                           MailDisconnectBlock,
                           MailReconfigureBlock,
+                          MailInvokeBlockAction,
                           MailSetConfigDraft,
                           MailCopyBlock,
                           MailPasteBlock,

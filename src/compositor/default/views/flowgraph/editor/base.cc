@@ -84,6 +84,14 @@ void FlowgraphEditor::update(Config config) {
                     this->config.onReconfigureBlock(blockName, std::move(values), silent, std::move(onComplete));
                 }
             };
+            field.onInvoke = [this, blockName](std::string action,
+                                               Parser::Map args,
+                                               Sakura::Callback<void(Result)> onComplete) {
+                if (this->config.onInvokeBlockAction) {
+                    this->config.onInvokeBlockAction(blockName, std::move(action), std::move(args),
+                                                     std::move(onComplete));
+                }
+            };
             field.onError = [this](Result result, std::string message) {
                 if (this->config.onConfigError) {
                     this->config.onConfigError(result, std::move(message));

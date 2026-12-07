@@ -11,6 +11,7 @@ src_lst += files([
     'int_input.cc',
     'label.cc',
     'path_input.cc',
+    'playback.cc',
     'progress_bar.cc',
     'range_input.cc',
     'surface.cc',

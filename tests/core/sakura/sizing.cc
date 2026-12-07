@@ -171,6 +171,18 @@ TEST_CASE("Components measure to finite sizes within the available space", "[cor
     subjects.push_back(Make<Sakura::NodeFloatInput>("stepped node float input", {.value = 1.0f, .step = 0.1f}));
     subjects.push_back(Make<Sakura::NodeBoolInput>("node bool input", {.value = true}));
     subjects.push_back(Make<Sakura::NodeCombo>("node combo", {.options = {"Alpha", "Beta"}, .value = "Alpha"}));
+    subjects.push_back(Make<Sakura::NodePlayback>("node playback", {
+        .playing = true,
+        .loop = true,
+        .loaded = true,
+        .position = 0.5f,
+        .startPosition = 0.1f,
+        .endPosition = 0.9f,
+        .fileSize = 1000 * sizeof(CF32),
+        .currentBytes = 500 * sizeof(CF32),
+        .sampleRate = 100.0f,
+        .sampleSize = sizeof(CF32),
+    }));
     subjects.push_back(Make<Sakura::NodeInputRow>("node input row", {
         .shape = "[8]",
         .axes = "0",
