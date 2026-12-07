@@ -1,7 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
-#include <charconv>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -20,7 +19,6 @@ namespace {
 
 constexpr U64 kRecordingBatch = 262144;
 constexpr U64 kRecordingBuffers = 360;
-constexpr F32 kMinimumValidPercent = 90.0f;
 
 std::any MetricValue(const std::vector<Flowgraph::View::MetricEntry>& metrics, const std::string& name) {
     const auto metric = std::find_if(metrics.begin(), metrics.end(),
@@ -62,8 +60,6 @@ TEST_CASE_METHOD(FlowgraphFixture,
             const std::vector<std::pair<std::string, Parser::Map>> formats{
                 {"locked", {{"type", "label"}}},
                 {"snr", {{"type", "label"}}},
-                {"validPackets", {{"type", "label"}}},
-                {"droppedPackets", {{"type", "label"}}},
                 {"programTable", {{"type", "table"}}},
             };
             for (const auto& [name, format] : formats) {
@@ -154,12 +150,7 @@ TEST_CASE_METHOD(FlowgraphFixture,
             std::vector<Flowgraph::View::MetricEntry> metrics;
             REQUIRE(flowgraph->view().metrics("receiver", metrics) == Result::SUCCESS);
             INFO("SNR " << std::any_cast<std::string>(MetricValue(metrics, "snr")));
-            INFO("Valid " << std::any_cast<std::string>(MetricValue(metrics, "validPackets")));
             REQUIRE(std::any_cast<std::string>(MetricValue(metrics, "locked")) == "Locked");
-            const auto validPackets = std::any_cast<std::string>(MetricValue(metrics, "validPackets"));
-            F32 validPercent = 0.0f;
-            std::from_chars(validPackets.data(), validPackets.data() + validPackets.size(), validPercent);
-            REQUIRE(validPercent >= kMinimumValidPercent);
 
             const auto table = std::any_cast<Parser::Map>(MetricValue(metrics, "programTable"));
             REQUIRE(!Parser::Get<std::vector<std::vector<std::string>>>(table, "rows").empty());

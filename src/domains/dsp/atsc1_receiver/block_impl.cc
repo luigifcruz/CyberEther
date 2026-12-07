@@ -105,34 +105,6 @@ Result Atsc1ReceiverImpl::define() {
             return jst::fmt::format("{:.1f} dB", *snr);
         }));
 
-    JST_CHECK(defineInterfaceMetric("validPackets",
-                                    "Valid Packets",
-                                    "Share of packets that passed Reed-Solomon correction. Low values mean a weak signal.",
-                                    {{"type", "label"}},
-        [this]() -> std::any {
-            const auto valid = moduleReadout<U64>("mpegts_deframer", "validPackets");
-            const auto total = moduleReadout<U64>("mpegts_deframer", "totalPackets");
-            if (!total || *total == 0 || !valid) {
-                return std::string("N/A");
-            }
-
-            const F64 share = static_cast<F64>(*valid) / static_cast<F64>(*total);
-            return jst::fmt::format("{:.1f}%", share * 100.0);
-        }));
-
-    JST_CHECK(defineInterfaceMetric("droppedPackets",
-                                    "Dropped Packets",
-                                    "Valid packets lost because too many were waiting for the stream.",
-                                    {{"type", "label"}},
-        [this]() -> std::any {
-            const auto dropped = moduleReadout<U64>("mpegts_deframer", "droppedPackets");
-            if (!dropped) {
-                return std::string("0");
-            }
-
-            return jst::fmt::format("{}", *dropped);
-        }));
-
     JST_CHECK(defineInterfaceMetric("programTable",
                                     "Programs",
                                     "Programs listed in the stream, with channel numbers and names when available.",

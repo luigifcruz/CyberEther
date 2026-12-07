@@ -86,22 +86,6 @@ Result Atsc1ChannelImpl::define() {
             return moduleReadout<std::string>("video_decoder", "audio").value_or(std::string("None"));
         }));
 
-    JST_CHECK(defineInterfaceMetric("frames",
-                                    "Frames",
-                                    "Pictures shown since the block started.",
-                                    {{"type", "label"}},
-        [this]() -> std::any {
-            return jst::fmt::format("{}", moduleReadout<U64>("video_decoder", "frames").value_or(0));
-        }));
-
-    JST_CHECK(defineInterfaceMetric("droppedFrames",
-                                    "Dropped",
-                                    "Pictures skipped because they were late. A rising count means the chain falls behind.",
-                                    {{"type", "label"}},
-        [this]() -> std::any {
-            return jst::fmt::format("{}", moduleReadout<U64>("video_decoder", "droppedFrames").value_or(0));
-        }));
-
     return Result::SUCCESS;
 }
 

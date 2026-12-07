@@ -84,14 +84,13 @@ TEST_CASE_METHOD(FlowgraphFixture,
 
             std::vector<Flowgraph::View::MetricEntry> metrics;
             REQUIRE(flowgraph->view().metrics("channel", metrics) == Result::SUCCESS);
-            for (const auto* name : {"service", "status", "video", "audio", "frames", "droppedFrames"}) {
+            for (const auto* name : {"service", "status", "video", "audio"}) {
                 INFO(name);
                 REQUIRE(std::any_of(metrics.begin(), metrics.end(), [name](const auto& entry) {
                     return entry.name == name && entry.format == Parser::Map{{"type", "label"}};
                 }));
             }
             REQUIRE(MetricLabel(*flowgraph, "service") == "None");
-            REQUIRE(MetricLabel(*flowgraph, "frames") == "0");
         }
     }
 }
@@ -147,7 +146,7 @@ TEST_CASE_METHOD(FlowgraphFixture,
             }
             REQUIRE(viewBlock("channel").state == Block::State::Created);
 
-            for (U64 buffer = 0; buffer < kRecordingBuffers && MetricLabel(*flowgraph, "frames") == "0"; ++buffer) {
+            for (U64 buffer = 0; buffer < kRecordingBuffers && MetricLabel(*flowgraph, "status") != "Playing"; ++buffer) {
                 REQUIRE(flowgraph->compute() == Result::SUCCESS);
             }
 
@@ -155,7 +154,7 @@ TEST_CASE_METHOD(FlowgraphFixture,
             INFO("Service " << MetricLabel(*flowgraph, "service"));
             REQUIRE(MetricLabel(*flowgraph, "service") != "None");
             REQUIRE(MetricLabel(*flowgraph, "video").starts_with("mpeg2video"));
-            REQUIRE(MetricLabel(*flowgraph, "frames") != "0");
+            REQUIRE(MetricLabel(*flowgraph, "status") == "Playing");
         }
     }
 }
