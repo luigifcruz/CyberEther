@@ -74,6 +74,7 @@ TEST_CASE("Interface descriptors validate every control and internal metric",
         REQUIRE(Block::Interface::ValidateFormat({{"type", type}}) == Result::SUCCESS);
     }
     REQUIRE(Block::Interface::ValidateFormat({{"type", "tensor-config"}, {"index", 2}, {"source", "outputs"}}) == Result::SUCCESS);
+    REQUIRE(Block::Interface::ValidateActionFormat({{"type", "hidden"}}) == Result::SUCCESS);
     for (const auto* type : {"label", "progressbar", "table"}) {
         REQUIRE(Block::Interface::ValidateFormat({{"type", type}}, true) == Result::SUCCESS);
         REQUIRE(Block::Interface::ValidateFormat({{"type", type}, {"visibility", "public"}}, true) == Result::SUCCESS);
@@ -152,6 +153,13 @@ TEST_CASE("Malformed interface descriptors fail without throwing",
     };
     for (const auto& format : metrics) {
         REQUIRE(Block::Interface::ValidateFormat(format, true) == Result::ERROR);
+    }
+    const std::vector<Parser::Map> actions{
+        {}, {{"type", ""}}, {{"type", "button"}}, {{"type", "bool"}}, {{"type", 42}},
+        {{"type", "hidden"}, {"bound", std::numeric_limits<F64>::quiet_NaN()}},
+    };
+    for (const auto& format : actions) {
+        REQUIRE(Block::Interface::ValidateActionFormat(format) == Result::ERROR);
     }
 }
 

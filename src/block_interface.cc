@@ -169,6 +169,21 @@ Result Block::Interface::ValidateFormat(const Parser::Map& format, const bool me
     return Result::SUCCESS;
 }
 
+Result Block::Interface::ValidateActionFormat(const Parser::Map& format) {
+    std::string type;
+    if (!format.contains("type") || Parser::Deserialize(format, "type", type) != Result::SUCCESS || type != "hidden") {
+        JST_ERROR("[INTERFACE] Invalid action format: 'type' must be hidden.");
+        return Result::ERROR;
+    }
+    for (const auto& [key, value] : format) {
+        if (!Parser::Equal(value, value)) {
+            JST_ERROR("[INTERFACE] Invalid action format: property '{}' cannot be compared reliably.", key);
+            return Result::ERROR;
+        }
+    }
+    return Result::SUCCESS;
+}
+
 Block::Interface::Interface() {
     impl = std::make_shared<Impl>();
 }
@@ -191,6 +206,10 @@ const Block::Interface::EntryList& Block::Interface::outputs() const {
 
 const Block::Interface::EntryList& Block::Interface::metrics() const {
     return impl->metrics;
+}
+
+const Block::Interface::ActionList& Block::Interface::actions() const {
+    return impl->actions;
 }
 
 }  // namespace Jetstream

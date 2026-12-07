@@ -22,9 +22,17 @@ struct JETSTREAM_API Block::Interface {
         std::function<std::any()> metric;
     };
 
+    struct Action {
+        std::string label;
+        Parser::Map format;
+        std::string help;
+    };
+
     typedef std::vector<std::pair<std::string, Entry>> EntryList;
+    typedef std::vector<std::pair<std::string, Action>> ActionList;
 
     static Result ValidateFormat(const Parser::Map& format, bool metric = false);
+    static Result ValidateActionFormat(const Parser::Map& format);
 
     Interface();
     ~Interface();
@@ -33,12 +41,14 @@ struct JETSTREAM_API Block::Interface {
     const EntryList& inputs() const;
     const EntryList& outputs() const;
     const EntryList& metrics() const;
+    const ActionList& actions() const;
 
  private:
     struct Impl;
     std::shared_ptr<Impl> impl;
 
     friend struct Block::Impl;
+    friend class Flowgraph;
 };
 
 }  // namespace Jetstream
