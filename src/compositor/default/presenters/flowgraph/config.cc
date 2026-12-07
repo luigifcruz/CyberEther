@@ -56,7 +56,7 @@ std::vector<FlowgraphConfigFieldConfig> BuildFlowgraphConfigFields(
                 field.consoleOutput = {block.diagnostic};
                 field.consoleVisible = true;
             }
-        } else if (type == "playback" || type == "recording") {
+        } else if (type == "playback" || type == "recording" || type == "audio") {
             const std::string stateType = type + "-state";
             for (const auto& metric : block.metrics) {
                 if (Parser::Get<std::string>(metric.format, "type") != stateType ||

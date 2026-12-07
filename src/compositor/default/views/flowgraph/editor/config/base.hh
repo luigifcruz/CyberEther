@@ -2,6 +2,7 @@
 #define JETSTREAM_COMPOSITOR_IMPL_DEFAULT_VIEWS_FLOWGRAPH_CONFIG_BASE_HH
 
 #include "advanced.hh"
+#include "audio.hh"
 #include "bool.hh"
 #include "console.hh"
 #include "dropdown.hh"
@@ -41,6 +42,7 @@ struct FlowgraphConfigFieldInstance {
         Path,
         Playback,
         Recording,
+        Audio,
         Bool,
         Range,
         Tensor,
@@ -84,6 +86,7 @@ struct FlowgraphConfigFieldInstance {
     std::unique_ptr<FlowgraphConfigPathField> path;
     std::unique_ptr<FlowgraphConfigPlaybackField> playback;
     std::unique_ptr<FlowgraphConfigRecordingField> recording;
+    std::unique_ptr<FlowgraphConfigAudioField> audio;
     std::unique_ptr<FlowgraphConfigBoolField> boolField;
     std::unique_ptr<FlowgraphConfigRangeField> range;
     std::unique_ptr<FlowgraphConfigTensorField> tensor;

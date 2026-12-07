@@ -84,6 +84,7 @@
 #include <jetstream/render/sakura/components/toast_layer.hh>
 #include <jetstream/render/sakura/components/voice.hh>
 
+#include <jetstream/render/sakura/components/node/audio_output.hh>
 #include <jetstream/render/sakura/components/node/bool_input.hh>
 #include <jetstream/render/sakura/components/node/combo.hh>
 #include <jetstream/render/sakura/components/node/content_stack.hh>
@@ -95,6 +96,7 @@
 #include <jetstream/render/sakura/components/node/input_row.hh>
 #include <jetstream/render/sakura/components/node/int_input.hh>
 #include <jetstream/render/sakura/components/node/label.hh>
+#include <jetstream/render/sakura/components/node/level_meter.hh>
 #include <jetstream/render/sakura/components/node/path_input.hh>
 #include <jetstream/render/sakura/components/node/playback.hh>
 #include <jetstream/render/sakura/components/node/recorder.hh>

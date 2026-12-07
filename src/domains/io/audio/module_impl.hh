@@ -9,6 +9,7 @@
 #include <jetstream/domains/io/audio/module.hh>
 #include <jetstream/detail/module_impl.hh>
 #include <jetstream/tools/circular_buffer.hh>
+#include <jetstream/tools/snapshot.hh>
 
 namespace Jetstream::Modules {
 
@@ -19,6 +20,12 @@ struct AudioImpl : public Module::Impl, public DynamicConfig<Audio> {
 
     using DeviceList = std::vector<std::string>;
 
+    struct Levels {
+        U32 channels = 0;
+        F32 level[2] = {0.0f, 0.0f};
+        F32 peak[2] = {0.0f, 0.0f};
+    };
+
     Result validate() override;
     Result define() override;
     Result create() override;
@@ -28,6 +35,7 @@ struct AudioImpl : public Module::Impl, public DynamicConfig<Audio> {
     static DeviceList ListAvailableDevices();
 
     const std::string& getDeviceName() const;
+    Levels getLevels() const;
     Result resample();
 
  protected:
@@ -54,7 +62,17 @@ struct AudioImpl : public Module::Impl, public DynamicConfig<Audio> {
     std::optional<Index> channelAxis;
     U32 channelCount = 1;
 
+    struct Meter {
+        Tools::Snapshot<U32> channels{0};
+        Tools::Snapshot<F32> level[2];
+        Tools::Snapshot<F32> peak[2];
+
+        void publish(const Levels& levels);
+        Levels get() const;
+    };
+
     Tools::CircularBuffer<F32> circularBuffer;
+    Meter meter;
     bool gatherInput = false;
     std::vector<F32> orderedInput;
     std::vector<F32> pendingInput;

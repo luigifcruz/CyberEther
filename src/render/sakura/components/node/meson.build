@@ -1,6 +1,7 @@
 src_lst += files([
     'field.cc',
     'editor.cc',
+    'audio_output.cc',
     'bool_input.cc',
     'combo.cc',
     'content_stack.cc',
@@ -10,6 +11,7 @@ src_lst += files([
     'input_row.cc',
     'int_input.cc',
     'label.cc',
+    'level_meter.cc',
     'path_input.cc',
     'playback.cc',
     'recorder.cc',

@@ -2,6 +2,7 @@
 #include <jetstream/detail/block_impl.hh>
 
 #include <jetstream/domains/io/audio/module.hh>
+#include "module_impl.hh"
 
 #include <miniaudio.h>
 
@@ -62,6 +63,31 @@ Result AudioImpl::define() {
                                    "Input",
                                    "The input buffer containing audio samples to play."));
 
+    JST_CHECK(defineInterfaceConfig("volume",
+                                    "Volume",
+                                    "Volume multiplier (0.0 to 5.0). Values above 1.0 amplify.",
+                                    {{"type", "audio"}, {"min", 0.0f}, {"max", 5.0f}}));
+
+    JST_CHECK(defineInterfaceMetric("audioState",
+                                    "Audio State",
+                                    "Current output level and peak per channel after volume.",
+                                    {{"type", "audio-state"}, {"visibility", "internal"}},
+        [this]() -> std::any {
+            Parser::Map state;
+            const auto module = moduleHandle("audio");
+            const auto* impl = module ? module->getImpl<Modules::AudioImpl>() : nullptr;
+            if (!impl) {
+                return state;
+            }
+            const auto levels = impl->getLevels();
+            state["channels"] = static_cast<U64>(levels.channels);
+            state["levelLeft"] = levels.level[0];
+            state["levelRight"] = levels.level[1];
+            state["peakLeft"] = levels.peak[0];
+            state["peakRight"] = levels.peak[1];
+            return state;
+        }));
+
     if (deviceDropdown.empty()) {
         Parser::Sequence deviceOptions;
         for (const auto& device : ListAvailableDevices()) {
@@ -79,11 +105,6 @@ Result AudioImpl::define() {
                                     "Sample Rate",
                                     "Sample rate of the input signal.",
                                     {{"type", "float"}, {"unit", "kHz"}, {"scale", 1.0e3f}, {"precision", 1}}));
-
-    JST_CHECK(defineInterfaceConfig("volume",
-                                    "Volume",
-                                    "Volume multiplier (0.0 to 5.0). Values above 1.0 amplify.",
-                                    {{"type", "range"}, {"min", 0.0f}, {"max", 5.0f}}));
 
     return Result::SUCCESS;
 }

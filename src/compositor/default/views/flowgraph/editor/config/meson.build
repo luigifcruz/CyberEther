@@ -1,5 +1,6 @@
 src_lst += files([
     'advanced.cc',
+    'audio.cc',
     'base.cc',
     'bool.cc',
     'console.cc',
