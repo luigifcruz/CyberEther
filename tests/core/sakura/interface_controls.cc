@@ -618,8 +618,8 @@ TEST_CASE("Playback config presenter attaches telemetry and field emits patches"
 
     const auto fields = BuildFlowgraphConfigFields("node", block);
     REQUIRE(fields.size() == 1);
-    CHECK(Parser::Get<bool>(fields.front().playbackState, "loaded", false));
-    CHECK(Parser::Get<F32>(fields.front().playbackState, "progress", 0.0f) == Catch::Approx(0.5f));
+    CHECK(Parser::Get<bool>(fields.front().liveState, "loaded", false));
+    CHECK(Parser::Get<F32>(fields.front().liveState, "progress", 0.0f) == Catch::Approx(0.5f));
 
     FlowgraphConfigFieldInstance instance;
     std::vector<Parser::Map> edits;

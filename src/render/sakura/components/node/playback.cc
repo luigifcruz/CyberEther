@@ -8,6 +8,7 @@
 #include "../../detail/text_metrics.hh"
 #include "../../metrics.hh"
 #include "pointer.hh"
+#include "readout.hh"
 
 #include <algorithm>
 #include <array>
@@ -40,7 +41,6 @@ constexpr F32 kPlayheadCapHeight = 4.0f;
 constexpr F32 kPlayheadRounding = 1.5f;
 constexpr F32 kHandleHitHalfWidth = 7.0f;
 constexpr F32 kMinBoundSpan = 0.01f;
-constexpr F64 kMaxDurationSeconds = 1e14;
 constexpr F32 kPlayIconScale = 0.86f;
 constexpr F32 kIconScale = 0.88f;
 constexpr F32 kResetIconScale = 0.90f;
@@ -71,48 +71,6 @@ constexpr F32 kActiveRailFullAlpha = 0.0f;
 constexpr F32 kHoverLineAlpha = 0.45f;
 constexpr U64 kTickCount = 19;
 constexpr U64 kMajorTickInterval = 5;
-constexpr U64 kBytesPerKiB = 1024;
-constexpr U64 kBytesPerMiB = 1024 * 1024;
-constexpr U64 kBytesPerGiB = 1024 * 1024 * 1024;
-constexpr U64 kTenthsPerSecond = 10;
-constexpr U64 kSecondsPerMinute = 60;
-constexpr U64 kMinutesPerHour = 60;
-
-std::string FormatBytes(const U64 bytes) {
-    if (bytes < kBytesPerKiB) {
-        return jst::fmt::format("{} B", bytes);
-    }
-    if (bytes < kBytesPerMiB) {
-        return jst::fmt::format("{} KiB", bytes / kBytesPerKiB);
-    }
-    if (bytes < kBytesPerGiB) {
-        return jst::fmt::format("{} MiB", bytes / kBytesPerMiB);
-    }
-    return jst::fmt::format("{} GiB", bytes / kBytesPerGiB);
-}
-
-std::optional<std::string> FormatDuration(const F64 durationSeconds) {
-    if (!std::isfinite(durationSeconds) || durationSeconds < 0.0 || durationSeconds > kMaxDurationSeconds) {
-        return std::nullopt;
-    }
-    const F64 tenthsFloat = std::round(durationSeconds * static_cast<F64>(kTenthsPerSecond));
-    if (!std::isfinite(tenthsFloat) || tenthsFloat < 0.0 ||
-        tenthsFloat >= static_cast<F64>(std::numeric_limits<U64>::max())) {
-        return std::nullopt;
-    }
-    const U64 totalTenths = static_cast<U64>(tenthsFloat);
-    const U64 tenths = totalTenths % kTenthsPerSecond;
-    const U64 totalSeconds = totalTenths / kTenthsPerSecond;
-    const U64 seconds = totalSeconds % kSecondsPerMinute;
-    const U64 totalMinutes = totalSeconds / kSecondsPerMinute;
-    const U64 minutes = totalMinutes % kMinutesPerHour;
-    const U64 hours = totalMinutes / kMinutesPerHour;
-    if (hours > 0) {
-        return jst::fmt::format("{}:{:02}:{:02}", hours, minutes, seconds);
-    }
-    return jst::fmt::format("{}:{:02}.{}", minutes, seconds, tenths);
-}
-
 enum class DragMode : U8 { None, Playhead, StartBound, EndBound };
 enum ButtonIndex : U64 { Play = 0, Skip = 1, Loop = 2, Reset = 3, ButtonCount = 4 };
 

@@ -32,7 +32,6 @@ struct FileWriterImpl : public Block::Impl,
  protected:
     std::shared_ptr<Modules::FileWriter> moduleConfig =
         std::make_shared<Modules::FileWriter>();
-    Modules::FileWriterImpl* moduleImpl = nullptr;
 };
 
 Result FileWriterImpl::configure() {
@@ -49,6 +48,11 @@ Result FileWriterImpl::define() {
                                     "Input",
                                     "The input buffer containing samples "
                                     "to write to the file."));
+
+    JST_CHECK(defineInterfaceConfig("recording",
+                                    "Recording",
+                                    "Start or stop recording to the file.",
+                                    {{"type", "recording"}}));
 
     JST_CHECK(defineInterfaceConfig("filepath",
                                     "File Path",
@@ -71,16 +75,33 @@ Result FileWriterImpl::define() {
                                     "already exists.",
                                     {{"type", "bool"}}));
 
-    JST_CHECK(defineInterfaceConfig("recording",
-                                    "Recording",
-                                    "Start or stop recording to the file.",
-                                    {{"type", "bool"}}));
+    JST_CHECK(defineInterfaceMetric("recordingState",
+                                    "Recording State",
+                                    "Current recording activity, size, rate, and timing state.",
+                                    {{"type", "recording-state"}, {"visibility", "internal"}},
+        [this]() -> std::any {
+            Parser::Map state;
+            const auto module = moduleHandle("file_writer");
+            const auto* moduleImpl = module ? module->getImpl<Modules::FileWriterImpl>() : nullptr;
+            if (!moduleImpl) {
+                return state;
+            }
+            state["active"] = moduleImpl->isActive();
+            state["bytesWritten"] = moduleImpl->getBytesWritten();
+            state["dataBytes"] = moduleImpl->getDataBytes();
+            state["throughput"] = moduleImpl->getThroughput();
+            state["sampleRate"] = moduleImpl->getSampleRate();
+            state["sampleSize"] = moduleImpl->getSampleSize();
+            return state;
+        }));
 
     JST_CHECK(defineInterfaceMetric("fileSize",
                                     "File Size",
                                     "Current size of the output file on disk.",
-                                    {{"type", "label"}},
+                                    {{"type", "label"}, {"visibility", "internal"}},
         [this]() -> std::any {
+            const auto module = moduleHandle("file_writer");
+            const auto* moduleImpl = module ? module->getImpl<Modules::FileWriterImpl>() : nullptr;
             if (!moduleImpl) {
                 return std::string("0 B");
             }
@@ -90,8 +111,10 @@ Result FileWriterImpl::define() {
     JST_CHECK(defineInterfaceMetric("throughput",
                                     "Throughput",
                                     "Smoothed recent write rate.",
-                                    {{"type", "label"}},
+                                    {{"type", "label"}, {"visibility", "internal"}},
         [this]() -> std::any {
+            const auto module = moduleHandle("file_writer");
+            const auto* moduleImpl = module ? module->getImpl<Modules::FileWriterImpl>() : nullptr;
             if (!moduleImpl) {
                 return std::string("N/A");
             }
@@ -105,8 +128,6 @@ Result FileWriterImpl::create() {
     JST_CHECK(moduleCreate("file_writer", moduleConfig, {
         {"buffer", inputs().at("buffer")}
     }));
-
-    moduleImpl = moduleHandle("file_writer")->getImpl<Modules::FileWriterImpl>();
 
     return Result::SUCCESS;
 }

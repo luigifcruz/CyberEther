@@ -10,6 +10,7 @@ src_lst += files([
     'multiline.cc',
     'path.cc',
     'playback.cc',
+    'recording.cc',
     'python.cc',
     'range.cc',
     'stack.cc',

@@ -33,16 +33,16 @@ Result FlowgraphConfigPlaybackField::update(Config config) {
         endPosition = 1.0f;
     }
 
-    const bool loaded = Parser::Get<bool>(this->config.playbackState, "loaded", false);
-    const bool streaming = Parser::Get<bool>(this->config.playbackState, "streaming", false);
-    lastSeekApplied = Parser::Get<U64>(this->config.playbackState, "seekApplied", 0);
+    const bool loaded = Parser::Get<bool>(this->config.liveState, "loaded", false);
+    const bool streaming = Parser::Get<bool>(this->config.liveState, "streaming", false);
+    lastSeekApplied = Parser::Get<U64>(this->config.liveState, "seekApplied", 0);
     seekable = loaded && !streaming;
-    const F32 livePosition = Parser::Get<F32>(this->config.playbackState, "progress", startPosition);
-    const U64 fileSize = Parser::Get<U64>(this->config.playbackState, "fileSize", 0);
-    const U64 currentBytes = Parser::Get<U64>(this->config.playbackState, "currentPosition", 0);
-    const F32 sampleRate = Parser::Get<F32>(this->config.playbackState, "sampleRate", 0.0f);
-    const U64 sampleSize = Parser::Get<U64>(this->config.playbackState, "sampleSize", 0);
-    const F32 throughputMBs = Parser::Get<F32>(this->config.playbackState, "throughput", 0.0f);
+    const F32 livePosition = Parser::Get<F32>(this->config.liveState, "progress", startPosition);
+    const U64 fileSize = Parser::Get<U64>(this->config.liveState, "fileSize", 0);
+    const U64 currentBytes = Parser::Get<U64>(this->config.liveState, "currentPosition", 0);
+    const F32 sampleRate = Parser::Get<F32>(this->config.liveState, "sampleRate", 0.0f);
+    const U64 sampleSize = Parser::Get<U64>(this->config.liveState, "sampleSize", 0);
+    const F32 throughputMBs = Parser::Get<F32>(this->config.liveState, "throughput", 0.0f);
 
     if (pendingPlaying && pendingPlaying->complete) {
         pendingPlaying.reset();

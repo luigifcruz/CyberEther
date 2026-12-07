@@ -56,14 +56,15 @@ std::vector<FlowgraphConfigFieldConfig> BuildFlowgraphConfigFields(
                 field.consoleOutput = {block.diagnostic};
                 field.consoleVisible = true;
             }
-        } else if (type == "playback") {
+        } else if (type == "playback" || type == "recording") {
+            const std::string stateType = type + "-state";
             for (const auto& metric : block.metrics) {
-                if (Parser::Get<std::string>(metric.format, "type") != "playback-state" ||
+                if (Parser::Get<std::string>(metric.format, "type") != stateType ||
                     Parser::Get<std::string>(metric.format, "visibility") != "internal") {
                     continue;
                 }
                 if (const auto* state = std::any_cast<Parser::Map>(&metric.value)) {
-                    field.playbackState = *state;
+                    field.liveState = *state;
                 }
                 break;
             }

@@ -24,8 +24,9 @@ void FlowgraphConfigFieldInstance::update(FlowgraphConfigFieldConfig config) {
     if (nextKind != builtKind || config.id != builtId) {
         replaced = {std::move(dropdown), std::move(floatField), std::move(intField), std::move(uintField),
                     std::move(vectorField), std::move(vectorInline), std::move(path), std::move(playback),
-                    std::move(boolField), std::move(range), std::move(tensor), std::move(markdown),
-                    std::move(python), std::move(pythonConsole), std::move(multiline), std::move(text)};
+                    std::move(recording), std::move(boolField), std::move(range), std::move(tensor),
+                    std::move(markdown), std::move(python), std::move(pythonConsole), std::move(multiline),
+                    std::move(text)};
         reset();
         builtId = config.id;
         builtKind = nextKind;
@@ -71,6 +72,9 @@ void FlowgraphConfigFieldInstance::update(FlowgraphConfigFieldConfig config) {
             break;
         case Kind::Playback:
             result = ensure(playback).update(std::move(config));
+            break;
+        case Kind::Recording:
+            result = ensure(recording).update(std::move(config));
             break;
         case Kind::Bool:
             result = ensure(boolField).update(std::move(config));
@@ -162,6 +166,8 @@ Sakura::Component& FlowgraphConfigFieldInstance::component() {
             return path ? path->component() : unknownFrame;
         case Kind::Playback:
             return playback ? playback->component() : unknownFrame;
+        case Kind::Recording:
+            return recording ? recording->component() : unknownFrame;
         case Kind::Bool:
             return boolField ? boolField->component() : unknownFrame;
         case Kind::Range:
@@ -195,6 +201,7 @@ FlowgraphConfigFieldInstance::Kind FlowgraphConfigFieldInstance::ParseKind(const
         {"filepicker", Kind::Path},
         {"filesave", Kind::Path},
         {"playback", Kind::Playback},
+        {"recording", Kind::Recording},
         {"bool", Kind::Bool},
         {"range", Kind::Range},
         {"tensor-config", Kind::Tensor},
@@ -217,6 +224,7 @@ void FlowgraphConfigFieldInstance::reset() {
     vectorInline.reset();
     path.reset();
     playback.reset();
+    recording.reset();
     boolField.reset();
     range.reset();
     tensor.reset();

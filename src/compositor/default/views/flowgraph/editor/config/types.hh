@@ -35,7 +35,7 @@ struct FlowgraphConfigFieldConfig {
     Sakura::StatusTone statusTone = Sakura::StatusTone::Info;
     std::vector<std::string> consoleOutput;
     bool consoleVisible = false;
-    Parser::Map playbackState;
+    Parser::Map liveState;
     Parser::Map values;
     Sakura::Callback<void(Parser::Map, bool, Sakura::Callback<void(Result)>)> onApply;
     Sakura::Callback<void(std::string, Parser::Map, Sakura::Callback<void(Result)>)> onInvoke;
