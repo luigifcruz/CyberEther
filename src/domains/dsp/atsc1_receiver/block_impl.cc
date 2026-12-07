@@ -59,8 +59,6 @@ Result Atsc1ReceiverImpl::configure() {
 
     rsDecoderConfig->parityBytes = kRsParityBytes;
 
-    mpegtsDeframerConfig->packetsPerTick = packetsPerTick;
-
     return Result::SUCCESS;
 }
 
@@ -68,11 +66,6 @@ Result Atsc1ReceiverImpl::define() {
     JST_CHECK(defineInterfaceInput("signal", "Signal", "Complex baseband of one ATSC 1.0 channel."));
     JST_CHECK(defineInterfaceOutput("stream", "Stream", "Recovered MPEG-TS bytes."));
     JST_CHECK(defineInterfaceOutput("constellation", "Constellation", "Symbol level against slicer error."));
-
-    JST_CHECK(defineInterfaceConfig("packetsPerTick",
-                                    "Packets per Tick",
-                                    "Packets written to the stream per buffer.",
-                                    {{"type", "uint"}}));
 
     JST_CHECK(defineInterfaceMetric("locked",
                                     "Lock",
@@ -150,6 +143,8 @@ Result Atsc1ReceiverImpl::create() {
         {"payload", moduleGetOutput({"rs_decoder", "payload"})},
         {"valid", moduleGetOutput({"rs_decoder", "valid"})},
     }, DeviceType::CPU, RuntimeType::NATIVE, "generic"));
+
+    mpegtsDeframerConfig->packetsPerTick = moduleGetOutput({"atsc1_derandomizer", "payload"}).tensor.shape(0);
 
     JST_CHECK(moduleCreate("mpegts_deframer", mpegtsDeframerConfig, {
         {"payload", moduleGetOutput({"atsc1_derandomizer", "payload"})},

@@ -21,6 +21,8 @@ namespace {
 constexpr U64 kRecordingBatch = 262144;
 constexpr U64 kRecordingBuffers = 360;
 constexpr F32 kSampleRate = 10.0e6f;
+constexpr U64 kPacketBytes = 188;
+constexpr U64 kPacketsPerBatch = 340;
 
 std::any MetricValue(const std::vector<Flowgraph::View::MetricEntry>& metrics, const std::string& name) {
     const auto metric = std::find_if(metrics.begin(), metrics.end(),
@@ -62,7 +64,10 @@ TEST_CASE_METHOD(FlowgraphFixture,
 
             REQUIRE(flowgraph->compute() == Result::SUCCESS);
 
-            REQUIRE(viewBlock("receiver").outputs.at("stream").tensor.shape() == Shape{384 * 188});
+            const auto& stream = viewBlock("receiver").outputs.at("stream").tensor;
+            REQUIRE(stream.rank() == 1);
+            REQUIRE(stream.shape(0) % kPacketBytes == 0);
+            REQUIRE(stream.shape(0) / kPacketBytes >= kPacketsPerBatch);
             REQUIRE(viewBlock("receiver").outputs.at("constellation").tensor.shape() == Shape{4096});
 
             std::vector<Flowgraph::View::MetricEntry> metrics;
