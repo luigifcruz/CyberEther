@@ -4,7 +4,19 @@
 #include <jetstream/domains/dsp/mpegts_program/module.hh>
 #include <jetstream/domains/io/video_decoder/module.hh>
 
+#include <algorithm>
+#include <mutex>
+#include <optional>
+
 namespace Jetstream::Blocks {
+
+namespace {
+
+Parser::Sequence AutoOption() {
+    return {Parser::Map{{"label", std::string("Auto")}, {"value", std::string("auto")}}};
+}
+
+}  // namespace
 
 struct Atsc1ChannelImpl : public Block::Impl, public DynamicConfig<Blocks::Atsc1Channel> {
  public:
@@ -15,7 +27,59 @@ struct Atsc1ChannelImpl : public Block::Impl, public DynamicConfig<Blocks::Atsc1
  protected:
     std::shared_ptr<Modules::MpegtsProgram> mpegtsProgramConfig = std::make_shared<Modules::MpegtsProgram>();
     std::shared_ptr<Modules::VideoDecoder> videoDecoderConfig = std::make_shared<Modules::VideoDecoder>();
+
+ private:
+    Parser::Sequence serviceOptions();
+
+    std::mutex optionsMutex;
+    std::optional<U64> cachedVersion;
+    Parser::Sequence cachedOptions = AutoOption();
 };
+
+Parser::Sequence Atsc1ChannelImpl::serviceOptions() {
+    if (!inputs().contains("stream")) {
+        return AutoOption();
+    }
+    const std::any value = inputs().at("stream").tensor.attribute("programList");
+    if (value.type() != typeid(Parser::Map)) {
+        return AutoOption();
+    }
+    const auto& list = std::any_cast<const Parser::Map&>(value);
+    const U64 version = Parser::Get<U64>(list, "version");
+
+    std::lock_guard lock(optionsMutex);
+    if (cachedVersion == version) {
+        return cachedOptions;
+    }
+
+    std::vector<std::pair<std::string, std::string>> entries;
+    for (const auto& entry : Parser::Get<Parser::Sequence>(list, "programs")) {
+        if (entry.type() != typeid(Parser::Map)) {
+            continue;
+        }
+        const auto& program = std::any_cast<const Parser::Map&>(entry);
+        if (Parser::Get<U64>(program, "mapPid") == 0) {
+            continue;
+        }
+        const auto major = Parser::Get<U64>(program, "majorChannel");
+        const auto name = Parser::Get<std::string>(program, "name");
+        if (major > 0) {
+            const auto channel = jst::fmt::format("{}.{}", major, Parser::Get<U64>(program, "minorChannel"));
+            entries.emplace_back(name.empty() ? channel : jst::fmt::format("{} {}", channel, name), channel);
+        } else {
+            const auto number = jst::fmt::format("{}", Parser::Get<U64>(program, "number"));
+            entries.emplace_back(jst::fmt::format("Program {}", number), number);
+        }
+    }
+    std::sort(entries.begin(), entries.end());
+
+    cachedVersion = version;
+    cachedOptions = AutoOption();
+    for (const auto& [label, option] : entries) {
+        cachedOptions.push_back(Parser::Map{{"label", label}, {"value", option}});
+    }
+    return cachedOptions;
+}
 
 Result Atsc1ChannelImpl::configure() {
     mpegtsProgramConfig->service = service;
@@ -35,9 +99,9 @@ Result Atsc1ChannelImpl::define() {
 
     JST_CHECK(defineInterfaceConfig("service",
                                     "Service",
-                                    "Program to play: auto, or a channel or program number from the Programs "
-                                    "table of the ATSC 1.0 Receiver.",
-                                    {{"type", "text"}}));
+                                    "Program to play: auto, or a program listed by the ATSC 1.0 Receiver.",
+                                    {{"type", "dropdown"}, {"options", AutoOption()}},
+                                    [this]() { return serviceOptions(); }));
 
     JST_CHECK(defineInterfaceConfig("width",
                                     "Width",
