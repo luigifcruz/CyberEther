@@ -111,6 +111,7 @@ struct VideoDecoder : public Block::Config {
         "- **Frame** shows the pictures.\n"
         "- **Audio** plays the sound.\n"
         "- Broadcast streams come from the **MPEG-TS Deframer**.\n"
+        "- The broadcast channel blocks, such as **ATSC 3.0 Channel**, run it inside.\n"
         "- **Throttle** paces a File Reader with large batches."
     );
 };
