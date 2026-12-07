@@ -22,13 +22,14 @@ struct Release {
     U32 swscale;
     U32 avcodec;
     U32 avformat;
+    U32 avfilter;
 };
 
 constexpr std::array<Release, 4> kReleases = {{
-    {61, 7, 10, 63, 63},
-    {60, 6, 9, 62, 62},
-    {59, 5, 8, 61, 61},
-    {58, 4, 7, 60, 60},
+    {61, 7, 10, 63, 63, 12},
+    {60, 6, 9, 62, 62, 11},
+    {59, 5, 8, 61, 61, 10},
+    {58, 4, 7, 60, 60, 9},
 }};
 
 struct RuntimeCache {
@@ -128,6 +129,18 @@ bool ResolveAvformat(void* handle, FfmpegApi& api, std::string& missing) {
            Resolve(handle, api.ioFree, "avio_context_free", missing);
 }
 
+bool ResolveAvfilter(void* handle, FfmpegApi& api, std::string& missing) {
+    return Resolve(handle, api.avfilterVersion, "avfilter_version", missing) &&
+           Resolve(handle, api.filterGraphAlloc, "avfilter_graph_alloc", missing) &&
+           Resolve(handle, api.filterGraphFree, "avfilter_graph_free", missing) &&
+           Resolve(handle, api.filterByName, "avfilter_get_by_name", missing) &&
+           Resolve(handle, api.filterCreate, "avfilter_graph_create_filter", missing) &&
+           Resolve(handle, api.filterLink, "avfilter_link", missing) &&
+           Resolve(handle, api.filterGraphConfig, "avfilter_graph_config", missing) &&
+           Resolve(handle, api.bufferSourceAdd, "av_buffersrc_add_frame_flags", missing) &&
+           Resolve(handle, api.bufferSinkGet, "av_buffersink_get_frame", missing);
+}
+
 }  // namespace
 
 FfmpegLibrary::~FfmpegLibrary() {
@@ -162,13 +175,13 @@ std::shared_ptr<FfmpegLibrary> FfmpegLibrary::Open(const std::vector<std::string
         ResolveAvformat,
     };
 
-    if (paths.size() != resolvers.size()) {
-        error = "expected the five FFmpeg libraries";
+    if (paths.size() != resolvers.size() + 1) {
+        error = "expected the five FFmpeg libraries and libavfilter";
         return nullptr;
     }
 
     std::shared_ptr<FfmpegLibrary> library(new FfmpegLibrary());
-    for (U64 index = 0; index < paths.size(); ++index) {
+    for (U64 index = 0; index < resolvers.size(); ++index) {
         void* handle = Platform::OpenDynamicLibrary(paths[index],
                                                     Platform::DynamicLibraryVisibility::Local,
                                                     error,
@@ -193,16 +206,32 @@ std::shared_ptr<FfmpegLibrary> FfmpegLibrary::Open(const std::vector<std::string
         api.avcodecVersion() >> kMajorShift,
         api.avformatVersion() >> kMajorShift,
     };
-    const bool known = std::any_of(kReleases.begin(), kReleases.end(), [&](const Release& release) {
-        return majors == std::array<U32, 5>{release.avutil,
-                                                 release.swresample,
-                                                 release.swscale,
-                                                 release.avcodec,
-                                                 release.avformat};
+    const auto release = std::find_if(kReleases.begin(), kReleases.end(), [&](const Release& candidate) {
+        return majors == std::array<U32, 5>{candidate.avutil,
+                                                 candidate.swresample,
+                                                 candidate.swscale,
+                                                 candidate.avcodec,
+                                                 candidate.avformat};
     });
-    if (!known) {
+    if (release == kReleases.end()) {
         error = jst::fmt::format("library versions {} are not one FFmpeg release", jst::fmt::join(majors, "."));
         return nullptr;
+    }
+
+    std::string filterError;
+    void* filters = Platform::OpenDynamicLibrary(paths.back(),
+                                                 Platform::DynamicLibraryVisibility::Local,
+                                                 filterError,
+                                                 Platform::DynamicLibrarySearch::LibraryDirectory);
+    if (filters) {
+        FfmpegApi resolved = library->table;
+        std::string missing;
+        if (ResolveAvfilter(filters, resolved, missing) && resolved.avfilterVersion() >> kMajorShift == release->avfilter) {
+            library->table = resolved;
+            library->handles.push_back(filters);
+        } else {
+            Platform::CloseDynamicLibrary(filters);
+        }
     }
 
     api.logSetLevel(FfmpegAbi::LogQuiet);
@@ -235,6 +264,7 @@ std::vector<std::vector<std::string>> FfmpegRuntime::Candidates() {
                 directory + LibraryName("swscale", release.swscale),
                 directory + LibraryName("avcodec", release.avcodec),
                 directory + LibraryName("avformat", release.avformat),
+                directory + LibraryName("avfilter", release.avfilter),
             });
         }
     }
@@ -258,13 +288,13 @@ std::shared_ptr<FfmpegLibrary> FfmpegRuntime::Acquire() {
         std::string error;
         auto library = FfmpegLibrary::Open(candidate, error);
         if (!library) {
-            cache.status.attempts.push_back(jst::fmt::format("{}: {}", candidate.back(), error));
+            cache.status.attempts.push_back(jst::fmt::format("{}: {}", candidate.front(), error));
             continue;
         }
         cache.library = std::move(library);
         cache.status.available = true;
         cache.status.version = cache.library->version();
-        JST_DEBUG("[MODULE_VIDEO_DECODER] Loaded FFmpeg {} from '{}'.", cache.status.version, candidate.back());
+        JST_DEBUG("[MODULE_VIDEO_DECODER] Loaded FFmpeg {} from '{}'.", cache.status.version, candidate.front());
         return cache.library;
     }
 

@@ -20,6 +20,9 @@ constexpr int PixelFormatRgb24 = 2;
 constexpr int SampleFormatFloat = 3;
 constexpr int ScaleBilinear = 2;
 constexpr int ColorRangeJpeg = 2;
+constexpr int TransferPq = 16;
+constexpr int TransferHlg = 18;
+constexpr int BufferSourceKeepReference = 8;
 constexpr int LogQuiet = -8;
 constexpr int ErrorAgain = -EAGAIN;
 constexpr int ErrorEof = -static_cast<int>('E' | ('O' << 8) | ('F' << 16) | (' ' << 24));
@@ -103,6 +106,9 @@ struct CodecContext;
 struct Dictionary;
 struct ScaleContext;
 struct ResampleContext;
+struct Filter;
+struct FilterContext;
+struct FilterGraph;
 
 }  // namespace Jetstream::Modules::FfmpegAbi
 
@@ -195,6 +201,21 @@ struct FfmpegApi {
                                      int (*)(void*, const uint8_t*, int),
                                      int64_t (*)(void*, int64_t, int)) = nullptr;
     void (*ioFree)(FfmpegAbi::IoContext**) = nullptr;
+
+    unsigned (*avfilterVersion)() = nullptr;
+    FfmpegAbi::FilterGraph* (*filterGraphAlloc)() = nullptr;
+    void (*filterGraphFree)(FfmpegAbi::FilterGraph**) = nullptr;
+    const FfmpegAbi::Filter* (*filterByName)(const char*) = nullptr;
+    int (*filterCreate)(FfmpegAbi::FilterContext**,
+                        const FfmpegAbi::Filter*,
+                        const char*,
+                        const char*,
+                        void*,
+                        FfmpegAbi::FilterGraph*) = nullptr;
+    int (*filterLink)(FfmpegAbi::FilterContext*, unsigned, FfmpegAbi::FilterContext*, unsigned) = nullptr;
+    int (*filterGraphConfig)(FfmpegAbi::FilterGraph*, void*) = nullptr;
+    int (*bufferSourceAdd)(FfmpegAbi::FilterContext*, FfmpegAbi::Frame*, int) = nullptr;
+    int (*bufferSinkGet)(FfmpegAbi::FilterContext*, FfmpegAbi::Frame*) = nullptr;
 };
 
 class JETSTREAM_API FfmpegLibrary {

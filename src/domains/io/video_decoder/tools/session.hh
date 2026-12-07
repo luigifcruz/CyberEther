@@ -74,7 +74,7 @@ class FfmpegSession {
     void decode();
     bool openDecoder(FfmpegAbi::FormatContext* format, int mediaType, int related, Decoder& decoder);
     void receive(Decoder& decoder, FfmpegAbi::Frame* frame, Converter& converter);
-    void convertPicture(Decoder& decoder, const FfmpegAbi::Frame& frame, Converter& converter);
+    void convertPicture(Decoder& decoder, FfmpegAbi::Frame& frame, Converter& converter);
     void convertAudio(Decoder& decoder, const FfmpegAbi::Frame& frame, Converter& converter);
     bool waitForRoom(const std::function<bool()>& hasRoom);
     void describe(std::string& target, std::string text);

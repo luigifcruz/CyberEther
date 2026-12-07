@@ -262,12 +262,13 @@ TEST_CASE("VideoDecoder - Loader lists every FFmpeg release under the directory 
     const auto candidates = FfmpegRuntime::Candidates();
     REQUIRE(candidates.size() == 4);
     for (const auto& candidate : candidates) {
-        REQUIRE(candidate.size() == 5);
+        REQUIRE(candidate.size() == 6);
         for (const auto& path : candidate) {
             REQUIRE(path.starts_with(directory));
         }
         REQUIRE(candidate.front().find("avutil") != std::string::npos);
-        REQUIRE(candidate.back().find("avformat") != std::string::npos);
+        REQUIRE(candidate[4].find("avformat") != std::string::npos);
+        REQUIRE(candidate.back().find("avfilter") != std::string::npos);
     }
 }
 
