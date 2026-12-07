@@ -6,13 +6,12 @@
 namespace Jetstream::Blocks {
 
 struct Atsc3Receiver : public Block::Config {
-    F64 sampleRate = 6912000.0;
     U64 plp = 0;
 
     JST_BLOCK_TYPE(atsc3_receiver);
     JST_BLOCK_DOMAIN("DSP");
     JST_BLOCK_NODE_SIZE(L);
-    JST_BLOCK_PARAMS(sampleRate, plp);
+    JST_BLOCK_PARAMS(plp);
     JST_BLOCK_DESCRIPTION(
         "ATSC 3.0 Receiver",
         "Decodes a broadcast pipe into IP datagrams.",
@@ -26,15 +25,16 @@ struct Atsc3Receiver : public Block::Config {
         "symbols, and 256-QAM 10/15 pipes with CTI.\n"
         "- **Lock flags any other layout.** When the signaling reports something else, "
         "**Lock** lists what differs.\n"
-        "- **Sample Rate is not read from the input.** Set it to the broadcast rate.\n"
+        "- **The rate comes from the input.** Raw files need a Signal Attributes block "
+        "to set it.\n"
         "- **Feed it from the CPU.** The frame search runs on the CPU on every device.\n"
         "\n"
         "## Ports\n"
         "\n"
         "| Port | Type | Shape |\n"
         "|---|---|---|\n"
-        "| **Signal** (in) | CF32 | One-dimensional, contiguous complex baseband at "
-        "Sample Rate. |\n"
+        "| **Signal** (in) | CF32 | One-dimensional, contiguous complex baseband with a "
+        "`sampleRate` attribute of 6.144 to 36.864 MS/s in 768 kHz steps. |\n"
         "| **Packets** (out) | U8 | Each datagram after its little-endian four-byte "
         "length, ending with a zero length. The `serviceList` attribute holds the "
         "latest service list. Segmented, concatenated and TS link-layer packets are "
@@ -46,8 +46,6 @@ struct Atsc3Receiver : public Block::Config {
         "\n"
         "| Setting | Default | Range | Effect |\n"
         "|---|---|---|---|\n"
-        "| **Sample Rate** | 6.912 MHz | 6.144 to 36.864 MHz in 768 kHz steps | Rate of"
-        " **Signal**. Must match the broadcast. |\n"
         "| **PLP** | 0 | 0 to 63 | Pipe to decode. |\n"
         "\n"
         "## Readouts\n"
@@ -78,9 +76,10 @@ struct Atsc3Receiver : public Block::Config {
         "\n"
         "| Symptom | Cause | Fix |\n"
         "|---|---|---|\n"
-        "| **Lock** stays at Searching | **Sample Rate** does not match the broadcast, "
-        "or the signal is weak | Set **Sample Rate** to the broadcast rate, 6.912 MHz "
-        "in the United States. |\n"
+        "| The block errors on its sample rate, or **Lock** stays at Searching | "
+        "**Signal** has no `sampleRate` attribute, the rate does not match the "
+        "broadcast, or the signal is weak | Set the rate with Signal Attributes, 6.912"
+        " MS/s in the United States, and check the antenna. |\n"
         "| **PLPs** stays empty while locked | The L1 signaling fails its check | "
         "Improve the signal, since only the strongest L1 protection is decoded. |\n"
         "| **Lock** shows Unsupported | The station uses a layout or pipe the block "

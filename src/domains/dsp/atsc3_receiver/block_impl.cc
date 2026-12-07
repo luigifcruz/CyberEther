@@ -15,7 +15,9 @@
 #include <jetstream/domains/dsp/ofdm_sync/module.hh>
 #include <jetstream/domains/dsp/pilot_equalizer/module.hh>
 #include <jetstream/domains/dsp/soft_demapper/module.hh>
+#include <jetstream/memory/attributes.hh>
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -85,7 +87,6 @@ struct Atsc3ReceiverImpl : public Block::Impl, public DynamicConfig<Blocks::Atsc
 };
 
 Result Atsc3ReceiverImpl::configure() {
-    atsc3FrameSyncConfig->sampleRate = sampleRate;
     atsc3FrameSyncConfig->fftSize = kFftSize;
     atsc3FrameSyncConfig->guardInterval = kGuardInterval;
     atsc3FrameSyncConfig->preambleSymbols = kPreambleSymbols;
@@ -211,11 +212,6 @@ Result Atsc3ReceiverImpl::define() {
     JST_CHECK(defineInterfaceOutput("packets", "Packets", "IPv4 datagrams of the selected pipe, each after its length."));
     JST_CHECK(defineInterfaceOutput("constellation", "Constellation", "Equalized cells of the selected pipe."));
 
-    JST_CHECK(defineInterfaceConfig("sampleRate",
-                                    "Sample Rate",
-                                    "Rate of the input signal.",
-                                    {{"type", "float"}, {"unit", "MHz"}, {"scale", 1.0e6f}, {"precision", 3}}));
-
     JST_CHECK(defineInterfaceConfig("plp",
                                     "PLP",
                                     "Physical layer pipe to decode.",
@@ -257,6 +253,14 @@ Result Atsc3ReceiverImpl::define() {
 }
 
 Result Atsc3ReceiverImpl::create() {
+    std::optional<F32> sampleRate;
+    JST_CHECK(ReadAttribute(inputs().at("signal").tensor, "sampleRate", sampleRate));
+    if (!sampleRate) {
+        JST_ERROR("[BLOCK_ATSC3_RECEIVER] Input 'signal' has no sample rate. Set it with a Signal Attributes block.");
+        return Result::ERROR;
+    }
+    atsc3FrameSyncConfig->sampleRate = *sampleRate;
+
     JST_CHECK(moduleCreate("atsc3_frame_sync", atsc3FrameSyncConfig, {
         {"signal", inputs().at("signal")},
     }, DeviceType::CPU, RuntimeType::NATIVE, "generic"));

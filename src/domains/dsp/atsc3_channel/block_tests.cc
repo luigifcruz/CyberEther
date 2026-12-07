@@ -10,6 +10,7 @@
 #include "flowgraph_fixture.hh"
 #include "jetstream/domains/core/cast/block.hh"
 #include "jetstream/domains/core/ones_tensor/block.hh"
+#include "jetstream/domains/core/signal_attributes/block.hh"
 #include "jetstream/domains/dsp/atsc3_channel/block.hh"
 #include "jetstream/domains/dsp/atsc3_receiver/block.hh"
 #include "jetstream/domains/io/file_reader/block.hh"
@@ -121,8 +122,14 @@ TEST_CASE_METHOD(FlowgraphFixture,
             readerConfig.loop = true;
             REQUIRE(flowgraph->blockCreate("reader", readerConfig, {}) == Result::SUCCESS);
 
+            TensorMap tagInputs;
+            tagInputs["buffer"].requested("reader", "signal");
+            Blocks::SignalAttributes tagConfig;
+            tagConfig.sampleRate = 6.912e6f;
+            REQUIRE(flowgraph->blockCreate("tag", tagConfig, tagInputs) == Result::SUCCESS);
+
             TensorMap receiverInputs;
-            receiverInputs["signal"].requested("reader", "signal");
+            receiverInputs["signal"].requested("tag", "buffer");
             const auto receiverTarget = ReceiverTarget();
             REQUIRE(flowgraph->blockCreate("receiver", Blocks::Atsc3Receiver{}, receiverInputs,
                                            receiverTarget.device, receiverTarget.runtime,

@@ -8,6 +8,7 @@
 
 #include "flowgraph_fixture.hh"
 #include "jetstream/domains/core/ones_tensor/block.hh"
+#include "jetstream/domains/core/signal_attributes/block.hh"
 #include "jetstream/domains/dsp/atsc3_receiver/block.hh"
 #include "jetstream/domains/io/file_reader/block.hh"
 #include "jetstream/registry.hh"
@@ -21,6 +22,7 @@ constexpr U64 kRecordingBuffers = 300;
 constexpr U64 kReconfiguredBuffers = 80;
 constexpr U64 kConstellationCells = 4096;
 constexpr U64 kKronServices = 7;
+constexpr F32 kSampleRate = 6.912e6f;
 
 std::any MetricValue(const std::vector<Flowgraph::View::MetricEntry>& metrics, const std::string& name) {
     const auto metric = std::find_if(metrics.begin(), metrics.end(),
@@ -39,12 +41,19 @@ TEST_CASE_METHOD(FlowgraphFixture,
     sourceConfig.dataType = "CF32";
     REQUIRE(flowgraph->blockCreate("src", sourceConfig, {}) == Result::SUCCESS);
 
+    TensorMap tagInputs;
+    tagInputs["buffer"].requested("src", "buffer");
+
+    Blocks::SignalAttributes tagConfig;
+    tagConfig.sampleRate = kSampleRate;
+    REQUIRE(flowgraph->blockCreate("tag", tagConfig, tagInputs) == Result::SUCCESS);
+
     for (const auto& target : Registry::ListAvailableBlockTargets("atsc3_receiver")) {
         DYNAMIC_SECTION("Device: " << target.device
                         << " Runtime: " << target.runtime
                         << " Provider: " << target.provider) {
             TensorMap inputs;
-            inputs["signal"].requested("src", "buffer");
+            inputs["signal"].requested("tag", "buffer");
 
             Blocks::Atsc3Receiver atsc3ReceiverConfig;
             REQUIRE(flowgraph->blockCreate("receiver", atsc3ReceiverConfig, inputs,
@@ -82,8 +91,15 @@ TEST_CASE_METHOD(FlowgraphFixture,
     sourceConfig.dataType = "CF32";
     REQUIRE(flowgraph->blockCreate("src", sourceConfig, {}) == Result::SUCCESS);
 
+    TensorMap tagInputs;
+    tagInputs["buffer"].requested("src", "buffer");
+
+    Blocks::SignalAttributes tagConfig;
+    tagConfig.sampleRate = kSampleRate;
+    REQUIRE(flowgraph->blockCreate("tag", tagConfig, tagInputs) == Result::SUCCESS);
+
     TensorMap inputs;
-    inputs["signal"].requested("src", "buffer");
+    inputs["signal"].requested("tag", "buffer");
 
     Blocks::Atsc3Receiver atsc3ReceiverConfig;
     REQUIRE(flowgraph->blockCreate("receiver", atsc3ReceiverConfig, inputs) == Result::SUCCESS);
@@ -96,6 +112,33 @@ TEST_CASE_METHOD(FlowgraphFixture,
     Parser::Map recovery;
     recovery["plp"] = std::string("1");
     REQUIRE(flowgraph->blockReconfigure("receiver", recovery) == Result::SUCCESS);
+    REQUIRE(viewBlock("receiver").state == Block::State::Created);
+}
+
+TEST_CASE_METHOD(FlowgraphFixture,
+                 "ATSC 3.0 receiver block takes its sample rate from the input",
+                 "[modules][dsp][atsc3_receiver][block][reconfigure]") {
+    Blocks::OnesTensor sourceConfig;
+    sourceConfig.shape = {kBatch};
+    sourceConfig.dataType = "CF32";
+    REQUIRE(flowgraph->blockCreate("src", sourceConfig, {}) == Result::SUCCESS);
+
+    TensorMap tagInputs;
+    tagInputs["buffer"].requested("src", "buffer");
+
+    Blocks::SignalAttributes tagConfig;
+    REQUIRE(flowgraph->blockCreate("tag", tagConfig, tagInputs) == Result::SUCCESS);
+
+    TensorMap inputs;
+    inputs["signal"].requested("tag", "buffer");
+
+    Blocks::Atsc3Receiver atsc3ReceiverConfig;
+    REQUIRE(flowgraph->blockCreate("receiver", atsc3ReceiverConfig, inputs) == Result::SUCCESS);
+    REQUIRE(viewBlock("receiver").state == Block::State::Errored);
+
+    Parser::Map tagged;
+    tagged["sampleRate"] = std::string("6912000");
+    REQUIRE(flowgraph->blockReconfigure("tag", tagged) == Result::SUCCESS);
     REQUIRE(viewBlock("receiver").state == Block::State::Created);
 }
 
@@ -119,8 +162,15 @@ TEST_CASE_METHOD(FlowgraphFixture,
             readerConfig.loop = true;
             REQUIRE(flowgraph->blockCreate("reader", readerConfig, {}) == Result::SUCCESS);
 
+            TensorMap tagInputs;
+            tagInputs["buffer"].requested("reader", "signal");
+
+            Blocks::SignalAttributes tagConfig;
+            tagConfig.sampleRate = kSampleRate;
+            REQUIRE(flowgraph->blockCreate("tag", tagConfig, tagInputs) == Result::SUCCESS);
+
             TensorMap inputs;
-            inputs["signal"].requested("reader", "signal");
+            inputs["signal"].requested("tag", "buffer");
 
             Blocks::Atsc3Receiver atsc3ReceiverConfig;
             REQUIRE(flowgraph->blockCreate("receiver", atsc3ReceiverConfig, inputs,
