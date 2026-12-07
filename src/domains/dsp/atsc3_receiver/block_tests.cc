@@ -1,0 +1,155 @@
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <cstdlib>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "flowgraph_fixture.hh"
+#include "jetstream/domains/core/ones_tensor/block.hh"
+#include "jetstream/domains/dsp/atsc3_receiver/block.hh"
+#include "jetstream/domains/io/file_reader/block.hh"
+#include "jetstream/registry.hh"
+
+using namespace Jetstream;
+
+namespace {
+
+constexpr U64 kBatch = 131072;
+constexpr U64 kRecordingBuffers = 300;
+constexpr U64 kReconfiguredBuffers = 80;
+constexpr U64 kConstellationCells = 4096;
+constexpr U64 kKronServices = 7;
+
+std::any MetricValue(const std::vector<Flowgraph::View::MetricEntry>& metrics, const std::string& name) {
+    const auto metric = std::find_if(metrics.begin(), metrics.end(),
+                                     [&name](const auto& entry) { return entry.name == name; });
+    REQUIRE(metric != metrics.end());
+    return metric->value;
+}
+
+}  // namespace
+
+TEST_CASE_METHOD(FlowgraphFixture,
+                 "ATSC 3.0 receiver block searches without a signal on every target",
+                 "[modules][dsp][atsc3_receiver][block]") {
+    Blocks::OnesTensor sourceConfig;
+    sourceConfig.shape = {kBatch};
+    sourceConfig.dataType = "CF32";
+    REQUIRE(flowgraph->blockCreate("src", sourceConfig, {}) == Result::SUCCESS);
+
+    for (const auto& target : Registry::ListAvailableBlockTargets("atsc3_receiver")) {
+        DYNAMIC_SECTION("Device: " << target.device
+                        << " Runtime: " << target.runtime
+                        << " Provider: " << target.provider) {
+            TensorMap inputs;
+            inputs["signal"].requested("src", "buffer");
+
+            Blocks::Atsc3Receiver atsc3ReceiverConfig;
+            REQUIRE(flowgraph->blockCreate("receiver", atsc3ReceiverConfig, inputs,
+                                           target.device, target.runtime, target.provider) == Result::SUCCESS);
+            REQUIRE(viewBlock("receiver").state == Block::State::Created);
+
+            REQUIRE(flowgraph->compute() == Result::SUCCESS);
+
+            REQUIRE(viewBlock("receiver").outputs.at("constellation").tensor.shape() == Shape{kConstellationCells});
+
+            std::vector<Flowgraph::View::MetricEntry> metrics;
+            REQUIRE(flowgraph->view().metrics("receiver", metrics) == Result::SUCCESS);
+            const std::vector<std::pair<std::string, Parser::Map>> formats{
+                {"locked", {{"type", "label"}}},
+                {"plpTable", {{"type", "table"}}},
+                {"services", {{"type", "table"}}},
+            };
+            for (const auto& [name, format] : formats) {
+                INFO(name);
+                const auto metric = std::find_if(metrics.begin(), metrics.end(),
+                                                 [name = name](const auto& entry) { return entry.name == name; });
+                REQUIRE(metric != metrics.end());
+                REQUIRE(metric->format == format);
+            }
+            REQUIRE(std::any_cast<std::string>(MetricValue(metrics, "locked")) == "Searching");
+        }
+    }
+}
+
+TEST_CASE_METHOD(FlowgraphFixture,
+                 "ATSC 3.0 receiver block recovers after an invalid pipe",
+                 "[modules][dsp][atsc3_receiver][block][reconfigure]") {
+    Blocks::OnesTensor sourceConfig;
+    sourceConfig.shape = {kBatch};
+    sourceConfig.dataType = "CF32";
+    REQUIRE(flowgraph->blockCreate("src", sourceConfig, {}) == Result::SUCCESS);
+
+    TensorMap inputs;
+    inputs["signal"].requested("src", "buffer");
+
+    Blocks::Atsc3Receiver atsc3ReceiverConfig;
+    REQUIRE(flowgraph->blockCreate("receiver", atsc3ReceiverConfig, inputs) == Result::SUCCESS);
+
+    Parser::Map invalid;
+    invalid["plp"] = std::string("64");
+    REQUIRE(flowgraph->blockReconfigure("receiver", invalid) == Result::SUCCESS);
+    REQUIRE(viewBlock("receiver").state == Block::State::Errored);
+
+    Parser::Map recovery;
+    recovery["plp"] = std::string("1");
+    REQUIRE(flowgraph->blockReconfigure("receiver", recovery) == Result::SUCCESS);
+    REQUIRE(viewBlock("receiver").state == Block::State::Created);
+}
+
+TEST_CASE_METHOD(FlowgraphFixture,
+                 "ATSC 3.0 receiver block decodes the pipe of a recording on every target",
+                 "[modules][dsp][atsc3_receiver][block][recording]") {
+    const char* recording = std::getenv("JETSTREAM_TEST_ATSC3_RECORDING");
+    if (recording == nullptr) {
+        SKIP("Set JETSTREAM_TEST_ATSC3_RECORDING to a 6.912 MS/s CF32 ATSC 3.0 capture.");
+    }
+
+    for (const auto& target : Registry::ListAvailableBlockTargets("atsc3_receiver")) {
+        DYNAMIC_SECTION("Device: " << target.device
+                        << " Runtime: " << target.runtime
+                        << " Provider: " << target.provider) {
+            Blocks::FileReader readerConfig;
+            readerConfig.filepath = recording;
+            readerConfig.fileFormat = "raw";
+            readerConfig.dataType = "CF32";
+            readerConfig.batchSize = kBatch;
+            readerConfig.loop = true;
+            REQUIRE(flowgraph->blockCreate("reader", readerConfig, {}) == Result::SUCCESS);
+
+            TensorMap inputs;
+            inputs["signal"].requested("reader", "signal");
+
+            Blocks::Atsc3Receiver atsc3ReceiverConfig;
+            REQUIRE(flowgraph->blockCreate("receiver", atsc3ReceiverConfig, inputs,
+                                           target.device, target.runtime, target.provider) == Result::SUCCESS);
+            REQUIRE(viewBlock("receiver").state == Block::State::Created);
+
+            for (U64 buffer = 0; buffer < kRecordingBuffers; ++buffer) {
+                REQUIRE(flowgraph->compute() == Result::SUCCESS);
+            }
+
+            std::vector<Flowgraph::View::MetricEntry> metrics;
+            REQUIRE(flowgraph->view().metrics("receiver", metrics) == Result::SUCCESS);
+            REQUIRE(std::any_cast<std::string>(MetricValue(metrics, "locked")) == "Locked");
+            const auto table = std::any_cast<Parser::Map>(MetricValue(metrics, "plpTable"));
+            REQUIRE(!Parser::Get<std::vector<std::vector<std::string>>>(table, "rows").empty());
+            const auto services = std::any_cast<Parser::Map>(MetricValue(metrics, "services"));
+            REQUIRE(Parser::Get<std::vector<std::vector<std::string>>>(services, "rows").size() == kKronServices);
+
+            Parser::Map missing;
+            missing["plp"] = std::string("1");
+            REQUIRE(flowgraph->blockReconfigure("receiver", missing) == Result::SUCCESS);
+            REQUIRE(viewBlock("receiver").state == Block::State::Created);
+
+            for (U64 buffer = 0; buffer < kReconfiguredBuffers; ++buffer) {
+                REQUIRE(flowgraph->compute() == Result::SUCCESS);
+            }
+
+            REQUIRE(flowgraph->view().metrics("receiver", metrics) == Result::SUCCESS);
+            REQUIRE(std::any_cast<std::string>(MetricValue(metrics, "locked")) == "Unsupported: no PLP 1");
+        }
+    }
+}
