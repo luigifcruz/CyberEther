@@ -6,7 +6,7 @@
 #include "jetstream/domains/core/ones_tensor/block.hh"
 #include "jetstream/domains/core/slice/block.hh"
 #include "jetstream/domains/core/throttle/block.hh"
-#include "jetstream/domains/dsp/spectrum_engine/block.hh"
+#include "jetstream/domains/dsp/fft/block.hh"
 #include "jetstream/domains/dsp/window/block.hh"
 #include "jetstream/logger.hh"
 #include "jetstream/memory/axis.hh"
@@ -196,18 +196,15 @@ TEST_CASE_METHOD(FlowgraphFixture,
     REQUIRE(flowgraph->blockCreate("slice_lifecycle", sliceConfig, sliceInputs) ==
             Result::SUCCESS);
 
-    Blocks::SpectrumEngine spectrumConfig;
-    spectrumConfig.enableScale = true;
-    spectrumConfig.rangeMin = -100.0f;
-    spectrumConfig.rangeMax = -10.0f;
+    Blocks::Fft spectrumConfig;
     TensorMap spectrumInputs;
-    spectrumInputs["buffer"].requested("slice_lifecycle", "buffer");
+    spectrumInputs["signal"].requested("slice_lifecycle", "buffer");
     REQUIRE(flowgraph->blockCreate("slice_lifecycle_spectrum",
                                    spectrumConfig,
                                    spectrumInputs) == Result::SUCCESS);
 
     TensorMap throttleInputs;
-    throttleInputs["buffer"].requested("slice_lifecycle_spectrum", "buffer");
+    throttleInputs["buffer"].requested("slice_lifecycle_spectrum", "signal");
     REQUIRE(flowgraph->blockCreate("slice_lifecycle_throttle",
                                    Blocks::Throttle{},
                                    throttleInputs) == Result::SUCCESS);
@@ -215,7 +212,7 @@ TEST_CASE_METHOD(FlowgraphFixture,
     REQUIRE(viewBlock("slice_lifecycle_spectrum").state == Block::State::Created);
     REQUIRE(viewBlock("slice_lifecycle_throttle").state == Block::State::Created);
     const Tensor initialSpectrumOutput =
-        viewBlock("slice_lifecycle_spectrum").outputs.at("buffer").tensor;
+        viewBlock("slice_lifecycle_spectrum").outputs.at("signal").tensor;
     REQUIRE(initialSpectrumOutput.attribute("batchAxis").type() == typeid(Index));
     REQUIRE(std::any_cast<Index>(initialSpectrumOutput.attribute("batchAxis")) == 0);
 
@@ -231,26 +228,21 @@ TEST_CASE_METHOD(FlowgraphFixture,
 
     const auto spectrum = viewBlock("slice_lifecycle_spectrum");
     REQUIRE(spectrum.state == Block::State::Created);
-    Blocks::SpectrumEngine candidate;
+    Blocks::Fft candidate;
     REQUIRE(candidate.deserialize(spectrum.config) == Result::SUCCESS);
-    REQUIRE_FALSE(candidate.enableAgc);
-    REQUIRE(candidate.enableScale);
-    REQUIRE(candidate.rangeMin == -100.0f);
-    REQUIRE(candidate.rangeMax == -10.0f);
+    REQUIRE(candidate.forward);
+    REQUIRE_FALSE(candidate.complexOutput);
     REQUIRE(spectrum.interfaceInputs.size() == 1);
-    REQUIRE(spectrum.interfaceInputs.at(0).name == "buffer");
+    REQUIRE(spectrum.interfaceInputs.at(0).name == "signal");
     REQUIRE(spectrum.interfaceOutputs.size() == 1);
-    REQUIRE(spectrum.interfaceOutputs.at(0).name == "buffer");
-    REQUIRE(spectrum.interfaceConfigs.size() == 4);
-    REQUIRE(spectrum.interfaceConfigs.at(0).name == "enableAgc");
-    REQUIRE(spectrum.interfaceConfigs.at(1).name == "enableScale");
-    REQUIRE(spectrum.interfaceConfigs.at(2).name == "rangeMin");
-    REQUIRE(spectrum.interfaceConfigs.at(3).name == "rangeMax");
-    REQUIRE(spectrum.inputs.at("buffer").resolved());
-    REQUIRE(spectrum.inputs.at("buffer").external.has_value());
-    REQUIRE(spectrum.inputs.at("buffer").external->block == "slice_lifecycle");
-    REQUIRE(spectrum.inputs.at("buffer").external->port == "buffer");
-    REQUIRE_FALSE(spectrum.outputs.at("buffer").tensor.hasAttribute("batchAxis"));
+    REQUIRE(spectrum.interfaceOutputs.at(0).name == "signal");
+    REQUIRE(spectrum.interfaceConfigs.size() == 1);
+    REQUIRE(spectrum.interfaceConfigs.at(0).name == "forward");
+    REQUIRE(spectrum.inputs.at("signal").resolved());
+    REQUIRE(spectrum.inputs.at("signal").external.has_value());
+    REQUIRE(spectrum.inputs.at("signal").external->block == "slice_lifecycle");
+    REQUIRE(spectrum.inputs.at("signal").external->port == "buffer");
+    REQUIRE_FALSE(spectrum.outputs.at("signal").tensor.hasAttribute("batchAxis"));
 
     const auto throttle = viewBlock("slice_lifecycle_throttle");
     REQUIRE(throttle.state == Block::State::Created);
@@ -258,7 +250,7 @@ TEST_CASE_METHOD(FlowgraphFixture,
     REQUIRE(throttle.inputs.at("buffer").external.has_value());
     REQUIRE(throttle.inputs.at("buffer").external->block ==
             "slice_lifecycle_spectrum");
-    REQUIRE(throttle.inputs.at("buffer").external->port == "buffer");
+    REQUIRE(throttle.inputs.at("buffer").external->port == "signal");
 
     Parser::Map sliceRecovery;
     sliceRecovery["slice"] = sliceConfig.slice;
@@ -271,15 +263,15 @@ TEST_CASE_METHOD(FlowgraphFixture,
 
     const auto recoveredSpectrum = viewBlock("slice_lifecycle_spectrum");
     REQUIRE(recoveredSpectrum.state == Block::State::Created);
-    REQUIRE(recoveredSpectrum.outputs.at("buffer").tensor.attribute("batchAxis").type() ==
+    REQUIRE(recoveredSpectrum.outputs.at("signal").tensor.attribute("batchAxis").type() ==
             typeid(Index));
     REQUIRE(std::any_cast<Index>(
-                recoveredSpectrum.outputs.at("buffer").tensor.attribute("batchAxis")) == 0);
-    REQUIRE(recoveredSpectrum.inputs.at("buffer").resolved());
-    REQUIRE(recoveredSpectrum.inputs.at("buffer").external.has_value());
-    REQUIRE(recoveredSpectrum.inputs.at("buffer").external->block ==
+                recoveredSpectrum.outputs.at("signal").tensor.attribute("batchAxis")) == 0);
+    REQUIRE(recoveredSpectrum.inputs.at("signal").resolved());
+    REQUIRE(recoveredSpectrum.inputs.at("signal").external.has_value());
+    REQUIRE(recoveredSpectrum.inputs.at("signal").external->block ==
             "slice_lifecycle");
-    REQUIRE(recoveredSpectrum.inputs.at("buffer").external->port == "buffer");
+    REQUIRE(recoveredSpectrum.inputs.at("signal").external->port == "buffer");
 
     const auto recoveredThrottle = viewBlock("slice_lifecycle_throttle");
     REQUIRE(recoveredThrottle.state == Block::State::Created);
@@ -287,5 +279,5 @@ TEST_CASE_METHOD(FlowgraphFixture,
     REQUIRE(recoveredThrottle.inputs.at("buffer").external.has_value());
     REQUIRE(recoveredThrottle.inputs.at("buffer").external->block ==
             "slice_lifecycle_spectrum");
-    REQUIRE(recoveredThrottle.inputs.at("buffer").external->port == "buffer");
+    REQUIRE(recoveredThrottle.inputs.at("buffer").external->port == "signal");
 }

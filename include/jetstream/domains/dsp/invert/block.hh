@@ -21,8 +21,8 @@ struct Invert : public Block::Config {
         "\n"
         "- **Each lane is independent.** Every batch and channel is processed "
         "separately.\n"
-        "- **Spectrum blocks already shift.** Spectrum Analyzer and Spectrum Engine "
-        "center their own FFT, so leave it out before them.\n"
+        "- **Spectrum Analyzer already shifts.** It centers its own FFT, so leave this "
+        "out before it.\n"
         "\n"
         "## Ports\n"
         "\n"
@@ -66,7 +66,7 @@ struct Invert : public Block::Config {
         "\n"
         "- The centered spectrum comes from the **FFT** that follows it.\n"
         "- **Window** is often inverted once and multiplied into the signal.\n"
-        "- **Spectrum Engine** windows, shifts, and transforms in one block."
+        "- **Spectrum Analyzer** windows, shifts, and transforms in one block."
     );
 };
 

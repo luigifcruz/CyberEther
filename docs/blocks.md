@@ -13,7 +13,7 @@ The **Type** column lists each block's stable identifier, which is what gets wri
 
 If you are browsing the catalog to figure out which blocks work together, here are three classic chains:
 
-- **Spectrum analysis:** Connect `signal_generator` (set to `CF32`) or `sdr` to `spectrum_engine` (with **Enable Scale** turned on), then to `lineplot` and `waterfall`, or feed `spectrum_analyzer` directly.
+- **Spectrum analysis:** Connect `signal_generator` (set to `CF32`) or `sdr` to `spectrum_analyzer`, or chain `fft`, `amplitude`, and `range` into `lineplot` and `waterfall`.
 - **Live FM radio:** Connect `sdr` to `filter`, `fm`, `rational_resampler`, and `audio`.
 - **Custom prototyping:** Connect `sdr` or `file_reader` to `python`, then to `constellation` or `lineplot`.
 
@@ -72,7 +72,6 @@ Signal-processing transforms, filters, demodulators, resamplers, and waveform ge
 | Rational Resampler | `rational_resampler` | Resamples a signal by a rational factor. |
 | RRC Filter | `rrc_filter` | Applies a root-raised-cosine matched filter to a PSK signal. |
 | Signal Generator | `signal_generator` | Produces synthetic waveforms, noise, and frequency chirps. |
-| Spectrum Engine | `spectrum_engine` | Computes spectra with windowing, FFT, and optional scaling. |
 | Squelch | `squelch` | Passes samples through only when signal strength exceeds a threshold. |
 | Window | `window` | Generates a Blackman window function. |
 
