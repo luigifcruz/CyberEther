@@ -262,7 +262,7 @@ Result Atsc3ReceiverImpl::define() {
                                     "PLP",
                                     "Physical layer pipe to decode: auto for the pipe that carries the service list, "
                                     "or a pipe the frame carries.",
-                                    {{"type", "dropdown"}, {"options", plpOptions(selectedPlp)}},
+                                    {{"type", "dropdown"}},
                                     [this, selectedPlp]() { return plpOptions(selectedPlp); }));
 
     JST_CHECK(defineInterfaceMetric("locked",
