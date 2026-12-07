@@ -102,7 +102,7 @@ Result Atsc1ChannelImpl::define() {
     JST_CHECK(defineInterfaceConfig("service",
                                     "Service",
                                     "Program to play: auto, or a program listed by the ATSC 1.0 Receiver.",
-                                    {{"type", "dropdown"}, {"options", AutoOption()}},
+                                    {{"type", "dropdown"}},
                                     [this]() { return serviceOptions(); }));
 
     JST_CHECK(defineInterfaceConfig("width",
