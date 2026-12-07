@@ -59,10 +59,10 @@ struct Atsc3ReceiverImpl : public Block::Impl, public DynamicConfig<Blocks::Atsc
 
  protected:
     std::string unsupportedMode();
-    Parser::Sequence plpOptions(U64 selected);
+    Parser::Sequence plpOptions(const std::string& selected);
 
     std::mutex optionsMutex;
-    std::optional<U64> cachedSelected;
+    std::optional<std::string> cachedSelected;
     Parser::Map cachedTable;
     Parser::Sequence cachedOptions;
 
@@ -137,7 +137,7 @@ Result Atsc3ReceiverImpl::configure() {
     basicConfig->signalingMode = kSignalingMode;
 
     detailConfig->mode = "detail";
-    detailConfig->plp = jst::fmt::format("{}", plp);
+    detailConfig->plp = plp;
 
     timeConfig->mode = "atsc3_time";
 
@@ -205,7 +205,8 @@ std::string Atsc3ReceiverImpl::unsupportedMode() {
     const auto boundaryNullCells = moduleReadout<U64>("atsc3_signaling_detail", "boundaryNullCells").value_or(0);
     check(!interleaved, "frequency interleaving");
     check(boundaryNullCells == 0, jst::fmt::format("{} boundary null cells", boundaryNullCells));
-    check(!detailValid || !fecType.empty(), jst::fmt::format("no PLP {}", plp));
+    const auto selectedPlp = moduleReadout<U64>("atsc3_signaling_detail", "plp").value_or(0);
+    check(!detailValid || !fecType.empty(), jst::fmt::format("no PLP {}", selectedPlp));
     if (!fecType.empty()) {
         check(modulation == kModulation, modulation);
         check(codeRate == kCodeRate, codeRate);
@@ -216,7 +217,7 @@ std::string Atsc3ReceiverImpl::unsupportedMode() {
     return jst::fmt::format("{}", jst::fmt::join(issues, ", "));
 }
 
-Parser::Sequence Atsc3ReceiverImpl::plpOptions(const U64 selected) {
+Parser::Sequence Atsc3ReceiverImpl::plpOptions(const std::string& selected) {
     const auto table = moduleReadout<Parser::Map>("atsc3_signaling_detail", "plpTable").value_or(Parser::Map{});
 
     std::lock_guard lock(optionsMutex);
@@ -224,20 +225,27 @@ Parser::Sequence Atsc3ReceiverImpl::plpOptions(const U64 selected) {
         return cachedOptions;
     }
 
-    std::map<U64, std::string> entries = {{selected, jst::fmt::format("PLP {}", selected)}};
+    std::map<U64, std::string> entries;
+    U64 selectedId = 0;
+    const char* selectedEnd = selected.data() + selected.size();
+    const auto [selectedPtr, selectedEc] = std::from_chars(selected.data(), selectedEnd, selectedId);
+    if (selectedEc == std::errc{} && selectedPtr == selectedEnd) {
+        entries[selectedId] = jst::fmt::format("PLP {}", selectedId);
+    }
     if (table.contains("rows")) {
         for (const auto& row : Parser::Get<std::vector<std::vector<std::string>>>(table, "rows")) {
             U64 id = 0;
             if (row.size() < 3 || std::from_chars(row[0].data(), row[0].data() + row[0].size(), id).ec != std::errc{}) {
                 continue;
             }
-            entries[id] = jst::fmt::format("PLP {} ({} {})", id, row[1], row[2]);
+            const bool serviceList = row.size() > 4 && row[4] == "Yes";
+            entries[id] = jst::fmt::format("PLP {} ({} {}{})", id, row[1], row[2], serviceList ? ", service list" : "");
         }
     }
 
     cachedSelected = selected;
     cachedTable = table;
-    cachedOptions.clear();
+    cachedOptions = {Parser::Map{{"label", std::string("Auto")}, {"value", std::string("auto")}}};
     for (const auto& [id, label] : entries) {
         cachedOptions.push_back(Parser::Map{{"label", label}, {"value", jst::fmt::format("{}", id)}});
     }
@@ -249,10 +257,11 @@ Result Atsc3ReceiverImpl::define() {
     JST_CHECK(defineInterfaceOutput("packets", "Packets", "IPv4 datagrams of the selected pipe, each after its length."));
     JST_CHECK(defineInterfaceOutput("constellation", "Constellation", "Equalized cells of the selected pipe."));
 
-    const U64 selectedPlp = candidate()->plp;
+    const std::string selectedPlp = candidate()->plp;
     JST_CHECK(defineInterfaceConfig("plp",
                                     "PLP",
-                                    "Physical layer pipe to decode, from the pipes the frame carries.",
+                                    "Physical layer pipe to decode: auto for the pipe that carries the service list, "
+                                    "or a pipe the frame carries.",
                                     {{"type", "dropdown"}, {"options", plpOptions(selectedPlp)}},
                                     [this, selectedPlp]() { return plpOptions(selectedPlp); }));
 

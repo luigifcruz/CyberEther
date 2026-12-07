@@ -194,10 +194,12 @@ TEST_CASE_METHOD(FlowgraphFixture,
                                                 [](const auto& entry) { return entry.name == "plp"; });
             REQUIRE(plpConfig != configs.end());
             const auto options = Parser::Get<Parser::Sequence>(plpConfig->format, "options");
-            REQUIRE(!options.empty());
-            const auto& first = std::any_cast<const Parser::Map&>(options.front());
-            REQUIRE(Parser::Get<std::string>(first, "value") == "0");
-            REQUIRE(Parser::Get<std::string>(first, "label").starts_with("PLP 0 ("));
+            REQUIRE(options.size() >= 2);
+            const auto& first = std::any_cast<const Parser::Map&>(options[0]);
+            REQUIRE(Parser::Get<std::string>(first, "value") == "auto");
+            const auto& second = std::any_cast<const Parser::Map&>(options[1]);
+            REQUIRE(Parser::Get<std::string>(second, "value") == "0");
+            REQUIRE(Parser::Get<std::string>(second, "label") == "PLP 0 (256-QAM 10/15, service list)");
 
             Parser::Map missing;
             missing["plp"] = std::string("1");

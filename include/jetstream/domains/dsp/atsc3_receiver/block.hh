@@ -1,12 +1,14 @@
 #ifndef JETSTREAM_DOMAINS_DSP_ATSC3_RECEIVER_BLOCK_HH
 #define JETSTREAM_DOMAINS_DSP_ATSC3_RECEIVER_BLOCK_HH
 
+#include <string>
+
 #include "jetstream/block.hh"
 
 namespace Jetstream::Blocks {
 
 struct Atsc3Receiver : public Block::Config {
-    U64 plp = 0;
+    std::string plp = "auto";
 
     JST_BLOCK_TYPE(atsc3_receiver);
     JST_BLOCK_DOMAIN("DSP");
@@ -46,8 +48,9 @@ struct Atsc3Receiver : public Block::Config {
         "\n"
         "| Setting | Default | Range | Effect |\n"
         "|---|---|---|---|\n"
-        "| **PLP** | 0 | 0 to 63, or a pipe listed in **PLPs** | Pipe to decode. The "
-        "list shows each pipe's modulation and code rate once locked. |\n"
+        "| **PLP** | Auto | Auto, or 0 to 63 | Pipe to decode. Auto follows the pipe "
+        "that carries the service list, or pipe 0. The list shows each pipe's "
+        "modulation and code rate once locked. |\n"
         "\n"
         "## Readouts\n"
         "\n"
@@ -55,8 +58,8 @@ struct Atsc3Receiver : public Block::Config {
         "|---|---|\n"
         "| **Lock** | Searching, Locked, or Unsupported with what the station uses that"
         " the block does not decode. |\n"
-        "| **PLPs** | Pipes the frame carries, with their modulation, code rate and FEC"
-        " type. |\n"
+        "| **PLPs** | Pipes the frame carries, with their modulation, code rate, FEC "
+        "type, and whether they carry the service list. |\n"
         "| **Services** | Services in the service list, with channel, name and "
         "protection. Signed service lists are not read. |\n"
         "\n"
@@ -66,8 +69,8 @@ struct Atsc3Receiver : public Block::Config {
         "\n"
         "| Goal | Settings | Input | Output |\n"
         "|---|---|---|---|\n"
-        "| Receive a station | Defaults | Baseband of the channel | Datagrams of pipe 0"
-        " |\n"
+        "| Receive a station | Defaults | Baseband of the channel | Datagrams of the "
+        "pipe that carries the service list |\n"
         "| Receive another pipe | PLP 1 | Same baseband | Datagrams of pipe 1 when "
         "**PLPs** lists it |\n"
         "| Check the signaling | Defaults | Same baseband | The pipes of the frame in "
@@ -86,8 +89,8 @@ struct Atsc3Receiver : public Block::Config {
         "| **Lock** shows Unsupported | The station uses a layout or pipe the block "
         "does not decode | Pick a pipe from **PLPs** that matches. |\n"
         "| **Services** stays empty while locked | Payload codewords fail their check, "
-        "or the pipe does not carry the service list | Improve the signal, or pick the "
-        "pipe that carries the service list. |\n"
+        "or the pipe does not carry the service list | Improve the signal, or set "
+        "**PLP** to Auto. |\n"
         "| Frames drop or decode poorly while locked | Echoes past about 90 "
         "microseconds, fast multipath, time-aligned frames, dispersed pipes, or input "
         "buffers over one frame | Move the antenna, and feed buffers of one frame or "
