@@ -100,7 +100,7 @@ Result Atsc3ChannelImpl::define() {
     JST_CHECK(defineInterfaceConfig("service",
                                     "Service",
                                     "Service to play: auto, or a service listed by the ATSC 3.0 Receiver.",
-                                    {{"type", "dropdown"}, {"options", AutoOption()}},
+                                    {{"type", "dropdown"}},
                                     [this]() { return serviceOptions(); }));
 
     JST_CHECK(defineInterfaceConfig("width",
