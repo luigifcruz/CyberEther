@@ -107,7 +107,7 @@ Result DabChannelImpl::define() {
     JST_CHECK(defineInterfaceConfig("service",
                                     "Service",
                                     "Service to follow: auto, or a service of the ensemble.",
-                                    {{"type", "dropdown"}, {"options", AutoOption()}},
+                                    {{"type", "dropdown"}},
                                     [this]() { return serviceOptions(); }));
 
     JST_CHECK(defineInterfaceMetric("service",
