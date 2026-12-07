@@ -7,6 +7,10 @@
 namespace Jetstream {
 
 Result Block::Interface::ValidateFormat(const Parser::Map& format, const bool metric) {
+    return ValidateInterfaceFormat(format, metric, false);
+}
+
+Result ValidateInterfaceFormat(const Parser::Map& format, const bool metric, const bool liveOptions) {
     const auto invalid = [](const std::string& reason) {
         JST_ERROR("[INTERFACE] Invalid format: {}", reason);
         return Result::ERROR;
@@ -156,7 +160,7 @@ Result Block::Interface::ValidateFormat(const Parser::Map& format, const bool me
             return invalid("'extensions' must be a sequence of strings.");
         }
     }
-    if (type == "dropdown") {
+    if (type == "dropdown" && (!liveOptions || format.contains("options"))) {
         if (const auto error = optionsError("a dropdown"); !error.empty()) {
             return invalid(error);
         }

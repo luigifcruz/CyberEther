@@ -202,7 +202,6 @@ struct LifecycleChildModule;
 
 const Parser::Map kLiveOptionsFormat = {
     {"type", std::string("dropdown")},
-    {"options", Parser::Sequence{Parser::Map{{"label", std::string("Auto")}, {"value", std::string("auto")}}}},
 };
 
 struct SyntheticBlockImpl : Block::Impl {
@@ -2242,6 +2241,17 @@ TEST_CASE("Block dropdown configs read live options from their provider",
     REQUIRE(interface->options().size() == 1);
     REQUIRE(interface->options()[0].first == "choice");
     REQUIRE(interface->options()[0].second().empty());
+    const Parser::Map declared{{"type", std::string("dropdown")}, {"options", Parser::Sequence{
+        Parser::Map{{"label", std::string("Auto")}, {"value", std::string("auto")}}}}};
+    REQUIRE(bundle.impl->updateInterfaceConfigFormat("choice", declared) == Result::SUCCESS);
+    REQUIRE(interface->configs()[0].second.format == declared);
+    const Parser::Map malformed{{"type", std::string("dropdown")}, {"options", Parser::Sequence{
+        Parser::Map{{"label", std::string("Auto")}}}}};
+    REQUIRE(bundle.impl->updateInterfaceConfigFormat("choice", malformed) == Result::ERROR);
+    REQUIRE(interface->configs()[0].second.format == declared);
+    REQUIRE(bundle.impl->updateInterfaceConfigFormat("choice", kLiveOptionsFormat) == Result::SUCCESS);
+    REQUIRE(interface->configs()[0].second.format == kLiveOptionsFormat);
+    REQUIRE(interface->options().size() == 1);
 
     bundle.probe->liveOptions = {Parser::Map{{"label", std::string("Auto")}, {"value", std::string("auto")}}};
     const auto options = interface->options()[0].second();

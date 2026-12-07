@@ -5,6 +5,8 @@
 
 namespace Jetstream {
 
+Result ValidateInterfaceFormat(const Parser::Map& format, bool metric, bool liveOptions);
+
 struct Block::Interface::Impl {
     Block::Interface::EntryList configs;
     Block::Interface::EntryList inputs;

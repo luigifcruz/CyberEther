@@ -390,7 +390,7 @@ Result Block::Impl::defineInterfaceConfig(const std::string& key,
                                           const std::string& help,
                                           const Parser::Map& format,
                                           std::function<Parser::Sequence()> options) {
-    JST_CHECK(Interface::ValidateFormat(format));
+    JST_CHECK(ValidateInterfaceFormat(format, false, static_cast<bool>(options)));
     if (options && Parser::Get<std::string>(format, "type") != "dropdown") {
         JST_ERROR("[BLOCK] Config '{}' can only take live options as a dropdown", key);
         return Result::ERROR;
@@ -410,12 +410,12 @@ Result Block::Impl::defineInterfaceConfig(const std::string& key,
 
 Result Block::Impl::updateInterfaceConfigFormat(const std::string& key,
                                                 const Parser::Map& format) {
-    JST_CHECK(Interface::ValidateFormat(format));
+    const auto& options = _interface->impl->options;
+    const bool live = std::any_of(options.begin(), options.end(),
+                                  [&](const auto& option) { return option.first == key; });
+    JST_CHECK(ValidateInterfaceFormat(format, false, live));
     for (auto& [configKey, entry] : _interface->impl->configs) {
         if (configKey == key) {
-            const auto& options = _interface->impl->options;
-            const bool live = std::any_of(options.begin(), options.end(),
-                                          [&](const auto& option) { return option.first == key; });
             if (live && Parser::Get<std::string>(format, "type") != "dropdown") {
                 JST_ERROR("[BLOCK] Config '{}' has live options and must stay a dropdown", key);
                 return Result::ERROR;
