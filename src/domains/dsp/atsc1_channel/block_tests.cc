@@ -11,6 +11,7 @@
 #include "jetstream/domains/core/cast/block.hh"
 #include "jetstream/domains/core/duplicate/block.hh"
 #include "jetstream/domains/core/ones_tensor/block.hh"
+#include "jetstream/domains/core/signal_attributes/block.hh"
 #include "jetstream/domains/dsp/atsc1_channel/block.hh"
 #include "jetstream/domains/dsp/atsc1_receiver/block.hh"
 #include "jetstream/domains/io/file_reader/block.hh"
@@ -122,9 +123,15 @@ TEST_CASE_METHOD(FlowgraphFixture,
             castConfig.outputType = "CF32";
             REQUIRE(flowgraph->blockCreate("cast", castConfig, castInputs) == Result::SUCCESS);
 
+            TensorMap tagInputs;
+            tagInputs["buffer"].requested("cast", "buffer");
+            Blocks::SignalAttributes tagConfig;
+            tagConfig.sampleRate = 10.0e6f;
+            REQUIRE(flowgraph->blockCreate("tag", tagConfig, tagInputs) == Result::SUCCESS);
+
             const auto receiverTarget = ReceiverTarget();
             TensorMap duplicateInputs;
-            duplicateInputs["buffer"].requested("cast", "buffer");
+            duplicateInputs["buffer"].requested("tag", "buffer");
             Blocks::Duplicate duplicateConfig;
             duplicateConfig.residency = "shared";
             duplicateConfig.outputDevice = GetDeviceName(receiverTarget.device);

@@ -6,13 +6,12 @@
 namespace Jetstream::Blocks {
 
 struct Atsc1Receiver : public Block::Config {
-    F64 sampleRate = 10000000.0;
     U64 packetsPerTick = 384;
 
     JST_BLOCK_TYPE(atsc1_receiver);
     JST_BLOCK_DOMAIN("DSP");
     JST_BLOCK_NODE_SIZE(L);
-    JST_BLOCK_PARAMS(sampleRate, packetsPerTick);
+    JST_BLOCK_PARAMS(packetsPerTick);
     JST_BLOCK_DESCRIPTION(
         "ATSC 1.0 Receiver",
         "Receives 8-VSB broadcasts as MPEG-TS.",
@@ -35,7 +34,7 @@ struct Atsc1Receiver : public Block::Config {
         "| Port | Type | Shape |\n"
         "|---|---|---|\n"
         "| **Signal** (in) | CF32 | One-dimensional complex baseband centered on the "
-        "channel, at **Sample Rate**. |\n"
+        "channel, with a `sampleRate` attribute of 6 to 40 MS/s. |\n"
         "| **Stream** (out) | U8 | **Packets per Tick** packets of 188 bytes. The "
         "`programList` attribute holds the latest program list. |\n"
         "| **Constellation** (out) | CF32 | Symbol level against slicer error, for a "
@@ -45,8 +44,6 @@ struct Atsc1Receiver : public Block::Config {
         "\n"
         "| Setting | Default | Range | Effect |\n"
         "|---|---|---|---|\n"
-        "| **Sample Rate** | 10 MHz | 6 to 40 MHz | Rate of **Signal**. Lock is unreliable "
-        "below 10 MHz. |\n"
         "| **Packets per Tick** | 384 | 1 or more | Packets written to **Stream** per "
         "buffer. |\n"
         "\n"
@@ -65,8 +62,8 @@ struct Atsc1Receiver : public Block::Config {
         "|---|---|---|---|\n"
         "| Receive a 10 MS/s capture | Defaults | 10 MS/s IQ centered on the channel | "
         "384 packets per buffer |\n"
-        "| Receive from a faster tuner | Sample Rate 20 MHz | 20 MS/s IQ | 384 packets "
-        "per buffer |\n"
+        "| Receive from a faster tuner | Defaults | 20 MS/s IQ | 384 packets per "
+        "buffer |\n"
         "| Absorb bursty buffers | Packets per Tick 1024 | Large IQ buffers | 1,024 "
         "packets per buffer |\n"
         "\n"
@@ -74,8 +71,11 @@ struct Atsc1Receiver : public Block::Config {
         "\n"
         "| Symptom | Cause | Fix |\n"
         "|---|---|---|\n"
-        "| **Lock** stays at Searching | The channel is off center, or **Sample Rate** "
-        "is wrong | Center the tuner on the channel and match **Sample Rate** to it. |\n"
+        "| The block errors on its sample rate | **Signal** has no `sampleRate` "
+        "attribute, as with raw files | Add a Signal Attributes block before it. |\n"
+        "| **Lock** stays at Searching | The channel is off center, or the rate is "
+        "below 10 MS/s | Center the tuner on the channel and capture at 10 MS/s or "
+        "more. |\n"
         "| **SNR** stays low or the picture breaks up | Weak signal, clipping or "
         "multipath | Check the antenna and gain, and watch **Constellation** for eight "
         "clear levels. |\n"
