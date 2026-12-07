@@ -2,6 +2,7 @@
 
 #include <any>
 #include <array>
+#include <charconv>
 
 namespace Jetstream::Modules {
 
@@ -14,6 +15,7 @@ constexpr std::array<U64, 7> kBasicCells = {3820, 934, 484, 259, 163, 112, 69};
 Result Atsc3SignalingImpl::validate() {
     validatedBasic = false;
     validatedBasicCells = 0;
+    validatedPlp.reset();
 
     const auto& config = *candidate();
 
@@ -28,9 +30,16 @@ Result Atsc3SignalingImpl::validate() {
         return Result::ERROR;
     }
 
-    if (config.plp > kMaximumPlp) {
-        JST_ERROR("[MODULE_ATSC3_SIGNALING] PLP ({}) must be between 0 and {}.", config.plp, kMaximumPlp);
-        return Result::ERROR;
+    if (config.plp != "auto") {
+        U64 id = 0;
+        const char* end = config.plp.data() + config.plp.size();
+        const auto [ptr, ec] = std::from_chars(config.plp.data(), end, id);
+        if (ec != std::errc{} || ptr != end || id > kMaximumPlp) {
+            JST_ERROR("[MODULE_ATSC3_SIGNALING] PLP '{}' must be 'auto' or between 0 and {}.",
+                      config.plp, kMaximumPlp);
+            return Result::ERROR;
+        }
+        validatedPlp = id;
     }
 
     validatedBasic = config.mode == "basic";
@@ -116,6 +125,7 @@ Result Atsc3SignalingImpl::define() {
         JST_CHECK(defineReadout("frequencyInterleaver", [this]() -> std::any { return frequencyInterleaver.get(); }));
         JST_CHECK(defineReadout("boundaryNullCells", [this]() -> std::any { return boundaryNullCells.get(); }));
         JST_CHECK(defineReadout("plpTable", [this]() -> std::any { return plpTable.get(); }));
+        JST_CHECK(defineReadout("plp", [this]() -> std::any { return selectedPlp.get(); }));
         JST_CHECK(defineReadout("plpModulation", [this]() -> std::any { return plpModulation.get(); }));
         JST_CHECK(defineReadout("plpCodeRate", [this]() -> std::any { return plpCodeRate.get(); }));
         JST_CHECK(defineReadout("plpFecType", [this]() -> std::any { return plpFecType.get(); }));
@@ -128,6 +138,7 @@ Result Atsc3SignalingImpl::define() {
 Result Atsc3SignalingImpl::create() {
     basic = validatedBasic;
     basicCells = validatedBasicCells;
+    fixedPlp = validatedPlp;
     signaling = inputs().at("signaling").tensor;
     valid = inputs().at("valid").tensor;
     state = std::make_shared<Atsc3SignalingState>();
@@ -169,6 +180,7 @@ Result Atsc3SignalingImpl::create() {
     frequencyInterleaver.publish(false);
     boundaryNullCells.publish(0);
     plpTable.publish(Parser::Map{});
+    selectedPlp.publish(fixedPlp.value_or(0));
     plpModulation.publish(std::string());
     plpCodeRate.publish(std::string());
     plpFecType.publish(std::string());

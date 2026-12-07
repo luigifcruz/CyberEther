@@ -137,7 +137,7 @@ Result Atsc3ReceiverImpl::configure() {
     basicConfig->signalingMode = kSignalingMode;
 
     detailConfig->mode = "detail";
-    detailConfig->plp = plp;
+    detailConfig->plp = jst::fmt::format("{}", plp);
 
     timeConfig->mode = "atsc3_time";
 

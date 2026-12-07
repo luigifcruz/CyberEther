@@ -82,6 +82,7 @@ std::string Label(const Table& table, const U64 index) {
 
 struct PlpEntry {
     U64 id = 0;
+    bool lls = false;
     U64 layer = 0;
     U64 type = 0;
     U64 start = 0;
@@ -271,7 +272,7 @@ Result Atsc3SignalingImplNativeCpu::parseDetail(const bool passed) {
         for (U64 index = 0; index < plpCount && reader.good(); ++index) {
             PlpEntry entry;
             entry.id = reader.read(6);
-            reader.skip(1);
+            entry.lls = reader.read(1) != 0;
             entry.layer = reader.read(2);
             entry.start = reader.read(24);
             entry.size = reader.read(24);
@@ -331,21 +332,33 @@ Result Atsc3SignalingImplNativeCpu::parseDetail(const bool passed) {
     frequencyInterleaver.publish(interleaved);
     boundaryNullCells.publish(nullCells);
 
-    const std::vector<std::string> columns = {"PLP", "Modulation", "Code Rate", "FEC"};
+    const std::vector<std::string> columns = {"PLP", "Modulation", "Code Rate", "FEC", "Service List"};
     std::vector<std::vector<std::string>> rows;
     for (const auto& entry : plps) {
         rows.push_back({jst::fmt::format("{}", entry.id),
                         Label(kModulations, entry.modulation),
                         Label(kCodeRates, entry.codeRate),
-                        Label(kFecTypes, entry.fecType)});
+                        Label(kFecTypes, entry.fecType),
+                        entry.lls ? "Yes" : "No"});
     }
     Parser::Map table;
     (void)Parser::Serialize(table, "columns", columns);
     (void)Parser::Serialize(table, "rows", rows);
     plpTable.publish(std::move(table));
 
-    const auto selected = std::find_if(plps.begin(), plps.end(), [this](const PlpEntry& entry) {
-        return entry.id == plp && entry.layer == 0;
+    U64 target = fixedPlp.value_or(0);
+    if (!fixedPlp) {
+        const auto lls = std::find_if(plps.begin(), plps.end(), [](const PlpEntry& entry) {
+            return entry.lls && entry.layer == 0;
+        });
+        if (lls != plps.end()) {
+            target = lls->id;
+        }
+    }
+    selectedPlp.publish(target);
+
+    const auto selected = std::find_if(plps.begin(), plps.end(), [target](const PlpEntry& entry) {
+        return entry.id == target && entry.layer == 0;
     });
     if (selected == plps.end()) {
         return Result::SUCCESS;

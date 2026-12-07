@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "jetstream/testing.hh"
@@ -114,7 +115,7 @@ std::vector<U8> MakeBasic(const U64 preambleSymbols) {
     return bytes;
 }
 
-std::vector<U8> MakeDetail(U64& signalingBits) {
+std::vector<U8> MakeDetail(U64& signalingBits, const U64 llsPlp = 0) {
     BitWriter writer;
     writer.write(0, 4);
     writer.write(0, 3);
@@ -123,7 +124,7 @@ std::vector<U8> MakeDetail(U64& signalingBits) {
     writer.write(1, 6);
 
     writer.write(0, 6);
-    writer.write(1, 1);
+    writer.write(llsPlp == 0 ? 1 : 0, 1);
     writer.write(0, 2);
     writer.write(0, 24);
     writer.write(kFirstPlpSize, 24);
@@ -138,7 +139,7 @@ std::vector<U8> MakeDetail(U64& signalingBits) {
     writer.write(kFirstPlpStartRow, 11);
 
     writer.write(1, 6);
-    writer.write(0, 1);
+    writer.write(llsPlp == 1 ? 1 : 0, 1);
     writer.write(0, 2);
     writer.write(kSecondPlpStart, 24);
     writer.write(kSecondPlpSize, 24);
@@ -305,7 +306,7 @@ TEST_CASE("Atsc3Signaling - L1-Detail publishes the selected PLP", "[modules][at
     U64 signalingBits = 0;
     const std::vector<U8> message = MakeDetail(signalingBits);
 
-    for (const U64 plp : {U64{0}, U64{1}, U64{5}}) {
+    for (const auto& [plp, id] : std::vector<std::pair<std::string, U64>>{{"0", 0}, {"1", 1}, {"5", 5}}) {
         INFO("PLP " << plp);
         Tensor signaling = MakeBytes(message);
         REQUIRE(signaling.setAttribute("signalingBits", signalingBits) == Result::SUCCESS);
@@ -327,8 +328,9 @@ TEST_CASE("Atsc3Signaling - L1-Detail publishes the selected PLP", "[modules][at
         const auto table = Readout<Parser::Map>(run.module, "plpTable");
         REQUIRE(Parser::Get<std::vector<std::vector<std::string>>>(table, "rows").size() == 2);
         REQUIRE(AttributeU64(detail, "signalingBits") == signalingBits);
+        REQUIRE(Readout<U64>(run.module, "plp") == id);
 
-        if (plp == 0) {
+        if (plp == "0") {
             REQUIRE(AttributeU64(detail, "plpStart") == 0);
             REQUIRE(AttributeU64(detail, "plpSize") == kFirstPlpSize);
             REQUIRE(AttributeU64(detail, "plpFecType") == 1);
@@ -342,7 +344,7 @@ TEST_CASE("Atsc3Signaling - L1-Detail publishes the selected PLP", "[modules][at
             REQUIRE(Readout<std::string>(run.module, "plpCodeRate") == "10/15");
             REQUIRE(Readout<std::string>(run.module, "plpFecType") == "BCH 64K");
             REQUIRE(Readout<std::string>(run.module, "plpInterleaving") == "CTI");
-        } else if (plp == 1) {
+        } else if (plp == "1") {
             REQUIRE(AttributeU64(detail, "plpStart") == kSecondPlpStart);
             REQUIRE(AttributeU64(detail, "plpSize") == kSecondPlpSize);
             REQUIRE(AttributeU64(detail, "plpFecType") == 5);
@@ -355,6 +357,35 @@ TEST_CASE("Atsc3Signaling - L1-Detail publishes the selected PLP", "[modules][at
             REQUIRE(AttributeU64(detail, "plpSize") == 0);
             REQUIRE(Readout<std::string>(run.module, "plpModulation").empty());
         }
+    }
+}
+
+TEST_CASE("Atsc3Signaling - Auto follows the PLP that carries the service list",
+          "[modules][atsc3_signaling][detail]") {
+    for (const U64 llsPlp : {U64{0}, U64{1}, U64{2}}) {
+        INFO("LLS PLP " << llsPlp);
+        U64 signalingBits = 0;
+        Tensor signaling = MakeBytes(MakeDetail(signalingBits, llsPlp));
+        REQUIRE(signaling.setAttribute("signalingBits", signalingBits) == Result::SUCCESS);
+        REQUIRE(signaling.setAttribute("timeInfo", U64{0}) == Result::SUCCESS);
+        REQUIRE(signaling.setAttribute("subframeCount", U64{1}) == Result::SUCCESS);
+        REQUIRE(signaling.setAttribute("firstSubframeMimo", false) == Result::SUCCESS);
+        REQUIRE(signaling.setAttribute("firstSubframeBoundary", true) == Result::SUCCESS);
+        Tensor valid = MakeBytes({1});
+
+        Modules::Atsc3Signaling config;
+        config.mode = "detail";
+        const SignalingRun run = RunSignaling(config, MakeInputs(signaling, valid, nullptr));
+        const Tensor& detail = run.module->outputs().at("detail").tensor;
+
+        const U64 expected = llsPlp == 1 ? 1 : 0;
+        REQUIRE(Readout<U64>(run.module, "plp") == expected);
+        REQUIRE(AttributeU64(detail, "plpSize") == (expected == 1 ? kSecondPlpSize : kFirstPlpSize));
+        const auto rows = Parser::Get<std::vector<std::vector<std::string>>>(
+            Readout<Parser::Map>(run.module, "plpTable"), "rows");
+        REQUIRE(rows.size() == 2);
+        REQUIRE(rows[0].back() == (llsPlp == 0 ? "Yes" : "No"));
+        REQUIRE(rows[1].back() == (llsPlp == 1 ? "Yes" : "No"));
     }
 }
 
@@ -419,8 +450,12 @@ TEST_CASE("Atsc3Signaling - Validation rejects invalid settings and shapes",
     RequireSignalingValidationError(eighthMode, MakeInputs(signaling, valid, &cells));
 
     Modules::Atsc3Signaling largePlp;
-    largePlp.plp = 64;
+    largePlp.plp = "64";
     RequireSignalingValidationError(largePlp, MakeInputs(signaling, valid, &cells));
+
+    Modules::Atsc3Signaling namedPlp;
+    namedPlp.plp = "first";
+    RequireSignalingValidationError(namedPlp, MakeInputs(signaling, valid, &cells));
 
     Tensor fewCells;
     REQUIRE(fewCells.create(DeviceType::CPU, DataType::CF32, {kBasicCells}) == Result::SUCCESS);
