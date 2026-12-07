@@ -193,4 +193,8 @@ const Block::Interface::EntryList& Block::Interface::metrics() const {
     return impl->metrics;
 }
 
+const Block::Interface::OptionList& Block::Interface::options() const {
+    return impl->options;
+}
+
 }  // namespace Jetstream

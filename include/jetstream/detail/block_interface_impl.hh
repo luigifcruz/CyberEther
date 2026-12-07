@@ -10,6 +10,7 @@ struct Block::Interface::Impl {
     Block::Interface::EntryList inputs;
     Block::Interface::EntryList outputs;
     Block::Interface::EntryList metrics;
+    Block::Interface::OptionList options;
 };
 
 }  // namespace Jetstream

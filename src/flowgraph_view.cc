@@ -306,6 +306,23 @@ Result Flowgraph::View::snapshot(const std::string& block,
         copyInterfaceEntries(interface->inputs(), data.interfaceInputs);
         copyInterfaceEntries(interface->outputs(), data.interfaceOutputs);
         copyInterfaceEntries(interface->configs(), data.interfaceConfigs);
+
+        const auto& options = interface->options();
+        if (!options.empty() && EvaluatingMetrics.insert(blockPtr.get()).second) {
+            struct EvaluationGuard {
+                const Block* block;
+                ~EvaluationGuard() { EvaluatingMetrics.erase(block); }
+            } guard{blockPtr.get()};
+
+            for (const auto& [key, provider] : options) {
+                for (auto& config : data.interfaceConfigs) {
+                    if (config.name == key) {
+                        config.format["options"] = provider();
+                        break;
+                    }
+                }
+            }
+        }
     }
 
     if (includeMetrics) {

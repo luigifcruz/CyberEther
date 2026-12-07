@@ -69,6 +69,11 @@ struct JETSTREAM_API Block::Impl {
                                  const std::string& label,
                                  const std::string& help,
                                  const Parser::Map& format);
+    Result defineInterfaceConfig(const std::string& key,
+                                 const std::string& label,
+                                 const std::string& help,
+                                 const Parser::Map& format,
+                                 std::function<Parser::Sequence()> options);
     Result updateInterfaceConfigFormat(const std::string& key,
                                        const Parser::Map& format);
     Result defineInterfaceMetric(const std::string& key,

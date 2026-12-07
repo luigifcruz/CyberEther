@@ -6,6 +6,8 @@
 #include <jetstream/detail/block_interface_impl.hh>
 #include <jetstream/detail/module_impl.hh>
 
+#include <algorithm>
+
 namespace Jetstream {
 
 Result Block::Impl::validate() {
@@ -380,7 +382,19 @@ Result Block::Impl::defineInterfaceConfig(const std::string& key,
                                           const std::string& label,
                                           const std::string& help,
                                           const Parser::Map& format) {
+    return defineInterfaceConfig(key, label, help, format, {});
+}
+
+Result Block::Impl::defineInterfaceConfig(const std::string& key,
+                                          const std::string& label,
+                                          const std::string& help,
+                                          const Parser::Map& format,
+                                          std::function<Parser::Sequence()> options) {
     JST_CHECK(Interface::ValidateFormat(format));
+    if (options && Parser::Get<std::string>(format, "type") != "dropdown") {
+        JST_ERROR("[BLOCK] Config '{}' can only take live options as a dropdown", key);
+        return Result::ERROR;
+    }
     for (const auto& config : _interface->impl->configs) {
         if (config.first == key) {
             JST_ERROR("[BLOCK] Config '{}' already exists", key);
@@ -388,6 +402,9 @@ Result Block::Impl::defineInterfaceConfig(const std::string& key,
         }
     }
     _interface->impl->configs.push_back({key, {label, format, help, {}}});
+    if (options) {
+        _interface->impl->options.push_back({key, std::move(options)});
+    }
     return Result::SUCCESS;
 }
 
@@ -396,6 +413,13 @@ Result Block::Impl::updateInterfaceConfigFormat(const std::string& key,
     JST_CHECK(Interface::ValidateFormat(format));
     for (auto& [configKey, entry] : _interface->impl->configs) {
         if (configKey == key) {
+            const auto& options = _interface->impl->options;
+            const bool live = std::any_of(options.begin(), options.end(),
+                                          [&](const auto& option) { return option.first == key; });
+            if (live && Parser::Get<std::string>(format, "type") != "dropdown") {
+                JST_ERROR("[BLOCK] Config '{}' has live options and must stay a dropdown", key);
+                return Result::ERROR;
+            }
             entry.format = format;
             return Result::SUCCESS;
         }
