@@ -155,6 +155,10 @@ Extent3D<U64> SamuraiRuntimeContext<DeviceType::CUDA>::maxGridSize() const {
     return {std::numeric_limits<I32>::max(), 65535, 65535};
 }
 
+U64 SamuraiRuntimeContext<DeviceType::CUDA>::copyAlignment() const {
+    return 1;
+}
+
 #endif  // JETSTREAM_BACKEND_CUDA_AVAILABLE
 
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
@@ -229,6 +233,10 @@ Extent3D<U64> SamuraiRuntimeContext<DeviceType::Vulkan>::maxGridSize() const {
         limits.maxComputeWorkGroupCount[1],
         limits.maxComputeWorkGroupCount[2],
     };
+}
+
+U64 SamuraiRuntimeContext<DeviceType::Vulkan>::copyAlignment() const {
+    return 1;
 }
 
 #endif  // JETSTREAM_BACKEND_VULKAN_AVAILABLE
@@ -310,6 +318,14 @@ Extent3D<U64> SamuraiRuntimeContext<DeviceType::Metal>::maxGridSize() const {
         (maxThreads.height > 0) ? (kMaxGridCoord / maxThreads.height) : kMaxGridCoord,
         (maxThreads.depth > 0) ? (kMaxGridCoord / maxThreads.depth) : kMaxGridCoord,
     };
+}
+
+U64 SamuraiRuntimeContext<DeviceType::Metal>::copyAlignment() const {
+#ifndef JST_OS_IOS
+    return 4;
+#else
+    return 1;
+#endif
 }
 
 #endif  // JETSTREAM_BACKEND_METAL_AVAILABLE

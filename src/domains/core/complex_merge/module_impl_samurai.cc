@@ -159,5 +159,8 @@ JST_REGISTER_MODULE(ComplexMergeImplSamurai<DeviceType::CUDA>, DeviceType::CUDA,
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
 JST_REGISTER_MODULE(ComplexMergeImplSamurai<DeviceType::Vulkan>, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
+#ifdef JETSTREAM_BACKEND_METAL_AVAILABLE
+JST_REGISTER_MODULE(ComplexMergeImplSamurai<DeviceType::Metal>, DeviceType::Metal, RuntimeType::NATIVE, "samurai");
+#endif
 
 }  // namespace Jetstream::Modules

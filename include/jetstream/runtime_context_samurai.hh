@@ -48,6 +48,7 @@ struct JETSTREAM_API SamuraiRuntimeContext<DeviceType::CUDA> : public NativeCuda
     Result destroyKernel(const std::string& name);
 
     Extent3D<U64> maxGridSize() const;
+    U64 copyAlignment() const;
 
  private:
     struct Impl;
@@ -78,6 +79,7 @@ struct JETSTREAM_API SamuraiRuntimeContext<DeviceType::Vulkan> : public NativeVu
     Result destroyKernel(const std::string& name);
 
     Extent3D<U64> maxGridSize() const;
+    U64 copyAlignment() const;
 
  private:
     struct Impl;
@@ -108,6 +110,7 @@ struct JETSTREAM_API SamuraiRuntimeContext<DeviceType::Metal> : public NativeMet
     Result destroyKernel(const std::string& name);
 
     Extent3D<U64> maxGridSize() const;
+    U64 copyAlignment() const;
 
  private:
     struct Impl;
