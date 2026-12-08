@@ -88,8 +88,6 @@ Result Atsc3SignalingImpl::validate() {
 }
 
 Result Atsc3SignalingImpl::define() {
-    JST_CHECK(defineTaint(Module::Taint::STATELESS));
-
     if (mode == "basic") {
         JST_CHECK(defineInterfaceInput("cells"));
     }

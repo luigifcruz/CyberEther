@@ -28,6 +28,7 @@ constexpr std::array<const char*, 12> kCodeRates = {"2/15", "3/15", "4/15", "5/1
 constexpr std::array<const char*, 6> kFecTypes = {"BCH 16K", "BCH 64K", "CRC 16K", "CRC 64K", "16K", "64K"};
 constexpr std::array<const char*, 3> kInterleavers = {"None", "CTI", "HTI"};
 constexpr U64 kMaximumCodedFecType = 5;
+constexpr U64 kStableFrames = 3;
 constexpr U64 kFrameLengthBits = 23;
 constexpr U64 kRfFrequencyBits = 19;
 constexpr U64 kTimeSecondsBits = 32;
@@ -111,6 +112,12 @@ struct Atsc3SignalingImplNativeCpu : public Atsc3SignalingImpl,
     Result parseBasic(bool passed);
     Result parseDetail(bool passed);
     void clearPlp();
+    Result notifyLayout();
+
+    std::optional<Parser::Map> pendingLayout;
+    Parser::Map layoutCandidate;
+    U64 layoutFrames = 0;
+    Parser::Map layoutNotified;
 };
 
 Result Atsc3SignalingImplNativeCpu::validate() {
@@ -174,6 +181,13 @@ Result Atsc3SignalingImplNativeCpu::parseBasic(const bool passed) {
     fields.boundaryFirst = reader.read(1) != 0;
     fields.boundaryLast = reader.read(1) != 0;
     layout.publish(fields);
+    pendingLayout = Parser::Map{
+        {"subframeFftSize", fields.fftSize},
+        {"subframeGuardInterval", fields.guardInterval},
+        {"pilotPattern", fields.pilotPattern},
+        {"preambleSymbols", fields.preambleSymbols},
+        {"payloadSymbols", fields.payloadSymbols},
+    };
 
     state->timeInfo.store(timeInfo, std::memory_order_relaxed);
     state->subframeCount.store(fields.subframes, std::memory_order_relaxed);
@@ -377,6 +391,33 @@ Result Atsc3SignalingImplNativeCpu::parseDetail(const bool passed) {
     plpCodeRate.publish(Label(kCodeRates, selected->codeRate));
     plpFecType.publish(Label(kFecTypes, selected->fecType));
     plpInterleaving.publish(Label(kInterleavers, selected->timeInterleaving));
+    pendingLayout = Parser::Map{
+        {"plpModulation", Label(kModulations, selected->modulation)},
+        {"plpCodeRate", Label(kCodeRates, selected->codeRate)},
+        {"plpFecType", Label(kFecTypes, selected->fecType)},
+        {"plpInterleaving", Label(kInterleavers, selected->timeInterleaving)},
+    };
+
+    return Result::SUCCESS;
+}
+
+Result Atsc3SignalingImplNativeCpu::notifyLayout() {
+    if (!pendingLayout) {
+        layoutCandidate.clear();
+        layoutFrames = 0;
+        return Result::SUCCESS;
+    }
+
+    layoutFrames = (*pendingLayout == layoutCandidate) ? layoutFrames + 1 : 1;
+    layoutCandidate = *pendingLayout;
+    if (layoutFrames < kStableFrames || layoutCandidate == layoutNotified) {
+        return Result::SUCCESS;
+    }
+
+    for (const auto& [key, value] : layoutCandidate) {
+        JST_CHECK(notifyBlock(key, value));
+    }
+    layoutNotified = layoutCandidate;
 
     return Result::SUCCESS;
 }
@@ -414,7 +455,9 @@ bool Atsc3SignalingImplNativeCpu::passesCrc() const {
 Result Atsc3SignalingImplNativeCpu::computeSubmit() {
     const bool passed = valid.data<U8>()[0] != 0 && passesCrc();
 
-    return basic ? parseBasic(passed) : parseDetail(passed);
+    pendingLayout.reset();
+    JST_CHECK(basic ? parseBasic(passed) : parseDetail(passed));
+    return notifyLayout();
 }
 
 JST_REGISTER_MODULE(Atsc3SignalingImplNativeCpu, DeviceType::CPU, RuntimeType::NATIVE, "generic");
