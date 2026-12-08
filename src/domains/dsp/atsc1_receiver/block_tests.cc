@@ -64,7 +64,7 @@ TEST_CASE_METHOD(FlowgraphFixture,
 
             REQUIRE(flowgraph->compute() == Result::SUCCESS);
 
-            const auto& stream = viewBlock("receiver").outputs.at("stream").tensor;
+            const auto stream = viewBlock("receiver").outputs.at("stream").tensor;
             REQUIRE(stream.rank() == 1);
             REQUIRE(stream.shape(0) % kPacketBytes == 0);
             REQUIRE(stream.shape(0) / kPacketBytes >= kPacketsPerBatch);
