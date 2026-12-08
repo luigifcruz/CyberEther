@@ -45,6 +45,7 @@ class JETSTREAM_API Samurai {
         U32 binding = 0;
         U32 pushConstantOffset = 0;
         U32 cudaArgIndex = 0;
+        U32 elementAlignment = 0;
     };
 
     struct Artifact {

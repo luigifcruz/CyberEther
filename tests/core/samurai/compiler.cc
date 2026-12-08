@@ -25,6 +25,16 @@
 #include <jetstream/runtime_context_native_vulkan.hh>
 #endif
 
+#ifdef JETSTREAM_BACKEND_METAL_AVAILABLE
+#include <jetstream/backend/base.hh>
+#include <jetstream/detail/module_impl.hh>
+#include <jetstream/module.hh>
+#include <jetstream/module_context.hh>
+#include <jetstream/runtime.hh>
+#include <jetstream/runtime_context_native_metal.hh>
+#include <jetstream/scheduler_context.hh>
+#endif
+
 using namespace Jetstream;
 
 namespace {
@@ -685,3 +695,290 @@ TEST_CASE("Samurai PTX kernels run on the native CUDA runtime context",
     cudaFree(deviceOutput);
 }
 #endif
+
+TEST_CASE("Samurai MSL kernels run on the native Metal runtime context",
+          "[core][samurai][metal]") {
+#ifndef JETSTREAM_BACKEND_METAL_AVAILABLE
+    SKIP("Metal backend unavailable in this build");
+#else
+    try {
+        if (Backend::Initialize<DeviceType::Metal>({}) != Result::SUCCESS) {
+            SKIP("Metal backend unavailable on this host");
+        }
+    } catch (...) {
+        SKIP("Metal backend unavailable on this host");
+    }
+
+    constexpr U64 kElementCount = 1024;
+    Tensor input;
+    Tensor output;
+    REQUIRE(input.create(DeviceType::Metal, DataType::CF32, {kElementCount}) == Result::SUCCESS);
+    REQUIRE(output.create(DeviceType::Metal, DataType::F32, {kElementCount}) == Result::SUCCESS);
+
+    Tensor inputCpu(DeviceType::CPU, input);
+    for (U64 i = 0; i < kElementCount; ++i) {
+        inputCpu.at<CF32>(i) = CF32(static_cast<F32>(i) * 0.25f, -static_cast<F32>(i) * 0.5f);
+    }
+
+    NativeMetalRuntimeContext runtime;
+    const Samurai::SpecMap specs = {
+        {"N", kElementCount},
+        {"T", DataType::CF32},
+    };
+    REQUIRE(runtime.createKernelFromSamurai("scale_cf32", kScaleKernel, specs) == Result::SUCCESS);
+
+    const auto pool = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
+    auto* commandQueue = Backend::State<DeviceType::Metal>()->getDevice()->newCommandQueue();
+    REQUIRE(commandQueue != nullptr);
+    auto* commandBuffer = commandQueue->commandBuffer();
+    REQUIRE(commandBuffer != nullptr);
+
+    const F32 gain = 2.5f;
+    const std::vector<NativeMetalRuntimeContext::BufferBinding> buffers = {
+        NativeMetalRuntimeContext::makeBufferBinding(input, true),
+        NativeMetalRuntimeContext::makeBufferBinding(output, false),
+    };
+    REQUIRE(runtime.scheduleKernel("scale_cf32",
+                                   commandBuffer,
+                                   {(kElementCount + 255) / 256, 1, 1},
+                                   buffers,
+                                   &gain,
+                                   sizeof(gain)) == Result::SUCCESS);
+    commandBuffer->commit();
+    commandBuffer->waitUntilCompleted();
+    REQUIRE(commandBuffer->status() == MTL::CommandBufferStatusCompleted);
+
+    Tensor outputCpu(DeviceType::CPU, output);
+    for (U64 i = 0; i < kElementCount; ++i) {
+        const CF32 value = inputCpu.at<CF32>(i);
+        const F32 expected = std::hypot(value.real(), value.imag()) * gain;
+        REQUIRE(std::abs(outputCpu.at<F32>(i) - expected) < 1e-4f);
+    }
+
+    REQUIRE(runtime.destroyKernel("scale_cf32") == Result::SUCCESS);
+
+    SECTION("Software F64 helpers match CPU IEEE-754 reference on Metal") {
+        constexpr const char* kSoftF64Kernel = R"samurai(
+(kernel soft_f64_ops
+  (workgroup 64 1 1)
+  (params
+    (a       (Buf F64))
+    (b       (Buf F64))
+    (outAdd  (MutBuf F64))
+    (outSub  (MutBuf F64))
+    (outMul  (MutBuf F64))
+    (outDiv  (MutBuf F64))
+    (outSqrt (MutBuf F64))
+    (outRint (MutBuf F64))
+    (outF32  (MutBuf F32))
+    (outI64  (MutBuf I64))
+    (n       U64))
+  (let ((idx gid.x))
+    (when (< idx n)
+      (let ((va (load a idx))
+            (vb (load b idx)))
+        (store outAdd idx (+ va vb))
+        (store outSub idx (- va vb))
+        (store outMul idx (* va vb))
+        (store outDiv idx (/ va vb))
+        (store outSqrt idx (sqrt (abs va)))
+        (store outRint idx (rint va))
+        (store outF32 idx (cast F32 (+ va vb)))
+        (store outI64 idx (cast I64 (rint va)))))))
+)samurai";
+
+        const F64 qnan = std::numeric_limits<F64>::quiet_NaN();
+        const F64 inf = std::numeric_limits<F64>::infinity();
+        const F64 denorm = std::numeric_limits<F64>::denorm_min();
+        const std::vector<F64> hostA = {
+            0.0, -0.0, 1.0, -1.0, 2.5, -2.5, 3.5, -3.5,
+            123456.789012345, -98765.432109876, 1e-12, 1e12,
+            0.125, 42.75, 16.0, 0.0625,
+            qnan, inf, -inf, 1.0, 0.0, 1e308, denorm, 1e-310,
+        };
+        const std::vector<F64> hostB = {
+            1.0, 2.0, 3.0, -4.0, 1.25, -0.5, 7.0, 0.25,
+            0.000123456789, 54321.123456789, 2e-12, 0.5e12,
+            0.375, -10.25, 4.0, 0.25,
+            1.0, 2.0, inf, 0.0, 0.0, 10.0, 2.0, 2.0,
+        };
+        const U64 count = hostA.size();
+
+        Tensor a, b, outAdd, outSub, outMul, outDiv, outSqrt, outRint, outF32, outI64;
+        REQUIRE(a.create(DeviceType::Metal, DataType::F64, {count}) == Result::SUCCESS);
+        REQUIRE(b.create(DeviceType::Metal, DataType::F64, {count}) == Result::SUCCESS);
+        REQUIRE(outAdd.create(DeviceType::Metal, DataType::F64, {count}) == Result::SUCCESS);
+        REQUIRE(outSub.create(DeviceType::Metal, DataType::F64, {count}) == Result::SUCCESS);
+        REQUIRE(outMul.create(DeviceType::Metal, DataType::F64, {count}) == Result::SUCCESS);
+        REQUIRE(outDiv.create(DeviceType::Metal, DataType::F64, {count}) == Result::SUCCESS);
+        REQUIRE(outSqrt.create(DeviceType::Metal, DataType::F64, {count}) == Result::SUCCESS);
+        REQUIRE(outRint.create(DeviceType::Metal, DataType::F64, {count}) == Result::SUCCESS);
+        REQUIRE(outF32.create(DeviceType::Metal, DataType::F32, {count}) == Result::SUCCESS);
+        REQUIRE(outI64.create(DeviceType::Metal, DataType::I64, {count}) == Result::SUCCESS);
+
+        Tensor aCpu(DeviceType::CPU, a);
+        Tensor bCpu(DeviceType::CPU, b);
+        for (U64 i = 0; i < count; ++i) {
+            aCpu.at<F64>(i) = hostA[i];
+            bCpu.at<F64>(i) = hostB[i];
+        }
+
+        REQUIRE(runtime.createKernelFromSamurai("soft_f64_ops", kSoftF64Kernel) == Result::SUCCESS);
+
+        auto* f64CmdBuf = commandQueue->commandBuffer();
+        REQUIRE(f64CmdBuf != nullptr);
+        const std::vector<NativeMetalRuntimeContext::BufferBinding> f64Buffers = {
+            NativeMetalRuntimeContext::makeBufferBinding(a, true),
+            NativeMetalRuntimeContext::makeBufferBinding(b, true),
+            NativeMetalRuntimeContext::makeBufferBinding(outAdd, false),
+            NativeMetalRuntimeContext::makeBufferBinding(outSub, false),
+            NativeMetalRuntimeContext::makeBufferBinding(outMul, false),
+            NativeMetalRuntimeContext::makeBufferBinding(outDiv, false),
+            NativeMetalRuntimeContext::makeBufferBinding(outSqrt, false),
+            NativeMetalRuntimeContext::makeBufferBinding(outRint, false),
+            NativeMetalRuntimeContext::makeBufferBinding(outF32, false),
+            NativeMetalRuntimeContext::makeBufferBinding(outI64, false),
+        };
+        REQUIRE(runtime.scheduleKernel("soft_f64_ops",
+                                       f64CmdBuf,
+                                       {1, 1, 1},
+                                       f64Buffers,
+                                       &count,
+                                       sizeof(count)) == Result::SUCCESS);
+        f64CmdBuf->commit();
+        f64CmdBuf->waitUntilCompleted();
+        REQUIRE(f64CmdBuf->status() == MTL::CommandBufferStatusCompleted);
+
+        Tensor addCpu(DeviceType::CPU, outAdd);
+        Tensor subCpu(DeviceType::CPU, outSub);
+        Tensor mulCpu(DeviceType::CPU, outMul);
+        Tensor divCpu(DeviceType::CPU, outDiv);
+        Tensor sqrtCpu(DeviceType::CPU, outSqrt);
+        Tensor rintCpu(DeviceType::CPU, outRint);
+        Tensor f32Cpu(DeviceType::CPU, outF32);
+        Tensor i64Cpu(DeviceType::CPU, outI64);
+
+        auto requireFloatMatch = [](const auto actual, const auto expected) {
+            if (std::isnan(expected)) {
+                REQUIRE(std::isnan(actual));
+            } else {
+                REQUIRE(actual == expected);
+            }
+        };
+
+        for (U64 i = 0; i < count; ++i) {
+            const F64 va = hostA[i];
+            const F64 vb = hostB[i];
+            requireFloatMatch(addCpu.at<F64>(i), va + vb);
+            requireFloatMatch(subCpu.at<F64>(i), va - vb);
+            requireFloatMatch(mulCpu.at<F64>(i), va * vb);
+            requireFloatMatch(divCpu.at<F64>(i), va / vb);
+            requireFloatMatch(sqrtCpu.at<F64>(i), std::sqrt(std::abs(va)));
+            requireFloatMatch(rintCpu.at<F64>(i), std::rint(va));
+            requireFloatMatch(f32Cpu.at<F32>(i), static_cast<F32>(va + vb));
+            if (std::isfinite(va) && std::abs(va) < 1e18) {
+                REQUIRE(i64Cpu.at<I64>(i) == static_cast<I64>(std::rint(va)));
+            }
+        }
+
+        REQUIRE(runtime.destroyKernel("soft_f64_ops") == Result::SUCCESS);
+    }
+
+    SECTION("Native Metal runtime context validates pointer memory, workgroups, bindings, and offsets") {
+        constexpr const char* kPtrKernel = R"samurai(
+(kernel ptr_copy
+  (workgroup 64 1 1)
+  (params (srcs (Buf (Ptr F32))) (dsts (Buf (MutPtr F32))) (n U64))
+  (let ((idx gid.x))
+    (when (< idx n)
+      (let ((src (load srcs 0u64))
+            (dst (load dsts 0u64)))
+        (store dst idx (load src idx))))))
+)samurai";
+        REQUIRE(runtime.createKernelFromSamurai("ptr_copy", kPtrKernel) == Result::ERROR);
+
+        Samurai::ParamLayout collidingBuf{};
+        collidingBuf.name = "buf";
+        collidingBuf.dataType = DataType::F32;
+        collidingBuf.isBuffer = true;
+        collidingBuf.binding = 1;
+        REQUIRE(runtime.createKernelFromMsl("zero_wg", "kernel void k() {}", "k", {}, {0, 1, 1}, 0) == Result::ERROR);
+        REQUIRE(runtime.createKernelFromMsl("scalar_collide", "kernel void k() {}", "k", {collidingBuf}, {1, 1, 1}, 4, false, 1) == Result::ERROR);
+
+        REQUIRE(runtime.createKernelFromSamurai("scale_check", kScaleKernel, specs) == Result::SUCCESS);
+        auto* checkCmd = commandQueue->commandBuffer();
+        REQUIRE(checkCmd != nullptr);
+        NativeMetalRuntimeContext::BufferBinding badOffset = NativeMetalRuntimeContext::makeBufferBinding(input, true);
+        badOffset.offset = static_cast<U64>(badOffset.buffer->length()) + 8;
+        REQUIRE(runtime.scheduleKernel("scale_check", checkCmd, {1, 1, 1},
+                                       {badOffset, NativeMetalRuntimeContext::makeBufferBinding(output, false)},
+                                       &gain, sizeof(gain)) == Result::ERROR);
+        REQUIRE(runtime.scheduleKernel("scale_check", checkCmd, {U64(1) << 33, 1, 1},
+                                       buffers, &gain, sizeof(gain)) == Result::ERROR);
+        REQUIRE(runtime.destroyKernel("scale_check") == Result::SUCCESS);
+    }
+
+    SECTION("Native Metal runtime executes modules and handles yield cleanly") {
+        struct TestMetalConfig : public Module::Config {
+            JST_MODULE_TYPE(test_metal);
+            JST_MODULE_PARAMS();
+        };
+
+        struct TestMetalModule : public Module::Impl,
+                                 public DynamicConfig<TestMetalConfig>,
+                                 public NativeMetalRuntimeContext,
+                                 public Scheduler::Context {
+            Result submitStatus = Result::SUCCESS;
+            U64 submitCalls = 0;
+
+            Result define() override { return Result::SUCCESS; }
+            Result create() override { return Result::SUCCESS; }
+            Result computeSubmit(MTL::CommandBuffer* const& cmd) override {
+                ++submitCalls;
+                REQUIRE(cmd != nullptr);
+                return submitStatus;
+            }
+        };
+
+        auto impl = std::make_shared<TestMetalModule>();
+        auto context = std::make_shared<Module::Context>(
+            std::static_pointer_cast<Runtime::Context>(impl),
+            std::static_pointer_cast<Scheduler::Context>(impl),
+            nullptr,
+            nullptr);
+        auto stagedConfig = std::static_pointer_cast<Module::Config>(impl);
+        auto candidateConfig = std::static_pointer_cast<Module::Config>(impl->candidate());
+        auto mod = std::make_shared<Module>(DeviceType::Metal,
+                                            RuntimeType::NATIVE,
+                                            "generic",
+                                            impl,
+                                            context,
+                                            stagedConfig,
+                                            candidateConfig);
+        Parser::Map config;
+        REQUIRE(mod->create("metal_mod", config, {}) == Result::SUCCESS);
+
+        Runtime metalRuntime("metal_test", DeviceType::Metal, RuntimeType::NATIVE);
+        REQUIRE(metalRuntime.create({{"metal_mod", mod}}) == Result::SUCCESS);
+
+        std::unordered_set<std::string> skipped;
+        std::unordered_set<std::string> stalled;
+        std::unordered_set<std::string> failed;
+        REQUIRE(metalRuntime.compute({"metal_mod"}, skipped, stalled, failed) == Result::SUCCESS);
+        REQUIRE(impl->submitCalls == 1);
+        REQUIRE(failed.empty());
+        REQUIRE(stalled.empty());
+
+        impl->submitStatus = Result::YIELD;
+        REQUIRE(metalRuntime.compute({"metal_mod"}, skipped, stalled, failed) == Result::SUCCESS);
+        REQUIRE(impl->submitCalls == 2);
+        REQUIRE(stalled.contains("metal_mod"));
+        REQUIRE(failed.empty());
+
+        REQUIRE(metalRuntime.destroy() == Result::SUCCESS);
+        REQUIRE(mod->destroy() == Result::SUCCESS);
+    }
+
+    commandQueue->release();
+#endif
+}

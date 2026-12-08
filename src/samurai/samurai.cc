@@ -173,6 +173,7 @@ Result Samurai::compile(const std::string& source,
         p.isBuffer = true;
         p.isMutable = bp.isMut;
         p.binding = bp.binding;
+        p.elementAlignment = detail::samurai::IRTypeAlign(bp.elemType);
         p.cudaArgIndex = bp.cudaArgIndex;
         out.params.push_back(std::move(p));
     }
