@@ -41,6 +41,16 @@ F64 ToSeconds(const int64_t value, const FfmpegAbi::Rational base) {
     return static_cast<F64>(value) * base.num / base.den;
 }
 
+std::string CodecLabel(const char* name) {
+    std::string label = name ? name : "";
+    for (char& c : label) {
+        if (c >= 'a' && c <= 'z') {
+            c = static_cast<char>(c - 'a' + 'A');
+        }
+    }
+    return label;
+}
+
 }  // namespace
 
 struct FfmpegSession::Decoder {
@@ -319,8 +329,8 @@ void FfmpegSession::decode() {
             describe(lastError, "The stream has no supported video or audio.");
         } else {
             describe(lastError, "");
-            describe(video, hasVideo ? api.codecName(videoDecoder.codecId) : "None");
-            describe(sound, hasAudio ? api.codecName(audioDecoder.codecId) : "None");
+            describe(video, hasVideo ? CodecLabel(api.codecName(videoDecoder.codecId)) : "None");
+            describe(sound, hasAudio ? CodecLabel(api.codecName(audioDecoder.codecId)) : "None");
         }
     } else if (!stopping) {
         describe(lastError, jst::fmt::format("FFmpeg could not open the stream: {}.", config.library->errorString(result)));
@@ -536,8 +546,8 @@ void FfmpegSession::convertPicture(Decoder& decoder, FfmpegAbi::Frame& frame, Co
         const char* dynamicRange = !hdr                                  ? ""
                                    : transfer == FfmpegAbi::TransferHlg ? " HLG"
                                                                         : " HDR10";
-        describe(video, jst::fmt::format("{} {}x{} {:.2f} fps{}{}",
-                                         api.codecName(decoder.codecId),
+        describe(video, jst::fmt::format("{} {}x{} {:.2f} FPS{}{}",
+                                         CodecLabel(api.codecName(decoder.codecId)),
                                          frame.width,
                                          frame.height,
                                          1.0 / decoder.frameDuration,
@@ -601,7 +611,7 @@ void FfmpegSession::convertAudio(Decoder& decoder, const FfmpegAbi::Frame& frame
             return;
         }
         converter.resampleKey = key;
-        describe(sound, jst::fmt::format("{} {} Hz {} ch", api.codecName(decoder.codecId), rate, layout.channels));
+        describe(sound, jst::fmt::format("{} {} Hz {} Ch", CodecLabel(api.codecName(decoder.codecId)), rate, layout.channels));
     }
     api.channelLayoutUninit(&layout);
 

@@ -168,7 +168,7 @@ TEST_CASE_METHOD(FlowgraphFixture,
             REQUIRE(native());
             REQUIRE(flowgraph->notifyRecreates() == 1);
             REQUIRE(MetricLabel(*flowgraph, "service") != "None");
-            REQUIRE(MetricLabel(*flowgraph, "video").starts_with("mpeg2video"));
+            REQUIRE(MetricLabel(*flowgraph, "video").starts_with("MPEG2VIDEO"));
             REQUIRE(MetricLabel(*flowgraph, "status") == "Playing");
         }
     }

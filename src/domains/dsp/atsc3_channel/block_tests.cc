@@ -156,7 +156,7 @@ TEST_CASE_METHOD(FlowgraphFixture,
 
             INFO("Status " << MetricLabel(*flowgraph, "status"));
             REQUIRE(MetricLabel(*flowgraph, "service") == "4.1 KRON-TV");
-            REQUIRE(MetricLabel(*flowgraph, "video").starts_with("hevc 1920x1080"));
+            REQUIRE(MetricLabel(*flowgraph, "video").starts_with("HEVC 1920x1080"));
             REQUIRE(MetricLabel(*flowgraph, "status") == "Playing");
             REQUIRE(native());
             REQUIRE(flowgraph->notifyRecreates() == 1);

@@ -141,8 +141,8 @@ TEST_CASE_METHOD(FlowgraphFixture,
             REQUIRE(flowgraph->notifyRecreates() == 1);
             REQUIRE(MetricString(*flowgraph, "frames") != "0");
             REQUIRE(MetricString(*flowgraph, "status") == "Playing");
-            REQUIRE(MetricString(*flowgraph, "video").starts_with("mpeg2video 32x16"));
-            REQUIRE(MetricString(*flowgraph, "audio") == "mp2 48000 Hz 2 ch");
+            REQUIRE(MetricString(*flowgraph, "video").starts_with("MPEG2VIDEO 32x16 25.00 FPS"));
+            REQUIRE(MetricString(*flowgraph, "audio") == "MP2 48000 Hz 2 Ch");
 
             REQUIRE(flowgraph->blockDestroy("decoder", false) == Result::SUCCESS);
             REQUIRE(flowgraph->blockDestroy("reader", false) == Result::SUCCESS);
