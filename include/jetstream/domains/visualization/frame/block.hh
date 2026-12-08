@@ -14,12 +14,11 @@ struct Frame : public Block::Config {
     std::string interpolation = "nearest";
     std::string xLabel = "X (px)";
     std::string yLabel = "Y (px)";
-    bool showBoxes = true;
 
     JST_BLOCK_TYPE(frame);
     JST_BLOCK_DOMAIN("Visualization");
     JST_BLOCK_NODE_SIZE(L);
-    JST_BLOCK_PARAMS(fit, colormap, autoRange, interpolation, xLabel, yLabel, showBoxes);
+    JST_BLOCK_PARAMS(fit, colormap, autoRange, interpolation, xLabel, yLabel);
     JST_BLOCK_DESCRIPTION(
         "Frame",
         "Displays images and heat maps.",
@@ -58,8 +57,7 @@ struct Frame : public Block::Config {
         "| **Interpolation** | Nearest | Nearest, Bilinear, Bicubic | How values "
         "between pixel centers are drawn. Nearest keeps pixels sharp, and Bicubic is "
         "the smoothest. |\n"
-        "| **Boxes** | On | On, Off | Draws the boxes listed in the input's `boxes` "
-        "attribute, as in Draw Boxes. |\n"
+
         "\n"
         "## Recipes\n"
         "\n"
