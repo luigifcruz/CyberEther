@@ -281,6 +281,7 @@ Result SdrImpl::create() {
     const auto selection = Radio::Device::Selection::Parse(deviceString);
     if (selection && selection->driver == "soapy") {
         JST_CHECK(updateInterfaceConfigFormat("channels", channelsFormat(*this)));
+        JST_CHECK(updateInterfaceConfigFormat("deviceString", deviceFormat(*this)));
     }
     if (antennasDefined) {
         sizeAntennas();
@@ -326,11 +327,27 @@ Parser::Map SdrImpl::deviceFormat(const Blocks::Sdr& config) {
          Radio::Device::Label(Radio::Device::List(false, config.showAllDrivers))) {
         const auto value = device.selector();
         selectionListed = selectionListed || value == config.deviceString;
-        deviceOptions.emplace_back(Parser::Map{{"label", label}, {"value", value}});
+        deviceOptions.emplace_back(Parser::Map{{"label", label},
+                                               {"value", value},
+                                               {"name", device.name},
+                                               {"driverLabel", device.driverLabel},
+                                               {"serial", device.serial},
+                                               {"channels", Radio::Device::ReceiveChannels(value)}});
     }
     if (!selectionListed) {
-        deviceOptions.emplace_back(Parser::Map{{"label", "Configured device"},
-                                               {"value", config.deviceString}});
+        Parser::Map option{{"label", "Configured device"}, {"value", config.deviceString}};
+        if (const auto device = Radio::Device::Find(config.deviceString)) {
+            option["name"] = device->name;
+            option["driverLabel"] = device->driverLabel;
+            option["serial"] = device->serial;
+            option["channels"] = Radio::Device::ReceiveChannels(config.deviceString);
+        } else {
+            const auto selection = Radio::Device::Selection::Parse(config.deviceString);
+            option["driverLabel"] = selection ? Radio::Device::DriverLabel(selection->driver) : std::string{};
+            option["serial"] = selection ? selection->serial : std::string{};
+            option["missing"] = true;
+        }
+        deviceOptions.emplace_back(std::move(option));
     }
     return {{"type", "dropdown"}, {"options", std::move(deviceOptions)}};
 }

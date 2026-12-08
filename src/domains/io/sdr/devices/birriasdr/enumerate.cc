@@ -19,6 +19,7 @@ std::vector<Device::Info> BirriaSdr::Enumerate() {
         devices.push_back({
             .serial = serial,
             .label = jst::fmt::format("{} ({})", info.name, serial),
+            .name = info.name,
             .biasTee = false,
         });
     }

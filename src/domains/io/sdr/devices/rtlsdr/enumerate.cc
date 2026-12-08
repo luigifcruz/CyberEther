@@ -20,6 +20,7 @@ std::vector<Device::Info> RtlSdr::Enumerate() {
         devices.push_back({
             .serial = serial,
             .label = jst::fmt::format("{} ({})", name ? name : "RTL-SDR", serial),
+            .name = name ? name : "RTL-SDR",
         });
     }
     return devices;

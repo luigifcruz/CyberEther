@@ -104,6 +104,7 @@ std::optional<SoapyCatalog::Entry> SoapyCatalog::Describe(const SoapyKwargs& arg
         entry.info.serial = Selectable(serial) ? serial : Identifier(args);
     }
     entry.info.label = jst::fmt::format("{} (SoapySDR)", label);
+    entry.info.name = label;
     return entry;
 }
 
