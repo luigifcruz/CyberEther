@@ -30,10 +30,10 @@ struct KernelMeta {
 
 using KernelMap = std::unordered_map<std::string, KernelMeta>;
 
-Result RegisterKernel(KernelMap& kernels, const std::string& name, Samurai::Artifact& artifact) {
+Result RegisterKernel(KernelMap& kernels, const std::string& name, const Samurai::Artifact& artifact) {
     KernelMeta meta;
     meta.block = {artifact.workgroupSize.x, artifact.workgroupSize.y, artifact.workgroupSize.z};
-    meta.params = std::move(artifact.params);
+    meta.params = artifact.params;
     meta.pushConstantBytes = artifact.pushConstantBytes;
     for (const auto& p : meta.params) {
         if (p.isBuffer) {
@@ -99,11 +99,21 @@ SamuraiRuntimeContext<DeviceType::CUDA>::~SamuraiRuntimeContext() = default;
 Result SamuraiRuntimeContext<DeviceType::CUDA>::createKernel(const std::string& name,
                                                              const std::string& source,
                                                              const Samurai::SpecMap& specs) {
+    Samurai::Artifact artifact;
+
+    return createKernel(name, source, specs, artifact);
+}
+
+Result SamuraiRuntimeContext<DeviceType::CUDA>::createKernel(const std::string& name,
+                                                             const std::string& source,
+                                                             const Samurai::SpecMap& specs,
+                                                             Samurai::Artifact& artifact) {
     JST_CHECK(CheckKernelAbsent(pimpl->kernels, name));
 
-    Samurai::Artifact artifact;
-    JST_CHECK(createKernelFromSamurai(name, source, specs, artifact));
-    JST_CHECK(RegisterKernel(pimpl->kernels, name, artifact));
+    Samurai::Artifact compiled;
+    JST_CHECK(createKernelFromSamurai(name, source, specs, compiled));
+    JST_CHECK(RegisterKernel(pimpl->kernels, name, compiled));
+    artifact = std::move(compiled);
 
     return Result::SUCCESS;
 }
@@ -174,11 +184,21 @@ SamuraiRuntimeContext<DeviceType::Vulkan>::~SamuraiRuntimeContext() = default;
 Result SamuraiRuntimeContext<DeviceType::Vulkan>::createKernel(const std::string& name,
                                                                const std::string& source,
                                                                const Samurai::SpecMap& specs) {
+    Samurai::Artifact artifact;
+
+    return createKernel(name, source, specs, artifact);
+}
+
+Result SamuraiRuntimeContext<DeviceType::Vulkan>::createKernel(const std::string& name,
+                                                               const std::string& source,
+                                                               const Samurai::SpecMap& specs,
+                                                               Samurai::Artifact& artifact) {
     JST_CHECK(CheckKernelAbsent(pimpl->kernels, name));
 
-    Samurai::Artifact artifact;
-    JST_CHECK(createKernelFromSamurai(name, source, specs, artifact));
-    JST_CHECK(RegisterKernel(pimpl->kernels, name, artifact));
+    Samurai::Artifact compiled;
+    JST_CHECK(createKernelFromSamurai(name, source, specs, compiled));
+    JST_CHECK(RegisterKernel(pimpl->kernels, name, compiled));
+    artifact = std::move(compiled);
 
     return Result::SUCCESS;
 }
