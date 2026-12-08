@@ -75,6 +75,10 @@ Result Atsc3FrameSyncImpl::define() {
 
     JST_CHECK(defineReadout("locked", [this]() -> std::any { return locked.get(); }));
     JST_CHECK(defineReadout("carrierOffset", [this]() -> std::any { return carrierOffset.get(); }));
+    JST_CHECK(defineReadout("preambleFftSize", [this]() -> std::any { return preambleFftSize.get(); }));
+    JST_CHECK(defineReadout("preambleGuardInterval", [this]() -> std::any { return preambleGuardInterval.get(); }));
+    JST_CHECK(defineReadout("preamblePilotSpacing", [this]() -> std::any { return preamblePilotSpacing.get(); }));
+    JST_CHECK(defineReadout("l1BasicMode", [this]() -> std::any { return l1BasicMode.get(); }));
 
     return Result::SUCCESS;
 }
@@ -95,6 +99,10 @@ Result Atsc3FrameSyncImpl::create() {
 
     locked.publish(false);
     carrierOffset.publish(0.0f);
+    preambleFftSize.publish(0);
+    preambleGuardInterval.publish(0);
+    preamblePilotSpacing.publish(0);
+    l1BasicMode.publish(0);
 
     return Result::SUCCESS;
 }

@@ -37,6 +37,10 @@ struct Atsc3FrameSyncImpl : public Module::Impl, public DynamicConfig<Atsc3Frame
     std::shared_ptr<Atsc3FrameState> frameState;
     Tools::Snapshot<bool> locked{false};
     Tools::Snapshot<F32> carrierOffset{0.0f};
+    Tools::Snapshot<U64> preambleFftSize{0};
+    Tools::Snapshot<U64> preambleGuardInterval{0};
+    Tools::Snapshot<U64> preamblePilotSpacing{0};
+    Tools::Snapshot<U64> l1BasicMode{0};
 };
 
 }  // namespace Jetstream::Modules

@@ -83,13 +83,13 @@ I64 CodebookShift(const U64 value) {
     return shift;
 }
 
-std::vector<CF64> MakeBootstrap() {
+std::vector<CF64> MakeBootstrap(const std::array<U64, 3>& signaling) {
     const auto references = MakeReferences();
     std::vector<CF64> bootstrap;
     I64 shift = 0;
     for (U64 symbol = 0; symbol < 4; ++symbol) {
         if (symbol > 0) {
-            shift += CodebookShift(kSignaling[symbol - 1]);
+            shift -= CodebookShift(signaling[symbol - 1]);
         }
         std::vector<CF64> body(kBootstrapFft);
         for (U64 bin = 0; bin < kBootstrapFft; ++bin) {
@@ -122,10 +122,10 @@ struct Broadcast {
     std::vector<std::vector<CF64>> frames;
 };
 
-Broadcast MakeBroadcast() {
+Broadcast MakeBroadcast(const std::array<U64, 3>& signaling = kSignaling) {
     std::mt19937 generator(9);
     std::normal_distribution<F64> gaussian(0.0, 1.0);
-    const std::vector<CF64> bootstrap = MakeBootstrap();
+    const std::vector<CF64> bootstrap = MakeBootstrap(signaling);
 
     std::vector<CF64> clean(kLeadIn, CF64{0.0, 0.0});
     Broadcast broadcast;
@@ -257,6 +257,19 @@ TEST_CASE("Atsc3FrameSync - Bootstraps cut every frame with the right carrier of
                 REQUIRE(module->readout("carrierOffset", carrierOffset) == Result::SUCCESS);
                 REQUIRE(locked);
                 REQUIRE(std::abs(carrierOffset - static_cast<F32>(kCarrierOffset)) < 5.0f);
+
+                U64 preambleFftSize = 0;
+                U64 preambleGuardInterval = 0;
+                U64 preamblePilotSpacing = 0;
+                U64 l1BasicMode = 0;
+                REQUIRE(module->readout("preambleFftSize", preambleFftSize) == Result::SUCCESS);
+                REQUIRE(module->readout("preambleGuardInterval", preambleGuardInterval) == Result::SUCCESS);
+                REQUIRE(module->readout("preamblePilotSpacing", preamblePilotSpacing) == Result::SUCCESS);
+                REQUIRE(module->readout("l1BasicMode", l1BasicMode) == Result::SUCCESS);
+                REQUIRE(preambleFftSize == 32768);
+                REQUIRE(preambleGuardInterval == 1024);
+                REQUIRE(preamblePilotSpacing == 12);
+                REQUIRE(l1BasicMode == 1);
             }
 
             REQUIRE(matchedFrames == kFrames);
@@ -264,6 +277,84 @@ TEST_CASE("Atsc3FrameSync - Bootstraps cut every frame with the right carrier of
 
             REQUIRE(runtime.destroy() == Result::SUCCESS);
             REQUIRE(module->destroy() == Result::SUCCESS);
+        }
+    }
+}
+
+TEST_CASE("Atsc3FrameSync - Bootstraps report the preamble structure, and reserved ones report none",
+          "[modules][atsc3_frame_sync][preamble]") {
+    struct Expected {
+        U64 structure;
+        U64 fftSize;
+        U64 guardInterval;
+        U64 pilotSpacing;
+        U64 l1BasicMode;
+    };
+    const std::array<Expected, 3> cases = {{
+        {27, 8192, 1536, 4, 3},
+        {159, 32768, 4864, 3, 5},
+        {160, 0, 0, 0, 0},
+    }};
+
+    for (const auto& impl : Registry::ListAvailableModules("atsc3_frame_sync")) {
+        for (const auto& expected : cases) {
+            DYNAMIC_SECTION("Device: " << impl.device
+                            << " Runtime: " << impl.runtime
+                            << " Provider: " << impl.provider
+                            << " Structure: " << expected.structure) {
+                Tensor signal;
+                REQUIRE(signal.create(DeviceType::CPU, DataType::CF32, {kChunk}) == Result::SUCCESS);
+                TensorMap inputs;
+                inputs["signal"].requested("test", "signal");
+                inputs["signal"].tensor = signal;
+
+                std::shared_ptr<Module> module;
+                REQUIRE(Registry::BuildModule("atsc3_frame_sync", impl.device, impl.runtime, impl.provider, module) ==
+                        Result::SUCCESS);
+                REQUIRE(module->create("test", MakeConfig(), inputs) == Result::SUCCESS);
+                Runtime runtime("test", impl.device, impl.runtime);
+                REQUIRE(runtime.create({{"test", module}}) == Result::SUCCESS);
+
+                const auto play = [&](const Broadcast& broadcast) {
+                    bool locked = false;
+                    for (U64 offset = 0; offset + kChunk <= broadcast.received.size(); offset += kChunk) {
+                        std::copy(broadcast.received.begin() + static_cast<std::ptrdiff_t>(offset),
+                                  broadcast.received.begin() + static_cast<std::ptrdiff_t>(offset + kChunk),
+                                  signal.data<CF32>());
+                        std::unordered_set<std::string> skippedModules;
+                        std::unordered_set<std::string> stalledModules;
+                        std::unordered_set<std::string> failedModules;
+                        REQUIRE(runtime.compute({}, skippedModules, stalledModules, failedModules) == Result::SUCCESS);
+                        bool frameLocked = false;
+                        REQUIRE(module->readout("locked", frameLocked) == Result::SUCCESS);
+                        locked = locked || frameLocked;
+                    }
+                    REQUIRE(locked);
+                };
+
+                play(MakeBroadcast());
+                U64 initialFftSize = 0;
+                REQUIRE(module->readout("preambleFftSize", initialFftSize) == Result::SUCCESS);
+                REQUIRE(initialFftSize == 32768);
+
+                play(MakeBroadcast({0, 2, expected.structure}));
+
+                U64 fftSize = 0;
+                U64 guardInterval = 0;
+                U64 pilotSpacing = 0;
+                U64 l1BasicMode = 0;
+                REQUIRE(module->readout("preambleFftSize", fftSize) == Result::SUCCESS);
+                REQUIRE(module->readout("preambleGuardInterval", guardInterval) == Result::SUCCESS);
+                REQUIRE(module->readout("preamblePilotSpacing", pilotSpacing) == Result::SUCCESS);
+                REQUIRE(module->readout("l1BasicMode", l1BasicMode) == Result::SUCCESS);
+                REQUIRE(fftSize == expected.fftSize);
+                REQUIRE(guardInterval == expected.guardInterval);
+                REQUIRE(pilotSpacing == expected.pilotSpacing);
+                REQUIRE(l1BasicMode == expected.l1BasicMode);
+
+                REQUIRE(runtime.destroy() == Result::SUCCESS);
+                REQUIRE(module->destroy() == Result::SUCCESS);
+            }
         }
     }
 }
