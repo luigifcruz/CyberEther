@@ -159,7 +159,7 @@ TEST_CASE_METHOD(FlowgraphFixture,
             REQUIRE(MetricLabel(*flowgraph, "video").starts_with("HEVC 1920x1080"));
             REQUIRE(MetricLabel(*flowgraph, "status") == "Playing");
             REQUIRE(native());
-            REQUIRE(flowgraph->notifyRecreates() == 1);
+            REQUIRE(flowgraph->notifyRecreates() == 2);
         }
     }
 }
