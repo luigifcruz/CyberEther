@@ -137,6 +137,7 @@ Result Backend::lower(const KernelIR& ir,
 
     artifact.ptx = ctx.str();
     artifact.spirv.clear();
+    artifact.msl.clear();
 
     return Result::SUCCESS;
 }

@@ -17,6 +17,7 @@ class JETSTREAM_API Samurai {
     enum class Target : U8 {
         PTX   = 0,
         SPIRV = 1,
+        MSL   = 2,
     };
 
     using SpecValue = std::variant<
@@ -51,6 +52,7 @@ class JETSTREAM_API Samurai {
         Target target = Target::PTX;
         std::string ptx;
         std::vector<U32> spirv;
+        std::string msl;
         Extent3D<U32> workgroupSize = {1, 1, 1};
         U32 sharedMemoryBytes = 0;
         U32 pushConstantBytes = 0;

@@ -104,7 +104,7 @@ constexpr const char* kAddrFoldKernel = R"samurai(
 
 }  // namespace
 
-TEST_CASE("Samurai compiles CF32 and F32 specialized kernels to PTX and SPIR-V",
+TEST_CASE("Samurai compiles CF32 and F32 specialized kernels to PTX, SPIR-V, and MSL",
           "[core][samurai][compiler]") {
     Samurai samurai;
 
@@ -171,10 +171,98 @@ TEST_CASE("Samurai compiles CF32 and F32 specialized kernels to PTX and SPIR-V",
         REQUIRE(samurai.compile(kScaleKernel, specs, options, artifact) == Result::SUCCESS);
         REQUIRE(artifact.target == Samurai::Target::SPIRV);
         REQUIRE(artifact.ptx.empty());
+        REQUIRE(artifact.msl.empty());
         REQUIRE(artifact.spirv.size() > 20);
         REQUIRE(artifact.spirv[0] == 0x07230203u);  // SPIR-V magic
         REQUIRE(artifact.spirv[1] == 0x00010500u);  // SPIR-V 1.5
         REQUIRE(artifact.pushConstantBytes == 4);
+    }
+
+    SECTION("MSL lowering emits Metal kernel source and metadata") {
+        Samurai::Options options;
+        options.target = Samurai::Target::MSL;
+
+        Samurai::Artifact artifact;
+        REQUIRE(samurai.compile(kScaleKernel, specs, options, artifact) == Result::SUCCESS);
+        REQUIRE(artifact.target == Samurai::Target::MSL);
+        REQUIRE(artifact.ptx.empty());
+        REQUIRE(artifact.spirv.empty());
+        REQUIRE(artifact.msl.find("#include <metal_stdlib>") != std::string::npos);
+        REQUIRE(artifact.msl.find("[[host_name(\"scale_cf32\")]]") != std::string::npos);
+        REQUIRE(artifact.msl.find("kernel void _samurai_entry(") != std::string::npos);
+        REQUIRE(artifact.msl.find("float2") != std::string::npos);
+        REQUIRE(artifact.msl.find("sqrt(") != std::string::npos);
+        REQUIRE(artifact.pushConstantBytes == 4);
+    }
+}
+
+TEST_CASE("Samurai MSL lowering handles warp, intrinsics, shared memory, and pointers",
+          "[core][samurai][msl]") {
+    Samurai samurai;
+    Samurai::Options options;
+    options.target = Samurai::Target::MSL;
+
+    Samurai::Artifact artifact;
+    REQUIRE(samurai.compile(kWarpAndIntrinsicsKernel, {}, options, artifact) == Result::SUCCESS);
+    REQUIRE(artifact.usesSubgroupOps);
+    REQUIRE(artifact.sharedMemoryBytes == 32 * 4);
+    REQUIRE(artifact.msl.find("simd_shuffle(") != std::string::npos);
+    REQUIRE(artifact.msl.find("simd_ballot(") != std::string::npos);
+    REQUIRE(artifact.msl.find("popcount(") != std::string::npos);
+    REQUIRE(artifact.msl.find("threadgroup_barrier(mem_flags::mem_threadgroup);") != std::string::npos);
+    REQUIRE(artifact.msl.find("threadgroup uint32_t smem_0[32];") != std::string::npos);
+
+    SECTION("MSL keyword kernel name, packed push constants, and 64-bit/bool shfl lower cleanly") {
+        constexpr const char* kEdgeKernel = R"samurai(
+(kernel thread
+  (workgroup 32 1 1)
+  (params
+    (inU64  (Buf U64))
+    (outU64 (MutBuf U64))
+    (outB   (MutBuf U32))
+    (n      U64)
+    (tag    U32))
+  (let ((idx gid.x))
+    (when (< idx n)
+      (let ((v (shfl (load inU64 idx) 0u32))
+            (b (shfl (== tag 0u32) 0u32)))
+        (store outU64 idx v)
+        (store outB idx (select b 1u32 0u32))))))
+)samurai";
+        Samurai::Artifact edgeArtifact;
+        REQUIRE(samurai.compile(kEdgeKernel, {}, options, edgeArtifact) == Result::SUCCESS);
+        REQUIRE(edgeArtifact.pushConstantBytes == 12);
+        REQUIRE(edgeArtifact.msl.find("[[host_name(\"thread\")]]") != std::string::npos);
+        REQUIRE(edgeArtifact.msl.find("struct __attribute__((packed)) SamuraiPushConstants") != std::string::npos);
+        REQUIRE(edgeArtifact.msl.find("sizeof(SamuraiPushConstants) == 12") != std::string::npos);
+        REQUIRE(edgeArtifact.msl.find("as_type<uint2>(") != std::string::npos);
+    }
+
+    SECTION("More than 31 Metal buffer bindings are rejected") {
+        std::string src = "(kernel too_many_bufs (workgroup 32 1 1) (params (b0 (MutBuf F32)) ";
+        for (U32 i = 1; i < 31; ++i) {
+            src += "(b" + std::to_string(i) + " (Buf F32)) ";
+        }
+        src += "(n U64)) (let ((idx gid.x)) (when (< idx n) (store b0 idx (load b1 idx)))))";
+        Samurai::Artifact badArtifact;
+        REQUIRE(samurai.compile(src, {}, options, badArtifact) == Result::ERROR);
+    }
+
+    SECTION("Raw pointer load and store lower to MSL device pointer casts") {
+        constexpr const char* kPtrKernel = R"samurai(
+(kernel ptr_copy
+  (workgroup 64 1 1)
+  (params (srcs (Buf (Ptr F32))) (dsts (Buf (MutPtr F32))) (n U64))
+  (let ((idx gid.x))
+    (when (< idx n)
+      (let ((src (load srcs 0u64))
+            (dst (load dsts 0u64)))
+        (store dst idx (load src idx))))))
+)samurai";
+        Samurai::Artifact ptrArtifact;
+        REQUIRE(samurai.compile(kPtrKernel, {}, options, ptrArtifact) == Result::SUCCESS);
+        REQUIRE(ptrArtifact.msl.find("reinterpret_cast<const device float*>(") != std::string::npos);
+        REQUIRE(ptrArtifact.msl.find("reinterpret_cast<device float*>(") != std::string::npos);
     }
 }
 
@@ -462,13 +550,16 @@ TEST_CASE("Samurai output does not depend on the process locale",
           "[core][samurai][locale]") {
     const auto ptx = CompileLiterals(Samurai::Target::PTX).ptx;
     const auto spirv = CompileLiterals(Samurai::Target::SPIRV).spirv;
+    const auto msl = CompileLiterals(Samurai::Target::MSL).msl;
 
     const std::locale previous = std::locale::global(std::locale(std::locale::classic(), new CommaNumpunct));
     const auto ptxComma = CompileLiterals(Samurai::Target::PTX).ptx;
     const auto spirvComma = CompileLiterals(Samurai::Target::SPIRV).spirv;
+    const auto mslComma = CompileLiterals(Samurai::Target::MSL).msl;
     std::locale::global(previous);
     REQUIRE(ptxComma == ptx);
     REQUIRE(spirvComma == spirv);
+    REQUIRE(mslComma == msl);
 
     const std::string previousNumeric = std::setlocale(LC_NUMERIC, nullptr);
     bool commaLocale = false;
@@ -484,9 +575,11 @@ TEST_CASE("Samurai output does not depend on the process locale",
     }
     const auto ptxNumeric = CompileLiterals(Samurai::Target::PTX).ptx;
     const auto spirvNumeric = CompileLiterals(Samurai::Target::SPIRV).spirv;
+    const auto mslNumeric = CompileLiterals(Samurai::Target::MSL).msl;
     std::setlocale(LC_NUMERIC, previousNumeric.c_str());
     REQUIRE(ptxNumeric == ptx);
     REQUIRE(spirvNumeric == spirv);
+    REQUIRE(mslNumeric == msl);
 }
 
 TEST_CASE("Samurai cache and file loading work without leaking exceptions",

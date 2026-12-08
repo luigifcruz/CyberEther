@@ -775,6 +775,7 @@ Result Backend::lower(const KernelIR& ir,
     Emitter emitter;
     JST_CHECK(emitter.emit(ir, artifact.spirv));
     artifact.ptx.clear();
+    artifact.msl.clear();
 
     return Result::SUCCESS;
 }

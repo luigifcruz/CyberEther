@@ -11,6 +11,7 @@
 #include "samurai/backend.hh"
 #include "samurai/frontend.hh"
 #include "samurai/legalize.hh"
+#include "samurai/msl/backend.hh"
 #include "samurai/optimizer.hh"
 #include "samurai/ptx/backend.hh"
 #include "samurai/spirv/backend.hh"
@@ -81,6 +82,8 @@ std::unique_ptr<detail::samurai::Backend> CreateBackend(const Samurai::Target ta
             return std::make_unique<detail::samurai::Ptx::Backend>();
         case Samurai::Target::SPIRV:
             return std::make_unique<detail::samurai::Spirv::Backend>();
+        case Samurai::Target::MSL:
+            return std::make_unique<detail::samurai::Msl::Backend>();
     }
     return nullptr;
 }
