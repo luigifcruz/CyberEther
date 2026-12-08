@@ -20,7 +20,8 @@ Samurai compiles one small S-expression kernel language to PTX (CUDA) and SPIR-V
 | Reader | `src/samurai/sexpr.{hh,cc}` | `ParseSExprs(source, expressions)` |
 | Frontend (forms to IR, specs applied) | `src/samurai/frontend.{hh,cc}`, `ir.hh`, `types.hh` | `CompileToIR(source, specs, optimize, ir)` |
 | Optimizer | `src/samurai/optimizer.{hh,cc}` | `OptimizeIR(ir)` |
-| Backend interface | `src/samurai/backend.hh` | `Backend::lower(ir, options, artifact)` |
+| Legalizer | `src/samurai/legalize.{hh,cc}` | `LegalizeIR(ir, caps, changed)` |
+| Backend interface | `src/samurai/backend.hh` | `Backend::caps(options)`, `Backend::lower(ir, options, artifact)` |
 | PTX backend | `src/samurai/ptx/`: `backend`, `context`, `analysis`, `lower_arith`, `lower_control`, `lower_memory`, `lower_intrinsics`, `lower_warp` | |
 | SPIR-V backend | `src/samurai/spirv/backend.{hh,cc}`, named constants in `src/samurai/spirv/constants.hh` | |
 | Runtime loading | `src/runtime/samurai/context.cc` | `SamuraiRuntimeContext<D>` (see the `runtime` skill) |
@@ -98,9 +99,10 @@ Result OptimizeIR(KernelIR& ir);
   1. the frontend;
   2. the IR;
   3. the optimizer, when it folds;
-  4. PTX lowering, in the matching `lower_*.cc`;
-  5. SPIR-V lowering;
-  6. a test that compiles it for both targets.
+  4. the legalizer (`src/samurai/legalize.{hh,cc}`), when a target lacks it natively;
+  5. PTX lowering, in the matching `lower_*.cc` (when native on PTX);
+  6. SPIR-V lowering (when native on SPIR-V);
+  7. a test that compiles it for both targets.
 
   A feature that only one backend supports is rejected in the frontend with a clear error. It does not fail later in lowering.
 - **Format with fmt.** Use `jst::fmt::format`, never `snprintf`. Streams are fine where the sibling file already builds text with them (`Ptx::Context`).

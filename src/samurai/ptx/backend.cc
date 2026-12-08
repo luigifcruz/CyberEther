@@ -108,7 +108,18 @@ void EmitDeclarations(Context& ctx) {
     out << "\n";
 }
 
+constexpr U32 kMinDp4aSmVersion = 61;
+
 }  // namespace
+
+TargetCaps Backend::caps(const Samurai::Options& options) const {
+    return {
+        .nativeDp4a = ParseSmVersion(options.arch) >= kMinDp4aSmVersion,
+        .nativePrmt = true,
+        .nativeHypot = true,
+        .nativeFrexp = false,
+    };
+}
 
 Result Backend::lower(const KernelIR& ir,
                          const Samurai::Options& options,

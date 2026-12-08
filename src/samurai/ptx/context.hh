@@ -9,6 +9,8 @@
 
 namespace Jetstream::detail::samurai::Ptx {
 
+U32 ParseSmVersion(const std::string& arch);
+
 class Context {
  public:
     Context(const KernelIR& ir, std::string targetArch);

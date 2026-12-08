@@ -10,6 +10,8 @@
 
 #include "samurai/backend.hh"
 #include "samurai/frontend.hh"
+#include "samurai/legalize.hh"
+#include "samurai/optimizer.hh"
 #include "samurai/ptx/backend.hh"
 #include "samurai/spirv/backend.hh"
 
@@ -142,6 +144,12 @@ Result Samurai::compile(const std::string& source,
     if (!backend) {
         JST_ERROR("[SAMURAI] Unsupported compilation target.");
         return Result::ERROR;
+    }
+
+    bool legalized = false;
+    JST_CHECK(detail::samurai::LegalizeIR(ir, backend->caps(options), legalized));
+    if (options.optimize && legalized) {
+        JST_CHECK(detail::samurai::OptimizeIR(ir));
     }
 
     Artifact out;
