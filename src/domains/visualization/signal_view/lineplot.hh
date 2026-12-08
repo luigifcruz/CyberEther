@@ -73,6 +73,15 @@ inline std::string LineplotAmplitudeLabel(const F32 position,
     return jst::fmt::format("{:.0f}", rounded == 0.0 ? 0.0 : rounded);
 }
 
+inline void InitializeMaxHoldPoints(F32* maxHoldPoints,
+                                      const U64 numberOfElements) noexcept {
+    for (U64 index = 0; index < numberOfElements; ++index) {
+        const F32 x = index * 2.0f / (numberOfElements - 1) - 1.0f;
+        maxHoldPoints[(index * 2) + 0] = x;
+        maxHoldPoints[(index * 2) + 1] = -1.0f;
+    }
+}
+
 inline void InitializeLineplotPoints(F32* signalPoints,
                                      F32* maxHoldPoints,
                                      const U64 numberOfElements) noexcept {
@@ -80,9 +89,8 @@ inline void InitializeLineplotPoints(F32* signalPoints,
         const F32 x = index * 2.0f / (numberOfElements - 1) - 1.0f;
         signalPoints[(index * 2) + 0] = x;
         signalPoints[(index * 2) + 1] = 0.0f;
-        maxHoldPoints[(index * 2) + 0] = x;
-        maxHoldPoints[(index * 2) + 1] = -1.0f;
     }
+    InitializeMaxHoldPoints(maxHoldPoints, numberOfElements);
 }
 
 }  // namespace detail

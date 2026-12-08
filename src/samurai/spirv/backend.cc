@@ -640,84 +640,13 @@ class Emitter {
                 res = emitOp(spv::OpLogicalNot, tBool, {bad});
                 break;
             }
-            case OpCode::Hypot: {
-                const U32 t = getType(in.type);
-                const U32 aa = emitOp(spv::OpFMul, t, {val(in.args[0]), val(in.args[0])});
-                const U32 bb = emitOp(spv::OpFMul, t, {val(in.args[1]), val(in.args[1])});
-                const U32 s = emitOp(spv::OpFAdd, t, {aa, bb});
-                res = emitOp(spv::OpExtInst, t, {glslExt, spv::GLSL_Sqrt, s});
-                break;
-            }
-            case OpCode::FrexpFrac: {
-                const U32 tU = getType(IRType::U32);
-                const U32 tF = getType(IRType::F32);
-                const U32 u = emitOp(spv::OpBitcast, tU, {val(in.args[0])});
-                const U32 mag = emitOp(spv::OpBitwiseAnd, tU, {u, getConstU32(0x7FFFFFFFu)});
-                const U32 isZ = emitOp(spv::OpIEqual, tBool, {mag, getConstU32(0)});
-                const U32 m = emitOp(spv::OpBitwiseAnd, tU, {u, getConstU32(0x807FFFFFu)});
-                const U32 fbits = emitOp(spv::OpBitwiseOr, tU, {m, getConstU32(0x3F000000u)});
-                const U32 sel = emitOp(spv::OpSelect, tU, {isZ, getConstU32(0), fbits});
-                res = emitOp(spv::OpBitcast, tF, {sel});
-                break;
-            }
-            case OpCode::FrexpExp: {
-                const U32 tU = getType(IRType::U32);
-                const U32 tI = getType(IRType::I32);
-                const U32 u = emitOp(spv::OpBitcast, tU, {val(in.args[0])});
-                const U32 mag = emitOp(spv::OpBitwiseAnd, tU, {u, getConstU32(0x7FFFFFFFu)});
-                const U32 isZ = emitOp(spv::OpIEqual, tBool, {mag, getConstU32(0)});
-                const U32 shr = emitOp(spv::OpShiftRightLogical, tU, {mag, getConstU32(23)});
-                const U32 shrI = emitOp(spv::OpBitcast, tI, {shr});
-                const U32 exp = emitOp(spv::OpISub, tI, {shrI, getConstI32(126)});
-                res = emitOp(spv::OpSelect, tI, {isZ, getConstI32(0), exp});
-                break;
-            }
-            case OpCode::Prmt: {
-                const U32 tU = getType(IRType::U32);
-                const U32 a = val(in.args[0]);
-                const U32 b = val(in.args[1]);
-                const U32 sel = val(in.args[2]);
-                U32 acc = getConstU32(0);
-                for (U32 lane = 0; lane < 4; ++lane) {
-                    const U32 nib = emitOp(spv::OpBitwiseAnd, tU,
-                                           {emitOp(spv::OpShiftRightLogical, tU, {sel, getConstU32(lane * 4)}),
-                                            getConstU32(7)});
-                    const U32 fromB = emitOp(spv::OpUGreaterThanEqual, tBool, {nib, getConstU32(4)});
-                    const U32 src = emitOp(spv::OpSelect, tU, {fromB, b, a});
-                    const U32 bIdx = emitOp(spv::OpBitwiseAnd, tU, {nib, getConstU32(3)});
-                    const U32 sh = emitOp(spv::OpShiftLeftLogical, tU, {bIdx, getConstU32(3)});
-                    const U32 byteVal = emitOp(spv::OpBitwiseAnd, tU,
-                                               {emitOp(spv::OpShiftRightLogical, tU, {src, sh}),
-                                                getConstU32(0xFFu)});
-                    const U32 placed = emitOp(spv::OpShiftLeftLogical, tU, {byteVal, getConstU32(lane * 8)});
-                    acc = emitOp(spv::OpBitwiseOr, tU, {acc, placed});
-                }
-                res = acc;
-                break;
-            }
-            case OpCode::Dp4a: {
-                const U32 tU = getType(IRType::U32);
-                const U32 tI = getType(IRType::I32);
-                const U32 a = val(in.args[0]);
-                const U32 b = val(in.args[1]);
-                U32 acc = val(in.args[2]);
-                for (U32 lane = 0; lane < 4; ++lane) {
-                    const U32 shL = getConstU32((3 - lane) * 8);
-                    const U32 shR = getConstU32(24);
-                    const U32 aS = emitOp(spv::OpShiftRightArithmetic, tI,
-                                          {emitOp(spv::OpBitcast, tI,
-                                                  {emitOp(spv::OpShiftLeftLogical, tU, {a, shL})}),
-                                           shR});
-                    const U32 bS = emitOp(spv::OpShiftRightArithmetic, tI,
-                                          {emitOp(spv::OpBitcast, tI,
-                                                  {emitOp(spv::OpShiftLeftLogical, tU, {b, shL})}),
-                                           shR});
-                    const U32 prod = emitOp(spv::OpIMul, tI, {aS, bS});
-                    acc = emitOp(spv::OpIAdd, tI, {acc, prod});
-                }
-                res = acc;
-                break;
-            }
+            case OpCode::Hypot:
+            case OpCode::FrexpFrac:
+            case OpCode::FrexpExp:
+            case OpCode::Prmt:
+            case OpCode::Dp4a:
+                JST_ERROR("[SAMURAI] Unlegalized opcode ({}) reached SPIR-V backend.", static_cast<U32>(in.op));
+                return Result::ERROR;
             case OpCode::Shfl:
                 res = emitOp(spv::OpGroupNonUniformShuffle, getType(in.type),
                              {getConstU32(spv::ScopeSubgroup), val(in.args[0]), val(in.args[1])});
@@ -846,6 +775,7 @@ Result Backend::lower(const KernelIR& ir,
     Emitter emitter;
     JST_CHECK(emitter.emit(ir, artifact.spirv));
     artifact.ptx.clear();
+    artifact.msl.clear();
 
     return Result::SUCCESS;
 }

@@ -1,6 +1,7 @@
-if cfg_lst.get('JETSTREAM_BACKEND_CUDA_AVAILABLE', false) or cfg_lst.get('JETSTREAM_BACKEND_VULKAN_AVAILABLE', false)
+if cfg_lst.get('JETSTREAM_BACKEND_CUDA_AVAILABLE', false) or cfg_lst.get('JETSTREAM_BACKEND_VULKAN_AVAILABLE', false) or cfg_lst.get('JETSTREAM_BACKEND_METAL_AVAILABLE', false)
     cfg_lst.set('JETSTREAM_SAMURAI_AVAILABLE', true)
 
+    subdir('msl')
     subdir('ptx')
     subdir('spirv')
 
@@ -8,6 +9,7 @@ if cfg_lst.get('JETSTREAM_BACKEND_CUDA_AVAILABLE', false) or cfg_lst.get('JETSTR
         'samurai.cc',
         'sexpr.cc',
         'frontend.cc',
+        'legalize.cc',
         'optimizer.cc',
     ])
 endif

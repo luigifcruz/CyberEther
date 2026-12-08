@@ -13,6 +13,10 @@
 #include "jetstream/runtime_context_native_vulkan.hh"
 #endif
 
+#ifdef JETSTREAM_BACKEND_METAL_AVAILABLE
+#include "jetstream/runtime_context_native_metal.hh"
+#endif
+
 #include <memory>
 #include <string>
 #include <vector>
@@ -44,6 +48,7 @@ struct JETSTREAM_API SamuraiRuntimeContext<DeviceType::CUDA> : public NativeCuda
     Result destroyKernel(const std::string& name);
 
     Extent3D<U64> maxGridSize() const;
+    U64 copyAlignment() const;
 
  private:
     struct Impl;
@@ -74,6 +79,7 @@ struct JETSTREAM_API SamuraiRuntimeContext<DeviceType::Vulkan> : public NativeVu
     Result destroyKernel(const std::string& name);
 
     Extent3D<U64> maxGridSize() const;
+    U64 copyAlignment() const;
 
  private:
     struct Impl;
@@ -81,6 +87,37 @@ struct JETSTREAM_API SamuraiRuntimeContext<DeviceType::Vulkan> : public NativeVu
 };
 
 #endif  // JETSTREAM_BACKEND_VULKAN_AVAILABLE
+
+#ifdef JETSTREAM_BACKEND_METAL_AVAILABLE
+
+template<>
+struct JETSTREAM_API SamuraiRuntimeContext<DeviceType::Metal> : public NativeMetalRuntimeContext {
+ public:
+    using Handle = MTL::CommandBuffer*;
+
+    SamuraiRuntimeContext();
+    ~SamuraiRuntimeContext();
+
+    Result createKernel(const std::string& name,
+                        const std::string& source,
+                        const Samurai::SpecMap& specs = {});
+    Result scheduleKernel(const std::string& name,
+                          const Handle& handle,
+                          const Extent3D<U64>& grid,
+                          const std::vector<const Tensor*>& buffers,
+                          const void* scalars = nullptr,
+                          U32 scalarBytes = 0);
+    Result destroyKernel(const std::string& name);
+
+    Extent3D<U64> maxGridSize() const;
+    U64 copyAlignment() const;
+
+ private:
+    struct Impl;
+    std::unique_ptr<Impl> pimpl;
+};
+
+#endif  // JETSTREAM_BACKEND_METAL_AVAILABLE
 
 }  // namespace Jetstream
 

@@ -18,6 +18,23 @@
 #include <jetstream/runtime_context_native_cuda.hh>
 #endif
 
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+#include <jetstream/backend/base.hh>
+#include <jetstream/backend/devices/vulkan/helpers.hh>
+#include <jetstream/memory/tensor.hh>
+#include <jetstream/runtime_context_native_vulkan.hh>
+#endif
+
+#ifdef JETSTREAM_BACKEND_METAL_AVAILABLE
+#include <jetstream/backend/base.hh>
+#include <jetstream/detail/module_impl.hh>
+#include <jetstream/module.hh>
+#include <jetstream/module_context.hh>
+#include <jetstream/runtime.hh>
+#include <jetstream/runtime_context_native_metal.hh>
+#include <jetstream/scheduler_context.hh>
+#endif
+
 using namespace Jetstream;
 
 namespace {
@@ -97,7 +114,7 @@ constexpr const char* kAddrFoldKernel = R"samurai(
 
 }  // namespace
 
-TEST_CASE("Samurai compiles CF32 and F32 specialized kernels to PTX and SPIR-V",
+TEST_CASE("Samurai compiles CF32 and F32 specialized kernels to PTX, SPIR-V, and MSL",
           "[core][samurai][compiler]") {
     Samurai samurai;
 
@@ -164,10 +181,98 @@ TEST_CASE("Samurai compiles CF32 and F32 specialized kernels to PTX and SPIR-V",
         REQUIRE(samurai.compile(kScaleKernel, specs, options, artifact) == Result::SUCCESS);
         REQUIRE(artifact.target == Samurai::Target::SPIRV);
         REQUIRE(artifact.ptx.empty());
+        REQUIRE(artifact.msl.empty());
         REQUIRE(artifact.spirv.size() > 20);
         REQUIRE(artifact.spirv[0] == 0x07230203u);  // SPIR-V magic
         REQUIRE(artifact.spirv[1] == 0x00010500u);  // SPIR-V 1.5
         REQUIRE(artifact.pushConstantBytes == 4);
+    }
+
+    SECTION("MSL lowering emits Metal kernel source and metadata") {
+        Samurai::Options options;
+        options.target = Samurai::Target::MSL;
+
+        Samurai::Artifact artifact;
+        REQUIRE(samurai.compile(kScaleKernel, specs, options, artifact) == Result::SUCCESS);
+        REQUIRE(artifact.target == Samurai::Target::MSL);
+        REQUIRE(artifact.ptx.empty());
+        REQUIRE(artifact.spirv.empty());
+        REQUIRE(artifact.msl.find("#include <metal_stdlib>") != std::string::npos);
+        REQUIRE(artifact.msl.find("[[host_name(\"scale_cf32\")]]") != std::string::npos);
+        REQUIRE(artifact.msl.find("kernel void _samurai_entry(") != std::string::npos);
+        REQUIRE(artifact.msl.find("float2") != std::string::npos);
+        REQUIRE(artifact.msl.find("sqrt(") != std::string::npos);
+        REQUIRE(artifact.pushConstantBytes == 4);
+    }
+}
+
+TEST_CASE("Samurai MSL lowering handles warp, intrinsics, shared memory, and pointers",
+          "[core][samurai][msl]") {
+    Samurai samurai;
+    Samurai::Options options;
+    options.target = Samurai::Target::MSL;
+
+    Samurai::Artifact artifact;
+    REQUIRE(samurai.compile(kWarpAndIntrinsicsKernel, {}, options, artifact) == Result::SUCCESS);
+    REQUIRE(artifact.usesSubgroupOps);
+    REQUIRE(artifact.sharedMemoryBytes == 32 * 4);
+    REQUIRE(artifact.msl.find("simd_shuffle(") != std::string::npos);
+    REQUIRE(artifact.msl.find("simd_ballot(") != std::string::npos);
+    REQUIRE(artifact.msl.find("popcount(") != std::string::npos);
+    REQUIRE(artifact.msl.find("threadgroup_barrier(mem_flags::mem_threadgroup);") != std::string::npos);
+    REQUIRE(artifact.msl.find("threadgroup uint32_t smem_0[32];") != std::string::npos);
+
+    SECTION("MSL keyword kernel name, packed push constants, and 64-bit/bool shfl lower cleanly") {
+        constexpr const char* kEdgeKernel = R"samurai(
+(kernel thread
+  (workgroup 32 1 1)
+  (params
+    (inU64  (Buf U64))
+    (outU64 (MutBuf U64))
+    (outB   (MutBuf U32))
+    (n      U64)
+    (tag    U32))
+  (let ((idx gid.x))
+    (when (< idx n)
+      (let ((v (shfl (load inU64 idx) 0u32))
+            (b (shfl (== tag 0u32) 0u32)))
+        (store outU64 idx v)
+        (store outB idx (select b 1u32 0u32))))))
+)samurai";
+        Samurai::Artifact edgeArtifact;
+        REQUIRE(samurai.compile(kEdgeKernel, {}, options, edgeArtifact) == Result::SUCCESS);
+        REQUIRE(edgeArtifact.pushConstantBytes == 12);
+        REQUIRE(edgeArtifact.msl.find("[[host_name(\"thread\")]]") != std::string::npos);
+        REQUIRE(edgeArtifact.msl.find("struct __attribute__((packed)) SamuraiPushConstants") != std::string::npos);
+        REQUIRE(edgeArtifact.msl.find("sizeof(SamuraiPushConstants) == 12") != std::string::npos);
+        REQUIRE(edgeArtifact.msl.find("as_type<uint2>(") != std::string::npos);
+    }
+
+    SECTION("More than 31 Metal buffer bindings are rejected") {
+        std::string src = "(kernel too_many_bufs (workgroup 32 1 1) (params (b0 (MutBuf F32)) ";
+        for (U32 i = 1; i < 31; ++i) {
+            src += "(b" + std::to_string(i) + " (Buf F32)) ";
+        }
+        src += "(n U64)) (let ((idx gid.x)) (when (< idx n) (store b0 idx (load b1 idx)))))";
+        Samurai::Artifact badArtifact;
+        REQUIRE(samurai.compile(src, {}, options, badArtifact) == Result::ERROR);
+    }
+
+    SECTION("Raw pointer load and store lower to MSL device pointer casts") {
+        constexpr const char* kPtrKernel = R"samurai(
+(kernel ptr_copy
+  (workgroup 64 1 1)
+  (params (srcs (Buf (Ptr F32))) (dsts (Buf (MutPtr F32))) (n U64))
+  (let ((idx gid.x))
+    (when (< idx n)
+      (let ((src (load srcs 0u64))
+            (dst (load dsts 0u64)))
+        (store dst idx (load src idx))))))
+)samurai";
+        Samurai::Artifact ptrArtifact;
+        REQUIRE(samurai.compile(kPtrKernel, {}, options, ptrArtifact) == Result::SUCCESS);
+        REQUIRE(ptrArtifact.msl.find("reinterpret_cast<const device float*>(") != std::string::npos);
+        REQUIRE(ptrArtifact.msl.find("reinterpret_cast<device float*>(") != std::string::npos);
     }
 }
 
@@ -199,17 +304,272 @@ TEST_CASE("Samurai modular PTX lowering handles warp, intrinsics, shared memory,
     }
 }
 
+TEST_CASE("Samurai IR legalization lowers unsupported ops once before backend codegen",
+          "[core][samurai][legalize]") {
+    constexpr const char* kLegalizeKernel = R"samurai(
+(kernel legalize_ops
+  (workgroup 64 1 1)
+  (params
+    (inA    (Buf U32))
+    (inB    (Buf U32))
+    (inF    (Buf F32))
+    (inC    (Buf CF32))
+    (outU32 (MutBuf U32))
+    (outI32 (MutBuf I32))
+    (outF32 (MutBuf F32))
+    (n      U64))
+  (let ((idx gid.x))
+    (when (< idx n)
+      (let ((a (load inA idx))
+            (b (load inB idx))
+            (x (load inF idx))
+            (z (load inC idx))
+            (p (prmt a b 0x3210u32))
+            (d (dp4a p b 7i32))
+            ((fr fe) (frexp x))
+            (h (abs z)))
+        (store outU32 idx p)
+        (store outI32 idx (+ d fe))
+        (store outF32 idx (+ fr h))))))
+)samurai";
+
+    Samurai samurai;
+
+    SECTION("PTX keeps native dp4a, prmt, and hypot on sm_80 while legalizing frexp") {
+        Samurai::Options options;
+        options.target = Samurai::Target::PTX;
+        options.arch = "sm_80";
+
+        Samurai::Artifact artifact;
+        REQUIRE(samurai.compile(kLegalizeKernel, {}, options, artifact) == Result::SUCCESS);
+        REQUIRE(artifact.ptx.find("prmt.b32") != std::string::npos);
+        REQUIRE(artifact.ptx.find("dp4a.s32.s32") != std::string::npos);
+        REQUIRE(artifact.ptx.find("fma.rn.f32") != std::string::npos);
+        REQUIRE(artifact.ptx.find("sqrt.rn.f32") != std::string::npos);
+        REQUIRE(artifact.ptx.find("1056964608") != std::string::npos);
+    }
+
+    SECTION("PTX legalizes dp4a on sm_60 where the hardware instruction is unavailable") {
+        Samurai::Options options;
+        options.target = Samurai::Target::PTX;
+        options.arch = "sm_60";
+
+        Samurai::Artifact artifact;
+        REQUIRE(samurai.compile(kLegalizeKernel, {}, options, artifact) == Result::SUCCESS);
+        REQUIRE(artifact.ptx.find("prmt.b32") != std::string::npos);
+        REQUIRE(artifact.ptx.find("dp4a.s32.s32") == std::string::npos);
+    }
+
+    SECTION("SPIR-V compiles legalized ops inside loops and nested ifs") {
+        constexpr const char* kControlFlowLegalizeKernel = R"samurai(
+(kernel legalize_cf
+  (workgroup 64 1 1)
+  (params
+    (inA (Buf U32))
+    (inB (Buf U32))
+    (out (MutBuf I32))
+    (n   U64))
+  (let ((idx gid.x))
+    (when (< idx n)
+      (let ((a (load inA idx))
+            (b (load inB idx))
+            (acc 0i32))
+        (for (step 0i32 (dp4a a b 4i32))
+          (if (< step 2i32)
+            (set! acc (+ acc (dp4a (prmt a b 0x8888u32) b step)))
+            (set! acc (+ acc 1i32))))
+        (store out idx acc)))))
+)samurai";
+
+        for (const bool optimize : {true, false}) {
+            Samurai::Options options;
+            options.target = Samurai::Target::SPIRV;
+            options.optimize = optimize;
+
+            Samurai::Artifact artifact;
+            REQUIRE(samurai.compile(kLegalizeKernel, {}, options, artifact) == Result::SUCCESS);
+            REQUIRE(artifact.spirv.size() > 20);
+            REQUIRE(artifact.spirv[0] == 0x07230203u);
+
+            Samurai::Artifact cfArtifact;
+            REQUIRE(samurai.compile(kControlFlowLegalizeKernel, {}, options, cfArtifact) == Result::SUCCESS);
+            REQUIRE(cfArtifact.spirv.size() > 20);
+            REQUIRE(cfArtifact.spirv[0] == 0x07230203u);
+        }
+    }
+
+    SECTION("Legalized dp4a, prmt, frexp, and hypot match CPU reference on Vulkan") {
+#ifndef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+        SKIP("Vulkan backend unavailable in this build");
+#else
+        try {
+            if (Backend::Initialize<DeviceType::Vulkan>({}) != Result::SUCCESS) {
+                SKIP("Vulkan backend unavailable on this host");
+            }
+        } catch (...) {
+            SKIP("Vulkan backend unavailable on this host");
+        }
+
+        auto& state = Backend::State<DeviceType::Vulkan>();
+        auto device = state->getDevice();
+        auto physicalDevice = state->getPhysicalDevice();
+        auto queue = state->getComputeQueue();
+
+        VkPhysicalDeviceFeatures deviceFeatures{};
+        vkGetPhysicalDeviceFeatures(physicalDevice, &deviceFeatures);
+        const auto& deviceProps = state->getPhysicalDeviceProperties();
+        if (!deviceFeatures.shaderInt64 ||
+            deviceProps.limits.maxPerStageDescriptorStorageBuffers < 10) {
+            SKIP("Vulkan device lacks shaderInt64 or 10 storage buffer bindings");
+        }
+
+        constexpr const char* kLegalizeExecKernel = R"samurai(
+(kernel legalize_exec
+  (workgroup 64 1 1)
+  (params
+    (inA     (Buf U32))
+    (inB     (Buf U32))
+    (inSel   (Buf U32))
+    (inF     (Buf F32))
+    (inC     (Buf CF32))
+    (outPrmt (MutBuf U32))
+    (outDp4a (MutBuf I32))
+    (outFrac (MutBuf F32))
+    (outExp  (MutBuf I32))
+    (outHyp  (MutBuf F32))
+    (n       U64))
+  (let ((idx gid.x))
+    (when (< idx n)
+      (let ((a (load inA idx))
+            (b (load inB idx))
+            (sel (load inSel idx))
+            (x (load inF idx))
+            (z (load inC idx))
+            ((fr fe) (frexp x)))
+        (store outPrmt idx (prmt a b sel))
+        (store outDp4a idx (dp4a a b 7i32))
+        (store outFrac idx fr)
+        (store outExp idx fe)
+        (store outHyp idx (abs z))))))
+)samurai";
+
+        const std::vector<U32> hostA = {0x04030201u, 0x00000080u, 0xFF02FE01u, 0x12345678u};
+        const std::vector<U32> hostB = {0x08070605u, 0x01010101u, 0x01FF02FEu, 0x9ABCDEF0u};
+        const std::vector<U32> hostSel = {0x7531u, 0x8888u, 0x3210u, 0xF840u};
+        const std::vector<F32> hostF = {0.0f, 1.0f, -6.5f, 0.375f};
+        const std::vector<CF32> hostC = {CF32(3.0f, 4.0f), CF32(-5.0f, 12.0f), CF32(0.0f, 0.0f), CF32(1.5f, -2.0f)};
+        const U64 count = hostA.size();
+
+        Buffer::Config sharedCfg{};
+        sharedCfg.residency = Residency::Shared;
+
+        Tensor inA, inB, inSel, inF, inC;
+        Tensor outPrmt, outDp4a, outFrac, outExp, outHyp;
+        REQUIRE(inA.create(DeviceType::Vulkan, DataType::U32, {count}, sharedCfg) == Result::SUCCESS);
+        REQUIRE(inB.create(DeviceType::Vulkan, DataType::U32, {count}, sharedCfg) == Result::SUCCESS);
+        REQUIRE(inSel.create(DeviceType::Vulkan, DataType::U32, {count}, sharedCfg) == Result::SUCCESS);
+        REQUIRE(inF.create(DeviceType::Vulkan, DataType::F32, {count}, sharedCfg) == Result::SUCCESS);
+        REQUIRE(inC.create(DeviceType::Vulkan, DataType::CF32, {count}, sharedCfg) == Result::SUCCESS);
+        REQUIRE(outPrmt.create(DeviceType::Vulkan, DataType::U32, {count}, sharedCfg) == Result::SUCCESS);
+        REQUIRE(outDp4a.create(DeviceType::Vulkan, DataType::I32, {count}, sharedCfg) == Result::SUCCESS);
+        REQUIRE(outFrac.create(DeviceType::Vulkan, DataType::F32, {count}, sharedCfg) == Result::SUCCESS);
+        REQUIRE(outExp.create(DeviceType::Vulkan, DataType::I32, {count}, sharedCfg) == Result::SUCCESS);
+        REQUIRE(outHyp.create(DeviceType::Vulkan, DataType::F32, {count}, sharedCfg) == Result::SUCCESS);
+
+        for (U64 i = 0; i < count; ++i) {
+            inA.at<U32>(i) = hostA[i];
+            inB.at<U32>(i) = hostB[i];
+            inSel.at<U32>(i) = hostSel[i];
+            inF.at<F32>(i) = hostF[i];
+            inC.at<CF32>(i) = hostC[i];
+        }
+
+        NativeVulkanRuntimeContext runtime;
+        REQUIRE(runtime.createKernelFromSamurai("legalize_exec", kLegalizeExecKernel) == Result::SUCCESS);
+
+        const std::vector<NativeVulkanRuntimeContext::BufferBinding> buffers = {
+            NativeVulkanRuntimeContext::makeBufferBinding(inA, true),
+            NativeVulkanRuntimeContext::makeBufferBinding(inB, true),
+            NativeVulkanRuntimeContext::makeBufferBinding(inSel, true),
+            NativeVulkanRuntimeContext::makeBufferBinding(inF, true),
+            NativeVulkanRuntimeContext::makeBufferBinding(inC, true),
+            NativeVulkanRuntimeContext::makeBufferBinding(outPrmt, false),
+            NativeVulkanRuntimeContext::makeBufferBinding(outDp4a, false),
+            NativeVulkanRuntimeContext::makeBufferBinding(outFrac, false),
+            NativeVulkanRuntimeContext::makeBufferBinding(outExp, false),
+            NativeVulkanRuntimeContext::makeBufferBinding(outHyp, false),
+        };
+
+        REQUIRE(Backend::SubmitOnce(device, physicalDevice, queue, [&](VkCommandBuffer& cmd) {
+            JST_CHECK(runtime.scheduleKernel("legalize_exec", cmd, {1, 1, 1}, buffers, &count, sizeof(count)));
+
+            VkMemoryBarrier hostBarrier{};
+            hostBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            hostBarrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            hostBarrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+            vkCmdPipelineBarrier(cmd,
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 VK_PIPELINE_STAGE_HOST_BIT,
+                                 0, 1, &hostBarrier, 0, nullptr, 0, nullptr);
+            return Result::SUCCESS;
+        }) == Result::SUCCESS);
+
+        auto refPrmt = [](const U32 a, const U32 b, const U32 sel) -> U32 {
+            U32 acc = 0;
+            for (U32 lane = 0; lane < 4; ++lane) {
+                const U32 rawNib = (sel >> (lane * 4)) & 0xFu;
+                const U32 nib = rawNib & 0x7u;
+                const U32 src = (nib >= 4) ? b : a;
+                U32 byteVal = (src >> ((nib & 3) * 8)) & 0xFFu;
+                if ((rawNib & 0x8u) != 0) {
+                    byteVal = (byteVal & 0x80u) ? 0xFFu : 0x00u;
+                }
+                acc |= byteVal << (lane * 8);
+            }
+            return acc;
+        };
+
+        auto refDp4a = [](const U32 a, const U32 b, I32 acc) -> I32 {
+            for (U32 lane = 0; lane < 4; ++lane) {
+                const auto aByte = static_cast<I8>((a >> (lane * 8)) & 0xFFu);
+                const auto bByte = static_cast<I8>((b >> (lane * 8)) & 0xFFu);
+                acc += static_cast<I32>(aByte) * static_cast<I32>(bByte);
+            }
+            return acc;
+        };
+
+        for (U64 i = 0; i < count; ++i) {
+            REQUIRE(outPrmt.at<U32>(i) == refPrmt(hostA[i], hostB[i], hostSel[i]));
+            REQUIRE(outDp4a.at<I32>(i) == refDp4a(hostA[i], hostB[i], 7));
+
+            int expectedExp = 0;
+            const F32 expectedFrac = std::frexp(hostF[i], &expectedExp);
+            REQUIRE(outFrac.at<F32>(i) == expectedFrac);
+            REQUIRE(outExp.at<I32>(i) == expectedExp);
+
+            const F32 expectedHyp = std::hypot(hostC[i].real(), hostC[i].imag());
+            REQUIRE(std::abs(outHyp.at<F32>(i) - expectedHyp) < 1e-5f);
+        }
+
+        REQUIRE(runtime.destroyKernel("legalize_exec") == Result::SUCCESS);
+#endif
+    }
+}
+
 TEST_CASE("Samurai output does not depend on the process locale",
           "[core][samurai][locale]") {
     const auto ptx = CompileLiterals(Samurai::Target::PTX).ptx;
     const auto spirv = CompileLiterals(Samurai::Target::SPIRV).spirv;
+    const auto msl = CompileLiterals(Samurai::Target::MSL).msl;
 
     const std::locale previous = std::locale::global(std::locale(std::locale::classic(), new CommaNumpunct));
     const auto ptxComma = CompileLiterals(Samurai::Target::PTX).ptx;
     const auto spirvComma = CompileLiterals(Samurai::Target::SPIRV).spirv;
+    const auto mslComma = CompileLiterals(Samurai::Target::MSL).msl;
     std::locale::global(previous);
     REQUIRE(ptxComma == ptx);
     REQUIRE(spirvComma == spirv);
+    REQUIRE(mslComma == msl);
 
     const std::string previousNumeric = std::setlocale(LC_NUMERIC, nullptr);
     bool commaLocale = false;
@@ -225,9 +585,11 @@ TEST_CASE("Samurai output does not depend on the process locale",
     }
     const auto ptxNumeric = CompileLiterals(Samurai::Target::PTX).ptx;
     const auto spirvNumeric = CompileLiterals(Samurai::Target::SPIRV).spirv;
+    const auto mslNumeric = CompileLiterals(Samurai::Target::MSL).msl;
     std::setlocale(LC_NUMERIC, previousNumeric.c_str());
     REQUIRE(ptxNumeric == ptx);
     REQUIRE(spirvNumeric == spirv);
+    REQUIRE(mslNumeric == msl);
 }
 
 TEST_CASE("Samurai cache and file loading work without leaking exceptions",
@@ -333,3 +695,290 @@ TEST_CASE("Samurai PTX kernels run on the native CUDA runtime context",
     cudaFree(deviceOutput);
 }
 #endif
+
+TEST_CASE("Samurai MSL kernels run on the native Metal runtime context",
+          "[core][samurai][metal]") {
+#ifndef JETSTREAM_BACKEND_METAL_AVAILABLE
+    SKIP("Metal backend unavailable in this build");
+#else
+    try {
+        if (Backend::Initialize<DeviceType::Metal>({}) != Result::SUCCESS) {
+            SKIP("Metal backend unavailable on this host");
+        }
+    } catch (...) {
+        SKIP("Metal backend unavailable on this host");
+    }
+
+    constexpr U64 kElementCount = 1024;
+    Tensor input;
+    Tensor output;
+    REQUIRE(input.create(DeviceType::Metal, DataType::CF32, {kElementCount}) == Result::SUCCESS);
+    REQUIRE(output.create(DeviceType::Metal, DataType::F32, {kElementCount}) == Result::SUCCESS);
+
+    Tensor inputCpu(DeviceType::CPU, input);
+    for (U64 i = 0; i < kElementCount; ++i) {
+        inputCpu.at<CF32>(i) = CF32(static_cast<F32>(i) * 0.25f, -static_cast<F32>(i) * 0.5f);
+    }
+
+    NativeMetalRuntimeContext runtime;
+    const Samurai::SpecMap specs = {
+        {"N", kElementCount},
+        {"T", DataType::CF32},
+    };
+    REQUIRE(runtime.createKernelFromSamurai("scale_cf32", kScaleKernel, specs) == Result::SUCCESS);
+
+    const auto pool = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
+    auto* commandQueue = Backend::State<DeviceType::Metal>()->getDevice()->newCommandQueue();
+    REQUIRE(commandQueue != nullptr);
+    auto* commandBuffer = commandQueue->commandBuffer();
+    REQUIRE(commandBuffer != nullptr);
+
+    const F32 gain = 2.5f;
+    const std::vector<NativeMetalRuntimeContext::BufferBinding> buffers = {
+        NativeMetalRuntimeContext::makeBufferBinding(input, true),
+        NativeMetalRuntimeContext::makeBufferBinding(output, false),
+    };
+    REQUIRE(runtime.scheduleKernel("scale_cf32",
+                                   commandBuffer,
+                                   {(kElementCount + 255) / 256, 1, 1},
+                                   buffers,
+                                   &gain,
+                                   sizeof(gain)) == Result::SUCCESS);
+    commandBuffer->commit();
+    commandBuffer->waitUntilCompleted();
+    REQUIRE(commandBuffer->status() == MTL::CommandBufferStatusCompleted);
+
+    Tensor outputCpu(DeviceType::CPU, output);
+    for (U64 i = 0; i < kElementCount; ++i) {
+        const CF32 value = inputCpu.at<CF32>(i);
+        const F32 expected = std::hypot(value.real(), value.imag()) * gain;
+        REQUIRE(std::abs(outputCpu.at<F32>(i) - expected) < 1e-4f);
+    }
+
+    REQUIRE(runtime.destroyKernel("scale_cf32") == Result::SUCCESS);
+
+    SECTION("Software F64 helpers match CPU IEEE-754 reference on Metal") {
+        constexpr const char* kSoftF64Kernel = R"samurai(
+(kernel soft_f64_ops
+  (workgroup 64 1 1)
+  (params
+    (a       (Buf F64))
+    (b       (Buf F64))
+    (outAdd  (MutBuf F64))
+    (outSub  (MutBuf F64))
+    (outMul  (MutBuf F64))
+    (outDiv  (MutBuf F64))
+    (outSqrt (MutBuf F64))
+    (outRint (MutBuf F64))
+    (outF32  (MutBuf F32))
+    (outI64  (MutBuf I64))
+    (n       U64))
+  (let ((idx gid.x))
+    (when (< idx n)
+      (let ((va (load a idx))
+            (vb (load b idx)))
+        (store outAdd idx (+ va vb))
+        (store outSub idx (- va vb))
+        (store outMul idx (* va vb))
+        (store outDiv idx (/ va vb))
+        (store outSqrt idx (sqrt (abs va)))
+        (store outRint idx (rint va))
+        (store outF32 idx (cast F32 (+ va vb)))
+        (store outI64 idx (cast I64 (rint va)))))))
+)samurai";
+
+        const F64 qnan = std::numeric_limits<F64>::quiet_NaN();
+        const F64 inf = std::numeric_limits<F64>::infinity();
+        const F64 denorm = std::numeric_limits<F64>::denorm_min();
+        const std::vector<F64> hostA = {
+            0.0, -0.0, 1.0, -1.0, 2.5, -2.5, 3.5, -3.5,
+            123456.789012345, -98765.432109876, 1e-12, 1e12,
+            0.125, 42.75, 16.0, 0.0625,
+            qnan, inf, -inf, 1.0, 0.0, 1e308, denorm, 1e-310,
+        };
+        const std::vector<F64> hostB = {
+            1.0, 2.0, 3.0, -4.0, 1.25, -0.5, 7.0, 0.25,
+            0.000123456789, 54321.123456789, 2e-12, 0.5e12,
+            0.375, -10.25, 4.0, 0.25,
+            1.0, 2.0, inf, 0.0, 0.0, 10.0, 2.0, 2.0,
+        };
+        const U64 count = hostA.size();
+
+        Tensor a, b, outAdd, outSub, outMul, outDiv, outSqrt, outRint, outF32, outI64;
+        REQUIRE(a.create(DeviceType::Metal, DataType::F64, {count}) == Result::SUCCESS);
+        REQUIRE(b.create(DeviceType::Metal, DataType::F64, {count}) == Result::SUCCESS);
+        REQUIRE(outAdd.create(DeviceType::Metal, DataType::F64, {count}) == Result::SUCCESS);
+        REQUIRE(outSub.create(DeviceType::Metal, DataType::F64, {count}) == Result::SUCCESS);
+        REQUIRE(outMul.create(DeviceType::Metal, DataType::F64, {count}) == Result::SUCCESS);
+        REQUIRE(outDiv.create(DeviceType::Metal, DataType::F64, {count}) == Result::SUCCESS);
+        REQUIRE(outSqrt.create(DeviceType::Metal, DataType::F64, {count}) == Result::SUCCESS);
+        REQUIRE(outRint.create(DeviceType::Metal, DataType::F64, {count}) == Result::SUCCESS);
+        REQUIRE(outF32.create(DeviceType::Metal, DataType::F32, {count}) == Result::SUCCESS);
+        REQUIRE(outI64.create(DeviceType::Metal, DataType::I64, {count}) == Result::SUCCESS);
+
+        Tensor aCpu(DeviceType::CPU, a);
+        Tensor bCpu(DeviceType::CPU, b);
+        for (U64 i = 0; i < count; ++i) {
+            aCpu.at<F64>(i) = hostA[i];
+            bCpu.at<F64>(i) = hostB[i];
+        }
+
+        REQUIRE(runtime.createKernelFromSamurai("soft_f64_ops", kSoftF64Kernel) == Result::SUCCESS);
+
+        auto* f64CmdBuf = commandQueue->commandBuffer();
+        REQUIRE(f64CmdBuf != nullptr);
+        const std::vector<NativeMetalRuntimeContext::BufferBinding> f64Buffers = {
+            NativeMetalRuntimeContext::makeBufferBinding(a, true),
+            NativeMetalRuntimeContext::makeBufferBinding(b, true),
+            NativeMetalRuntimeContext::makeBufferBinding(outAdd, false),
+            NativeMetalRuntimeContext::makeBufferBinding(outSub, false),
+            NativeMetalRuntimeContext::makeBufferBinding(outMul, false),
+            NativeMetalRuntimeContext::makeBufferBinding(outDiv, false),
+            NativeMetalRuntimeContext::makeBufferBinding(outSqrt, false),
+            NativeMetalRuntimeContext::makeBufferBinding(outRint, false),
+            NativeMetalRuntimeContext::makeBufferBinding(outF32, false),
+            NativeMetalRuntimeContext::makeBufferBinding(outI64, false),
+        };
+        REQUIRE(runtime.scheduleKernel("soft_f64_ops",
+                                       f64CmdBuf,
+                                       {1, 1, 1},
+                                       f64Buffers,
+                                       &count,
+                                       sizeof(count)) == Result::SUCCESS);
+        f64CmdBuf->commit();
+        f64CmdBuf->waitUntilCompleted();
+        REQUIRE(f64CmdBuf->status() == MTL::CommandBufferStatusCompleted);
+
+        Tensor addCpu(DeviceType::CPU, outAdd);
+        Tensor subCpu(DeviceType::CPU, outSub);
+        Tensor mulCpu(DeviceType::CPU, outMul);
+        Tensor divCpu(DeviceType::CPU, outDiv);
+        Tensor sqrtCpu(DeviceType::CPU, outSqrt);
+        Tensor rintCpu(DeviceType::CPU, outRint);
+        Tensor f32Cpu(DeviceType::CPU, outF32);
+        Tensor i64Cpu(DeviceType::CPU, outI64);
+
+        auto requireFloatMatch = [](const auto actual, const auto expected) {
+            if (std::isnan(expected)) {
+                REQUIRE(std::isnan(actual));
+            } else {
+                REQUIRE(actual == expected);
+            }
+        };
+
+        for (U64 i = 0; i < count; ++i) {
+            const F64 va = hostA[i];
+            const F64 vb = hostB[i];
+            requireFloatMatch(addCpu.at<F64>(i), va + vb);
+            requireFloatMatch(subCpu.at<F64>(i), va - vb);
+            requireFloatMatch(mulCpu.at<F64>(i), va * vb);
+            requireFloatMatch(divCpu.at<F64>(i), va / vb);
+            requireFloatMatch(sqrtCpu.at<F64>(i), std::sqrt(std::abs(va)));
+            requireFloatMatch(rintCpu.at<F64>(i), std::rint(va));
+            requireFloatMatch(f32Cpu.at<F32>(i), static_cast<F32>(va + vb));
+            if (std::isfinite(va) && std::abs(va) < 1e18) {
+                REQUIRE(i64Cpu.at<I64>(i) == static_cast<I64>(std::rint(va)));
+            }
+        }
+
+        REQUIRE(runtime.destroyKernel("soft_f64_ops") == Result::SUCCESS);
+    }
+
+    SECTION("Native Metal runtime context validates pointer memory, workgroups, bindings, and offsets") {
+        constexpr const char* kPtrKernel = R"samurai(
+(kernel ptr_copy
+  (workgroup 64 1 1)
+  (params (srcs (Buf (Ptr F32))) (dsts (Buf (MutPtr F32))) (n U64))
+  (let ((idx gid.x))
+    (when (< idx n)
+      (let ((src (load srcs 0u64))
+            (dst (load dsts 0u64)))
+        (store dst idx (load src idx))))))
+)samurai";
+        REQUIRE(runtime.createKernelFromSamurai("ptr_copy", kPtrKernel) == Result::ERROR);
+
+        Samurai::ParamLayout collidingBuf{};
+        collidingBuf.name = "buf";
+        collidingBuf.dataType = DataType::F32;
+        collidingBuf.isBuffer = true;
+        collidingBuf.binding = 1;
+        REQUIRE(runtime.createKernelFromMsl("zero_wg", "kernel void k() {}", "k", {}, {0, 1, 1}, 0) == Result::ERROR);
+        REQUIRE(runtime.createKernelFromMsl("scalar_collide", "kernel void k() {}", "k", {collidingBuf}, {1, 1, 1}, 4, false, 1) == Result::ERROR);
+
+        REQUIRE(runtime.createKernelFromSamurai("scale_check", kScaleKernel, specs) == Result::SUCCESS);
+        auto* checkCmd = commandQueue->commandBuffer();
+        REQUIRE(checkCmd != nullptr);
+        NativeMetalRuntimeContext::BufferBinding badOffset = NativeMetalRuntimeContext::makeBufferBinding(input, true);
+        badOffset.offset = static_cast<U64>(badOffset.buffer->length()) + 8;
+        REQUIRE(runtime.scheduleKernel("scale_check", checkCmd, {1, 1, 1},
+                                       {badOffset, NativeMetalRuntimeContext::makeBufferBinding(output, false)},
+                                       &gain, sizeof(gain)) == Result::ERROR);
+        REQUIRE(runtime.scheduleKernel("scale_check", checkCmd, {U64(1) << 33, 1, 1},
+                                       buffers, &gain, sizeof(gain)) == Result::ERROR);
+        REQUIRE(runtime.destroyKernel("scale_check") == Result::SUCCESS);
+    }
+
+    SECTION("Native Metal runtime executes modules and handles yield cleanly") {
+        struct TestMetalConfig : public Module::Config {
+            JST_MODULE_TYPE(test_metal);
+            JST_MODULE_PARAMS();
+        };
+
+        struct TestMetalModule : public Module::Impl,
+                                 public DynamicConfig<TestMetalConfig>,
+                                 public NativeMetalRuntimeContext,
+                                 public Scheduler::Context {
+            Result submitStatus = Result::SUCCESS;
+            U64 submitCalls = 0;
+
+            Result define() override { return Result::SUCCESS; }
+            Result create() override { return Result::SUCCESS; }
+            Result computeSubmit(MTL::CommandBuffer* const& cmd) override {
+                ++submitCalls;
+                REQUIRE(cmd != nullptr);
+                return submitStatus;
+            }
+        };
+
+        auto impl = std::make_shared<TestMetalModule>();
+        auto context = std::make_shared<Module::Context>(
+            std::static_pointer_cast<Runtime::Context>(impl),
+            std::static_pointer_cast<Scheduler::Context>(impl),
+            nullptr,
+            nullptr);
+        auto stagedConfig = std::static_pointer_cast<Module::Config>(impl);
+        auto candidateConfig = std::static_pointer_cast<Module::Config>(impl->candidate());
+        auto mod = std::make_shared<Module>(DeviceType::Metal,
+                                            RuntimeType::NATIVE,
+                                            "generic",
+                                            impl,
+                                            context,
+                                            stagedConfig,
+                                            candidateConfig);
+        Parser::Map config;
+        REQUIRE(mod->create("metal_mod", config, {}) == Result::SUCCESS);
+
+        Runtime metalRuntime("metal_test", DeviceType::Metal, RuntimeType::NATIVE);
+        REQUIRE(metalRuntime.create({{"metal_mod", mod}}) == Result::SUCCESS);
+
+        std::unordered_set<std::string> skipped;
+        std::unordered_set<std::string> stalled;
+        std::unordered_set<std::string> failed;
+        REQUIRE(metalRuntime.compute({"metal_mod"}, skipped, stalled, failed) == Result::SUCCESS);
+        REQUIRE(impl->submitCalls == 1);
+        REQUIRE(failed.empty());
+        REQUIRE(stalled.empty());
+
+        impl->submitStatus = Result::YIELD;
+        REQUIRE(metalRuntime.compute({"metal_mod"}, skipped, stalled, failed) == Result::SUCCESS);
+        REQUIRE(impl->submitCalls == 2);
+        REQUIRE(stalled.contains("metal_mod"));
+        REQUIRE(failed.empty());
+
+        REQUIRE(metalRuntime.destroy() == Result::SUCCESS);
+        REQUIRE(mod->destroy() == Result::SUCCESS);
+    }
+
+    commandQueue->release();
+#endif
+}

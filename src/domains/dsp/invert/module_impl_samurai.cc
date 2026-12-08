@@ -192,5 +192,8 @@ JST_REGISTER_MODULE(InvertImplSamurai<DeviceType::CUDA>, DeviceType::CUDA, Runti
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
 JST_REGISTER_MODULE(InvertImplSamurai<DeviceType::Vulkan>, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
+#ifdef JETSTREAM_BACKEND_METAL_AVAILABLE
+JST_REGISTER_MODULE(InvertImplSamurai<DeviceType::Metal>, DeviceType::Metal, RuntimeType::NATIVE, "samurai");
+#endif
 
 }  // namespace Jetstream::Modules

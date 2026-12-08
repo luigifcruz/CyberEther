@@ -19,6 +19,8 @@ Metal::Metal(const Config& config) : config(config) {
 
     // Import generic information.
     info = NS::ProcessInfo::processInfo();
+    maxThreadsPerThreadgroup = device->maxThreadsPerThreadgroup();
+    maxThreadgroupMemoryLength = static_cast<U64>(device->maxThreadgroupMemoryLength());
 
     // Signal device is available.
 
@@ -92,6 +94,14 @@ PhysicalDeviceType Metal::getPhysicalDeviceType() const {
 #endif
 
     return deviceType;
+}
+
+MTL::Size Metal::getMaxThreadsPerThreadgroup() const {
+    return maxThreadsPerThreadgroup;
+}
+
+U64 Metal::getMaxThreadgroupMemoryLength() const {
+    return maxThreadgroupMemoryLength;
 }
 
 }  // namespace Jetstream::Backend

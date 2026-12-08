@@ -94,8 +94,17 @@ struct DuplicateImplSamurai : public DuplicateImpl,
     Tensor strideTensor;
     Samurai::SpecMap specs;
 
+    bool requiresKernelFor(const Tensor& tensor) const;
     Result createTables();
 };
+
+template<DeviceType D>
+bool DuplicateImplSamurai<D>::requiresKernelFor(const Tensor& tensor) const {
+    const U64 alignment = this->copyAlignment();
+    return !tensor.contiguous() ||
+           tensor.sizeBytes() != tensor.buffer().sizeBytes() ||
+           (alignment > 1 && (tensor.sizeBytes() % alignment != 0));
+}
 
 template<DeviceType D>
 Result DuplicateImplSamurai<D>::validate() {
@@ -105,8 +114,7 @@ Result DuplicateImplSamurai<D>::validate() {
     if (inputs().contains("buffer")) {
         const Tensor& inputTensor = inputs().at("buffer").tensor;
         const bool needsKernel = inputTensor.validShape() && inputTensor.size() > 0 &&
-                                 !(inputTensor.contiguous() &&
-                                   inputTensor.sizeBytes() == inputTensor.buffer().sizeBytes());
+                                 requiresKernelFor(inputTensor);
         const U64 blockCount = inputTensor.size() / kThreadsPerBlock +
                                (inputTensor.size() % kThreadsPerBlock != 0);
         if (needsKernel && blockCount > this->maxGridSize().x) {
@@ -174,7 +182,7 @@ Result DuplicateImplSamurai<D>::create() {
 
 template<DeviceType D>
 Result DuplicateImplSamurai<D>::createTables() {
-    requiresKernel = !(input.contiguous() && input.sizeBytes() == input.buffer().sizeBytes());
+    requiresKernel = requiresKernelFor(input);
 
     if (!requiresKernel) {
         return Result::SUCCESS;
@@ -262,6 +270,9 @@ JST_REGISTER_MODULE(DuplicateImplSamurai<DeviceType::CUDA>, DeviceType::CUDA, Ru
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
 JST_REGISTER_MODULE(DuplicateImplSamurai<DeviceType::Vulkan>, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
+#endif
+#ifdef JETSTREAM_BACKEND_METAL_AVAILABLE
+JST_REGISTER_MODULE(DuplicateImplSamurai<DeviceType::Metal>, DeviceType::Metal, RuntimeType::NATIVE, "samurai");
 #endif
 
 }  // namespace Jetstream::Modules

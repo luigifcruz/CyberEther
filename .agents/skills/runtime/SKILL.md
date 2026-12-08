@@ -22,13 +22,13 @@ There is one pair per device, and each pair only knows itself. A provider (Samur
 |---|---|
 | Public runtime API, `RuntimeType` | `include/jetstream/runtime.hh` |
 | Context base (`Runtime::Context`, `Diagnostic`) | `include/jetstream/runtime_context.hh` |
-| Device contexts | `include/jetstream/runtime_context_native_{cpu,cuda,vulkan}.hh`, `runtime_context_python.hh`, `runtime_context_samurai.hh` |
+| Device contexts | `include/jetstream/runtime_context_native_{cpu,cuda,vulkan,metal}.hh`, `runtime_context_python.hh`, `runtime_context_samurai.hh` |
 | `Runtime::Impl` base | `include/jetstream/detail/runtime_impl.hh` |
 | Factory switch | `src/runtime/runtime.cc` |
 | Device runtime | `src/runtime/native/<device>/impl.cc` |
 | Device context | `src/runtime/native/<device>/context.cc` |
 | Provider context | `include/jetstream/runtime_context_samurai.hh`, `src/runtime/samurai/context.cc` |
-| Shared loop helpers (`hasSkippedInputs`, ...) | `include/jetstream/detail/runtime_impl.hh`, `src/runtime/helpers.hh` |
+| Shared loop helpers (`hasSkippedInputs`, ...) | `include/jetstream/detail/runtime_impl.hh`, `src/runtime/runtime.cc` |
 | Tests | `tests/core/runtime/` |
 
 ## Shape
@@ -83,10 +83,10 @@ Every runtime's `compute()` shares the same per-module logic:
 
 Timing depends on the kind of runtime:
 - **Synchronous runtimes** (CPU, Python) call the parameterless `computeSubmit()`, measure wall-clock time around it, and call `module->recordCycle(...)` right away. There is no device wait.
-- **GPU runtimes** (CUDA, Vulkan):
-  1. record a device start marker (an event or a timestamp query) before each submit, and an end marker after it;
-  2. wait once for the device, after all submissions. This is the only synchronization point;
-  3. read each executed module's own elapsed time and call `module->recordCycle(elapsedMs, skippedModules.contains(name))`.
+- **GPU runtimes** (CUDA, Vulkan, Metal):
+  1. submit each module's work (CUDA records start/end events for executed submits; Vulkan writes start/end timestamp queries when a query pool is available and has room, and drains any pending prior submission before submitting new work; Metal commits a command buffer per submitted module unless `computeSubmit` fails);
+  2. wait once for the device after all submissions (on Metal, wait on the last committed command buffer);
+  3. read each executed module's own elapsed time (CUDA/Vulkan markers with an averaged wall-time fallback if Vulkan timestamps are unavailable, or `GPUStartTime()`/`GPUEndTime()` on each Metal command buffer) and call `module->recordCycle(elapsedMs, skippedModules.contains(name))`.
 
 The runtime uses short section comments (`// Create stream.`, `// Register timings.`), like its siblings.
 
@@ -121,6 +121,7 @@ struct NativeCudaRuntimeContext : Runtime::Context {
 | `NativeCpuRuntimeContext` | `computeSubmit()` |
 | `NativeCudaRuntimeContext` | `computeSubmit(const cudaStream_t& stream)` |
 | `NativeVulkanRuntimeContext` | `computeSubmit(const VkCommandBuffer& commandBuffer)` |
+| `NativeMetalRuntimeContext` | `computeSubmit(MTL::CommandBuffer* const& commandBuffer)` |
 
 ### Provider context (Samurai)
 
@@ -152,6 +153,7 @@ struct JETSTREAM_API SamuraiRuntimeContext<DeviceType::CUDA> : public NativeCuda
 };
 
 // SamuraiRuntimeContext<DeviceType::Vulkan> : public NativeVulkanRuntimeContext, with Handle = VkCommandBuffer.
+// SamuraiRuntimeContext<DeviceType::Metal>  : public NativeMetalRuntimeContext,  with Handle = MTL::CommandBuffer*.
 ```
 
 The submit hook is inherited from the native context, `computeSubmit(const Handle& handle)`. The module side is in the `module` skill.
@@ -175,7 +177,7 @@ The submit hook is inherited from the native context, `computeSubmit(const Handl
 - **Kernel registries behave the same everywhere.**
   - `createKernel` on an existing name, `scheduleKernel` on an unknown name, and `destroyKernel` on an unknown name all log `"Kernel name '{}' doesn't exist."` (or "already exists") and return `Result::ERROR`.
   - A module guards its own `destroyKernel` with a created flag. It does not rely on a silent no-op.
-- **Timing is measured per module.** Use device events or timestamps around each submit. Never split a total evenly across modules.
+- **Timing is measured per module.** Use device events, timestamp queries, or per-command-buffer GPU timestamps (`GPUStartTime()`/`GPUEndTime()` on Metal). Only fall back to averaged wall time when hardware timestamps are unavailable (as Vulkan does).
 - **Error messages keep their detail.** The incompatibility error names the module and its target: `"Module '{}' is incompatible (DeviceType::{}, RuntimeType::{})."`.
 - **Cleanup on partial create.** On failure in `create()`, deinitialize the modules already initialized, then `destroy()`, as the CUDA runtime does with `cleanupModule` and `cleanupRuntime`.
 - **Backend state through the backend.** Use `Backend::State<D>()->activate()`, the queue helpers and the cached properties. Never lock a queue mutex by hand, and never re-query what the backend caches.
@@ -197,7 +199,7 @@ The submit hook is inherited from the native context, `computeSubmit(const Handl
 ## Checklist
 
 - [ ] `Runtime::Impl` subclass with `create`, `destroy`, `compute`, a factory, and the switch in `runtime.cc`.
-- [ ] `compute` follows the shared per-module logic. GPU runtimes wait once and time each module on the device. Synchronous runtimes time each call.
+- [ ] `compute` follows the shared per-module logic. GPU runtimes wait once after submitting (draining any pending prior work first if needed) and time each module on the device when timestamps are available. Synchronous runtimes time each call.
 - [ ] The context has a typed submit hook, and the kernel registry errors on unknown names.
 - [ ] No cast to another runtime's context. Providers are `<Provider>RuntimeContext<D>` over the native context.
 - [ ] Tags, locals and members match the siblings.

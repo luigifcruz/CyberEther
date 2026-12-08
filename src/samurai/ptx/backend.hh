@@ -7,6 +7,8 @@ namespace Jetstream::detail::samurai::Ptx {
 
 class Backend final : public samurai::Backend {
  public:
+    TargetCaps caps(const Samurai::Options& options) const override;
+
     Result lower(const KernelIR& ir,
                  const Samurai::Options& options,
                  Samurai::Artifact& artifact) override;
