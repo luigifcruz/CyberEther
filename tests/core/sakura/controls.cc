@@ -360,6 +360,36 @@ TEST_CASE("Combo opens a dropdown below itself and reports the chosen option", "
     CHECK_FALSE(batchedHost.popups.interactiveAt({150.0f, 150.0f}));
 }
 
+TEST_CASE("Combo dropdowns cast a soft shadow past the bottom of their panel", "[core][sakura][controls]") {
+    const Scene scene;
+    Sakura::Combo combo;
+    combo.update({.id = "shadow", .options = {"alpha", "beta", "gamma"}, .value = "alpha"});
+    LayerSlot mount;
+    mount.hold(combo, {100.0f, 100.0f, 200.0f, 25.0f});
+    LayerHost host({&mount});
+    host.place(scene.ctx, kScreen);
+    host.click(150.0f, 112.0f);
+    host.place(scene.ctx, kScreen);
+    REQUIRE(host.popups.interactiveAt({299.0f, 209.0f}));
+
+    std::optional<Rect> shadow;
+    std::optional<Rect> visible;
+    for (auto* box : Find<Sakura::Box>(host.popups)) {
+        if (box->config().softness > 0.0f && !box->config().instances.empty()) {
+            shadow = box->config().instances.front().rect;
+            visible = Peek::Clip(*box);
+            if (const auto own = box->config().clip) {
+                visible = Sakura::Intersect(*visible, *own);
+            }
+        }
+    }
+    REQUIRE(shadow.has_value());
+    CHECK(shadow->bottom() > 210.0f);
+    CHECK(shadow->x < 100.0f);
+    CHECK(visible->bottom() > 210.0f);
+    CHECK(visible->x < 100.0f);
+}
+
 TEST_CASE("Combo closes its dropdown on a second click and stays shut while disabled",
           "[core][sakura][controls]") {
     const Scene scene;

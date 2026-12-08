@@ -155,6 +155,7 @@ struct DeviceList : public Component {
     Rect content;
     Rect viewport;
     TextMetrics metrics;
+    Box shadow;
     Box panel;
     Box highlights;
     Box selection;
@@ -166,7 +167,7 @@ struct DeviceList : public Component {
 
     DeviceList() {
         for (Component* child : std::initializer_list<Component*>{
-                 &panel, &highlights, &selection, &tags, &texts, &details, &icons, &scroll}) {
+                 &shadow, &panel, &highlights, &selection, &tags, &texts, &details, &icons, &scroll}) {
             addChild(*child);
         }
     }
@@ -230,6 +231,16 @@ struct DeviceList : public Component {
         }
         scrollY = std::clamp(scrollY, 0.0f, std::max(0.0f, contentHeight - bounds.height));
 
+        const F32 softness = kDropdownShadowSoftness * unit;
+        shadow.update({
+            .instances = {{.rect = Inflate({outer.x, outer.y + kDropdownShadowDrop * unit, outer.width, outer.height}, softness),
+                           .visible = !outer.empty(),
+                           .backgroundColor = ctx.color(kFloatingShadow)}},
+            .cornerRadius = (kFrameRounding + kPopupMargin) * unit,
+            .softness = softness,
+            .capacity = 1,
+        });
+        layoutChild(ctx, shadow, outer);
         panel.update({
             .instances = {{.rect = outer, .visible = !outer.empty(), .backgroundColor = ctx.color("popup_bg")}},
             .cornerRadius = (kFrameRounding + kPopupMargin) * unit,
