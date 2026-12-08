@@ -20,6 +20,7 @@ using Render::Components::Text;
 constexpr ColorRGBA<F32> TargetColor{0.35f, 1.0f, 0.55f, 1.0f};
 constexpr ColorRGBA<F32> StaleColor{1.0f, 0.68f, 0.30f, 1.0f};
 constexpr F32 LabelScale = 0.60f * MapTrackingScale;
+constexpr F32 LeaderWidth = 2.0f * MapTrackingScale;
 
 std::string LeftAlignedBlock(const std::string& fill) {
     // Text centers individual lines within a multiline block. Right-pad this
@@ -132,10 +133,18 @@ class RadarLayer final : public MapLayer {
             cfg.target = Render::Buffer::Target::UNIFORM;
             JST_CHECK(window->build(uniformBuffer, cfg));
         }
+        {
+            Render::Buffer::Config cfg;
+            cfg.buffer = leaderUniforms.data();
+            cfg.size = 1;
+            cfg.elementByteSize = sizeof(leaderUniforms);
+            cfg.target = Render::Buffer::Target::UNIFORM;
+            JST_CHECK(window->build(leaderUniformBuffer, cfg));
+        }
         JST_CHECK(targets.create(window, "target", 12, MapState::MaxTargets * 7,
                                   quadBuffer, uniformBuffer));
         JST_CHECK(leaders.create(window, "leader", 8, MapState::MaxTargets,
-                                  quadBuffer, uniformBuffer));
+                                  quadBuffer, leaderUniformBuffer));
         if (window->hasFont("default_mono")) {
             Text::Config cfg;
             cfg.font = window->font("default_mono");
@@ -165,6 +174,7 @@ class RadarLayer final : public MapLayer {
         targets = {};
         leaders = {};
         uniformBuffer.reset();
+        leaderUniformBuffer.reset();
         quadBuffer.reset();
         preferredDirections.clear();
         previousSlots = 0;
@@ -261,10 +271,17 @@ class RadarLayer final : public MapLayer {
             JST_CHECK(shadow->present());
             JST_CHECK(text->present());
         }
-        uniforms = {pixel.x, pixel.y, 2.0f * MapTrackingScale, 0};
+        uniforms = {pixel.x, pixel.y, 0, 0};
         if (uniforms != uploadedUniforms) {
             JST_CHECK(uniformBuffer->update());
             uploadedUniforms = uniforms;
+        }
+        const auto& view = context.view;
+        leaderUniforms = {2.0f / std::max(view.viewportWidth, 1.0f), 2.0f / std::max(view.viewportHeight, 1.0f),
+                          std::max(LeaderWidth * view.surfaceScale, 1.0f), 0};
+        if (leaderUniforms != uploadedLeaderUniforms) {
+            JST_CHECK(leaderUniformBuffer->update());
+            uploadedLeaderUniforms = leaderUniforms;
         }
         JST_CHECK(targets.present());
         return leaders.present();
@@ -277,7 +294,9 @@ class RadarLayer final : public MapLayer {
     U64 previousSlots = 0;
     std::array<F32, 4> uniforms{};
     std::array<F32, 4> uploadedUniforms{};
-    std::shared_ptr<Render::Buffer> quadBuffer, uniformBuffer;
+    std::array<F32, 4> leaderUniforms{};
+    std::array<F32, 4> uploadedLeaderUniforms{};
+    std::shared_ptr<Render::Buffer> quadBuffer, uniformBuffer, leaderUniformBuffer;
     Batch targets, leaders;
     std::shared_ptr<Text> text, shadow;
 };
