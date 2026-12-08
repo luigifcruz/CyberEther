@@ -72,6 +72,7 @@ Result Block::Impl::moduleCreate(const std::string name,
                                          _context->impl->environment,
                                          _context->impl->view));
     module->impl->_configChangesPending = _configChangesPending;
+    module->impl->_notificationsPending = _notificationsPending;
     // Clone input tensors to give each module an independent layout.
 
     TensorMap clonedInputs;
@@ -202,6 +203,10 @@ std::shared_ptr<Module> Block::Impl::moduleHandle(const std::string& name) {
         return nullptr;
     }
     return _modules.at(name).module;
+}
+
+const Parser::Map& Block::Impl::notices() const {
+    return _notices;
 }
 
 Result Block::Impl::moduleBindConfigEdit(const std::string& module,

@@ -41,6 +41,7 @@ struct BlockState {
     Block::State state = Block::State::None;
     bool frozen = false;
     Parser::Map config;
+    Parser::Map notices;
     TensorMap inputs;
 };
 
@@ -107,6 +108,7 @@ Result CaptureBlockState(const std::shared_ptr<Block>& block,
     if (result != Result::SUCCESS && result != Result::RELOAD) {
         return result;
     }
+    state.notices = block->notices();
 
     CopyRequestedInputs(block->inputs(), outputLookup, state.inputs);
     return Result::SUCCESS;
@@ -156,8 +158,15 @@ Result ReconstructBlocks(Flowgraph& flowgraph,
     std::vector<std::string> createdNext;
 
     const auto create = [&](const BlockState& state) {
-        return flowgraph.blockCreate(state.name, state.type, state.config, state.inputs,
-                                     state.device, state.runtime, state.provider, state.frozen);
+        {
+            std::lock_guard<std::recursive_mutex> lock(impl->blockMutex);
+            impl->blockNotices[state.name] = state.notices;
+        }
+        const auto result = flowgraph.blockCreate(state.name, state.type, state.config, state.inputs,
+                                                  state.device, state.runtime, state.provider, state.frozen);
+        std::lock_guard<std::recursive_mutex> lock(impl->blockMutex);
+        impl->blockNotices.erase(state.name);
+        return result;
     };
 
     const auto destroy = [&](const std::string& name) {
@@ -751,6 +760,10 @@ U64 Flowgraph::moduleConfigEdits() const {
     return impl->moduleConfigEdits.load();
 }
 
+U64 Flowgraph::notifyRecreates() const {
+    return impl->notifyRecreates.load();
+}
+
 Result Flowgraph::blockCreate(const std::string name,
                               const Block::Config& config,
                               const TensorMap& inputs,
@@ -785,6 +798,7 @@ Result Flowgraph::blockCreate(const std::string name,
     std::shared_ptr<Block> block;
     JST_CHECK(Registry::BuildBlock(type, block));
     block->impl->_configChangesPending = impl->configChangesPending;
+    block->impl->_notificationsPending = impl->notificationsPending;
     block->impl->_frozen = frozen;
 
     TensorMap resolvedInputs;
@@ -797,6 +811,10 @@ Result Flowgraph::blockCreate(const std::string name,
         if (impl->transientBlocks.contains(name)) {
             JST_ERROR("[FLOWGRAPH] Create: Block '{}' already pending creation.", name);
             return Result::ERROR;
+        }
+
+        if (auto notices = impl->blockNotices.extract(name)) {
+            block->impl->_notices = std::move(notices.mapped());
         }
 
         JST_CHECK_ALLOW(impl->resolveInputs(inputs, resolvedInputs), Result::INCOMPLETE);
@@ -814,6 +832,7 @@ Result Flowgraph::blockCreate(const std::string name,
         pending.frozen = frozen;
         pending.nodeSize = block->config().nodeSize();
         pending.config = config;
+        pending.notices = block->impl->_notices;
         pending.inputs = resolvedInputs;
 
         impl->transientBlocks[name] = std::move(pending);
@@ -903,6 +922,7 @@ Result Flowgraph::blockDestroy(const std::string name, bool propagate) {
                     if (input->second.external.has_value() &&
                         input->second.external->block == name) {
                         input = state.inputs.erase(input);
+                        state.notices.clear();
                     } else {
                         ++input;
                     }
@@ -1120,6 +1140,7 @@ Result Flowgraph::blockConnect(const std::string blockName,
 
     auto nextStates = previousStates;
     nextStates.front().inputs[inputPort].requested(sourceBlock, sourcePort);
+    nextStates.front().notices.clear();
     return ReconstructBlocks(*this, impl, previousStates, nextStates);
 }
 
@@ -1151,6 +1172,7 @@ Result Flowgraph::blockDisconnect(const std::string blockName,
 
     auto nextStates = previousStates;
     nextStates.front().inputs.erase(inputPort);
+    nextStates.front().notices.clear();
     return ReconstructBlocks(*this, impl, previousStates, nextStates);
 }
 
@@ -1311,6 +1333,7 @@ Result Flowgraph::blockRecreate(const std::string name,
 
     auto nextStates = previousStates;
     nextStates.front().config = config;
+    nextStates.front().notices.clear();
     nextStates.front().device = device;
     nextStates.front().runtime = runtime;
     nextStates.front().provider = provider;
@@ -1392,6 +1415,7 @@ Result Flowgraph::blockSetErroredFromModules(const std::unordered_set<std::strin
             state.runtime = dep->runtime();
             state.provider = dep->provider();
             JST_CHECK(dep->config().serialize(state.config));
+            state.notices = dep->notices();
 
             for (const auto& [slot, link] : dep->inputs()) {
                 if (link.external.has_value()) {
@@ -1440,9 +1464,17 @@ Result Flowgraph::blockSetErroredFromModules(const std::unordered_set<std::strin
     }
 
     for (const auto& state : downstreamStates) {
-        JST_CHECK_ALLOW(blockCreate(state.name, state.type, state.config,
-                                    state.inputs, state.device, state.runtime, state.provider),
-                        Result::INCOMPLETE);
+        {
+            std::lock_guard<std::recursive_mutex> lock(impl->blockMutex);
+            impl->blockNotices[state.name] = state.notices;
+        }
+        const auto result = blockCreate(state.name, state.type, state.config,
+                                        state.inputs, state.device, state.runtime, state.provider);
+        {
+            std::lock_guard<std::recursive_mutex> lock(impl->blockMutex);
+            impl->blockNotices.erase(state.name);
+        }
+        JST_CHECK_ALLOW(result, Result::INCOMPLETE);
     }
 
     if (cleanupResult != Result::SUCCESS && cleanupResult != Result::RELOAD) {
@@ -1507,7 +1539,7 @@ Result Flowgraph::retryIncompleteBlocks() {
     JST_INFO("[FLOWGRAPH] Environment changed. Retrying {} incomplete block(s).", incompleteBlocks.size());
 
     for (const auto& name : incompleteBlocks) {
-        Parser::Map config;
+        std::vector<BlockState> previousStates;
 
         {
             std::lock_guard<std::recursive_mutex> lock(impl->blockMutex);
@@ -1517,10 +1549,13 @@ Result Flowgraph::retryIncompleteBlocks() {
                 continue;
             }
 
-            JST_CHECK(impl->blocks.at(name)->config(config));
+            if (CaptureAffectedBlockStates(*impl, name, previousStates) != Result::SUCCESS) {
+                JST_WARN("[FLOWGRAPH] Retry of incomplete block '{}' failed.", name);
+                continue;
+            }
         }
 
-        if (blockRecreate(name, config) != Result::SUCCESS) {
+        if (ReconstructBlocks(*this, impl, previousStates, previousStates) != Result::SUCCESS) {
             JST_WARN("[FLOWGRAPH] Retry of incomplete block '{}' failed.", name);
         }
     }
@@ -2123,12 +2158,97 @@ Result Flowgraph::processConfigChanges() {
     return Result::SUCCESS;
 }
 
+Result Flowgraph::processModuleNotifications() {
+    if (!impl->notificationsPending->load()) {
+        return Result::SUCCESS;
+    }
+
+    std::lock_guard<std::recursive_mutex> mutationLock(impl->mutationMutex);
+    if (!impl->created.load() || !impl->notificationsPending->exchange(false)) {
+        return Result::SUCCESS;
+    }
+
+    struct Notice {
+        std::string name;
+        std::weak_ptr<Block> block;
+        Parser::Map notifications;
+    };
+    std::vector<Notice> notices;
+    {
+        std::lock_guard<std::recursive_mutex> lock(impl->blockMutex);
+        for (const auto& name : impl->blockOrder) {
+            const auto found = impl->blocks.find(name);
+            if (found == impl->blocks.end()) {
+                continue;
+            }
+            const auto& block = found->second;
+            Notice notice{name, block, {}};
+            for (const auto& moduleName : block->impl->_moduleOrder) {
+                auto& source = *block->impl->_modules.at(moduleName).module->impl;
+                std::lock_guard queueLock(source._notificationMutex);
+                for (const auto& [key, value] : source._notifications) {
+                    notice.notifications[key] = value;
+                }
+                source._notifications.clear();
+            }
+            if (!notice.notifications.empty()) {
+                notices.push_back(std::move(notice));
+            }
+        }
+    }
+
+    for (const auto& notice : notices) {
+        std::vector<BlockState> previousStates;
+        {
+            std::lock_guard<std::recursive_mutex> lock(impl->blockMutex);
+            const auto found = impl->blocks.find(notice.name);
+            if (found == impl->blocks.end() || found->second != notice.block.lock()) {
+                continue;
+            }
+            if (CaptureAffectedBlockStates(*impl, notice.name, previousStates) != Result::SUCCESS) {
+                JST_WARN("[FLOWGRAPH] Could not read block '{}' to apply a module notification.", notice.name);
+                continue;
+            }
+        }
+
+        Parser::Map merged = previousStates.front().notices;
+        bool changed = false;
+        for (const auto& [key, value] : notice.notifications) {
+            if (!merged.contains(key) || !Parser::Equal(merged.at(key), value)) {
+                merged[key] = value;
+                changed = true;
+            }
+        }
+        if (!changed) {
+            continue;
+        }
+
+        JST_INFO("[FLOWGRAPH] Block '{}' requested recreation from a module notification.", notice.name);
+        auto nextStates = previousStates;
+        nextStates.front().notices = std::move(merged);
+        bool recreated = ReconstructionStepSucceeded(ReconstructBlocks(*this, impl, previousStates, nextStates));
+        if (recreated) {
+            std::lock_guard<std::recursive_mutex> lock(impl->blockMutex);
+            const auto found = impl->blocks.find(notice.name);
+            recreated = found != impl->blocks.end() && found->second->state() != Block::State::Errored;
+        }
+        if (recreated) {
+            ++impl->notifyRecreates;
+        } else {
+            JST_WARN("[FLOWGRAPH] Could not recreate block '{}' after a module notification.", notice.name);
+        }
+    }
+
+    return Result::SUCCESS;
+}
+
 Result Flowgraph::compute() {
     if (!impl->created.load()) {
         return Result::SUCCESS;
     }
 
     JST_CHECK(processConfigChanges());
+    JST_CHECK(processModuleNotifications());
     JST_CHECK(retryIncompleteBlocks());
 
     if (impl->scheduler) {

@@ -286,6 +286,7 @@ Result Flowgraph::View::snapshot(const std::string& block,
     data.outputs = blockPtr->outputs();
     data.surfaces = blockPtr->surfaces();
     JST_CHECK(blockPtr->config(data.config));
+    data.notices = blockPtr->notices();
 
     const auto& interface = blockPtr->interface();
     if (interface) {

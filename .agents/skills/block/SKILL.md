@@ -139,6 +139,8 @@ JST_REGISTER_BLOCK(SquelchImpl, {"squelch"});
 | `reconfigure()` (optional) | Applies an edit in place, or returns `Result::RECREATE` | |
 | `create()` | `moduleCreate` per module in data order, `moduleExposeOutput`, then `moduleBindConfigEdit` when the view edits saved state | Compute, or repeat a module's validation |
 
+Values a module reports with `notifyBlock` reach `configure()` and `create()` as `notice<T>(key, default)`. They survive config edits and rebuilds, and clear when an input is connected, disconnected or removed, or on `blockRecreate`.
+
 Validation of config and inputs belongs to the module, because a module can also be built directly or by another block. A block that checks a rule its module already checks is a duplicate. `docs/block-lifecycle.md` has the full split.
 
 ### Child module on a fixed target

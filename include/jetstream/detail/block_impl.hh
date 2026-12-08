@@ -130,6 +130,17 @@ struct JETSTREAM_API Block::Impl {
         return value;
     }
 
+    const Parser::Map& notices() const;
+
+    template<typename T>
+    T notice(const std::string& key, const T& defaultValue) const {
+        if (!_notices.contains(key)) {
+            return defaultValue;
+        }
+        const auto* value = std::any_cast<T>(&_notices.at(key));
+        return value ? *value : defaultValue;
+    }
+
  private:
     // Identity
 
@@ -171,6 +182,8 @@ struct JETSTREAM_API Block::Impl {
     std::shared_ptr<Block::Config> _stagedConfig;
     std::shared_ptr<Block::Config> _candidateConfig;
     std::shared_ptr<std::atomic<bool>> _configChangesPending;
+    std::shared_ptr<std::atomic<bool>> _notificationsPending;
+    Parser::Map _notices;
 
     friend class Block;
     friend class Flowgraph;

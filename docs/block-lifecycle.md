@@ -103,6 +103,7 @@ Inside `Block::Impl`, use these helpers to build modules and declare the node in
 | `moduleExposeOutput(blockPort, {module, modulePort})` | Connects a child module output to a declared block output (every output declared in `define()` must be exposed). |
 | `moduleGetOutput({module, modulePort})` | Retrieves a child output to wire internal module chains. |
 | `moduleBindConfigEdit(module, moduleKey, blockKey)` | Allows an interactive child module to propose edits to a block config field (see [Module-Originated Configuration Edits](/docs/module-contract#module-originated-configuration-edits)). |
+| `notice<T>(key, default)` | Reads a value a child module reported with `notifyBlock`, in `configure()` or `create()` (see [Module Notifications](/docs/module-contract#module-notifications)). |
 | `defineInterfaceConfig()` / `defineInterfaceMetric()` | Declares editable controls and live readouts (see [Block Metrics](/docs/metadata#block-metrics)). |
 | `updateInterfaceConfigFormat(key, format)` | Refines a control's format once runtime state exists (for example, dropdown options reported by a hardware module). Declare a placeholder format in `define()`, then update it from a shared helper called in `create()` and `reconfigure()`. |
 | `environment()`, `view()`, `scheduler()`, `render()` | Accesses the flowgraph environment, metrics view, scheduler, and render window. |
