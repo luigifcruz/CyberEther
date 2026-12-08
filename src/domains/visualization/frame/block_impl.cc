@@ -22,6 +22,7 @@ Result FrameImpl::configure() {
     frameConfig->interpolation = interpolation;
     frameConfig->xLabel = xLabel;
     frameConfig->yLabel = yLabel;
+    frameConfig->overlay = overlay;
 
     return Result::SUCCESS;
 }
@@ -63,6 +64,12 @@ Result FrameImpl::define() {
                                         Parser::Map{{"label", "Bilinear"}, {"value", "bilinear"}},
                                         Parser::Map{{"label", "Bicubic"}, {"value", "bicubic"}},
                                     }}}));
+
+    JST_CHECK(defineInterfaceConfig("overlay",
+                                    "Overlay",
+                                    "Draw the axes, tick labels and cursor readout around the picture. "
+                                    "When off, they are hidden and the picture shows on black.",
+                                    {{"type", "bool"}}));
 
     return Result::SUCCESS;
 }
