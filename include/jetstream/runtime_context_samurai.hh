@@ -109,6 +109,10 @@ struct JETSTREAM_API SamuraiRuntimeContext<DeviceType::Metal> : public NativeMet
     Result createKernel(const std::string& name,
                         const std::string& source,
                         const Samurai::SpecMap& specs = {});
+    Result createKernel(const std::string& name,
+                        const std::string& source,
+                        const Samurai::SpecMap& specs,
+                        Samurai::Artifact& artifact);
     Result scheduleKernel(const std::string& name,
                           const Handle& handle,
                           const Extent3D<U64>& grid,

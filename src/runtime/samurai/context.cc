@@ -274,11 +274,21 @@ SamuraiRuntimeContext<DeviceType::Metal>::~SamuraiRuntimeContext() = default;
 Result SamuraiRuntimeContext<DeviceType::Metal>::createKernel(const std::string& name,
                                                               const std::string& source,
                                                               const Samurai::SpecMap& specs) {
+    Samurai::Artifact artifact;
+
+    return createKernel(name, source, specs, artifact);
+}
+
+Result SamuraiRuntimeContext<DeviceType::Metal>::createKernel(const std::string& name,
+                                                              const std::string& source,
+                                                              const Samurai::SpecMap& specs,
+                                                              Samurai::Artifact& artifact) {
     JST_CHECK(CheckKernelAbsent(pimpl->kernels, name));
 
-    Samurai::Artifact artifact;
-    JST_CHECK(createKernelFromSamurai(name, source, specs, artifact));
-    JST_CHECK(RegisterKernel(pimpl->kernels, name, artifact));
+    Samurai::Artifact compiled;
+    JST_CHECK(createKernelFromSamurai(name, source, specs, compiled));
+    JST_CHECK(RegisterKernel(pimpl->kernels, name, compiled));
+    artifact = std::move(compiled);
 
     return Result::SUCCESS;
 }

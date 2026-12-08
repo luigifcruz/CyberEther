@@ -22,6 +22,11 @@ bool IsDeviceAvailable(const DeviceType device) {
             return Backend::State<DeviceType::Vulkan>()->isAvailable();
         }
 #endif
+#ifdef JETSTREAM_BACKEND_METAL_AVAILABLE
+        if (device == DeviceType::Metal) {
+            return Backend::State<DeviceType::Metal>()->isAvailable();
+        }
+#endif
     } catch (...) {
         return false;
     }
@@ -44,6 +49,9 @@ std::vector<Registry::BlockTarget> ListUsableSamuraiBlockTargets() {
 #endif
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
     REQUIRE(hasRegistration(DeviceType::Vulkan));
+#endif
+#ifdef JETSTREAM_BACKEND_METAL_AVAILABLE
+    REQUIRE(hasRegistration(DeviceType::Metal));
 #endif
     std::vector<Registry::BlockTarget> usable;
     for (const auto& target : available) {
