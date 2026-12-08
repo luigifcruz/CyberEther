@@ -8,6 +8,8 @@
 
 #include <glm/glm.hpp>
 
+#include "jetstream/constants.hh"
+
 namespace Jetstream::Modules {
 
 namespace {
@@ -17,6 +19,7 @@ constexpr U64 kIcaoLength = 6;
 constexpr U64 kMmsiLength = 9;
 constexpr F32 kMaxAltitude = 999999.0f;
 constexpr F32 kMaxSpeed = 99999.0f;
+constexpr F64 kEarthRadiusMeters = 6371008.8;
 
 std::optional<U32> IcaoAddress(const std::string& id) {
     U32 address = 0;
@@ -26,6 +29,31 @@ std::optional<U32> IcaoAddress(const std::string& id) {
         return std::nullopt;
     }
     return address;
+}
+
+std::string SanitizeLabel(const std::string& text, const bool strict) {
+    const U64 maxLength = strict ? kAircraftLabelLength : kLabelLength;
+    std::string result;
+    // The renderer's fonts are ASCII; never let malformed identification text
+    // inject extra data-block rows or imply additional decoded fields.
+    for (const char c : text) {
+        if (result.size() == maxLength) {
+            return std::string();
+        }
+        if (c >= 'a' && c <= 'z') {
+            result += static_cast<char>(c - 'a' + 'A');
+        } else if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ') {
+            result += c;
+        } else if (!strict && c > ' ' && c <= '~') {
+            result += c;
+        } else {
+            return std::string();
+        }
+    }
+    while (!result.empty() && result.back() == ' ') {
+        result.pop_back();
+    }
+    return result;
 }
 
 std::optional<F32> ProjectHeading(const MapTarget& target,
@@ -100,34 +128,9 @@ std::optional<Render::Components::MapContext::Uniforms> MapAutoFit::update(
 
 std::string FormatMapDataBlock(const MapTarget& target) {
     const bool aircraft = target.category == MapCategory::Aircraft;
-    const auto sanitize = [](const std::string& text, const bool strict) {
-        const U64 maxLength = strict ? kAircraftLabelLength : kLabelLength;
-        std::string result;
-        // The renderer's fonts are ASCII; never let malformed identification text
-        // inject extra data-block rows or imply additional decoded fields.
-        for (const char c : text) {
-            if (result.size() == maxLength) {
-                return std::string();
-            }
-            if (c >= 'a' && c <= 'z') {
-                result += static_cast<char>(c - 'a' + 'A');
-            } else if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ') {
-                result += c;
-            } else if (!strict && c > ' ' && c <= '~') {
-                result += c;
-            } else {
-                return std::string();
-            }
-        }
-        while (!result.empty() && result.back() == ' ') {
-            result.pop_back();
-        }
-        return result;
-    };
-
-    std::string identity = sanitize(target.label, aircraft);
+    std::string identity = SanitizeLabel(target.label, aircraft);
     if (identity.empty()) {
-        const auto id = sanitize(target.id, false);
+        const auto id = SanitizeLabel(target.id, false);
         const auto address = aircraft ? IcaoAddress(target.id) : std::nullopt;
         if (address) {
             identity = jst::fmt::format("ICAO {:06X}", *address);
@@ -177,6 +180,42 @@ std::string FormatMapDataBlock(const MapTarget& target) {
         result += jst::fmt::format("\nSTALE {:.0f}s", *target.positionAgeSeconds);
     }
     return result;
+}
+
+std::string FormatMapLabel(const std::string& text) {
+    return SanitizeLabel(text, false);
+}
+
+std::string FormatMapDistance(const F32 meters) {
+    if (meters < 1000.0f) {
+        return jst::fmt::format("{:.0f} M", meters);
+    }
+    auto kilometers = jst::fmt::format("{:.1f}", meters / 1000.0f);
+    if (kilometers.ends_with(".0")) {
+        kilometers.resize(kilometers.size() - 2);
+    }
+    return kilometers + " KM";
+}
+
+std::vector<std::pair<F64, F64>> MapCirclePoints(const F64 latitude, const F64 longitude,
+                                                 const F64 radius, const U64 count) {
+    std::vector<std::pair<F64, F64>> points;
+    if (count == 0 || !std::isfinite(radius) || radius <= 0.0) {
+        return points;
+    }
+    const F64 distance = radius / kEarthRadiusMeters;
+    const F64 lat = glm::radians(latitude);
+    const F64 lon = glm::radians(longitude);
+    points.reserve(count + 1);
+    for (U64 i = 0; i <= count; ++i) {
+        const F64 bearing = 2.0 * JST_PI * static_cast<F64>(i) / static_cast<F64>(count);
+        const F64 nextLat = std::asin(std::sin(lat) * std::cos(distance) +
+                                      std::cos(lat) * std::sin(distance) * std::cos(bearing));
+        const F64 nextLon = lon + std::atan2(std::sin(bearing) * std::sin(distance) * std::cos(lat),
+                                             std::cos(distance) - std::sin(lat) * std::sin(nextLat));
+        points.emplace_back(glm::degrees(nextLat), std::remainder(glm::degrees(nextLon), 360.0));
+    }
+    return points;
 }
 
 std::vector<MapScreenTarget> MapVisibleTargets(

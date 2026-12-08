@@ -101,6 +101,16 @@ std::string ReadText(const Parser::Map& map, const std::string& key) {
     return {};
 }
 
+std::optional<std::pair<F64, F64>> ReadPosition(const Parser::Map& map) {
+    const auto latitude = ReadNumber(map, "latitude");
+    const auto longitude = ReadNumber(map, "longitude");
+    if (!latitude || !longitude || std::abs(*latitude) > 90.0 || std::abs(*longitude) > 180.0) {
+        return std::nullopt;
+    }
+
+    return std::pair{*latitude, *longitude};
+}
+
 U32 TargetKey(const std::string& id) {
     return static_cast<U32>(std::hash<std::string>{}(id));
 }
@@ -184,9 +194,8 @@ std::vector<MapImpl::Entry> MapImpl::ParseTargets(const Parser::Map& source) {
             continue;
         }
 
-        const auto latitude = ReadNumber(*entry, "latitude");
-        const auto longitude = ReadNumber(*entry, "longitude");
-        if (!latitude || !longitude || std::abs(*latitude) > 90.0 || std::abs(*longitude) > 180.0) {
+        const auto position = ReadPosition(*entry);
+        if (!position) {
             continue;
         }
 
@@ -196,8 +205,8 @@ std::vector<MapImpl::Entry> MapImpl::ParseTargets(const Parser::Map& source) {
         target.key = TargetKey(target.id);
         target.category = ParseCategory(ReadText(*entry, "category")).value_or(fallback);
         target.label = ReadText(*entry, "label");
-        target.latitude = static_cast<F32>(*latitude);
-        target.longitude = static_cast<F32>(*longitude);
+        target.latitude = static_cast<F32>(position->first);
+        target.longitude = static_cast<F32>(position->second);
         target.track = ReadTrack(*entry);
 
         if (const auto altitude = ReadNumber(*entry, "altitude")) {
@@ -222,6 +231,80 @@ std::vector<MapImpl::Entry> MapImpl::ParseTargets(const Parser::Map& source) {
     }
 
     return targets;
+}
+
+std::optional<MapObserver> MapImpl::ParseObserver(const Parser::Map& source) {
+    if (ReadText(source, "kind") != "observer") {
+        return std::nullopt;
+    }
+
+    const auto position = ReadPosition(source);
+    if (!position) {
+        return std::nullopt;
+    }
+
+    MapObserver observer;
+    observer.label = ReadText(source, "label");
+    observer.latitude = static_cast<F32>(position->first);
+    observer.longitude = static_cast<F32>(position->second);
+
+    if (const auto accuracy = ReadNumber(source, "accuracy"); accuracy && *accuracy > 0.0) {
+        observer.accuracy = static_cast<F32>(*accuracy);
+    }
+
+    if (source.contains("rings")) {
+        for (const auto radius : AnyNumbers(source.at("rings")).value_or(std::vector<F64>{})) {
+            if (observer.rings.size() == MapState::MaxRings) {
+                break;
+            }
+            if (std::isfinite(radius) && radius > 0.0) {
+                observer.rings.push_back(static_cast<F32>(radius));
+            }
+        }
+    }
+
+    return observer;
+}
+
+std::vector<MapCircle> MapImpl::ParseCircles(const Parser::Map& source) {
+    std::vector<MapCircle> circles;
+    if (ReadText(source, "kind") != "areas" || !source.contains("circles")) {
+        return circles;
+    }
+
+    const auto* entries = std::any_cast<Parser::Sequence>(&source.at("circles"));
+    if (!entries) {
+        return circles;
+    }
+
+    const auto fallback = ParseCategory(ReadText(source, "category")).value_or(MapCategory::Generic);
+
+    for (const auto& item : *entries) {
+        if (circles.size() == MapState::MaxCircles) {
+            break;
+        }
+
+        const auto* entry = std::any_cast<Parser::Map>(&item);
+        if (!entry) {
+            continue;
+        }
+
+        const auto position = ReadPosition(*entry);
+        const auto radius = ReadNumber(*entry, "radius");
+        if (!position || !radius || *radius <= 0.0) {
+            continue;
+        }
+
+        circles.push_back({
+            .label = ReadText(*entry, "label"),
+            .category = ParseCategory(ReadText(*entry, "category")).value_or(fallback),
+            .latitude = static_cast<F32>(position->first),
+            .longitude = static_cast<F32>(position->second),
+            .radius = static_cast<F32>(*radius),
+        });
+    }
+
+    return circles;
 }
 
 std::vector<MapTarget> MapImpl::CollectTargets(const std::map<std::string, Source>& sources,
@@ -313,6 +396,8 @@ Result MapImpl::refreshSources() {
         Parser::Map value;
         JST_CHECK(environment()->get(key, value));
         source.targets = ParseTargets(value);
+        source.observer = ParseObserver(value);
+        source.circles = ParseCircles(value);
         source.version = version;
     }
 
@@ -384,6 +469,19 @@ Result MapImpl::capture() {
     const auto now = static_cast<U64>(std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count());
     mapState->targets = CollectTargets(sources, now);
+    mapState->observers.clear();
+    mapState->circles.clear();
+    for (const auto& [_, source] : sources) {
+        if (source.observer && mapState->observers.size() < MapState::MaxObservers) {
+            mapState->observers.push_back(*source.observer);
+        }
+        for (const auto& circle : source.circles) {
+            if (mapState->circles.size() == MapState::MaxCircles) {
+                break;
+            }
+            mapState->circles.push_back(circle);
+        }
+    }
 
     return Result::SUCCESS;
 }
@@ -401,9 +499,16 @@ Result MapImpl::present() {
         }
     }
     JST_CHECK(geoMapComponent->processInteraction(surfaceEvents, mouseEvents));
-    if (const auto fitted = mapAutoFit.update(mapState->targets,
-                                              geoMapComponent->getContext(), mouseEvents, now)) {
-        JST_CHECK(geoMapComponent->updateUniforms(*fitted));
+    if (mapAutoFit.active()) {
+        std::vector<MapTarget> positions = mapState->targets;
+        if (std::ranges::any_of(positions, MapTargetVisible)) {
+            for (const auto& observer : mapState->observers) {
+                positions.push_back({.latitude = observer.latitude, .longitude = observer.longitude});
+            }
+        }
+        if (const auto fitted = mapAutoFit.update(positions, geoMapComponent->getContext(), mouseEvents, now)) {
+            JST_CHECK(geoMapComponent->updateUniforms(*fitted));
+        }
     }
     const auto& view = geoMapComponent->getUniforms();
     const Extent2D<U64> nextSize = {

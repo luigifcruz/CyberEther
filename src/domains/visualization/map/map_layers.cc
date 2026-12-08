@@ -18,8 +18,17 @@ using Render::Components::MapLayer;
 using Render::Components::Text;
 
 constexpr ColorRGBA<F32> StaleColor{1.0f, 0.68f, 0.30f, 1.0f};
+constexpr ColorRGBA<F32> ObserverColor{0.55f, 0.78f, 1.0f, 1.0f};
 constexpr F32 LabelScale = 0.60f * MapTrackingScale;
+constexpr F32 RingLabelScale = 0.50f * MapTrackingScale;
 constexpr F32 LeaderWidth = 2.0f * MapTrackingScale;
+constexpr F32 RingWidth = 1.2f * MapTrackingScale;
+constexpr F32 RingLabelGap = 3.0f * MapTrackingScale;
+constexpr U64 CircleSegments = 96;
+constexpr U64 LineCapacity = (MapState::MaxObservers * (MapState::MaxRings + 1) + MapState::MaxCircles) *
+                             CircleSegments;
+constexpr U32 ObserverKeyBase = 0xFF000000u;
+constexpr U64 OverlayLabels = MapState::MaxObservers * (MapState::MaxRings + 2) + MapState::MaxCircles;
 
 enum class Symbol : U8 {
     Arrow = 0,
@@ -29,6 +38,7 @@ enum class Symbol : U8 {
     Balloon = 4,
     Tower = 5,
     Vehicle = 6,
+    Observer = 7,
 };
 
 ColorRGBA<F32> CategoryColor(const MapCategory category) {
@@ -79,7 +89,7 @@ std::string LeftAlignedBlock(const std::string& fill) {
     return result;
 }
 
-// These are ADS-B presentation resources, not map features. Both batches are
+// These are overlay presentation resources, not map features. Every batch is
 // projected through the shared map context on the CPU, including horizon culling.
 struct Batch {
     U64 count = 0;
@@ -168,22 +178,32 @@ class RadarLayer final : public MapLayer {
         }
         {
             Render::Buffer::Config cfg;
+            cfg.buffer = lineUniforms.data();
+            cfg.size = 1;
+            cfg.elementByteSize = sizeof(lineUniforms);
+            cfg.target = Render::Buffer::Target::UNIFORM;
+            JST_CHECK(window->build(lineUniformBuffer, cfg));
+        }
+        {
+            Render::Buffer::Config cfg;
             cfg.buffer = leaderUniforms.data();
             cfg.size = 1;
             cfg.elementByteSize = sizeof(leaderUniforms);
             cfg.target = Render::Buffer::Target::UNIFORM;
             JST_CHECK(window->build(leaderUniformBuffer, cfg));
         }
-        JST_CHECK(targets.create(window, "target", 12, MapState::MaxTargets * 7,
+        JST_CHECK(lines.create(window, "leader", 8, LineCapacity, quadBuffer, lineUniformBuffer));
+        JST_CHECK(targets.create(window, "target", 12,
+                                  MapState::MaxTargets * 7 + MapState::MaxObservers,
                                   quadBuffer, uniformBuffer));
-        JST_CHECK(leaders.create(window, "leader", 8, MapState::MaxTargets,
+        JST_CHECK(leaders.create(window, "leader", 8, MapState::MaxTargets + MapState::MaxObservers,
                                   quadBuffer, leaderUniformBuffer));
         if (window->hasFont("default_mono")) {
             Text::Config cfg;
             cfg.font = window->font("default_mono");
             cfg.maxCharacters = 64;
             cfg.color = CategoryColor(MapCategory::Aircraft);
-            ids.resize(MapState::MaxTargets);
+            ids.resize(MapState::MaxTargets + OverlayLabels);
             for (U64 i = 0; i < ids.size(); ++i) {
                 ids[i] = jst::fmt::format("track{:03d}", i);
                 cfg.elements[ids[i]] = {.scale = 0, .alignment = {0, 0}};
@@ -206,7 +226,9 @@ class RadarLayer final : public MapLayer {
         text.reset();
         targets = {};
         leaders = {};
+        lines = {};
         uniformBuffer.reset();
+        lineUniformBuffer.reset();
         leaderUniformBuffer.reset();
         quadBuffer.reset();
         preferredDirections.clear();
@@ -215,6 +237,7 @@ class RadarLayer final : public MapLayer {
     }
 
     Result surface(Render::Surface::Config& config) override {
+        config.programs.push_back(lines.program);
         config.programs.push_back(leaders.program);
         config.programs.push_back(targets.program);
         if (shadow) JST_CHECK(shadow->surface(config));
@@ -231,59 +254,20 @@ class RadarLayer final : public MapLayer {
         auto toNdc = [&](Extent2D<F32> p) {
             return Extent2D<F32>{p.x * pixel.x - 1, 1 - p.y * pixel.y};
         };
-        std::unordered_set<U32> live;
-        const auto visible = MapVisibleTargets(state->targets, context);
-        std::vector<MapLabelBox> occupied;
-        for (const auto& item : state->targets) {
-            if (MapTargetVisible(item)) live.insert(item.key);
-        }
-        for (const auto& target : visible) {
-            const auto p = toPixels(target.ndc);
-            constexpr F32 radius = 10.0f * MapTrackingScale;
-            occupied.push_back({p.x - radius, p.y - radius, 2 * radius, 2 * radius});
-        }
-        std::erase_if(preferredDirections, [&](const auto& item) { return !live.contains(item.first); });
-        targets.count = leaders.count = 0;
+        targets.count = leaders.count = lines.count = 0;
         U64 slot = 0;
         if (text) {
             JST_CHECK(text->updatePixelSize(pixel));
             JST_CHECK(shadow->updatePixelSize(pixel));
         }
-        for (const auto& target : visible) {
-            const auto& item = state->targets[target.index];
-            const bool stale = !item.positionAgeSeconds || *item.positionAgeSeconds >= MapStaleSeconds;
-            const auto color = stale ? StaleColor : CategoryColor(item.category);
-            auto marker = [&](Extent2D<F32> position, F32 radius, Symbol symbol, F32 opacity) {
-                targets.append<12>({position.x, position.y, radius * MapTrackingScale,
-                    target.heading.value_or(0.0f),
-                    color.r, color.g, color.b, color.a * opacity, static_cast<F32>(symbol), 0, 0, 0});
-            };
-            const auto history = MapHistoryDots(item, context);
-            for (U64 i = 0; i < history.size(); ++i) {
-                marker(history[i], 2.0f, Symbol::History, 0.60f - static_cast<F32>(i) * 0.08f);
-            }
-            marker(target.ndc, 10, CategorySymbol(item.category, target.heading.has_value()), 1);
 
-            if (!text) continue;
-            const auto fill = LeftAlignedBlock(FormatMapDataBlock(item));
-            const Extent2D<F32> size{text->advance(fill, LabelScale) + 4 * MapTrackingScale,
-                text->lineHeight(LabelScale) *
-                    (1 + static_cast<F32>(std::count(fill.begin(), fill.end(), '\n'))) + 4 * MapTrackingScale};
-            if (size.x + 12 > viewport.x || size.y + 12 > viewport.y) continue;
-            const auto anchor = toPixels(target.ndc);
-            const auto placement = PlaceMapDataBlock(anchor, size, viewport, occupied, preferredDirections[item.key]);
-            preferredDirections[item.key] = placement.direction;
-            const auto& box = placement.box;
-            occupied.push_back({box.x - 4 * MapTrackingScale, box.y - 4 * MapTrackingScale,
-                                box.width + 8 * MapTrackingScale, box.height + 8 * MapTrackingScale});
-            const auto end = toNdc({std::clamp(anchor.x, box.x, box.x + box.width),
-                                    std::clamp(anchor.y, box.y, box.y + box.height)});
-            leaders.append<8>({target.ndc.x, target.ndc.y, end.x, end.y,
-                                color.r, color.g, color.b, 0.60f});
+        auto label = [&](const std::string& fill, Extent2D<F32> position, F32 scale,
+                         const ColorRGBA<F32>& color) -> Result {
+            if (!text || slot == ids.size()) return Result::SUCCESS;
             auto element = text->get(ids[slot]);
             element.fill = fill;
-            element.scale = LabelScale;
-            element.position = toNdc({box.x + 2 * MapTrackingScale, box.y + 2 * MapTrackingScale});
+            element.scale = scale;
+            element.position = position;
             element.color = color;
             JST_CHECK(text->update(ids[slot], element));
             element.position.x += pixel.x * MapTrackingScale;
@@ -291,7 +275,139 @@ class RadarLayer final : public MapLayer {
             element.color = std::nullopt;
             JST_CHECK(shadow->update(ids[slot], element));
             ++slot;
+            return Result::SUCCESS;
+        };
+
+        auto ringLabel = [&](const std::string& fill, Extent2D<F32> north,
+                             const ColorRGBA<F32>& color) -> Result {
+            if (!text) return Result::SUCCESS;
+            const auto anchor = toPixels(north);
+            const F32 width = text->advance(fill, RingLabelScale);
+            const F32 height = text->lineHeight(RingLabelScale);
+            return label(fill, toNdc({anchor.x - width * 0.5f, anchor.y - height - RingLabelGap}),
+                         RingLabelScale, color);
+        };
+
+        auto circle = [&](F64 latitude, F64 longitude, F64 radius, const ColorRGBA<F32>& color,
+                          F32 opacity) -> std::optional<Extent2D<F32>> {
+            const auto points = MapCirclePoints(latitude, longitude, radius, CircleSegments);
+            std::optional<Extent2D<F32>> previous;
+            std::optional<Extent2D<F32>> north;
+            for (U64 i = 0; i < points.size(); ++i) {
+                F32 x, y;
+                if (!context.projectLonLat(static_cast<F32>(points[i].second),
+                                           static_cast<F32>(points[i].first), x, y) ||
+                    !std::isfinite(x) || !std::isfinite(y)) {
+                    previous.reset();
+                    continue;
+                }
+                if (i == 0) north = Extent2D<F32>{x, y};
+                if (previous && !((previous->x > 1 && x > 1) || (previous->x < -1 && x < -1) ||
+                                  (previous->y > 1 && y > 1) || (previous->y < -1 && y < -1))) {
+                    lines.append<8>({previous->x, previous->y, x, y,
+                                     color.r, color.g, color.b, opacity});
+                }
+                previous = Extent2D<F32>{x, y};
+            }
+            return north;
+        };
+
+        std::vector<MapLabelBox> occupied;
+        for (const auto& item : state->circles) {
+            const auto color = CategoryColor(item.category);
+            const auto north = circle(item.latitude, item.longitude, item.radius, color, 0.75f);
+            const auto fill = FormatMapLabel(item.label);
+            if (north && !fill.empty() && std::abs(north->x) <= 1.0f && std::abs(north->y) <= 1.0f) {
+                JST_CHECK(ringLabel(fill, *north, color));
+            }
         }
+
+        for (const auto& observer : state->observers) {
+            if (observer.accuracy) {
+                circle(observer.latitude, observer.longitude, *observer.accuracy, ObserverColor, 0.55f);
+            }
+            for (const auto radius : observer.rings) {
+                const auto north = circle(observer.latitude, observer.longitude, radius, ObserverColor, 0.50f);
+                if (!north || std::abs(north->x) > 1.0f || std::abs(north->y) > 1.0f) continue;
+                JST_CHECK(ringLabel(FormatMapDistance(radius), *north, ObserverColor));
+            }
+        }
+
+        std::unordered_set<U32> live;
+        const auto visible = MapVisibleTargets(state->targets, context);
+        for (const auto& target : state->targets) {
+            if (MapTargetVisible(target)) live.insert(target.key);
+        }
+        for (U64 i = 0; i < state->observers.size(); ++i) {
+            live.insert(ObserverKeyBase + static_cast<U32>(i));
+        }
+        for (const auto& target : visible) {
+            const auto p = toPixels(target.ndc);
+            constexpr F32 radius = 10.0f * MapTrackingScale;
+            occupied.push_back({p.x - radius, p.y - radius, 2 * radius, 2 * radius});
+        }
+
+        std::vector<std::pair<Extent2D<F32>, const MapObserver*>> observers;
+        for (const auto& observer : state->observers) {
+            F32 x, y;
+            if (!context.projectLonLat(observer.longitude, observer.latitude, x, y) ||
+                std::abs(x) > 1.05f || std::abs(y) > 1.05f) continue;
+            observers.push_back({{x, y}, &observer});
+            const auto p = toPixels({x, y});
+            constexpr F32 radius = 10.0f * MapTrackingScale;
+            occupied.push_back({p.x - radius, p.y - radius, 2 * radius, 2 * radius});
+            targets.append<12>({x, y, 9.0f * MapTrackingScale, 0,
+                ObserverColor.r, ObserverColor.g, ObserverColor.b, ObserverColor.a,
+                static_cast<F32>(Symbol::Observer), 0, 0, 0});
+        }
+
+        std::erase_if(preferredDirections, [&](const auto& item) { return !live.contains(item.first); });
+
+        auto dataBlock = [&](const std::string& fill, Extent2D<F32> ndc, U32 key,
+                             const ColorRGBA<F32>& color) -> Result {
+            if (!text) return Result::SUCCESS;
+            const Extent2D<F32> size{text->advance(fill, LabelScale) + 4 * MapTrackingScale,
+                text->lineHeight(LabelScale) *
+                    (1 + static_cast<F32>(std::count(fill.begin(), fill.end(), '\n'))) + 4 * MapTrackingScale};
+            if (size.x + 12 > viewport.x || size.y + 12 > viewport.y) return Result::SUCCESS;
+            const auto anchor = toPixels(ndc);
+            const auto placement = PlaceMapDataBlock(anchor, size, viewport, occupied, preferredDirections[key]);
+            preferredDirections[key] = placement.direction;
+            const auto& box = placement.box;
+            occupied.push_back({box.x - 4 * MapTrackingScale, box.y - 4 * MapTrackingScale,
+                                box.width + 8 * MapTrackingScale, box.height + 8 * MapTrackingScale});
+            const auto end = toNdc({std::clamp(anchor.x, box.x, box.x + box.width),
+                                    std::clamp(anchor.y, box.y, box.y + box.height)});
+            leaders.append<8>({ndc.x, ndc.y, end.x, end.y, color.r, color.g, color.b, 0.60f});
+            return label(fill, toNdc({box.x + 2 * MapTrackingScale, box.y + 2 * MapTrackingScale}),
+                         LabelScale, color);
+        };
+
+        for (U64 i = 0; i < observers.size(); ++i) {
+            const auto& [ndc, observer] = observers[i];
+            const auto fill = FormatMapLabel(observer->label);
+            if (fill.empty()) continue;
+            JST_CHECK(dataBlock(fill, ndc, ObserverKeyBase + static_cast<U32>(i), ObserverColor));
+        }
+
+        for (const auto& target : visible) {
+            const auto& item = state->targets[target.index];
+            const bool stale = !item.positionAgeSeconds || *item.positionAgeSeconds >= MapStaleSeconds;
+            const auto color = stale ? StaleColor : CategoryColor(item.category);
+            const auto symbol = CategorySymbol(item.category, target.heading.has_value());
+            auto marker = [&](Extent2D<F32> position, F32 radius, Symbol kind, F32 opacity) {
+                targets.append<12>({position.x, position.y, radius * MapTrackingScale,
+                    target.heading.value_or(0.0f),
+                    color.r, color.g, color.b, color.a * opacity, static_cast<F32>(kind), 0, 0, 0});
+            };
+            const auto history = MapHistoryDots(item, context);
+            for (U64 i = 0; i < history.size(); ++i) {
+                marker(history[i], 2.0f, Symbol::History, 0.60f - static_cast<F32>(i) * 0.08f);
+            }
+            marker(target.ndc, 10, symbol, 1);
+            JST_CHECK(dataBlock(LeftAlignedBlock(FormatMapDataBlock(item)), target.ndc, item.key, color));
+        }
+
         if (text) {
             for (U64 i = slot; i < previousSlots; ++i) {
                 auto element = text->get(ids[i]);
@@ -310,12 +426,19 @@ class RadarLayer final : public MapLayer {
             uploadedUniforms = uniforms;
         }
         const auto& view = context.view;
-        leaderUniforms = {2.0f / std::max(view.viewportWidth, 1.0f), 2.0f / std::max(view.viewportHeight, 1.0f),
-                          std::max(LeaderWidth * view.surfaceScale, 1.0f), 0};
+        const Extent2D<F32> device{2.0f / std::max(view.viewportWidth, 1.0f),
+                                   2.0f / std::max(view.viewportHeight, 1.0f)};
+        leaderUniforms = {device.x, device.y, std::max(LeaderWidth * view.surfaceScale, 1.0f), 0};
         if (leaderUniforms != uploadedLeaderUniforms) {
             JST_CHECK(leaderUniformBuffer->update());
             uploadedLeaderUniforms = leaderUniforms;
         }
+        lineUniforms = {device.x, device.y, std::max(RingWidth * view.surfaceScale, 1.0f), 0};
+        if (lineUniforms != uploadedLineUniforms) {
+            JST_CHECK(lineUniformBuffer->update());
+            uploadedLineUniforms = lineUniforms;
+        }
+        JST_CHECK(lines.present());
         JST_CHECK(targets.present());
         return leaders.present();
     }
@@ -327,10 +450,12 @@ class RadarLayer final : public MapLayer {
     U64 previousSlots = 0;
     std::array<F32, 4> uniforms{};
     std::array<F32, 4> uploadedUniforms{};
+    std::array<F32, 4> lineUniforms{};
+    std::array<F32, 4> uploadedLineUniforms{};
     std::array<F32, 4> leaderUniforms{};
     std::array<F32, 4> uploadedLeaderUniforms{};
-    std::shared_ptr<Render::Buffer> quadBuffer, uniformBuffer, leaderUniformBuffer;
-    Batch targets, leaders;
+    std::shared_ptr<Render::Buffer> quadBuffer, uniformBuffer, lineUniformBuffer, leaderUniformBuffer;
+    Batch targets, leaders, lines;
     std::shared_ptr<Text> text, shadow;
 };
 }  // namespace

@@ -44,8 +44,10 @@ void main() {
         distance = min(min(segmentDistance(side, vec2(0.0, 0.8), vec2(0.55, -0.65)),
                            segmentDistance(side, vec2(0.0, -0.65), vec2(0.55, -0.65))),
                        segmentDistance(side, vec2(0.0, 0.8), vec2(0.0, -0.65))) - 0.07;
-    } else {
+    } else if (inStyle.x < 6.5) {
         distance = abs(max(abs(inLocal.x), abs(inLocal.y)) - 0.5) - 0.08;
+    } else {
+        distance = min(length(inLocal) - 0.28, abs(length(inLocal) - 0.78) - 0.07);
     }
     float aa = max(fwidth(distance), 0.01);
     float alpha = 1.0 - smoothstep(0.0, aa, distance);

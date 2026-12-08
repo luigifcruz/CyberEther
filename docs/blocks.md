@@ -106,7 +106,7 @@ Interactive views and live documentation notes rendered on the GPU directly insi
 | Eye Diagram | `eye_diagram` | Overlays an oversampled signal two symbols at a time to inspect timing and signal quality. |
 | Frame | `frame` | Displays 2D images and heat maps. |
 | Lineplot | `lineplot` | Draws real-time 1D line plots. |
-| Map | `map` | Draws targets from the flowgraph environment on a world map. |
+| Map | `map` | Draws targets, receivers, and circles from the flowgraph environment on a world map. |
 | Note | `note` | Renders formatted Markdown text and live environment stats inside a node. |
 | Spectrum Analyzer | `spectrum_analyzer` | Combines a live spectrum trace and scrolling waterfall for complex samples. |
 | Waterfall | `waterfall` | Plots frequency spectrum history over time as a scrolling waterfall. |

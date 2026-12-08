@@ -185,6 +185,69 @@ TEST_CASE("Map reads target categories from the entry and from each target",
     CHECK_FALSE(visible[0].heading.has_value());
 }
 
+TEST_CASE("Map reads observers and areas", "[modules][map][environment]") {
+    const Parser::Map source = {
+        {"kind", std::string("observer")},
+        {"label", std::string("RX")},
+        {"latitude", F64{37.87}},
+        {"longitude", F64{-122.25}},
+        {"accuracy", F64{25.0}},
+        {"rings", std::vector<F64>{50000.0, -1.0, 100000.0, 150000.0, 200000.0, 250000.0, 300000.0, 350000.0}},
+    };
+    REQUIRE(Modules::MapImpl::ParseTargets(source).empty());
+    REQUIRE(Modules::MapImpl::ParseCircles(source).empty());
+    const auto observer = Modules::MapImpl::ParseObserver(source);
+    REQUIRE(observer.has_value());
+    CHECK(observer->label == "RX");
+    CHECK(observer->accuracy == 25.0f);
+    REQUIRE(observer->rings.size() == Modules::MapState::MaxRings);
+    CHECK(observer->rings.front() == 50000.0f);
+    CHECK(observer->rings.back() == 300000.0f);
+
+    const auto sequenceRings = Modules::MapImpl::ParseObserver({
+        {"kind", std::string("observer")},
+        {"latitude", I64{37}},
+        {"longitude", I64{-122}},
+        {"accuracy", F64{0.0}},
+        {"rings", Parser::Sequence{I64{10000}, F64{20000.0}}},
+    });
+    REQUIRE(sequenceRings.has_value());
+    CHECK_FALSE(sequenceRings->accuracy.has_value());
+    CHECK(sequenceRings->rings == std::vector<F32>{10000.0f, 20000.0f});
+
+    CHECK_FALSE(Modules::MapImpl::ParseObserver({{"kind", std::string("observer")},
+                                                 {"latitude", F64{95.0}},
+                                                 {"longitude", F64{0.0}}}).has_value());
+
+    const Parser::Map areas = {
+        {"kind", std::string("areas")},
+        {"category", std::string("aircraft")},
+        {"circles", Parser::Sequence{
+            Parser::Map{{"label", std::string("Class B")}, {"latitude", F64{37.62}},
+                        {"longitude", F64{-122.38}}, {"radius", F64{55560.0}}},
+            Parser::Map{{"label", std::string("Harbor")}, {"category", std::string("ship")},
+                        {"latitude", F64{37.8}}, {"longitude", F64{-122.3}}, {"radius", I64{3000}}},
+            Parser::Map{{"latitude", F64{37.8}}, {"longitude", F64{-122.3}}, {"radius", F64{0.0}}},
+            Parser::Map{{"latitude", F64{37.8}}, {"radius", F64{10.0}}},
+        }},
+    };
+    CHECK_FALSE(Modules::MapImpl::ParseObserver(areas).has_value());
+    const auto circles = Modules::MapImpl::ParseCircles(areas);
+    REQUIRE(circles.size() == 2);
+    CHECK(circles[0].label == "Class B");
+    CHECK(circles[0].category == Modules::MapCategory::Aircraft);
+    CHECK(circles[0].radius == 55560.0f);
+    CHECK(circles[1].category == Modules::MapCategory::Ship);
+    CHECK(circles[1].radius == 3000.0f);
+
+    Parser::Sequence many;
+    for (U64 i = 0; i < Modules::MapState::MaxCircles + 4; ++i) {
+        many.push_back(Parser::Map{{"latitude", F64{1.0}}, {"longitude", F64{2.0}}, {"radius", F64{100.0}}});
+    }
+    CHECK(Modules::MapImpl::ParseCircles({{"kind", std::string("areas")}, {"circles", many}}).size() ==
+          Modules::MapState::MaxCircles);
+}
+
 TEST_CASE("Map skips sources and targets it cannot place",
           "[modules][map][environment]") {
     REQUIRE(Modules::MapImpl::ParseTargets({}).empty());
@@ -642,6 +705,39 @@ TEST_CASE("Map data blocks follow the target category", "[modules][map][render]"
     REQUIRE(Modules::FormatMapDataBlock(target) == "G-ABCD\n--- --");
 }
 
+TEST_CASE("Map distance labels and circles follow the globe", "[modules][map][render]") {
+    CHECK(Modules::FormatMapDistance(50000.0f) == "50 KM");
+    CHECK(Modules::FormatMapDistance(500.0f) == "500 M");
+    CHECK(Modules::FormatMapDistance(1100.0f) == "1.1 KM");
+    CHECK(Modules::FormatMapDistance(1400.0f) == "1.4 KM");
+    CHECK(Modules::FormatMapDistance(55560.0f) == "55.6 KM");
+    CHECK(Modules::FormatMapLabel("Class b") == "CLASS B");
+    CHECK(Modules::FormatMapLabel("RX\nSECOND").empty());
+    CHECK(Modules::FormatMapLabel(std::string(21, 'A')).empty());
+    CHECK(Modules::MapCirclePoints(0, 0, 0, 16).empty());
+    CHECK(Modules::MapCirclePoints(0, 0, 1000, 0).empty());
+
+    constexpr F64 radius = 150000.0;
+    constexpr F64 earth = 6371008.8;
+    for (const auto& [latitude, longitude] : {std::pair{37.8, -122.3}, std::pair{65.0, 179.5}}) {
+        const auto points = Modules::MapCirclePoints(latitude, longitude, radius, 64);
+        REQUIRE(points.size() == 65);
+        CHECK(points.front().first == Catch::Approx(latitude + radius / earth * 180.0 / JST_PI));
+        CHECK(points.front().second == Catch::Approx(longitude));
+        CHECK(points.front().first == Catch::Approx(points.back().first));
+        for (const auto& [pointLatitude, pointLongitude] : points) {
+            REQUIRE(std::abs(pointLongitude) <= 180.0);
+            const F64 lat1 = latitude * JST_PI / 180.0;
+            const F64 lat2 = pointLatitude * JST_PI / 180.0;
+            const F64 dlat = lat2 - lat1;
+            const F64 dlon = (pointLongitude - longitude) * JST_PI / 180.0;
+            const F64 a = std::sin(dlat / 2) * std::sin(dlat / 2) +
+                          std::cos(lat1) * std::cos(lat2) * std::sin(dlon / 2) * std::sin(dlon / 2);
+            REQUIRE(2 * earth * std::asin(std::sqrt(a)) == Catch::Approx(radius).epsilon(1e-6));
+        }
+    }
+}
+
 TEST_CASE("Map old or hidden records cannot crowd live targets out of the display", "[modules][map][render]") {
     std::vector<Modules::MapTarget> aircraft(Modules::MapState::MaxTargets + 1);
     for (auto& ac : aircraft) ac.positionAgeSeconds = 121;
@@ -791,6 +887,12 @@ TEST_CASE("Map layered surface presents, resizes, clears and recreates",
     frame();
     REQUIRE(map->getUniforms() == initialFit);
     REQUIRE(state->targets.size() == 2);
+    sources["geo/A/receiver"].observer = Modules::MapObserver{
+        .label = "RX", .latitude = 38, .longitude = -122, .accuracy = 500, .rings = {25000, 50000}};
+    sources["geo/A/zones"].circles = {{.label = "ZONE", .latitude = 38, .longitude = -122, .radius = 10000}};
+    frame();
+    REQUIRE(state->observers.size() == 1);
+    REQUIRE(state->circles.size() == 1);
     const auto targets = Modules::MapVisibleTargets(state->targets, map->getContext());
     REQUIRE(targets.size() == 1);
     REQUIRE(state->targets[targets[0].index].key == 0xABC123);
