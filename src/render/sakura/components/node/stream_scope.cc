@@ -10,21 +10,22 @@
 
 #include <algorithm>
 #include <cmath>
+#include <tuple>
 #include <utility>
 
 namespace Jetstream::Sakura {
 
 namespace {
 
-constexpr F32 kScopeHeight = 40.0f;
+constexpr F32 kScopeHeight = 46.0f;
 constexpr F32 kScopeInset = 4.0f;
 constexpr F32 kGutterPadX = 12.0f;
 constexpr F32 kCaptionGap = 2.0f;
 constexpr F32 kBarPitch = 4.0f;
-constexpr F32 kRowGap = 6.0f;
-constexpr F32 kReadoutHeight = 22.0f;
+constexpr F32 kReadoutHeight = 28.0f;
 constexpr F32 kReadoutPadX = 8.0f;
 constexpr F32 kTextScale = 0.86f;
+constexpr F32 kLabelScale = 0.93f;
 constexpr F32 kQuietBarAlpha = 0.55f;
 constexpr F32 kIdleBarAlpha = 0.28f;
 constexpr F32 kIdleBarHeight = 2.0f;
@@ -37,27 +38,28 @@ constexpr F32 kThresholdLabelScale = 0.72f;
 constexpr F32 kThresholdShadowSoftness = 5.0f;
 constexpr F32 kThresholdShadowAlpha = 0.7f;
 constexpr F32 kToneFillAlpha = 0.12f;
-constexpr F32 kToneBorderAlpha = 0.45f;
 constexpr U64 kTextCharacters = 64;
 constexpr U64 kThresholdCharacters = 8;
 constexpr const char* kWidestFill = "100%";
+constexpr const char* kWidestLoss = "100.0%";
+constexpr F32 kLabelColumnShare = 0.25f;
+constexpr F32 kLossValuePadX = 16.0f;
 
 }  // namespace
 
 struct NodeStreamScope::Impl {
     Config config;
-    Box well;
+    Box panel;
     Box bars;
     Box thresholdShadow;
     Box threshold;
+    Box tones;
     Box divider;
-    Box readouts;
-    Box warningReadouts;
-    Box errorReadouts;
     Label fill;
     Label thresholdLabel;
     Label caption;
     Label readoutTexts;
+    Label readoutLabels;
     TextMetrics metrics;
     Rect scopeRect;
     Rect rateRect;
@@ -68,9 +70,8 @@ struct NodeStreamScope::Impl {
 NodeStreamScope::NodeStreamScope() {
     this->impl = std::make_unique<Impl>();
     for (Component* child : std::initializer_list<Component*>{
-             &impl->well, &impl->bars, &impl->thresholdShadow, &impl->threshold, &impl->divider, &impl->readouts,
-             &impl->warningReadouts, &impl->errorReadouts, &impl->fill, &impl->thresholdLabel, &impl->caption,
-             &impl->readoutTexts}) {
+             &impl->panel, &impl->tones, &impl->bars, &impl->thresholdShadow, &impl->threshold, &impl->divider,
+             &impl->fill, &impl->thresholdLabel, &impl->caption, &impl->readoutTexts, &impl->readoutLabels}) {
         addChild(*child);
     }
 }
@@ -85,7 +86,8 @@ void NodeStreamScope::update(Config config) {
 }
 
 Extent2D<F32> NodeStreamScope::measure(const Context& ctx, Extent2D<F32> available) {
-    const F32 height = std::round(Px(ctx, kScopeHeight)) + std::round(Px(ctx, kRowGap)) + std::round(Px(ctx, kReadoutHeight));
+    const bool readouts = !impl->config.rate.text.empty() || !impl->config.loss.text.empty();
+    const F32 height = std::round(Px(ctx, kScopeHeight)) + (readouts ? std::round(Px(ctx, kReadoutHeight)) : 0.0f);
     return {FillLength(available.x), FitLength(height, available.y)};
 }
 
@@ -100,17 +102,19 @@ void NodeStreamScope::layout(const Context& ctx) {
     const F32 hairline = Hairline(ctx);
     const F32 fontSize = Px(ctx, NodeFontOf(ctx));
     const F32 textSize = std::round(fontSize * kTextScale);
+    const F32 labelSize = std::round(fontSize * kLabelScale);
     const ColorRGBA<F32> primary = ctx.color("text_primary");
     const ColorRGBA<F32> secondary = ctx.color("text_secondary");
     const auto textColor = [&](const std::string& key) {
         return key.empty() ? primary : ctx.color(key);
     };
 
-    const Rect well = Snap({bounds.x, bounds.y, bounds.width, std::round(Px(ctx, kScopeHeight))});
+    const Rect card = Snap(bounds);
+    const Rect well = Snap({bounds.x, bounds.y, bounds.width, std::min(bounds.height, std::round(Px(ctx, kScopeHeight)))});
     const bool wellVisible = visible && !well.empty();
     impl->scopeRect = Intersect(well, Intersect(bounds, clip()));
-    impl->well.update({
-        .instances = {{.rect = well, .visible = wellVisible, .backgroundColor = ctx.color("node_background")}},
+    impl->panel.update({
+        .instances = {{.rect = card, .visible = visible, .backgroundColor = ctx.color("node_background")}},
         .clip = bounds,
         .cornerRadius = rounding,
         .borderWidth = borderWidth,
@@ -120,10 +124,10 @@ void NodeStreamScope::layout(const Context& ctx) {
 
     const F32 gutterPad = std::round(Px(ctx, kGutterPadX));
     const F32 gutterText = std::max(impl->metrics.measure(Typography::MonoFont, kWidestFill, fontSize),
-                                    impl->metrics.measure(Typography::DisplayFont, config.caption, textSize));
+                                    impl->metrics.measure(Typography::DisplayFont, config.caption, labelSize));
     const F32 gutterRight = std::min(well.right(), std::round(well.x + gutterText + 2.0f * gutterPad));
     const F32 captionGap = std::round(Px(ctx, kCaptionGap));
-    const F32 blockTop = std::round(well.y + (well.height - fontSize - captionGap - textSize) * 0.5f);
+    const F32 blockTop = std::round(well.y + (well.height - fontSize - captionGap - labelSize) * 0.5f);
     impl->fill.update({
         .instances = {{.rect = {well.x, blockTop, gutterRight - well.x, fontSize},
                        .str = config.fill.text,
@@ -137,24 +141,22 @@ void NodeStreamScope::layout(const Context& ctx) {
         .capacity = 1,
     });
     impl->caption.update({
-        .instances = {{.rect = {well.x, blockTop + fontSize + captionGap, gutterRight - well.x, textSize},
+        .instances = {{.rect = {well.x, blockTop + fontSize + captionGap, gutterRight - well.x, labelSize},
                        .str = config.caption,
                        .visible = wellVisible,
                        .color = secondary,
-                       .fontSize = textSize,
+                       .fontSize = labelSize,
                        .alignment = {1, 1}}},
         .clip = well,
         .fontName = Typography::DisplayFont,
         .maxCharacters = kTextCharacters,
         .capacity = 1,
     });
-    impl->divider.update({
-        .instances = {{.rect = Snap({gutterRight, well.y, hairline, well.height}),
-                       .visible = wellVisible,
-                       .backgroundColor = ctx.color("button_outline")}},
-        .clip = well,
-        .capacity = 1,
-    });
+    std::vector<Box::Instance> dividers = {
+        {.rect = Snap({gutterRight, well.y, hairline, well.height}),
+         .visible = wellVisible,
+         .backgroundColor = ctx.color("button_outline")},
+    };
 
     const F32 inset = std::round(Px(ctx, kScopeInset));
     const Rect plot = {gutterRight + inset,
@@ -245,77 +247,109 @@ void NodeStreamScope::layout(const Context& ctx) {
         .capacity = 1,
     });
 
-    const F32 readoutHeight = std::round(Px(ctx, kReadoutHeight));
+    const Rect row = {card.x, well.bottom(), card.width, std::max(0.0f, card.bottom() - well.bottom())};
+    const bool rowVisible = visible && !row.empty();
+    const bool hasRate = !config.rate.text.empty();
+    const bool hasLoss = !config.loss.text.empty();
+    const F32 labelWidth = std::max(0.0f, std::min(gutterRight - card.x, row.width * kLabelColumnShare));
     const F32 readoutPad = std::round(Px(ctx, kReadoutPadX));
-    const F32 readoutY = well.bottom() + std::round(Px(ctx, kRowGap));
-    const F32 gap = std::round(Px(ctx, kRowGap));
-    const auto naturalWidth = [&](const std::string& text) {
-        return text.empty() ? 0.0f
-                            : std::round(impl->metrics.measure(Typography::MonoFont, text, textSize) + 2.0f * readoutPad);
-    };
-    F32 rateWidth = naturalWidth(config.rate.text);
-    F32 lossWidth = naturalWidth(config.loss.text);
-    const F32 room = std::max(0.0f, bounds.width - (rateWidth > 0.0f && lossWidth > 0.0f ? gap : 0.0f));
-    if (rateWidth + lossWidth > room) {
-        const F32 scale = room / (rateWidth + lossWidth);
-        rateWidth = std::floor(rateWidth * scale);
-        lossWidth = lossWidth > 0.0f ? room - rateWidth : 0.0f;
-    }
-    const Rect rateRect = Snap({bounds.x, readoutY, rateWidth, readoutHeight});
-    const Rect lossRect = Snap({bounds.right() - lossWidth, readoutY, lossWidth, readoutHeight});
+    const F32 lossValueWidth = std::max(impl->metrics.measure(Typography::MonoFont, kWidestLoss, textSize),
+                                        impl->metrics.measure(Typography::MonoFont, config.loss.text, textSize));
+    const F32 lossWidth = std::round(labelWidth + hairline + lossValueWidth + 2.0f * std::round(Px(ctx, kLossValuePadX)));
+    const F32 split = hasRate && hasLoss ? std::max(row.x + labelWidth, row.right() - lossWidth)
+                                         : (hasRate ? row.right() : row.x);
+    const Rect rateRect = {row.x, row.y, split - row.x, row.height};
+    const Rect lossRect = {split, row.y, row.right() - split, row.height};
     impl->rateRect = Intersect(rateRect, Intersect(bounds, clip()));
     impl->lossRect = Intersect(lossRect, Intersect(bounds, clip()));
+    if (hasRate || hasLoss) {
+        dividers.front().rect = Snap({gutterRight, card.y, hairline, card.height});
+        dividers.push_back({.rect = Snap({row.x, row.y, row.width, hairline}),
+                            .visible = rowVisible,
+                            .backgroundColor = ctx.color("button_outline")});
+    }
+    if (hasRate && hasLoss) {
+        for (const F32 x : {split, split + labelWidth}) {
+            dividers.push_back({.rect = Snap({x, row.y, hairline, row.height}),
+                                .visible = rowVisible,
+                                .backgroundColor = ctx.color("button_outline")});
+        }
+    }
+    impl->divider.update({
+        .instances = std::move(dividers),
+        .clip = card,
+        .capacity = 4,
+    });
 
-    std::vector<Box::Instance> neutral;
-    std::vector<Box::Instance> warnings;
-    std::vector<Box::Instance> errors;
+    std::vector<Box::Instance> tones;
+    std::vector<Label::Instance> labels;
     std::vector<Label::Instance> texts;
-    for (const auto& [readout, rect] : {std::pair{&config.rate, rateRect}, std::pair{&config.loss, lossRect}}) {
+    const U8 bottomCorners = Box::BottomLeft | Box::BottomRight;
+    const U8 rateCorners = hasLoss ? Box::BottomLeft : bottomCorners;
+    const U8 lossCorners = hasRate ? Box::BottomRight : bottomCorners;
+    for (const auto& [readout, rect, corners] : {std::tuple{&config.rate, rateRect, rateCorners},
+                                                 std::tuple{&config.loss, lossRect, lossCorners}}) {
+        const Rect cell = Snap({rect.x, rect.y + hairline, rect.width, std::max(0.0f, rect.height - hairline)});
+        if (!readout->text.empty() && !readout->colorKey.empty()) {
+            const F32 left = cell.x <= card.x ? borderWidth : 0.0f;
+            const F32 right = cell.right() >= card.right() ? borderWidth : 0.0f;
+            tones.push_back({
+                .rect = {cell.x + left, cell.y, std::max(0.0f, cell.width - left - right),
+                         std::max(0.0f, cell.height - borderWidth)},
+                .visible = rowVisible,
+                .backgroundColor = WithAlpha(ctx.color(readout->colorKey), kToneFillAlpha),
+                .corners = corners,
+            });
+        }
         if (readout->text.empty()) {
             continue;
         }
-        const bool tinted = !readout->colorKey.empty();
-        auto& target = !tinted ? neutral : (readout->colorKey == "progress_error" ? errors : warnings);
-        const ColorRGBA<F32> fill = tinted
-            ? BlendOver(ctx.color("node_background"), WithAlpha(ctx.color(readout->colorKey), kToneFillAlpha))
-            : ctx.color("node_background");
-        target.push_back({.rect = rect, .visible = visible, .backgroundColor = fill});
+        const F32 lead = readout->label.empty() ? 0.0f : labelWidth + hairline;
+        if (lead > 0.0f) {
+            labels.push_back({
+                .rect = {cell.x, cell.y, labelWidth, cell.height},
+                .str = readout->label,
+                .visible = rowVisible && labelWidth > 0.0f,
+                .color = secondary,
+                .fontSize = labelSize,
+                .alignment = {1, 1},
+            });
+        }
+        const Rect value = {cell.x + lead, cell.y, std::max(0.0f, cell.width - lead), cell.height};
         texts.push_back({
-            .rect = rect,
+            .rect = value,
             .str = impl->metrics.ellipsize(Typography::MonoFont, readout->text, textSize,
-                                           std::max(0.0f, rect.width - 2.0f * readoutPad)),
-            .visible = visible,
+                                           std::max(0.0f, value.width - 2.0f * readoutPad)),
+            .visible = rowVisible && !value.empty(),
             .color = textColor(readout->textColorKey),
             .fontSize = textSize,
             .alignment = {1, 1},
         });
     }
-    const auto readoutConfig = [&](std::vector<Box::Instance> instances, const ColorRGBA<F32>& border) {
-        return Box::Config{
-            .instances = std::move(instances),
-            .clip = bounds,
-            .cornerRadius = rounding,
-            .borderWidth = borderWidth,
-            .borderColor = border,
-            .strokeFringe = true,
-            .capacity = 2,
-        };
-    };
-    impl->readouts.update(readoutConfig(std::move(neutral), ctx.color("button_outline")));
-    impl->warningReadouts.update(readoutConfig(std::move(warnings), WithAlpha(ctx.color("progress_warning"), kToneBorderAlpha)));
-    impl->errorReadouts.update(readoutConfig(std::move(errors), WithAlpha(ctx.color("progress_error"), kToneBorderAlpha)));
+    impl->tones.update({
+        .instances = std::move(tones),
+        .clip = card,
+        .cornerRadius = std::max(0.0f, rounding - borderWidth),
+        .capacity = 2,
+    });
+    impl->readoutLabels.update({
+        .instances = std::move(labels),
+        .clip = card,
+        .fontName = Typography::DisplayFont,
+        .maxCharacters = kTextCharacters,
+        .capacity = 2,
+    });
     impl->readoutTexts.update({
         .instances = std::move(texts),
-        .clip = bounds,
+        .clip = card,
         .fontName = Typography::MonoFont,
         .maxCharacters = kTextCharacters,
         .capacity = 2,
     });
 
     for (Component* child : std::initializer_list<Component*>{
-             &impl->well, &impl->bars, &impl->thresholdShadow, &impl->threshold, &impl->divider, &impl->readouts,
-             &impl->warningReadouts, &impl->errorReadouts, &impl->fill, &impl->thresholdLabel, &impl->caption,
-             &impl->readoutTexts}) {
+             &impl->panel, &impl->tones, &impl->bars, &impl->thresholdShadow, &impl->threshold, &impl->divider,
+             &impl->fill, &impl->thresholdLabel, &impl->caption, &impl->readoutTexts, &impl->readoutLabels}) {
         layoutChild(ctx, *child, bounds);
     }
 

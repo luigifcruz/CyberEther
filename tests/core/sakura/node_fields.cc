@@ -156,7 +156,7 @@ Sakura::NodeStreamScope::Config StreamScopeConfig() {
         .caption = "Buffer",
         .fill = {.text = "90%", .colorKey = "progress_error"},
         .rate = {.text = "16.0 MB/s"},
-        .loss = {.text = "Loss 0.0%"},
+        .loss = {.label = "Loss", .text = "0.0%"},
     };
 }
 
@@ -2976,13 +2976,19 @@ TEST_CASE("Node stream scopes keep their well and readout row heights at every p
         Sakura::NodeStreamScope scope;
         scope.update(StreamScopeConfig());
         Host host(scope);
-        CHECK(host.measureOf(ctx, {300.0f * scale, kInfinite}) == Extent2D<F32>{300.0f * scale, 68.0f * scale});
-        host.place(ctx, {0.0f, 0.0f, 300.0f * scale, 68.0f * scale});
+        CHECK(host.measureOf(ctx, {300.0f * scale, kInfinite}) == Extent2D<F32>{300.0f * scale, 74.0f * scale});
+        host.place(ctx, {0.0f, 0.0f, 300.0f * scale, 74.0f * scale});
 
         const auto boxes = ChildrenOf<Sakura::Box>(scope);
         REQUIRE_FALSE(boxes.empty());
         REQUIRE(boxes[0]->config().instances.size() == 1);
-        CHECK(boxes[0]->config().instances[0].rect == Rect{0.0f, 0.0f, 300.0f * scale, 40.0f * scale});
+        CHECK(boxes[0]->config().instances[0].rect == Rect{0.0f, 0.0f, 300.0f * scale, 74.0f * scale});
+        const auto separator = std::find_if(boxes.begin(), boxes.end(), [&](const Sakura::Box* box) {
+            return box->config().instances.size() > 1 &&
+                   box->config().instances[1].rect.width == 300.0f * scale;
+        });
+        REQUIRE(separator != boxes.end());
+        CHECK((*separator)->config().instances[1].rect.y == 46.0f * scale);
     }
 }
 
@@ -3382,7 +3388,7 @@ TEST_CASE("Node stream scopes settle and repaint only when their readings change
     config.samples += 1;
     config.fill = {.text = "60%", .colorKey = "progress_warning"};
     CheckRepaintOnly(bench.frames, update);
-    config.loss = {.text = "Loss 0.2%", .colorKey = "progress_warning"};
+    config.loss = {.label = "Loss", .text = "0.2%", .colorKey = "progress_warning"};
     CheckRepaintOnly(bench.frames, update);
     CHECK(bench.unchanged());
 }

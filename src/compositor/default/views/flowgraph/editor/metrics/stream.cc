@@ -13,7 +13,9 @@ namespace {
 constexpr auto kSampleInterval = std::chrono::milliseconds(250);
 constexpr const char* kTitle = "Stream";
 constexpr const char* kCaption = "Buffer";
-constexpr const char* kLossPrefix = "Loss ";
+constexpr const char* kRateLabel = "BW";
+constexpr const char* kSweepLabel = "Sweep";
+constexpr const char* kLossLabel = "Loss";
 constexpr const char* kWarningTextColorKey = "status_warning_border";
 constexpr const char* kErrorTextColorKey = "tint_red_text";
 
@@ -92,10 +94,10 @@ void FlowgraphMetricStream::update(Config config) {
             next.fill = {.text = reading.text, .colorKey = reading.colorKey, .textColorKey = reading.textColorKey, .tooltip = fillHelp.overlay()};
         } else if (member.name == "bufferLoss") {
             lossHelp.update(member.id, member.help);
-            next.loss = {.text = kLossPrefix + reading.text, .colorKey = reading.colorKey, .textColorKey = reading.textColorKey, .tooltip = lossHelp.overlay()};
+            next.loss = {.label = kLossLabel, .text = reading.text, .colorKey = reading.colorKey, .textColorKey = reading.textColorKey, .tooltip = lossHelp.overlay()};
         } else {
             rateHelp.update(member.id, member.help);
-            next.rate = {.text = reading.text, .colorKey = reading.colorKey, .textColorKey = reading.textColorKey, .tooltip = rateHelp.overlay()};
+            next.rate = {.label = member.name == "sweepSpeed" ? kSweepLabel : kRateLabel, .text = reading.text, .colorKey = reading.colorKey, .textColorKey = reading.textColorKey, .tooltip = rateHelp.overlay()};
             flowing = std::isfinite(reading.fraction) ? reading.fraction > 0.0f
                                                       : std::strtod(reading.text.c_str(), nullptr) > 0.0;
         }

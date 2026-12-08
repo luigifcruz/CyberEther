@@ -195,7 +195,7 @@ TEST_CASE("Components measure to finite sizes within the available space", "[cor
         .caption = "Buffer",
         .fill = {.text = "60%"},
         .rate = {.text = "16.0 MB/s"},
-        .loss = {.text = "Loss 0.0%"},
+        .loss = {.label = "Loss", .text = "0.0%"},
     }));
     subjects.push_back(Make<Sakura::NodeDevicePicker>("node device picker", {
         .options = {{.title = "Radio", .tags = {"Driver", "S/N 0001", "1 CH"}}},

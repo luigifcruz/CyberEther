@@ -16,6 +16,7 @@ struct NodeStreamScope : public Component {
     static constexpr U64 HistoryCapacity = 128;
 
     struct Readout {
+        std::string label;
         std::string text;
         std::string colorKey;
         std::string textColorKey;
