@@ -55,7 +55,13 @@ Result SelectorImpl::validate() {
         return Result::ERROR;
     }
 
+    std::vector<std::string> ports;
     for (const auto& [port, _] : inputs()) {
+        ports.push_back(port);
+    }
+    std::sort(ports.begin(), ports.end());
+
+    for (const auto& port : ports) {
         if (axisMode) {
             if (port != "buffer") {
                 JST_ERROR("[BLOCK_SELECTOR] Disconnect '{}' before switching to axis mode.", port);
