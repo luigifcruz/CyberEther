@@ -122,9 +122,6 @@ struct AdsbImplNativeCpu : public AdsbImpl,
     Result create() final;
     Result destroy() final;
 
-    Result presentInitialize() override;
-    Result presentCapture() override;
-    Result presentSubmit() override;
     Result computeSubmit() override;
 
  private:
@@ -182,7 +179,6 @@ void AdsbImplNativeCpu::updateAircraftFromMessage(const struct mode_s_msg* mm) {
                      (static_cast<U32>(mm->aa2) << 8) |
                      (static_cast<U32>(mm->aa3));
 
-    std::lock_guard<std::mutex> lock(aircraftMutex);
     auto& ac = aircraftMap[icao];
     ac.icao = icao;
 
@@ -257,6 +253,7 @@ void AdsbImplNativeCpu::updateAircraftFromMessage(const struct mode_s_msg* mm) {
     }
 
     aircraftTableDirty = true;
+    mapTargetsDirty = true;
 }
 
 Result AdsbImplNativeCpu::create() {
@@ -319,19 +316,13 @@ Result AdsbImplNativeCpu::computeSubmit() {
 
     updateAircraftTable();
 
+    const auto steadyNow = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    const auto systemNow = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    JST_CHECK(publishMapTargets(static_cast<U64>(steadyNow), static_cast<U64>(systemNow)));
+
     return Result::SUCCESS;
-}
-
-Result AdsbImplNativeCpu::presentInitialize() {
-    return createPresent();
-}
-
-Result AdsbImplNativeCpu::presentCapture() {
-    return capture();
-}
-
-Result AdsbImplNativeCpu::presentSubmit() {
-    return present();
 }
 
 JST_REGISTER_MODULE(AdsbImplNativeCpu, DeviceType::CPU, RuntimeType::NATIVE, "generic");

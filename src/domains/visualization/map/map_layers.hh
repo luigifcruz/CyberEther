@@ -1,5 +1,5 @@
-#ifndef JETSTREAM_DOMAINS_DSP_ADSB_MAP_LAYERS_HH
-#define JETSTREAM_DOMAINS_DSP_ADSB_MAP_LAYERS_HH
+#ifndef JETSTREAM_DOMAINS_VISUALIZATION_MAP_MAP_LAYERS_HH
+#define JETSTREAM_DOMAINS_VISUALIZATION_MAP_MAP_LAYERS_HH
 
 #include <memory>
 #include <optional>
@@ -12,8 +12,8 @@
 
 namespace Jetstream::Modules {
 
-// Presentation-only snapshot. The module copies decoder state once under its
-// mutex before presenting the map; all radar overlay passes see the same aircraft.
+// Presentation-only snapshot. The module builds it once per frame from the
+// environment; all radar overlay passes see the same aircraft.
 // Nothing in the map renderer knows this type or depends on the ADS-B decoder.
 struct AdsbMapAircraft {
     U32 icao = 0;

@@ -62,7 +62,7 @@ Open **Settings** from the titlebar (or press **Cmd/Ctrl + Comma**) to configure
 
 - **General:** Appearance (Theme, Interface Scale, Background Particles, Show Tips), Input (Touchpad Scroll Speed), and Rendering (Graphics Renderer, Graphics Device).
 - **Remote:** Self-hosted WebRTC streaming settings, codec selection, and access controls. See [Remote Streaming](/docs/remote).
-- **Maps:** High-resolution map rendering options for blocks such as **ADS-B Decoder**.
+- **Maps:** High-resolution map rendering options for blocks such as **Map**.
 - **Runtime:** Choose which Python interpreter runs **Python** blocks and configure PEP 723 dependency installation policies. See [Python Runtime And Dependencies](/docs/python-runtime).
 - **Registry:** Install, inspect, and remove `.cep` plugin bundles. See [Installing Plugins](/docs/installing-plugins).
 - **Intelligence:** Optional Assistant providers, models, voice mode, and the built-in MCP server. See [Intelligence](/docs/intelligence).

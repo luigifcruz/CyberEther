@@ -152,7 +152,7 @@ class RadarLayer final : public MapLayer {
             JST_CHECK(window->build(shadow, cfg));
             JST_CHECK(window->bind(shadow));
         } else {
-            JST_WARN("[MODULE_ADSB] default_mono unavailable; radar data blocks disabled.");
+            JST_WARN("[MODULE_MAP] default_mono unavailable; radar data blocks disabled.");
         }
         return Result::SUCCESS;
     }

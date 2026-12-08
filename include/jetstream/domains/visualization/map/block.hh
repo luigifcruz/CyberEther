@@ -1,0 +1,125 @@
+#ifndef JETSTREAM_DOMAINS_VISUALIZATION_MAP_BLOCK_HH
+#define JETSTREAM_DOMAINS_VISUALIZATION_MAP_BLOCK_HH
+
+#include <string>
+
+#include "jetstream/block.hh"
+
+namespace Jetstream::Blocks {
+
+struct Map : public Block::Config {
+    std::string slot = "A";
+
+    JST_BLOCK_TYPE(map);
+    JST_BLOCK_DOMAIN("Visualization");
+    JST_BLOCK_NODE_SIZE(XL);
+    JST_BLOCK_PARAMS(slot);
+    JST_BLOCK_DESCRIPTION(
+        "Map",
+        "Draws targets from the flowgraph environment on a world map.",
+        "# Map\n"
+        "\n"
+        "Draws the targets sent to its slot on a world map, with a short trail of "
+        "recent positions. It usually sits next to an ADS-B Decoder set to the same "
+        "slot.\n"
+        "\n"
+        "- **It has no ports.** Sources reach it through the flowgraph environment, not"
+        " through wires.\n"
+        "- **Labels use short units.** Labels give hundreds of feet and tens of knots, "
+        "so 080 24 is 8,000 ft at 240 kt.\n"
+        "- **Old positions fade out.** A target turns amber and shows STALE 15 seconds "
+        "after its last position, and leaves after 120 seconds.\n"
+        "- **Controls work in a detached window.** Click the expand icon on the view to"
+        " open it.\n"
+        "\n"
+        "## Settings\n"
+        "\n"
+        "| Setting | Default | Range | Effect |\n"
+        "|---|---|---|---|\n"
+        "| **Slot** | Slot A | Slot A, Slot B, Slot C, Slot D | Sources this map draws."
+        " Set each source to the same slot. |\n"
+        "\n"
+        "## Recipes\n"
+        "\n"
+        "| Goal | Settings | Input | Output |\n"
+        "|---|---|---|---|\n"
+        "| Track aircraft | Defaults | One ADS-B Decoder with Map Slot A | Up to 256 "
+        "located aircraft, fitted into view two seconds after the first one |\n"
+        "| Merge two receivers | Defaults | Two ADS-B Decoders with Map Slot A | The "
+        "aircraft of both on one map, each shown once from its newest report |\n"
+        "| Keep two sites apart | Slot B on the second Map | One decoder on Map Slot A "
+        "and one on Map Slot B | Each map shows only its own decoder |\n"
+        "\n"
+        "## Troubleshooting\n"
+        "\n"
+        "| Symptom | Cause | Fix |\n"
+        "|---|---|---|\n"
+        "| The map stays empty | No source uses this slot, or no source has a position "
+        "yet | Set the source to the same slot, and wait for a position. |\n"
+        "| Aircraft from another receiver appear | Both decoders use this slot | Move "
+        "one decoder and a second Map to another slot. |\n"
+        "| The view does not fit the aircraft | A left click, scroll or pinch before "
+        "the first fit cancels it | Zoom to the aircraft by hand. |\n"
+        "| A Python entry never appears | Its key does not start with geo/ and the "
+        "slot, or a target has no latitude or longitude | Use a key such as "
+        "geo/A/flights, as in Publish Targets. |\n"
+        "\n"
+        "## Controls\n"
+        "\n"
+        "| Action | Input |\n"
+        "|---|---|\n"
+        "| Zoom the map around the cursor | Scroll |\n"
+        "| Pan the map | Drag |\n"
+        "\n"
+        "## Reference\n"
+        "\n"
+        "### Publish Targets\n"
+        "\n"
+        "Write a dict with kind set to targets under a key that starts with geo/ and "
+        "the slot, as below, from a Python block with Input Count 0. Each target needs "
+        "a latitude and a longitude in degrees, and its id is the six-digit hex ICAO "
+        "address. Heading, speed in knots, altitude in feet, updated in whole "
+        "milliseconds since 1970, and a track of points are optional.\n"
+        "\n"
+        "```python\n"
+        "import time\n"
+        "\n"
+        "\n"
+        "def compute(ctx):\n"
+        "    ctx.env[\"geo/A/flights\"] = {\n"
+        "        \"kind\": \"targets\",\n"
+        "        \"targets\": [{\n"
+        "            \"id\": \"A1B2C3\",\n"
+        "            \"label\": \"UAL1542\",\n"
+        "            \"latitude\": 37.81,\n"
+        "            \"longitude\": -122.47,\n"
+        "            \"altitude\": 24000,\n"
+        "            \"heading\": 115,\n"
+        "            \"speed\": 430,\n"
+        "            \"updated\": int(time.time() * 1000),\n"
+        "            \"track\": [[37.83, -122.52], [37.82, -122.50]],\n"
+        "        }],\n"
+        "    }\n"
+        "```\n"
+        "\n"
+        "A target without updated shows AGE ? and never expires, and two entries with "
+        "the same id show once, from the newest updated. Labels longer than eight "
+        "characters, or with characters other than letters, digits and spaces, show the"
+        " id instead. At most 256 targets are drawn at once.\n"
+        "\n"
+        "## Under the Hood\n"
+        "\n"
+        "The map reads every environment entry whose key starts with the slot, so a "
+        "source added later appears without any rewiring. Each entry holds a list of "
+        "targets with a position, a label, and a trail. It reads an entry again only "
+        "when the source changes it.\n"
+        "\n"
+        "## See Also\n"
+        "\n"
+        "- Aircraft come from the **ADS-B Decoder**."
+    );
+};
+
+}  // namespace Jetstream::Blocks
+
+#endif  // JETSTREAM_DOMAINS_VISUALIZATION_MAP_BLOCK_HH
