@@ -8,6 +8,7 @@
 #include <jetstream/render/sakura/components/label.hh>
 #include <jetstream/render/sakura/components/layer.hh>
 #include <jetstream/render/sakura/components/node/bool_input.hh>
+#include <jetstream/render/sakura/components/node/channel_picker.hh>
 #include <jetstream/render/sakura/components/node/combo.hh>
 #include <jetstream/render/sakura/components/node/content_stack.hh>
 #include <jetstream/render/sakura/components/node/device_picker.hh>
@@ -2918,6 +2919,54 @@ TEST_CASE("Node device picker wells and row lists scale with the pixel ratio", k
     }
 }
 
+TEST_CASE("Node channel pickers keep one row of frame-height segments at every pixel ratio", kTags) {
+    const Scene scene;
+    for (const F32 scale : {1.0f, 2.0f}) {
+        CAPTURE(scale);
+        auto ctx = scene.ctx;
+        ctx.pixelRatio = scale;
+        ctx.fontSize = 15.0f;
+        Sakura::NodeChannelPicker picker;
+        picker.update({.id = "channel", .options = {"0", "1", "2"}, .selected = 0});
+        CHECK(MeasureOf(ctx, picker, {300.0f * scale, kInfinite}) == Extent2D<F32>{300.0f * scale, 40.0f * scale});
+    }
+}
+
+TEST_CASE("Node channel pickers wrap their segments onto more rows when narrow", kTags) {
+    const Scene scene;
+    Sakura::NodeChannelPicker picker;
+    picker.update({.id = "channel", .options = {"Input 0", "Input 1", "Input 2", "Input 3", "Input 4", "Input 5"}});
+    const F32 wide = MeasureOf(scene.ctx, picker, {1200.0f, kInfinite}).y;
+    const F32 narrow = MeasureOf(scene.ctx, picker, {140.0f, kInfinite}).y;
+    CHECK(narrow > wide);
+}
+
+TEST_CASE("Node channel pickers select on a full click and ignore the current, outside and cancelled presses", kTags) {
+    const Scene scene;
+    std::vector<U64> selections;
+    Sakura::NodeChannelPicker picker;
+    picker.update({.id = "channel", .options = {"0", "1", "2"}, .selected = 0,
+                   .onSelect = [&](U64 index) { selections.push_back(index); }});
+    Host host(picker);
+    host.place(scene.ctx, {0.0f, 0.0f, 300.0f, 40.0f});
+
+    const F32 y = 12.0f;
+    CHECK(host.click(50.0f, y));
+    CHECK(selections.empty());
+
+    CHECK(host.send(Mouse(MouseEventType::Click, 150.0f, y)));
+    host.send(Mouse(MouseEventType::Release, 290.0f, y));
+    CHECK(selections.empty());
+
+    CHECK(host.send(Mouse(MouseEventType::Click, 150.0f, y)));
+    host.send(Mouse(MouseEventType::Cancel, 150.0f, y));
+    host.send(Mouse(MouseEventType::Release, 150.0f, y));
+    CHECK(selections.empty());
+
+    CHECK(host.click(150.0f, y));
+    CHECK(selections == std::vector<U64>{1});
+}
+
 TEST_CASE("Node stream scopes keep their well and readout row heights at every pixel ratio", kTags) {
     const Scene scene;
     for (const F32 scale : {1.0f, 2.0f}) {
@@ -3300,6 +3349,24 @@ TEST_CASE("Node device pickers reopen their built row list without a rebuild or 
     CHECK(bench.frames.rebuilds == rebuilds);
     CHECK(bench.frames.restructures == restructures);
     CHECK(selections.empty());
+}
+
+TEST_CASE("Node channel pickers settle and repaint only on selection, option or hover changes", kRetentionTags) {
+    Sakura::NodeChannelPicker picker;
+    Bench bench(picker, {10.0f, 10.0f, 300.0f, 40.0f});
+    Sakura::NodeChannelPicker::Config config{.id = "channel", .options = {"0", "1", "2"}, .selected = 0};
+    const auto update = [&] {
+        picker.update(config);
+    };
+    REQUIRE(bench.settle(update));
+    CHECK(QuietMoves(bench.frames, update, {{600.0f, 400.0f}, {610.0f, 410.0f}}, bench.sender()));
+    CheckHoverRepaintsOnce(bench.frames, bench.pointer, update, {160.0f, 22.0f}, {600.0f, 400.0f});
+    CheckLeaveRepaintsOnce(bench.frames, bench.pointer, update, {160.0f, 22.0f});
+    config.selected = 2;
+    CheckRepaintOnly(bench.frames, update);
+    config.options = {"0", "1", "2", "3"};
+    CheckRepaintOnly(bench.frames, update);
+    CHECK(bench.unchanged());
 }
 
 TEST_CASE("Node stream scopes settle and repaint only when their readings change", kRetentionTags) {

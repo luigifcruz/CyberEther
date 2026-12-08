@@ -41,6 +41,7 @@ Tensor plumbing, math, reshaping, metadata helpers, and custom Python scripting 
 | Range | `range` | Normalizes input values using an affine range mapping. |
 | Remove Indices | `remove_indices` | Removes selected entries by index. |
 | Reshape | `reshape` | Changes the shape of a tensor without copying samples. |
+| Selector | `selector` | Selects one input or one channel of an axis. |
 | Signal Attributes | `signal_attributes` | Attaches or overrides signal attributes on a tensor. |
 | Signal Axes | `signal_axes` | Assigns batch, channel, and sample roles to tensor dimensions. |
 | Slice | `slice` | Extracts a sub-range of a tensor as a view. |

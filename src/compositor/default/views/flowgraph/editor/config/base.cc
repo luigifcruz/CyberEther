@@ -25,8 +25,8 @@ void FlowgraphConfigFieldInstance::update(FlowgraphConfigFieldConfig config) {
         replaced = {std::move(dropdown), std::move(floatField), std::move(intField), std::move(uintField),
                     std::move(vectorField), std::move(vectorInline), std::move(path), std::move(playback),
                     std::move(recording), std::move(audio), std::move(squelch), std::move(tuner), std::move(device),
-                    std::move(boolField), std::move(range), std::move(tensor), std::move(markdown), std::move(python),
-                    std::move(pythonConsole), std::move(multiline), std::move(text)};
+                    std::move(channel), std::move(boolField), std::move(range), std::move(tensor), std::move(markdown),
+                    std::move(python), std::move(pythonConsole), std::move(multiline), std::move(text)};
         reset();
         builtId = config.id;
         builtKind = nextKind;
@@ -87,6 +87,9 @@ void FlowgraphConfigFieldInstance::update(FlowgraphConfigFieldConfig config) {
             break;
         case Kind::Device:
             result = ensure(device).update(std::move(config));
+            break;
+        case Kind::Channel:
+            result = ensure(channel).update(std::move(config));
             break;
         case Kind::Bool:
             result = ensure(boolField).update(std::move(config));
@@ -188,6 +191,8 @@ Sakura::Component& FlowgraphConfigFieldInstance::component() {
             return tuner ? tuner->component() : unknownFrame;
         case Kind::Device:
             return device ? device->component() : unknownFrame;
+        case Kind::Channel:
+            return channel ? channel->component() : unknownFrame;
         case Kind::Bool:
             return boolField ? boolField->component() : unknownFrame;
         case Kind::Range:
@@ -226,6 +231,7 @@ FlowgraphConfigFieldInstance::Kind FlowgraphConfigFieldInstance::ParseKind(const
         {"squelch", Kind::Squelch},
         {"tuner", Kind::Tuner},
         {"device", Kind::Device},
+        {"channel", Kind::Channel},
         {"bool", Kind::Bool},
         {"range", Kind::Range},
         {"tensor-config", Kind::Tensor},
@@ -253,6 +259,7 @@ void FlowgraphConfigFieldInstance::reset() {
     squelch.reset();
     tuner.reset();
     device.reset();
+    channel.reset();
     boolField.reset();
     range.reset();
     tensor.reset();

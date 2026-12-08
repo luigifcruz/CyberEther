@@ -86,6 +86,7 @@
 
 #include <jetstream/render/sakura/components/node/audio_output.hh>
 #include <jetstream/render/sakura/components/node/bool_input.hh>
+#include <jetstream/render/sakura/components/node/channel_picker.hh>
 #include <jetstream/render/sakura/components/node/combo.hh>
 #include <jetstream/render/sakura/components/node/content_stack.hh>
 #include <jetstream/render/sakura/components/node/device_picker.hh>

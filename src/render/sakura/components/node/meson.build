@@ -3,6 +3,7 @@ src_lst += files([
     'editor.cc',
     'audio_output.cc',
     'bool_input.cc',
+    'channel_picker.cc',
     'combo.cc',
     'content_stack.cc',
     'device_picker.cc',

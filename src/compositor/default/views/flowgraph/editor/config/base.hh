@@ -4,6 +4,7 @@
 #include "advanced.hh"
 #include "audio.hh"
 #include "bool.hh"
+#include "channel.hh"
 #include "console.hh"
 #include "device.hh"
 #include "dropdown.hh"
@@ -49,6 +50,7 @@ struct FlowgraphConfigFieldInstance {
         Squelch,
         Tuner,
         Device,
+        Channel,
         Bool,
         Range,
         Tensor,
@@ -96,6 +98,7 @@ struct FlowgraphConfigFieldInstance {
     std::unique_ptr<FlowgraphConfigSquelchField> squelch;
     std::unique_ptr<FlowgraphConfigTunerField> tuner;
     std::unique_ptr<FlowgraphConfigDeviceField> device;
+    std::unique_ptr<FlowgraphConfigChannelField> channel;
     std::unique_ptr<FlowgraphConfigBoolField> boolField;
     std::unique_ptr<FlowgraphConfigRangeField> range;
     std::unique_ptr<FlowgraphConfigTensorField> tensor;

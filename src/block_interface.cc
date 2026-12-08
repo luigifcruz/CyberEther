@@ -28,7 +28,7 @@ Result Block::Interface::ValidateFormat(const Parser::Map& format, const bool me
     }
     static const std::set<std::string> controls{
         "bool", "int", "uint", "float", "range", "dropdown", "text", "multiline",
-        "vector", "vector-inline", "filepicker", "filesave", "playback", "recording", "audio", "squelch", "tuner", "device", "tensor-config",
+        "vector", "vector-inline", "filepicker", "filesave", "playback", "recording", "audio", "squelch", "tuner", "device", "channel", "tensor-config",
         "markdown", "python", "python-console",
     };
     if ((!metric && !controls.contains(type)) ||
@@ -156,8 +156,9 @@ Result Block::Interface::ValidateFormat(const Parser::Map& format, const bool me
             return invalid("'extensions' must be a sequence of strings.");
         }
     }
-    if (type == "dropdown" || type == "device") {
-        if (const auto error = optionsError(type == "device" ? "a device picker" : "a dropdown"); !error.empty()) {
+    if (type == "dropdown" || type == "device" || type == "channel") {
+        const char* control = type == "device" ? "a device picker" : (type == "channel" ? "a channel picker" : "a dropdown");
+        if (const auto error = optionsError(control); !error.empty()) {
             return invalid(error);
         }
     }

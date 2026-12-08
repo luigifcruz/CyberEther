@@ -3,6 +3,7 @@ src_lst += files([
     'audio.cc',
     'base.cc',
     'bool.cc',
+    'channel.cc',
     'console.cc',
     'device.cc',
     'dropdown.cc',
