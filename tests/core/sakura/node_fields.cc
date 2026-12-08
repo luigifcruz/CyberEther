@@ -22,6 +22,7 @@
 #include <jetstream/render/sakura/components/node/playback.hh>
 #include <jetstream/render/sakura/components/node/progress_bar.hh>
 #include <jetstream/render/sakura/components/node/range_input.hh>
+#include <jetstream/render/sakura/components/node/stream_scope.hh>
 #include <jetstream/render/sakura/components/node/surface.hh>
 #include <jetstream/render/sakura/components/node/table.hh>
 #include <jetstream/render/sakura/components/node/text_input.hh>
@@ -142,6 +143,20 @@ std::vector<T*> ChildrenOf(const Sakura::Component& component) {
         }
     }
     return result;
+}
+
+Sakura::NodeStreamScope::Config StreamScopeConfig() {
+    return {
+        .id = "scope",
+        .history = {{.fill = 0.1f}, {.fill = 0.6f, .colorKey = "progress_warning"}, {.fill = 0.9f, .colorKey = "progress_error"}},
+        .samples = 3,
+        .threshold = 0.5f,
+        .thresholdColorKey = "progress_warning",
+        .caption = "Buffer",
+        .fill = {.text = "90%", .colorKey = "progress_error"},
+        .rate = {.text = "16.0 MB/s"},
+        .loss = {.text = "Loss 0.0%"},
+    };
 }
 
 bool Mounted(const Sakura::Component& parent, const Sakura::Component& child) {
@@ -2903,6 +2918,25 @@ TEST_CASE("Node device picker wells and row lists scale with the pixel ratio", k
     }
 }
 
+TEST_CASE("Node stream scopes keep their well and readout row heights at every pixel ratio", kTags) {
+    const Scene scene;
+    for (const F32 scale : {1.0f, 2.0f}) {
+        CAPTURE(scale);
+        auto ctx = scene.ctx;
+        ctx.pixelRatio = scale;
+        Sakura::NodeStreamScope scope;
+        scope.update(StreamScopeConfig());
+        Host host(scope);
+        CHECK(host.measureOf(ctx, {300.0f * scale, kInfinite}) == Extent2D<F32>{300.0f * scale, 68.0f * scale});
+        host.place(ctx, {0.0f, 0.0f, 300.0f * scale, 68.0f * scale});
+
+        const auto boxes = ChildrenOf<Sakura::Box>(scope);
+        REQUIRE_FALSE(boxes.empty());
+        REQUIRE(boxes[0]->config().instances.size() == 1);
+        CHECK(boxes[0]->config().instances[0].rect == Rect{0.0f, 0.0f, 300.0f * scale, 40.0f * scale});
+    }
+}
+
 TEST_CASE("Node combos at a pixel ratio of two hit test a doubled frame and open a doubled dropdown", kTags) {
     const Scene scene;
     auto ctx = scene.ctx;
@@ -3266,6 +3300,37 @@ TEST_CASE("Node device pickers reopen their built row list without a rebuild or 
     CHECK(bench.frames.rebuilds == rebuilds);
     CHECK(bench.frames.restructures == restructures);
     CHECK(selections.empty());
+}
+
+TEST_CASE("Node stream scopes settle and repaint only when their readings change", kRetentionTags) {
+    Sakura::NodeStreamScope scope;
+    Bench bench(scope, {10.0f, 10.0f, 300.0f, 68.0f});
+    auto config = StreamScopeConfig();
+    const auto update = [&] {
+        scope.update(config);
+    };
+    REQUIRE(bench.settle(update));
+    CHECK(QuietMoves(bench.frames, update, {{600.0f, 400.0f}, {610.0f, 410.0f}}, bench.sender()));
+    config.history.push_back({.fill = 0.6f, .colorKey = "progress_warning"});
+    config.samples += 1;
+    config.fill = {.text = "60%", .colorKey = "progress_warning"};
+    CheckRepaintOnly(bench.frames, update);
+    config.loss = {.text = "Loss 0.2%", .colorKey = "progress_warning"};
+    CheckRepaintOnly(bench.frames, update);
+    CHECK(bench.unchanged());
+}
+
+TEST_CASE("Node stream scopes stay quiet while the pointer moves over the scope and readouts", kRetentionTags) {
+    Sakura::NodeStreamScope scope;
+    Bench bench(scope, {10.0f, 10.0f, 300.0f, 68.0f});
+    const auto config = StreamScopeConfig();
+    const auto update = [&] {
+        scope.update(config);
+    };
+    REQUIRE(bench.settle(update));
+    CHECK(QuietMoves(bench.frames, update, {{160.0f, 30.0f}, {161.0f, 31.0f}, {20.0f, 67.0f}, {300.0f, 67.0f}, {600.0f, 400.0f}},
+                     bench.sender()));
+    CHECK(bench.unchanged());
 }
 
 TEST_CASE("Node playback settles and repaints only when playback state changes", kRetentionTags) {

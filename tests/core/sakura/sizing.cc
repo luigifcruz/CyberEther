@@ -184,6 +184,15 @@ TEST_CASE("Components measure to finite sizes within the available space", "[cor
         .sampleSize = sizeof(CF32),
     }));
     subjects.push_back(Make<Sakura::NodeTuner>("node tuner", {.value = 96.9e6, .step = 1.0e6}));
+    subjects.push_back(Make<Sakura::NodeStreamScope>("node stream scope", {
+        .history = {{.fill = 0.1f}, {.fill = 0.6f, .colorKey = "progress_warning"}},
+        .samples = 2,
+        .threshold = 0.5f,
+        .caption = "Buffer",
+        .fill = {.text = "60%"},
+        .rate = {.text = "16.0 MB/s"},
+        .loss = {.text = "Loss 0.0%"},
+    }));
     subjects.push_back(Make<Sakura::NodeDevicePicker>("node device picker", {
         .options = {{.title = "Radio", .tags = {"Driver", "S/N 0001", "1 CH"}}},
         .selected = 0,

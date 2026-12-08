@@ -4,6 +4,7 @@
 #include "error.hh"
 #include "label.hh"
 #include "progressbar.hh"
+#include "stream.hh"
 #include "table.hh"
 #include "types.hh"
 
@@ -23,6 +24,7 @@ struct FlowgraphMetricInstance {
  private:
     std::string kind;
     FlowgraphMetricProgressBar progress;
+    FlowgraphMetricStream stream;
     FlowgraphMetricLabel label;
     FlowgraphMetricTable table;
     FlowgraphFieldTooltip unknownHelp;

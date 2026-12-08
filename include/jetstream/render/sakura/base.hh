@@ -104,6 +104,7 @@
 #include <jetstream/render/sakura/components/node/squelch.hh>
 #include <jetstream/render/sakura/components/node/progress_bar.hh>
 #include <jetstream/render/sakura/components/node/range_input.hh>
+#include <jetstream/render/sakura/components/node/stream_scope.hh>
 #include <jetstream/render/sakura/components/node/surface.hh>
 #include <jetstream/render/sakura/components/node/table.hh>
 #include <jetstream/render/sakura/components/node/text_input.hh>

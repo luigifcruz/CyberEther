@@ -19,6 +19,7 @@ src_lst += files([
     'squelch.cc',
     'progress_bar.cc',
     'range_input.cc',
+    'stream_scope.cc',
     'surface.cc',
     'table.cc',
     'text_input.cc',

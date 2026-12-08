@@ -46,17 +46,17 @@ void FlowgraphMetricProgressBar::parseValue() {
             return;
         }
         value = std::clamp(metric.second, 0.0f, 1.0f);
-        colorKey = levelColorKey(metric.second);
+        colorKey = LevelColorKey(config.format, metric.second);
     } catch (const std::bad_any_cast&) {
         errorText = "Invalid metric type";
     }
 }
 
-std::string FlowgraphMetricProgressBar::levelColorKey(const F32 level) const {
+std::string FlowgraphMetricProgressBar::LevelColorKey(const Parser::Map& format, const F32 level) {
     const auto past = [&](const char* key, const bool above) {
         F32 threshold = 0.0f;
-        return config.format.contains(key) &&
-               Parser::Deserialize(config.format, key, threshold) == Result::SUCCESS &&
+        return format.contains(key) &&
+               Parser::Deserialize(format, key, threshold) == Result::SUCCESS &&
                (above ? level > threshold : level < threshold);
     };
     if (past("error_above", true) || past("error_below", false)) {
