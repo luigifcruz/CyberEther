@@ -130,7 +130,7 @@ JST_CHECK(defineInterfaceConfig("mode", "Mode", "Select a processing mode.", {
 
 | Control Type | Properties and Defaults |
 |---|---|
-| `bool`, `text`, `markdown`, `python`, `python-console` | No extra properties required. |
+| `bool`, `text`, `markdown`, `python`, `python-console`, `samurai` | No extra properties required. |
 | `int`, `uint` | Optional `unit` suffix (defaults to `""`). |
 | `float` | Defaults: `unit` `""`, `scale` `1`, `precision` `2`. Optional `step_config` links a step-size config key. Displayed values and steps divide by `scale`, while edits multiply by `scale`. Units are display labels only. |
 | `range` | Defaults: `min` `0`, `max` `1`, `unit` `""`, `value_type` `float`. Setting `value_type` to `uint` changes default `max` to `100`. Bounds govern the slider only, while block and module validation enforces hard limits. |
@@ -138,9 +138,9 @@ JST_CHECK(defineInterfaceConfig("mode", "Mode", "Select a processing mode.", {
 | `vector`, `vector-inline` | Defaults: `value_type` `float`, `unit` `""`, `scale` `1`, `precision` `2`. Also supports `uint` elements (and `value_type: "string"` on `vector`, which requires an `options` sequence of label/value maps). On `vector`, optional non-empty `item_label` customizes each element label. Scaling and precision apply to float elements. |
 | `filepicker`, `filesave` | Optional `extensions` string sequence (defaults to empty). |
 | `multiline` | Optional `collapsible` boolean (defaults to `false`). |
-| `tensor-config` | Required `source` naming the config key with tensor specs. Optional `index` (defaults to `0`). |
+| `tensor-config` | Required `source` naming the config key with tensor specs. Optional `index` (defaults to `0`) and boolean `showDevice` (defaults to `true`; when `false`, hides only the device picker while preserving the stored device on edits). |
 
-Any config control except editor fields (`markdown`, `python`, `python-console`) also accepts an optional boolean `advanced` flag to group less common parameters under the block's **Advanced** section.
+Any config control except editor fields (`markdown`, `python`, `python-console`, `samurai`) also accepts an optional boolean `advanced` flag to group less common parameters under the block's **Advanced** section.
 
 ### Validation, Decoding, and Serialization Rules
 
