@@ -2456,7 +2456,7 @@ TEST_CASE_METHOD(ScriptedFlowgraph,
     };
     const auto format = field();
     REQUIRE(Parser::Get<std::string>(format, "type") == "dropdown");
-    REQUIRE_FALSE(format.contains("advanced"));
+    REQUIRE(Parser::Get<bool>(format, "advanced"));
     const auto options = Parser::Get<std::vector<Parser::Map>>(format, "options");
     REQUIRE(Parser::Get<std::string>(options.front(), "label") == "Auto");
     REQUIRE(Parser::Get<std::string>(options.front(), "value") == "0");
@@ -2489,7 +2489,7 @@ TEST_CASE_METHOD(ScriptedFlowgraph,
                                     [](const auto& item) { return item.name == "sampleFormat"; });
     REQUIRE(entry != view.interfaceConfigs.end());
     REQUIRE(Parser::Get<std::string>(entry->format, "type") == "dropdown");
-    REQUIRE_FALSE(entry->format.contains("advanced"));
+    REQUIRE(Parser::Get<bool>(entry->format, "advanced"));
     const auto options = Parser::Get<std::vector<Parser::Map>>(entry->format, "options");
     REQUIRE(options.size() == 2);
     REQUIRE(Parser::Get<std::string>(options[0], "value") == "CF32");
