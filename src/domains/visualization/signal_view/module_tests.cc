@@ -2310,10 +2310,13 @@ TEST_CASE("Signal View split reconfiguration preserves trace and waterfall histo
           "[modules][signal_view][split][reconfigure]") {
     for (const auto& implementation : Registry::ListAvailableModules("signal_view")) {
         DYNAMIC_SECTION("Device: " << implementation.device << " Provider: " << implementation.provider) {
+            Tensor inputCpu;
+            REQUIRE(inputCpu.create(DeviceType::CPU, DataType::F32, {8}) == Result::SUCCESS);
+            std::fill_n(inputCpu.data<F32>(), inputCpu.size(), 0.75f);
             Tensor input;
             REQUIRE(input.create(implementation.device, DataType::F32, {8},
                                   {.residency = Residency::Shared}) == Result::SUCCESS);
-            std::fill_n(input.data<F32>(), input.size(), 0.75f);
+            REQUIRE(input.copyFrom(inputCpu) == Result::SUCCESS);
             TensorMap inputs;
             inputs["signal"].tensor = input;
             std::shared_ptr<Module> module;
@@ -3044,8 +3047,9 @@ TEST_CASE("Signal View copies every waterfall row after averaging is disabled",
             edit["waterfallAveraging"] = U64{1};
             REQUIRE(module->reconfigure(edit) == Result::SUCCESS);
 
+            Tensor hostInput = (input.device() == DeviceType::CPU) ? input : Tensor(DeviceType::CPU, input);
             for (U64 row = 0; row < rows; ++row) {
-                std::fill_n(input.data<F32>() + row * bins, bins, static_cast<F32>(row + 1));
+                std::fill_n(hostInput.data<F32>() + row * bins, bins, static_cast<F32>(row + 1));
             }
             std::unordered_set<std::string> skipped;
             std::unordered_set<std::string> stalled;
@@ -3210,11 +3214,12 @@ TEST_CASE("Waterfall emits complete averaged rows across batches and runtime reb
             REQUIRE(runtime.create({{"waterfall", module}}) == Result::SUCCESS);
             std::unordered_set<std::string> skipped, stalled, failed;
 
+            Tensor hostInput = (input.device() == DeviceType::CPU) ? input : Tensor(DeviceType::CPU, input);
             for (U64 start = 0; start < 36; start += batches) {
                 for (U64 row = 0; row < batches; ++row) {
                     for (U64 element = 0; element < width; ++element) {
-                        input.data<F32>()[row * input.stride(batchAxis) +
-                                          element * input.stride(sampleAxis)] = sample(start + row, element);
+                        hostInput.data<F32>()[row * input.stride(batchAxis) +
+                                              element * input.stride(sampleAxis)] = sample(start + row, element);
                     }
                 }
                 REQUIRE(runtime.compute({}, skipped, stalled, failed) == Result::SUCCESS);
@@ -3269,11 +3274,12 @@ TEST_CASE("Waterfall group averages retain finite extreme amplitudes",
             REQUIRE(input.create(implementation.device, DataType::F32, {4, 2},
                                   {.residency = Residency::Host}) == Result::SUCCESS);
             REQUIRE(SetSignalAxes(input, {.sample = Index{1}, .batch = Index{0}}) == Result::SUCCESS);
+            Tensor hostInput = (input.device() == DeviceType::CPU) ? input : Tensor(DeviceType::CPU, input);
             const F32 large = std::numeric_limits<F32>::max();
             const F32 small = std::numeric_limits<F32>::min();
             for (U64 row = 0; row < 4; ++row) {
-                input.at<F32>(row, 0) = large;
-                input.at<F32>(row, 1) = small;
+                hostInput.at<F32>(row, 0) = large;
+                hostInput.at<F32>(row, 1) = small;
             }
             TensorMap inputs;
             inputs["signal"].tensor = input;
@@ -3310,8 +3316,9 @@ TEST_CASE("Signal View applies independent lineplot and waterfall averaging stre
             REQUIRE(input.create(implementation.device, DataType::F32, {2},
                                   {.residency = Residency::Host}) == Result::SUCCESS);
             REQUIRE(SetSignalAxes(input, {.sample = Index{0}}) == Result::SUCCESS);
-            input.at<F32>(0) = 0.25f;
-            input.at<F32>(1) = 0.75f;
+            Tensor hostInput = (input.device() == DeviceType::CPU) ? input : Tensor(DeviceType::CPU, input);
+            hostInput.at<F32>(0) = 0.25f;
+            hostInput.at<F32>(1) = 0.75f;
             TensorMap inputs;
             inputs["signal"].tensor = input;
             std::shared_ptr<Module> module;
@@ -3330,8 +3337,8 @@ TEST_CASE("Signal View applies independent lineplot and waterfall averaging stre
             std::unordered_set<std::string> skipped, stalled, failed;
             REQUIRE(runtime.compute({}, skipped, stalled, failed) == Result::SUCCESS);
 
-            input.at<F32>(0) = 0.75f;
-            input.at<F32>(1) = 0.25f;
+            hostInput.at<F32>(0) = 0.75f;
+            hostInput.at<F32>(1) = 0.25f;
             REQUIRE(runtime.compute({}, skipped, stalled, failed) == Result::SUCCESS);
             const F32 lineValue = std::tanh(-1.0f + 2.0f / static_cast<F32>(lineplotAveraging));
             RequirePoints(ReadSignalPoints(module), {-1.0f, lineValue, 1.0f, -lineValue});
@@ -3381,11 +3388,12 @@ TEST_CASE("Waterfall averaging edits preserve history and discard affected parti
             Runtime runtime("plot", implementation.device, implementation.runtime);
             REQUIRE(runtime.create({{"plot", module}}) == Result::SUCCESS);
             std::unordered_set<std::string> skipped, stalled, failed;
+            Tensor hostInput = (input.device() == DeviceType::CPU) ? input : Tensor(DeviceType::CPU, input);
             const auto compute = [&](const F32 value, const std::optional<F32> expected = std::nullopt) {
                 CAPTURE(value, expected);
                 const auto previousHistory = ReadWaterfallHistory(module);
                 const auto previousBins = ReadWaterfallBins(module);
-                std::fill_n(input.data<F32>(), input.size(), value);
+                std::fill_n(hostInput.data<F32>(), hostInput.size(), value);
                 REQUIRE(runtime.compute({}, skipped, stalled, failed) == Result::SUCCESS);
                 const auto history = ReadWaterfallHistory(module);
                 const auto bins = ReadWaterfallBins(module);
@@ -3576,6 +3584,7 @@ TEST_CASE("Amplitude and Range feed true log averages to both Signal View traces
             Runtime runtime("log_averaging", impl.device, impl.runtime);
             REQUIRE(runtime.create(modules) == Result::SUCCESS);
 
+            Tensor hostInput = (input.device() == DeviceType::CPU) ? input : Tensor(DeviceType::CPU, input);
             const auto compute = [&](const F32 firstDb, const F32 secondDb,
                                       const F32 rowDb, const F32 traceDb) {
                 CAPTURE(firstDb, secondDb, rowDb, traceDb);
@@ -3583,8 +3592,8 @@ TEST_CASE("Amplitude and Range feed true log averages to both Signal View traces
                 for (U64 batch = 0; batch < 2; ++batch) {
                     const CF32 value{2.0f * std::pow(10.0f, levels[batch] / 20.0f), 0.0f};
                     for (U64 bin = 0; bin < 2; ++bin) {
-                        input.at<CF32>(trailingBatch ? bin : batch,
-                                       trailingBatch ? batch : bin) = value;
+                        hostInput.at<CF32>(trailingBatch ? bin : batch,
+                                           trailingBatch ? batch : bin) = value;
                     }
                 }
                 const U64 row = ReadWaterfallHistory(plot).writeIndex;
@@ -3799,7 +3808,8 @@ TEST_CASE("Signal View clears lineplot history on range reconfiguration",
                 .sample = Index{1},
                 .batch = Index{0},
             }) == Result::SUCCESS);
-            std::fill_n(input.data<F32>(), input.size(), 0.25f);
+            Tensor hostInput = (input.device() == DeviceType::CPU) ? input : Tensor(DeviceType::CPU, input);
+            std::fill_n(hostInput.data<F32>(), hostInput.size(), 0.25f);
 
             TensorMap inputs;
             inputs["signal"].requested("test", "signal");
@@ -3879,7 +3889,8 @@ TEST_CASE("Signal View clears lineplot history on averaging reconfiguration",
                 .sample = Index{1},
                 .batch = Index{0},
             }) == Result::SUCCESS);
-            std::fill_n(input.data<F32>(), input.size(), 0.25f);
+            Tensor hostInput = (input.device() == DeviceType::CPU) ? input : Tensor(DeviceType::CPU, input);
+            std::fill_n(hostInput.data<F32>(), hostInput.size(), 0.25f);
 
             TensorMap inputs;
             inputs["signal"].requested("test", "signal");
@@ -3953,7 +3964,8 @@ TEST_CASE("Signal View preserves waterfall history on averaging reconfiguration"
                 .sample = Index{1},
                 .batch = Index{0},
             }) == Result::SUCCESS);
-            std::fill_n(input.data<F32>(), input.size(), 0.5f);
+            Tensor hostInput = (input.device() == DeviceType::CPU) ? input : Tensor(DeviceType::CPU, input);
+            std::fill_n(hostInput.data<F32>(), hostInput.size(), 0.5f);
 
             TensorMap inputs;
             inputs["signal"].requested("test", "signal");
@@ -4023,7 +4035,8 @@ TEST_CASE("Signal View clears waterfall history on range reconfiguration",
                 .sample = Index{1},
                 .batch = Index{0},
             }) == Result::SUCCESS);
-            std::fill_n(input.data<F32>(), input.size(), 0.5f);
+            Tensor hostInput = (input.device() == DeviceType::CPU) ? input : Tensor(DeviceType::CPU, input);
+            std::fill_n(hostInput.data<F32>(), hostInput.size(), 0.5f);
 
             TensorMap inputs;
             inputs["signal"].requested("test", "signal");
@@ -4098,7 +4111,8 @@ TEST_CASE("Signal View max hold captures the first observation with averaging on
                 .sample = Index{1},
                 .batch = Index{0},
             }) == Result::SUCCESS);
-            std::fill_n(input.data<F32>(), input.size(), 0.25f);
+            Tensor hostInput = (input.device() == DeviceType::CPU) ? input : Tensor(DeviceType::CPU, input);
+            std::fill_n(hostInput.data<F32>(), hostInput.size(), 0.25f);
 
             TensorMap inputs;
             inputs["signal"].requested("test", "signal");
@@ -4155,7 +4169,8 @@ TEST_CASE("Signal View max hold captures the seeded trace after its configured w
                 .sample = Index{1},
                 .batch = Index{0},
             }) == Result::SUCCESS);
-            std::fill_n(input.data<F32>(), input.size(), 0.25f);
+            Tensor hostInput = (input.device() == DeviceType::CPU) ? input : Tensor(DeviceType::CPU, input);
+            std::fill_n(hostInput.data<F32>(), hostInput.size(), 0.25f);
 
             TensorMap inputs;
             inputs["signal"].requested("test", "signal");
