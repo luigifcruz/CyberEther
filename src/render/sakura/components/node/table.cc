@@ -19,6 +19,7 @@ namespace Jetstream::Sakura {
 namespace {
 
 constexpr U64 kCellCharacters = 128;
+constexpr F32 kOverflowTolerance = 0.5f;
 
 }  // namespace
 
@@ -26,7 +27,7 @@ struct NodeTable::Impl {
     Config config;
     Box backgrounds;
     Box headerBackground;
-    Box rowLines;
+    Box bodyLines;
     Box frameLines;
     std::vector<std::unique_ptr<Label>> headers;
     std::vector<std::unique_ptr<Label>> columns;
@@ -35,8 +36,8 @@ struct NodeTable::Impl {
     std::vector<F32> weights;
     F32 weightsFontSize = -1.0f;
     F32 scrollY = 0.0f;
+    F32 overscrollY = 0.0f;
     F32 pixelRatio = 0.0f;
-    bool scrolling = false;
 
     U64 headerRows() const {
         return config.showHeaders ? 1 : 0;
@@ -60,7 +61,7 @@ NodeTable::NodeTable() {
     this->impl = std::make_unique<Impl>();
     addChild(impl->backgrounds);
     addChild(impl->headerBackground);
-    addChild(impl->rowLines);
+    addChild(impl->bodyLines);
     addChild(impl->frameLines);
     addChild(impl->scroll);
 }
@@ -78,11 +79,15 @@ void NodeTable::update(Config config) {
     if (config.id != impl->config.id) {
         impl->scrollY = 0.0f;
     }
+    const bool wasCapped = impl->capped();
     impl->config = std::move(config);
+    if (wasCapped && !impl->capped()) {
+        cancelMouse(impl->scroll);
+    }
     if (impl->columns.size() != impl->config.columns.size()) {
         impl->headers.resize(impl->config.columns.size());
         impl->columns.resize(impl->config.columns.size());
-        std::vector<Component*> children = {&impl->backgrounds, &impl->headerBackground, &impl->rowLines,
+        std::vector<Component*> children = {&impl->backgrounds, &impl->headerBackground, &impl->bodyLines,
                                             &impl->frameLines};
         for (auto& header : impl->headers) {
             if (!header) {
@@ -124,11 +129,7 @@ void NodeTable::layout(const Context& ctx) {
     const Rect header = {bounds.x, bounds.y, bounds.width, std::max(0.0f, split - bounds.y)};
     const Rect body = {bounds.x, split, bounds.width, std::max(0.0f, bounds.bottom() - split)};
     const F32 contentHeight = rowHeight * static_cast<F32>(config.rows.size());
-    const bool scrollable = capped && contentHeight - body.height > 0.5f;
-    if (impl->scrolling && !scrollable) {
-        cancelMouse(impl->scroll);
-    }
-    impl->scrolling = scrollable;
+    const bool scrollable = capped && contentHeight - body.height > kOverflowTolerance;
     impl->metrics.setWindow(ctx.render);
     if (impl->pixelRatio > 0.0f && impl->pixelRatio != ctx.pixelRatio) {
         impl->scrollY *= ctx.pixelRatio / impl->pixelRatio;
@@ -155,12 +156,13 @@ void NodeTable::layout(const Context& ctx) {
         },
     });
     layoutChild(ctx, impl->scroll, body, body);
-    const F32 scrollY = impl->scrollY + (scrollable ? impl->scroll.overscroll(ctx).y : 0.0f);
+    impl->overscrollY = scrollable ? impl->scroll.overscroll(ctx).y : 0.0f;
+    const F32 scrollY = impl->scrollY + impl->overscrollY;
 
     if (columns == 0 || bounds.empty()) {
         impl->backgrounds.update({.instances = {}, .capacity = rowCapacity});
         impl->headerBackground.update({.instances = {}, .capacity = 1});
-        impl->rowLines.update({.instances = {}, .capacity = rowCapacity});
+        impl->bodyLines.update({.instances = {}, .capacity = rowCapacity});
         impl->frameLines.update({.instances = {}, .capacity = frameCapacity});
         for (auto& label : impl->headers) {
             label->update({
@@ -180,7 +182,7 @@ void NodeTable::layout(const Context& ctx) {
         }
         layoutChild(ctx, impl->backgrounds, bounds);
         layoutChild(ctx, impl->headerBackground, bounds);
-        layoutChild(ctx, impl->rowLines, bounds);
+        layoutChild(ctx, impl->bodyLines, bounds);
         layoutChild(ctx, impl->frameLines, bounds);
         for (auto& label : impl->headers) {
             layoutChild(ctx, *label, bounds);
@@ -242,7 +244,7 @@ void NodeTable::layout(const Context& ctx) {
     }
 
     std::vector<Box::Instance> backgrounds;
-    std::vector<Box::Instance> rowLines;
+    std::vector<Box::Instance> bodyLines;
     std::vector<std::vector<Label::Instance>> cells(columns);
     const Rect viewport = Intersect(body, clip());
     U64 firstRow = 0;
@@ -260,7 +262,7 @@ void NodeTable::layout(const Context& ctx) {
         backgrounds.push_back({.rect = Snap({bounds.x, rowY, bounds.width, rowHeight}),
                                .backgroundColor = ctx.color(key)});
         if (r > 0) {
-            rowLines.push_back({.rect = {bounds.x, std::floor(rowY), bounds.width, line},
+            bodyLines.push_back({.rect = {bounds.x, std::floor(rowY), bounds.width, line},
                                 .backgroundColor = ctx.color("table_border_light")});
         }
         const auto& values = config.rows[r];
@@ -303,8 +305,8 @@ void NodeTable::layout(const Context& ctx) {
         .clip = header,
         .capacity = 1,
     });
-    impl->rowLines.update({
-        .instances = std::move(rowLines),
+    impl->bodyLines.update({
+        .instances = std::move(bodyLines),
         .clip = body,
         .capacity = rowCapacity,
     });
@@ -314,17 +316,17 @@ void NodeTable::layout(const Context& ctx) {
         .capacity = frameCapacity,
     });
     for (U64 c = 0; c < columns; ++c) {
-        const Rect column = {columnX[c], bounds.y, columnX[c + 1] - columnX[c], bounds.height};
+        const Rect columnRect = {columnX[c], bounds.y, columnX[c + 1] - columnX[c], bounds.height};
         impl->headers[c]->update({
             .instances = std::move(headerCells[c]),
-            .clip = Intersect(header, column),
+            .clip = Intersect(header, columnRect),
             .fontName = Typography::MonoFont,
             .maxCharacters = kCellCharacters,
             .capacity = 1,
         });
         impl->columns[c]->update({
             .instances = std::move(cells[c]),
-            .clip = Intersect(body, column),
+            .clip = Intersect(body, columnRect),
             .fontName = Typography::MonoFont,
             .maxCharacters = kCellCharacters,
             .capacity = rowCapacity,
@@ -333,7 +335,7 @@ void NodeTable::layout(const Context& ctx) {
 
     layoutChild(ctx, impl->backgrounds, bounds);
     layoutChild(ctx, impl->headerBackground, bounds);
-    layoutChild(ctx, impl->rowLines, bounds);
+    layoutChild(ctx, impl->bodyLines, bounds);
     layoutChild(ctx, impl->frameLines, bounds);
     for (auto& label : impl->headers) {
         layoutChild(ctx, *label, bounds);
