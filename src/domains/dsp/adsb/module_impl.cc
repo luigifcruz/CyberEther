@@ -185,6 +185,7 @@ Parser::Map AdsbImpl::MapTargets(const std::map<U32, AircraftInfo>& aircraft,
     return Parser::Map{
         {"kind", std::string("targets")},
         {"style", std::string("adsb")},
+        {"category", std::string("aircraft")},
         {"targets", std::move(targets)},
     };
 }

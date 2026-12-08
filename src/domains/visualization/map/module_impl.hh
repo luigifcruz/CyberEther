@@ -27,7 +27,6 @@ struct MapImpl : public Module::Impl, public DynamicConfig<Map> {
     Result destroy() override;
 
     struct Entry {
-        std::string id;
         MapTarget target;
         std::optional<U64> updated;
     };

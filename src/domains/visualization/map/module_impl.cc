@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <any>
 #include <array>
-#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <functional>
@@ -102,14 +101,7 @@ std::string ReadText(const Parser::Map& map, const std::string& key) {
     return {};
 }
 
-U32 TargetIdentifier(const std::string& id) {
-    U32 icao = 0;
-    const auto* end = id.data() + id.size();
-    const auto [last, error] = std::from_chars(id.data(), end, icao, 16);
-    if (!id.empty() && error == std::errc() && last == end && icao <= 0xFFFFFF) {
-        return icao;
-    }
-
+U32 TargetKey(const std::string& id) {
     return static_cast<U32>(std::hash<std::string>{}(id));
 }
 
@@ -147,6 +139,29 @@ std::vector<std::pair<F64, F64>> ReadTrack(const Parser::Map& map) {
     return track;
 }
 
+std::optional<MapCategory> ParseCategory(const std::string& name) {
+    if (name == "aircraft") {
+        return MapCategory::Aircraft;
+    }
+    if (name == "ship") {
+        return MapCategory::Ship;
+    }
+    if (name == "balloon") {
+        return MapCategory::Balloon;
+    }
+    if (name == "vehicle") {
+        return MapCategory::Vehicle;
+    }
+    if (name == "station") {
+        return MapCategory::Station;
+    }
+    if (name == "generic") {
+        return MapCategory::Generic;
+    }
+
+    return std::nullopt;
+}
+
 }  // namespace
 
 std::vector<MapImpl::Entry> MapImpl::ParseTargets(const Parser::Map& source) {
@@ -159,6 +174,9 @@ std::vector<MapImpl::Entry> MapImpl::ParseTargets(const Parser::Map& source) {
     if (!entries) {
         return targets;
     }
+
+    const auto fallback = ParseCategory(ReadText(source, "category"))
+        .value_or(ReadText(source, "style") == "adsb" ? MapCategory::Aircraft : MapCategory::Generic);
 
     for (const auto& item : *entries) {
         const auto* entry = std::any_cast<Parser::Map>(&item);
@@ -173,9 +191,10 @@ std::vector<MapImpl::Entry> MapImpl::ParseTargets(const Parser::Map& source) {
         }
 
         Entry result;
-        result.id = ReadText(*entry, "id");
         auto& target = result.target;
-        target.icao = TargetIdentifier(result.id);
+        target.id = ReadText(*entry, "id");
+        target.key = TargetKey(target.id);
+        target.category = ParseCategory(ReadText(*entry, "category")).value_or(fallback);
         target.label = ReadText(*entry, "label");
         target.latitude = static_cast<F32>(*latitude);
         target.longitude = static_cast<F32>(*longitude);
@@ -217,13 +236,13 @@ std::vector<MapTarget> MapImpl::CollectTargets(const std::map<std::string, Sourc
                     static_cast<F32>(now >= *entry.updated ? now - *entry.updated : 0) / 1000.0f;
             }
 
-            if (entry.id.empty()) {
+            if (entry.target.id.empty()) {
                 targets.push_back(std::move(collected));
                 continue;
             }
 
             const U64 updated = entry.updated.value_or(0);
-            const auto [slot, inserted] = newest.try_emplace(entry.id, targets.size(), updated);
+            const auto [slot, inserted] = newest.try_emplace(entry.target.id, targets.size(), updated);
             if (inserted) {
                 targets.push_back(std::move(collected));
             } else if (updated > slot->second.second) {

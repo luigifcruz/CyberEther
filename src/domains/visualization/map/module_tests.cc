@@ -5,6 +5,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <map>
 #include <set>
@@ -83,8 +84,9 @@ TEST_CASE("Map parses published targets with any numeric type",
     REQUIRE(targets.size() == 3);
 
     const auto& first = targets[0];
-    REQUIRE(first.id == "ABC123");
-    REQUIRE(first.target.icao == 0xABC123);
+    REQUIRE(first.target.id == "ABC123");
+    REQUIRE(first.target.key == static_cast<U32>(std::hash<std::string>{}("ABC123")));
+    REQUIRE(first.target.category == Modules::MapCategory::Aircraft);
     REQUIRE(first.target.label == "UAL123");
     REQUIRE(first.target.latitude == 38.5f);
     REQUIRE(first.target.longitude == -122.25f);
@@ -99,7 +101,7 @@ TEST_CASE("Map parses published targets with any numeric type",
     REQUIRE(Modules::FormatMapDataBlock(first.target) == "UAL123\n320 24\nAGE ?");
 
     const auto& second = targets[1];
-    REQUIRE(second.target.icao != 0);
+    REQUIRE(second.target.key != 0);
     REQUIRE(second.target.latitude == -10.0f);
     REQUIRE(second.target.longitude == 20.0f);
     REQUIRE(second.target.label.empty());
@@ -120,23 +122,23 @@ TEST_CASE("Map shows an aircraft reported by several sources once, from the newe
           "[modules][map][environment]") {
     std::map<std::string, Modules::MapImpl::Source> sources;
     sources["geo/A/north"].targets = {
-        {.id = "ABC123", .target = {.icao = 0xABC123, .latitude = 38}, .updated = 9000},
-        {.id = "1", .target = {.icao = 1, .latitude = 1}},
+        {.target = {.key = 0xABC123, .id = "ABC123", .latitude = 38}, .updated = 9000},
+        {.target = {.key = 1, .id = "1", .latitude = 1}},
         {.target = {.latitude = 10}},
     };
     sources["geo/A/south"].targets = {
-        {.id = "ABC123", .target = {.icao = 0xABC123, .latitude = 39}, .updated = 9500},
-        {.id = "1", .target = {.icao = 1, .latitude = 2}},
-        {.id = "01", .target = {.icao = 1, .latitude = 3}},
+        {.target = {.key = 0xABC123, .id = "ABC123", .latitude = 39}, .updated = 9500},
+        {.target = {.key = 1, .id = "1", .latitude = 2}},
+        {.target = {.key = 1, .id = "01", .latitude = 3}},
         {.target = {.latitude = 11}},
     };
     sources["geo/A/west"].targets = {
-        {.id = "ABC123", .target = {.icao = 0xABC123, .latitude = 37}, .updated = 9200},
+        {.target = {.key = 0xABC123, .id = "ABC123", .latitude = 37}, .updated = 9200},
     };
 
     const auto aircraft = Modules::MapImpl::CollectTargets(sources, 10000);
     REQUIRE(aircraft.size() == 5);
-    REQUIRE(aircraft[0].icao == 0xABC123);
+    REQUIRE(aircraft[0].key == 0xABC123);
     REQUIRE(aircraft[0].latitude == 39.0f);
     REQUIRE(aircraft[0].positionAgeSeconds == 0.5f);
     REQUIRE(aircraft[1].latitude == 1.0f);
@@ -144,6 +146,43 @@ TEST_CASE("Map shows an aircraft reported by several sources once, from the newe
     REQUIRE(aircraft[2].latitude == 10.0f);
     REQUIRE(aircraft[3].latitude == 3.0f);
     REQUIRE(aircraft[4].latitude == 11.0f);
+}
+
+TEST_CASE("Map reads target categories from the entry and from each target",
+          "[modules][map][environment]") {
+    const auto targets = Modules::MapImpl::ParseTargets({
+        {"kind", std::string("targets")},
+        {"category", std::string("ship")},
+        {"targets", Parser::Sequence{
+            Parser::Map{{"id", std::string("366123456")}, {"latitude", F64{37.8}},
+                        {"longitude", F64{-122.4}}, {"speed", F64{12.0}}},
+            Parser::Map{{"id", std::string("SONDE")}, {"category", std::string("balloon")},
+                        {"latitude", F64{38.0}}, {"longitude", F64{-121.0}}},
+            Parser::Map{{"id", std::string("X")}, {"category", std::string("spaceship")},
+                        {"latitude", F64{38.0}}, {"longitude", F64{-121.0}}},
+        }},
+    });
+    REQUIRE(targets.size() == 3);
+    CHECK(targets[0].target.category == Modules::MapCategory::Ship);
+    CHECK(targets[0].target.id == "366123456");
+    CHECK(targets[1].target.category == Modules::MapCategory::Balloon);
+    CHECK(targets[2].target.category == Modules::MapCategory::Ship);
+
+    const auto plain = Modules::MapImpl::ParseTargets({
+        {"kind", std::string("targets")},
+        {"targets", Parser::Sequence{Parser::Map{{"latitude", F64{1.0}}, {"longitude", F64{2.0}}}}},
+    });
+    REQUIRE(plain.size() == 1);
+    CHECK(plain[0].target.category == Modules::MapCategory::Generic);
+
+    Render::Components::MapContext context;
+    auto view = context.view;
+    view.centerLat = 37.8f;
+    view.centerLon = -122.4f;
+    REQUIRE(context.update(view) == Result::SUCCESS);
+    const auto visible = Modules::MapVisibleTargets(std::vector{targets[0].target}, context);
+    REQUIRE(visible.size() == 1);
+    CHECK_FALSE(visible[0].heading.has_value());
 }
 
 TEST_CASE("Map skips sources and targets it cannot place",
@@ -170,9 +209,9 @@ TEST_CASE("Map skips sources and targets it cannot place",
     }));
 
     REQUIRE(targets.size() == 2);
-    REQUIRE(targets[0].target.icao == 6);
+    REQUIRE(targets[0].target.id == "6");
     REQUIRE_FALSE(targets[0].updated.has_value());
-    REQUIRE(targets[1].target.icao == 7);
+    REQUIRE(targets[1].target.id == "7");
     REQUIRE_FALSE(targets[1].updated.has_value());
 }
 
@@ -410,17 +449,17 @@ TEST_CASE("Map radar projection uses current camera and hides back-side aircraft
           "[modules][map][render]") {
     Render::Components::MapContext context;
     const std::vector<Modules::MapTarget> aircraft = {
-        {.icao = 1, .longitude = 180}, {.icao = 2, .longitude = 0},
+        {.key = 1, .longitude = 180}, {.key = 2, .longitude = 0},
     };
     auto targets = Modules::MapVisibleTargets(aircraft, context);
     REQUIRE(targets.size() == 1);
-    REQUIRE(aircraft[targets[0].index].icao == 2);
+    REQUIRE(aircraft[targets[0].index].key == 2);
     auto view = context.view;
     view.centerLon = 180;
     REQUIRE(context.update(view) == Result::SUCCESS);
     targets = Modules::MapVisibleTargets(aircraft, context);
     REQUIRE(targets.size() == 1);
-    REQUIRE(aircraft[targets[0].index].icao == 1);
+    REQUIRE(aircraft[targets[0].index].key == 1);
     REQUIRE(Modules::MapVisibleTargets({}, context).empty());
 }
 
@@ -516,7 +555,9 @@ TEST_CASE("Map radar targets have no directional heading without valid velocity"
 
 TEST_CASE("Map radar data blocks distinguish reported and unavailable fields", "[modules][map][render]") {
     Modules::MapTarget ac;
-    ac.icao = 0xABC123;
+    ac.key = 0xABC123;
+    ac.id = "abc123";
+    ac.category = Modules::MapCategory::Aircraft;
     ac.label = "ual123";
     ac.altitude = 8000;
     ac.speed = 240;
@@ -540,6 +581,65 @@ TEST_CASE("Map radar data blocks distinguish reported and unavailable fields", "
     REQUIRE(Modules::FormatMapDataBlock(ac) == "ICAO ABC123\n--- --\nAGE ?");
     ac.label = "AB\n123";
     REQUIRE(Modules::FormatMapDataBlock(ac) == "ICAO ABC123\n--- --\nAGE ?");
+}
+
+TEST_CASE("Map data blocks follow the target category", "[modules][map][render]") {
+    Modules::MapTarget target;
+    target.id = "366123456";
+    target.category = Modules::MapCategory::Ship;
+    target.positionAgeSeconds = 0;
+    REQUIRE(Modules::FormatMapDataBlock(target) == "MMSI 366123456\n-- KT");
+    target.label = "Golden Gate-1";
+    target.speed = 12.34f;
+    target.hasVelocity = true;
+    REQUIRE(Modules::FormatMapDataBlock(target) == "GOLDEN GATE-1\n12.3 KT");
+    target.label = "A very long vessel name";
+    REQUIRE(Modules::FormatMapDataBlock(target) == "MMSI 366123456\n12.3 KT");
+    target.id = "FERRY-01";
+    REQUIRE(Modules::FormatMapDataBlock(target) == "FERRY-01\n12.3 KT");
+
+    target = {.id = "W1-SONDE", .category = Modules::MapCategory::Balloon, .positionAgeSeconds = 20};
+    REQUIRE(Modules::FormatMapDataBlock(target) == "W1-SONDE\n--- FT\nSTALE 20s");
+    target.altitude = 82000;
+    target.hasAltitude = true;
+    REQUIRE(Modules::FormatMapDataBlock(target) == "W1-SONDE\n82000 FT\nSTALE 20s");
+
+    target.altitude = 105000;
+    REQUIRE(Modules::FormatMapDataBlock(target) == "W1-SONDE\n105000 FT\nSTALE 20s");
+    target.altitude = 3e38f;
+    REQUIRE(Modules::FormatMapDataBlock(target) == "W1-SONDE\n--- FT\nSTALE 20s");
+
+    target = {.label = "Mt Diablo", .category = Modules::MapCategory::Station, .positionAgeSeconds = 1};
+    REQUIRE(Modules::FormatMapDataBlock(target) == "MT DIABLO");
+    target = {.id = "wx_station_1", .category = Modules::MapCategory::Station, .positionAgeSeconds = 1};
+    REQUIRE(Modules::FormatMapDataBlock(target) == "WX_STATION_1");
+
+    target = {.label = "KJ6ABC-9", .category = Modules::MapCategory::Vehicle, .positionAgeSeconds = 1};
+    REQUIRE(Modules::FormatMapDataBlock(target) == "KJ6ABC-9");
+    target.speed = 54.6f;
+    target.hasVelocity = true;
+    REQUIRE(Modules::FormatMapDataBlock(target) == "KJ6ABC-9\n55 KT");
+
+    target = {.category = Modules::MapCategory::Generic, .positionAgeSeconds = 1};
+    REQUIRE(Modules::FormatMapDataBlock(target) == "TARGET");
+    target = {.id = "SAT-1", .category = Modules::MapCategory::Generic, .speed = 14000.0f, .hasVelocity = true,
+              .positionAgeSeconds = 1};
+    REQUIRE(Modules::FormatMapDataBlock(target) == "SAT-1\n14000 KT");
+    target.speed = 3e38f;
+    REQUIRE(Modules::FormatMapDataBlock(target) == "SAT-1");
+
+    target = {.id = "ABC123", .label = "UAL-12", .category = Modules::MapCategory::Aircraft,
+              .positionAgeSeconds = 1};
+    REQUIRE(Modules::FormatMapDataBlock(target) == "ICAO ABC123\n--- --");
+    target.id = "12345";
+    REQUIRE(Modules::FormatMapDataBlock(target) == "ICAO 012345\n--- --");
+    target.id = "N523SP";
+    REQUIRE(Modules::FormatMapDataBlock(target) == "N523SP\n--- --");
+    target.id = "0123456";
+    REQUIRE(Modules::FormatMapDataBlock(target) == "0123456\n--- --");
+    target.id = "G-ABCD";
+    target.label = "TOO LONG CALLSIGN";
+    REQUIRE(Modules::FormatMapDataBlock(target) == "G-ABCD\n--- --");
 }
 
 TEST_CASE("Map old or hidden records cannot crowd live targets out of the display", "[modules][map][render]") {
@@ -655,7 +755,8 @@ TEST_CASE("Map layered surface presents, resizes, clears and recreates",
     auto& published = sources["geo/A/test"].targets;
     published.push_back({
         .target = {
-            .icao = 0xABC123, .label = "POC123", .latitude = 38, .longitude = -122,
+            .key = 0xABC123, .id = "ABC123", .label = "POC123",
+            .category = Modules::MapCategory::Aircraft, .latitude = 38, .longitude = -122,
             .heading = 45, .altitude = 32000, .speed = 240,
             .hasAltitude = true, .hasVelocity = true,
             .track = {{37.7, -122.5}, {37.9, -122.3}, {38, -122}},
@@ -686,13 +787,13 @@ TEST_CASE("Map layered surface presents, resizes, clears and recreates",
     REQUIRE(map->getUniforms().centerLat == Catch::Approx(38));
     REQUIRE(map->getUniforms().zoom == 5);
     const auto initialFit = map->getUniforms();
-    published.push_back({.target = {.icao = 0xDEF456, .latitude = -38, .longitude = 58}});
+    published.push_back({.target = {.key = 0xDEF456, .latitude = -38, .longitude = 58}});
     frame();
     REQUIRE(map->getUniforms() == initialFit);
     REQUIRE(state->targets.size() == 2);
     const auto targets = Modules::MapVisibleTargets(state->targets, map->getContext());
     REQUIRE(targets.size() == 1);
-    REQUIRE(state->targets[targets[0].index].icao == 0xABC123);
+    REQUIRE(state->targets[targets[0].index].key == 0xABC123);
     const auto manifests = guard.module->surface()->manifests();
     REQUIRE(manifests.size() == 1);
     REQUIRE(manifests[0].surface->raw() != 0);

@@ -12,12 +12,23 @@
 
 namespace Jetstream::Modules {
 
+enum class MapCategory : U8 {
+    Aircraft,
+    Ship,
+    Balloon,
+    Vehicle,
+    Station,
+    Generic,
+};
+
 // Presentation-only snapshot. The module builds it once per frame from the
 // environment; all radar overlay passes see the same aircraft.
 // Nothing in the map renderer knows this type or depends on the ADS-B decoder.
 struct MapTarget {
-    U32 icao = 0;
+    U32 key = 0;
+    std::string id;
     std::string label;
+    MapCategory category = MapCategory::Generic;
     F32 latitude = 0.0f;
     F32 longitude = 0.0f;
     F32 heading = 0.0f;

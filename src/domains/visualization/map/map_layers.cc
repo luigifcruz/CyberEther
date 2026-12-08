@@ -17,10 +17,43 @@ using Render::Components::MapContext;
 using Render::Components::MapLayer;
 using Render::Components::Text;
 
-constexpr ColorRGBA<F32> TargetColor{0.35f, 1.0f, 0.55f, 1.0f};
 constexpr ColorRGBA<F32> StaleColor{1.0f, 0.68f, 0.30f, 1.0f};
 constexpr F32 LabelScale = 0.60f * MapTrackingScale;
 constexpr F32 LeaderWidth = 2.0f * MapTrackingScale;
+
+enum class Symbol : U8 {
+    Arrow = 0,
+    History = 1,
+    Diamond = 2,
+    Hull = 3,
+    Balloon = 4,
+    Tower = 5,
+    Vehicle = 6,
+};
+
+ColorRGBA<F32> CategoryColor(const MapCategory category) {
+    switch (category) {
+        case MapCategory::Aircraft: return {0.35f, 1.0f, 0.55f, 1.0f};
+        case MapCategory::Ship: return {0.30f, 0.85f, 1.0f, 1.0f};
+        case MapCategory::Balloon: return {1.0f, 0.50f, 0.88f, 1.0f};
+        case MapCategory::Vehicle: return {1.0f, 0.90f, 0.35f, 1.0f};
+        case MapCategory::Station: return {0.88f, 0.88f, 0.95f, 1.0f};
+        case MapCategory::Generic: return {0.72f, 0.78f, 1.0f, 1.0f};
+    }
+    return {1.0f, 1.0f, 1.0f, 1.0f};
+}
+
+Symbol CategorySymbol(const MapCategory category, const bool directional) {
+    switch (category) {
+        case MapCategory::Aircraft:
+        case MapCategory::Generic: return directional ? Symbol::Arrow : Symbol::Diamond;
+        case MapCategory::Ship: return directional ? Symbol::Hull : Symbol::Diamond;
+        case MapCategory::Balloon: return Symbol::Balloon;
+        case MapCategory::Vehicle: return Symbol::Vehicle;
+        case MapCategory::Station: return Symbol::Tower;
+    }
+    return Symbol::Diamond;
+}
 
 std::string LeftAlignedBlock(const std::string& fill) {
     // Text centers individual lines within a multiline block. Right-pad this
@@ -149,7 +182,7 @@ class RadarLayer final : public MapLayer {
             Text::Config cfg;
             cfg.font = window->font("default_mono");
             cfg.maxCharacters = 64;
-            cfg.color = TargetColor;
+            cfg.color = CategoryColor(MapCategory::Aircraft);
             ids.resize(MapState::MaxTargets);
             for (U64 i = 0; i < ids.size(); ++i) {
                 ids[i] = jst::fmt::format("track{:03d}", i);
@@ -202,7 +235,7 @@ class RadarLayer final : public MapLayer {
         const auto visible = MapVisibleTargets(state->targets, context);
         std::vector<MapLabelBox> occupied;
         for (const auto& item : state->targets) {
-            if (MapTargetVisible(item)) live.insert(item.icao);
+            if (MapTargetVisible(item)) live.insert(item.key);
         }
         for (const auto& target : visible) {
             const auto p = toPixels(target.ndc);
@@ -219,17 +252,17 @@ class RadarLayer final : public MapLayer {
         for (const auto& target : visible) {
             const auto& item = state->targets[target.index];
             const bool stale = !item.positionAgeSeconds || *item.positionAgeSeconds >= MapStaleSeconds;
-            const auto color = stale ? StaleColor : TargetColor;
-            auto marker = [&](Extent2D<F32> position, F32 radius, F32 kind, F32 opacity) {
+            const auto color = stale ? StaleColor : CategoryColor(item.category);
+            auto marker = [&](Extent2D<F32> position, F32 radius, Symbol symbol, F32 opacity) {
                 targets.append<12>({position.x, position.y, radius * MapTrackingScale,
                     target.heading.value_or(0.0f),
-                    color.r, color.g, color.b, color.a * opacity, kind, 0, 0, 0});
+                    color.r, color.g, color.b, color.a * opacity, static_cast<F32>(symbol), 0, 0, 0});
             };
             const auto history = MapHistoryDots(item, context);
             for (U64 i = 0; i < history.size(); ++i) {
-                marker(history[i], 2.0f, 1, 0.60f - static_cast<F32>(i) * 0.08f);
+                marker(history[i], 2.0f, Symbol::History, 0.60f - static_cast<F32>(i) * 0.08f);
             }
-            marker(target.ndc, 10, target.heading ? 0 : 2, 1);
+            marker(target.ndc, 10, CategorySymbol(item.category, target.heading.has_value()), 1);
 
             if (!text) continue;
             const auto fill = LeftAlignedBlock(FormatMapDataBlock(item));
@@ -238,8 +271,8 @@ class RadarLayer final : public MapLayer {
                     (1 + static_cast<F32>(std::count(fill.begin(), fill.end(), '\n'))) + 4 * MapTrackingScale};
             if (size.x + 12 > viewport.x || size.y + 12 > viewport.y) continue;
             const auto anchor = toPixels(target.ndc);
-            const auto placement = PlaceMapDataBlock(anchor, size, viewport, occupied, preferredDirections[item.icao]);
-            preferredDirections[item.icao] = placement.direction;
+            const auto placement = PlaceMapDataBlock(anchor, size, viewport, occupied, preferredDirections[item.key]);
+            preferredDirections[item.key] = placement.direction;
             const auto& box = placement.box;
             occupied.push_back({box.x - 4 * MapTrackingScale, box.y - 4 * MapTrackingScale,
                                 box.width + 8 * MapTrackingScale, box.height + 8 * MapTrackingScale});

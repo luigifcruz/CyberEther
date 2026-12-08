@@ -387,6 +387,7 @@ TEST_CASE("ADS-B - Map Targets",
     const auto source = Modules::AdsbImpl::MapTargets(aircraft, 10000, 500000);
     REQUIRE(Parser::Get<std::string>(source, "kind") == "targets");
     REQUIRE(Parser::Get<std::string>(source, "style") == "adsb");
+    REQUIRE(Parser::Get<std::string>(source, "category") == "aircraft");
 
     const auto& targets = std::any_cast<const Parser::Sequence&>(source.at("targets"));
     REQUIRE(targets.size() == 2);

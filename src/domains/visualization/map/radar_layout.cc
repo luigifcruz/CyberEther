@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <limits>
 
@@ -10,6 +11,23 @@
 namespace Jetstream::Modules {
 
 namespace {
+constexpr U64 kAircraftLabelLength = 8;
+constexpr U64 kLabelLength = 20;
+constexpr U64 kIcaoLength = 6;
+constexpr U64 kMmsiLength = 9;
+constexpr F32 kMaxAltitude = 999999.0f;
+constexpr F32 kMaxSpeed = 99999.0f;
+
+std::optional<U32> IcaoAddress(const std::string& id) {
+    U32 address = 0;
+    const auto* end = id.data() + id.size();
+    const auto [last, error] = std::from_chars(id.data(), end, address, 16);
+    if (id.empty() || id.size() > kIcaoLength || error != std::errc() || last != end) {
+        return std::nullopt;
+    }
+    return address;
+}
+
 std::optional<F32> ProjectHeading(const MapTarget& target,
                                  const Render::Components::MapContext& context,
                                  const Extent2D<F32>& ndc) {
@@ -81,29 +99,79 @@ std::optional<Render::Components::MapContext::Uniforms> MapAutoFit::update(
 }
 
 std::string FormatMapDataBlock(const MapTarget& target) {
-    std::string identity;
-    // The renderer's fonts are ASCII; never let malformed identification text
-    // inject extra data-block rows or imply additional decoded fields.
-    for (const char c : target.label) {
-        if (identity.size() == 8) { identity.clear(); break; }
-        if (c >= 'a' && c <= 'z') identity += static_cast<char>(c - 'a' + 'A');
-        else if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ') identity += c;
-        else { identity.clear(); break; }
-    }
-    while (!identity.empty() && identity.back() == ' ') identity.pop_back();
-    if (identity.empty()) identity = jst::fmt::format("ICAO {:06X}", target.icao);
+    const bool aircraft = target.category == MapCategory::Aircraft;
+    const auto sanitize = [](const std::string& text, const bool strict) {
+        const U64 maxLength = strict ? kAircraftLabelLength : kLabelLength;
+        std::string result;
+        // The renderer's fonts are ASCII; never let malformed identification text
+        // inject extra data-block rows or imply additional decoded fields.
+        for (const char c : text) {
+            if (result.size() == maxLength) {
+                return std::string();
+            }
+            if (c >= 'a' && c <= 'z') {
+                result += static_cast<char>(c - 'a' + 'A');
+            } else if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ') {
+                result += c;
+            } else if (!strict && c > ' ' && c <= '~') {
+                result += c;
+            } else {
+                return std::string();
+            }
+        }
+        while (!result.empty() && result.back() == ' ') {
+            result.pop_back();
+        }
+        return result;
+    };
 
-    // Compact terminal-style notation, not a flight level or assigned altitude:
-    // reported altitude in hundreds of feet and ground speed in tens of knots.
+    std::string identity = sanitize(target.label, aircraft);
+    if (identity.empty()) {
+        const auto id = sanitize(target.id, false);
+        const auto address = aircraft ? IcaoAddress(target.id) : std::nullopt;
+        if (address) {
+            identity = jst::fmt::format("ICAO {:06X}", *address);
+        } else if (id.empty()) {
+            identity = "TARGET";
+        } else if (target.category == MapCategory::Ship && id.size() == kMmsiLength &&
+                   std::all_of(id.begin(), id.end(), [](const char c) { return c >= '0' && c <= '9'; })) {
+            identity = "MMSI " + id;
+        } else {
+            identity = id;
+        }
+    }
+
     const bool altitudeValid = target.hasAltitude && std::isfinite(target.altitude) &&
-                               target.altitude >= -9900 && target.altitude <= 99900;
+                               target.altitude >= -9900 && target.altitude <= (aircraft ? 99900 : kMaxAltitude);
     const bool speedValid = target.hasVelocity && std::isfinite(target.speed) &&
-                            target.speed >= 0 && target.speed <= 9990;
-    const auto altitude = altitudeValid
-        ? jst::fmt::format("{:03d}", std::lround(target.altitude / 100.0f)) : "---";
-    const auto speed = speedValid
-        ? jst::fmt::format("{:02d}", std::lround(target.speed / 10.0f)) : "--";
-    std::string result = identity + "\n" + altitude + " " + speed;
+                            target.speed >= 0 && target.speed <= (aircraft ? 9990 : kMaxSpeed);
+    std::string result = identity;
+    switch (target.category) {
+        case MapCategory::Aircraft: {
+            // Compact terminal-style notation, not a flight level or assigned altitude:
+            // reported altitude in hundreds of feet and ground speed in tens of knots.
+            const auto altitude = altitudeValid
+                ? jst::fmt::format("{:03d}", std::lround(target.altitude / 100.0f)) : "---";
+            const auto speed = speedValid
+                ? jst::fmt::format("{:02d}", std::lround(target.speed / 10.0f)) : "--";
+            result += "\n" + altitude + " " + speed;
+            break;
+        }
+        case MapCategory::Ship:
+            result += speedValid ? jst::fmt::format("\n{:.1f} KT", target.speed) : "\n-- KT";
+            break;
+        case MapCategory::Balloon:
+            result += altitudeValid ? jst::fmt::format("\n{:.0f} FT", target.altitude) : "\n--- FT";
+            break;
+        case MapCategory::Station:
+            break;
+        case MapCategory::Vehicle:
+        case MapCategory::Generic:
+            if (speedValid) {
+                result += jst::fmt::format("\n{:.0f} KT", target.speed);
+            }
+            break;
+    }
     if (!target.positionAgeSeconds) result += "\nAGE ?";
     else if (*target.positionAgeSeconds >= MapStaleSeconds) {
         result += jst::fmt::format("\nSTALE {:.0f}s", *target.positionAgeSeconds);
