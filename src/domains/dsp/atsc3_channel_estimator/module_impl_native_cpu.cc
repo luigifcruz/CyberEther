@@ -203,7 +203,7 @@ void Atsc3ChannelEstimatorImplNativeCpu::smooth(const std::vector<Complex>& resp
         bins[binOf(carrier)] = response[carrier];
     }
 
-    const pocketfft::shape_t shape = {layout.fftSize};
+    const pocketfft::shape_t shape = {static_cast<std::size_t>(layout.fftSize)};
     const pocketfft::stride_t stride = {static_cast<std::ptrdiff_t>(sizeof(Complex))};
     const pocketfft::shape_t axes = {0};
     pocketfft::c2c(shape, stride, stride, axes, pocketfft::BACKWARD, bins.data(), impulse.data(),
