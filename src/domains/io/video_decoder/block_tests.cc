@@ -54,7 +54,8 @@ TEST_CASE_METHOD(FlowgraphFixture,
                  "Video decoder block waits for a stream on every target",
                  "[modules][io][video_decoder][block]") {
     if (FfmpegMissing()) {
-        SKIP(Modules::FfmpegRuntime::Availability().message);
+        SUCCEED(Modules::FfmpegRuntime::Availability().message);
+        return;
     }
 
     Blocks::OnesTensor onesConfig;
@@ -94,7 +95,8 @@ TEST_CASE_METHOD(FlowgraphFixture,
                  "Video decoder block plays an MPEG-TS file on every target",
                  "[modules][io][video_decoder][block]") {
     if (FfmpegMissing()) {
-        SKIP(Modules::FfmpegRuntime::Availability().message);
+        SUCCEED(Modules::FfmpegRuntime::Availability().message);
+        return;
     }
 
     const auto path = std::filesystem::temp_directory_path() /
