@@ -328,7 +328,6 @@ Result FrameImpl::reconfigure() {
     interpolation = config.interpolation;
     xLabel = config.xLabel;
     yLabel = config.yLabel;
-    showBoxes = config.showBoxes;
     redrawFlag = true;
 
     return Result::SUCCESS;
@@ -757,7 +756,7 @@ void FrameImpl::stageBoxes() {
     pendingBoxes.clear();
 
     const std::string key(kFrameBoxesAttribute);
-    if (!showBoxes || !input.hasAttribute(key)) {
+    if (!input.hasAttribute(key)) {
         return;
     }
 
@@ -778,7 +777,7 @@ Result FrameImpl::updateBoxState() {
 
     const auto& viewSize = interaction.viewSize;
     const Extent2D<F32> padding = axis ? axis->paddingScale() : Extent2D<F32>{1.0f, 1.0f};
-    const U64 count = (showBoxes && width > 0 && height > 0) ? boxes.size() : 0;
+    const U64 count = (width > 0 && height > 0) ? boxes.size() : 0;
 
     if (count == 0 && drawnBoxes == 0) {
         boxesChanged = false;

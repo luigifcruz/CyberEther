@@ -771,14 +771,6 @@ TEST_CASE("Frame publishes boxes from the input attribute with the captured fram
     REQUIRE(presenter->presentCapture() == Result::SUCCESS);
     REQUIRE(boxes.empty());
 
-    Parser::Map edit;
-    edit["showBoxes"] = false;
-    REQUIRE(module->reconfigure(edit) == Result::SUCCESS);
-    REQUIRE(input.setAttribute(key, Parser::Sequence{entry}) == Result::SUCCESS);
-    compute();
-    REQUIRE(presenter->presentCapture() == Result::SUCCESS);
-    REQUIRE(boxes.empty());
-
     REQUIRE(runtime.destroy() == Result::SUCCESS);
     REQUIRE(module->destroy() == Result::SUCCESS);
 }
