@@ -65,8 +65,8 @@ Result AudioImpl::define() {
 
     JST_CHECK(defineInterfaceConfig("volume",
                                     "Volume",
-                                    "Volume multiplier (0.0 to 5.0). Values above 1.0 amplify.",
-                                    {{"type", "audio"}, {"min", 0.0f}, {"max", 5.0f}}));
+                                    "Volume multiplier (0.0 to 4.0). Values above 1.0 amplify.",
+                                    {{"type", "audio"}, {"min", 0.0f}, {"max", 4.0f}}));
 
     JST_CHECK(defineInterfaceMetric("audioState",
                                     "Audio State",

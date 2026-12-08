@@ -21,7 +21,7 @@ constexpr F32 kPaddingBottom = 6.0f;
 constexpr F32 kRowGap = 6.0f;
 constexpr F32 kRowHeight = 22.0f;
 constexpr F32 kKnobWidth = 8.0f;
-constexpr F32 kKnobOutlineAlpha = 0.6f;
+constexpr F32 kKnobOutlineAlpha = 0.3f;
 constexpr F32 kValuePadX = kNodeFramePadX;
 
 }  // namespace
