@@ -1,0 +1,579 @@
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "jetstream/backend/base.hh"
+#include "jetstream/domains/core/samurai/block.hh"
+#include "jetstream/domains/core/samurai/module.hh"
+#include "jetstream/memory/axis.hh"
+#include "jetstream/module.hh"
+#include "jetstream/platform.hh"
+#include "jetstream/registry.hh"
+#include "jetstream/testing.hh"
+
+using namespace Jetstream;
+
+namespace {
+
+constexpr U64 kElementCount = 64;
+
+bool IsDeviceAvailable(const DeviceType device) {
+    try {
+#ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
+        if (device == DeviceType::CUDA) {
+            return Backend::State<DeviceType::CUDA>()->isAvailable();
+        }
+#endif
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+        if (device == DeviceType::Vulkan) {
+            return Backend::State<DeviceType::Vulkan>()->isAvailable();
+        }
+#endif
+    } catch (...) {
+        return false;
+    }
+
+    return false;
+}
+
+auto ListUsableSamuraiModules() {
+    auto available = Registry::ListAvailableModules("samurai");
+    const auto hasRegistration = [&](const DeviceType device) {
+        for (const auto& impl : available) {
+            if (impl.device == device && impl.runtime == RuntimeType::NATIVE && impl.provider == "samurai") {
+                return true;
+            }
+        }
+        return false;
+    };
+#ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
+    REQUIRE(hasRegistration(DeviceType::CUDA));
+#endif
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+    REQUIRE(hasRegistration(DeviceType::Vulkan));
+#endif
+    decltype(available) usable;
+    for (const auto& impl : available) {
+        if (IsDeviceAvailable(impl.device)) {
+            usable.push_back(impl);
+        }
+    }
+    return usable;
+}
+
+class SamuraiSourceFiles {
+ public:
+    SamuraiSourceFiles() {
+        static std::atomic<U64> sequence{0};
+        const auto timestamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        root = std::filesystem::temp_directory_path() /
+               ("jetstream-samurai-source-" + std::to_string(timestamp) + "-" +
+                std::to_string(sequence.fetch_add(1)));
+        if (!std::filesystem::create_directory(root)) {
+            throw std::runtime_error("Can't create Samurai source test directory");
+        }
+    }
+
+    ~SamuraiSourceFiles() {
+        std::error_code error;
+        std::filesystem::remove_all(root, error);
+    }
+
+    void write(const std::string& name, const std::string& contents) const {
+        std::ofstream stream(root / Platform::PathFromUtf8(name), std::ios::binary);
+        stream << contents;
+        REQUIRE(stream.good());
+    }
+
+    std::string path(const std::string& name) const {
+        return Platform::PathToUtf8(root / Platform::PathFromUtf8(name));
+    }
+
+ private:
+    std::filesystem::path root;
+};
+
+}  // namespace
+
+TEST_CASE("Samurai - Default Pass-Through F32", "[modules][samurai][f32]") {
+    const auto implementations = ListUsableSamuraiModules();
+    if (implementations.empty()) {
+        SKIP("No Samurai module implementations are available on this host.");
+    }
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
+
+            Modules::Samurai config;
+            config.outputTensorSpecs = {{.shape = "[64]", .dtype = "F32"}};
+            ctx.setConfig(config);
+
+            Tensor input = ctx.createTensor<F32>({kElementCount});
+            for (U64 i = 0; i < kElementCount; ++i) {
+                input.at<F32>(i) = static_cast<F32>(i) * 1.5f - 10.0f;
+            }
+            ctx.setInput("input0", input);
+
+            REQUIRE(ctx.run() == Result::SUCCESS);
+
+            const Tensor& output = ctx.output("output0");
+            REQUIRE(output.shape() == Shape{kElementCount});
+            REQUIRE(output.dtype() == DataType::F32);
+            for (U64 i = 0; i < kElementCount; ++i) {
+                CHECK(output.at<F32>(i) == Catch::Approx(input.at<F32>(i)));
+            }
+        }
+    }
+}
+
+TEST_CASE("Samurai - Multiple Inputs, Helpers, and Specs", "[modules][samurai][f32]") {
+    const auto implementations = ListUsableSamuraiModules();
+    if (implementations.empty()) {
+        SKIP("No Samurai module implementations are available on this host.");
+    }
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
+
+            Modules::Samurai config;
+            config.inputCount = 2;
+            config.outputCount = 1;
+            config.outputTensorSpecs = {{.shape = "[64]", .axes = "[S]", .dtype = "F32"}};
+            config.code = R"samurai(
+(fn linear_mix ((a F32) (b F32)) F32
+  (+ (* a 2.0f) b))
+
+(kernel mix_two
+  (workgroup 64 1 1)
+  (spec (IN0_N U64) (OUT0_N U64))
+  (params
+    (first  (Buf F32))
+    (second (Buf F32))
+    (result (MutBuf F32)))
+  (let ((idx gid.x))
+    (when (and (< idx IN0_N) (< idx OUT0_N))
+      (store result idx (linear_mix (load first idx) (load second idx))))))
+)samurai";
+            ctx.setConfig(config);
+
+            Tensor first = ctx.createTensor<F32>({kElementCount});
+            Tensor second = ctx.createTensor<F32>({kElementCount});
+            for (U64 i = 0; i < kElementCount; ++i) {
+                first.at<F32>(i) = static_cast<F32>(i);
+                second.at<F32>(i) = static_cast<F32>(kElementCount - i);
+            }
+            ctx.setInput("input0", first);
+            ctx.setInput("input1", second);
+
+            REQUIRE(ctx.run() == Result::SUCCESS);
+
+            const Tensor& output = ctx.output("output0");
+            REQUIRE(output.shape() == Shape{kElementCount});
+            for (U64 i = 0; i < kElementCount; ++i) {
+                const F32 expected = first.at<F32>(i) * 2.0f + second.at<F32>(i);
+                CHECK(output.at<F32>(i) == Catch::Approx(expected));
+            }
+        }
+    }
+}
+
+TEST_CASE("Samurai - Generator Kernel With Zero Inputs and File Source", "[modules][samurai][file]") {
+    const auto implementations = ListUsableSamuraiModules();
+    if (implementations.empty()) {
+        SKIP("No Samurai module implementations are available on this host.");
+    }
+
+    SamuraiSourceFiles files;
+    files.write("ramp_\xCE\xB1.samurai", R"samurai(
+(kernel ramp
+  (workgroup 64 1 1)
+  (spec (OUT0_N U64))
+  (params
+    (output (MutBuf F32)))
+  (let ((idx gid.x))
+    (when (< idx OUT0_N)
+      (store output idx (+ (cast F32 idx) 1.0f)))))
+)samurai");
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
+
+            Modules::Samurai config;
+            config.source = "file";
+            config.file = files.path("ramp_\xCE\xB1.samurai");
+            config.inputCount = 0;
+            config.outputCount = 1;
+            config.outputTensorSpecs = {{.shape = "[64]", .dtype = "F32"}};
+            ctx.setConfig(config);
+
+            REQUIRE(ctx.run() == Result::SUCCESS);
+
+            const Tensor& output = ctx.output("output0");
+            REQUIRE(output.shape() == Shape{kElementCount});
+            for (U64 i = 0; i < kElementCount; ++i) {
+                CHECK(output.at<F32>(i) == Catch::Approx(static_cast<F32>(i + 1)));
+            }
+        }
+    }
+}
+
+std::vector<std::string> ExtractSamuraiDocKernels() {
+    const std::string description = Blocks::Samurai().description();
+    const std::string openFence = "```samurai\n";
+    const std::string closeFence = "\n```";
+    std::vector<std::string> kernels;
+    std::size_t pos = 0;
+    while ((pos = description.find(openFence, pos)) != std::string::npos) {
+        pos += openFence.size();
+        const std::size_t end = description.find(closeFence, pos);
+        REQUIRE(end != std::string::npos);
+        kernels.push_back(description.substr(pos, end - pos));
+        pos = end + closeFence.size();
+    }
+    return kernels;
+}
+
+TEST_CASE("Samurai - Documentation Reference Kernels Compile and Run", "[modules][samurai][docs]") {
+    const auto implementations = ListUsableSamuraiModules();
+    if (implementations.empty()) {
+        SKIP("No Samurai module implementations are available on this host.");
+    }
+
+    const auto docKernels = ExtractSamuraiDocKernels();
+    REQUIRE(docKernels.size() == 5);
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            {
+                TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
+                Modules::Samurai config;
+                config.outputTensorSpecs = {{.shape = "[64]", .dtype = "F32"}};
+                config.code = docKernels[0];
+                ctx.setConfig(config);
+
+                Tensor input = ctx.createTensor<F32>({kElementCount});
+                for (U64 i = 0; i < kElementCount; ++i) {
+                    input.at<F32>(i) = static_cast<F32>(i + 1);
+                }
+                ctx.setInput("input0", input);
+
+                REQUIRE(ctx.run() == Result::SUCCESS);
+                CHECK(ctx.output("output0").at<F32>(0) == Catch::Approx(2.0f));
+                CHECK(ctx.output("output0").at<F32>(63) == Catch::Approx(128.0f));
+            }
+
+            {
+                TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
+                Modules::Samurai config;
+                config.outputTensorSpecs = {{.shape = "[32]", .dtype = "F32"}};
+                config.code = docKernels[1];
+                ctx.setConfig(config);
+
+                Tensor input = ctx.createTensor<CF32>({kElementCount});
+                for (U64 i = 0; i < kElementCount; ++i) {
+                    input.at<CF32>(i) = CF32{3.0f, 4.0f};
+                }
+                ctx.setInput("input0", input);
+
+                REQUIRE(ctx.run() == Result::SUCCESS);
+                CHECK(ctx.output("output0").at<F32>(0) == Catch::Approx(5.0f));
+                CHECK(ctx.output("output0").at<F32>(31) == Catch::Approx(5.0f));
+            }
+
+            {
+                TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
+                Modules::Samurai config;
+                config.outputTensorSpecs = {{.shape = "[32]", .dtype = "F32"}};
+                config.code = docKernels[1];
+                ctx.setConfig(config);
+
+                Tensor input = ctx.createTensor<F32>({kElementCount});
+                for (U64 i = 0; i < kElementCount; ++i) {
+                    input.at<F32>(i) = -7.5f;
+                }
+                ctx.setInput("input0", input);
+
+                REQUIRE(ctx.run() == Result::SUCCESS);
+                CHECK(ctx.output("output0").at<F32>(0) == Catch::Approx(7.5f));
+                CHECK(ctx.output("output0").at<F32>(31) == Catch::Approx(7.5f));
+            }
+
+            {
+                TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
+                Modules::Samurai config;
+                config.outputTensorSpecs = {{.shape = "[64]", .dtype = "CF32"}};
+                config.code = docKernels[2];
+                ctx.setConfig(config);
+
+                Tensor input = ctx.createTensor<CF32>({kElementCount});
+                for (U64 i = 0; i < kElementCount; ++i) {
+                    input.at<CF32>(i) = CF32{1.0f, 0.0f};
+                }
+                ctx.setInput("input0", input);
+
+                REQUIRE(ctx.run() == Result::SUCCESS);
+                CHECK(ctx.output("output0").at<CF32>(0).real() == Catch::Approx(1.0f));
+                CHECK(ctx.output("output0").at<CF32>(0).imag() == Catch::Approx(0.0f));
+                CHECK(ctx.output("output0").at<CF32>(10).real() == Catch::Approx(std::cos(0.1f)).margin(1e-4f));
+                CHECK(ctx.output("output0").at<CF32>(10).imag() == Catch::Approx(std::sin(0.1f)).margin(1e-4f));
+            }
+
+            {
+                TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
+                Modules::Samurai config;
+                config.outputTensorSpecs = {{.shape = "[64]", .dtype = "F32"}};
+                config.code = docKernels[3];
+                ctx.setConfig(config);
+
+                Tensor input = ctx.createTensor<F32>({kElementCount});
+                for (U64 i = 0; i < kElementCount; ++i) {
+                    input.at<F32>(i) = 0.2f;
+                }
+                ctx.setInput("input0", input);
+
+                REQUIRE(ctx.run() == Result::SUCCESS);
+                CHECK(ctx.output("output0").at<F32>(0) == Catch::Approx(0.8f));
+            }
+
+            {
+                constexpr U64 kInputCount = 300;
+                constexpr U64 kOutputCount = 270;
+                TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
+                Modules::Samurai config;
+                config.outputTensorSpecs = {{.shape = "[270]", .dtype = "F32"}};
+                config.code = docKernels[4];
+                ctx.setConfig(config);
+
+                Tensor input = ctx.createTensor<F32>({kInputCount});
+                for (U64 i = 0; i < kInputCount; ++i) {
+                    input.at<F32>(i) = static_cast<F32>(i);
+                }
+                ctx.setInput("input0", input);
+
+                REQUIRE(ctx.run() == Result::SUCCESS);
+                REQUIRE(ctx.output("output0").shape() == Shape{kOutputCount});
+                CHECK(ctx.output("output0").at<F32>(0) == Catch::Approx(255.0f));
+                CHECK(ctx.output("output0").at<F32>(255) == Catch::Approx(0.0f));
+                CHECK(ctx.output("output0").at<F32>(256) == Catch::Approx(269.0f));
+                CHECK(ctx.output("output0").at<F32>(269) == Catch::Approx(256.0f));
+            }
+        }
+    }
+}
+
+TEST_CASE("Samurai - Validation Rejects Bad Config and Mismatched Kernel Params", "[modules][samurai][validation]") {
+    const auto implementations = ListUsableSamuraiModules();
+    if (implementations.empty()) {
+        SKIP("No Samurai module implementations are available on this host.");
+    }
+
+    SamuraiSourceFiles files;
+    files.write("copy.samurai", Modules::Samurai{}.code);
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            {
+                TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
+                Modules::Samurai config;
+                config.source = "invalid";
+                config.file = files.path("copy.samurai");
+                config.outputTensorSpecs = {{.shape = "[8]", .dtype = "F32"}};
+                ctx.setConfig(config);
+                Tensor input = ctx.createTensor<F32>({8});
+                ctx.setInput("input0", input);
+                CHECK(ctx.run() == Result::ERROR);
+            }
+
+            {
+                TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
+                Modules::Samurai config;
+                config.outputTensorSpecs = {{.shape = "[8]", .dtype = "F32"}};
+                ctx.setConfig(config);
+                Tensor input = ctx.createTensor<F32>({8});
+                ctx.setInput("input0", input);
+                ctx.setInput("input1", input);
+                CHECK(ctx.run() == Result::ERROR);
+            }
+
+            {
+                TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
+                Modules::Samurai config;
+                config.code = "   ";
+                config.outputTensorSpecs = {{.shape = "[8]", .dtype = "F32"}};
+                ctx.setConfig(config);
+                Tensor input = ctx.createTensor<F32>({8});
+                ctx.setInput("input0", input);
+                CHECK(ctx.run() == Result::ERROR);
+            }
+
+            {
+                TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
+                Modules::Samurai config;
+                config.outputTensorSpecs = {{.shape = "[8]", .dtype = "F32"}};
+                config.code = R"samurai(
+(kernel bad_scalar
+  (workgroup 64 1 1)
+  (params
+    (input  (Buf F32))
+    (output (MutBuf F32))
+    (gain   F32))
+  (when (< gid.x 8u64)
+    (store output gid.x (* (load input gid.x) gain))))
+)samurai";
+                ctx.setConfig(config);
+                Tensor input = ctx.createTensor<F32>({8});
+                ctx.setInput("input0", input);
+                CHECK(ctx.start() == Result::ERROR);
+            }
+
+            {
+                TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
+                Modules::Samurai config;
+                config.outputTensorSpecs = {{.shape = "[8]", .dtype = "CF32"}};
+                config.code = R"samurai(
+(kernel wrong_type
+  (workgroup 64 1 1)
+  (params
+    (input  (Buf F32))
+    (output (MutBuf F32)))
+  (when (< gid.x 8u64)
+    (store output gid.x (load input gid.x))))
+)samurai";
+                ctx.setConfig(config);
+                Tensor input = ctx.createTensor<F32>({8});
+                ctx.setInput("input0", input);
+                CHECK(ctx.start() == Result::ERROR);
+            }
+
+            {
+                TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
+                Modules::Samurai config;
+                config.outputTensorSpecs = {{.shape = "[8,]", .dtype = "F32"}};
+                ctx.setConfig(config);
+                Tensor input = ctx.createTensor<F32>({8});
+                ctx.setInput("input0", input);
+                CHECK(ctx.run() == Result::ERROR);
+            }
+
+            {
+                Tensor full;
+                REQUIRE(full.create(impl.device, DataType::F32, {16}) == Result::SUCCESS);
+                Tensor sliced = full.clone();
+                REQUIRE(sliced.slice({Token(4, 12)}) == Result::SUCCESS);
+                REQUIRE(sliced.contiguous());
+                REQUIRE(sliced.offset() == 4);
+
+                std::shared_ptr<Module> module;
+                REQUIRE(Registry::BuildModule("samurai", impl.device, impl.runtime, impl.provider, module) == Result::SUCCESS);
+                auto config = std::make_shared<Modules::Samurai>();
+                config->outputTensorSpecs = {{.shape = "[8]", .dtype = "F32"}};
+                TensorMap inputs;
+                inputs["input0"].requested("src", "out");
+                inputs["input0"].tensor = sliced;
+                CHECK(module->create("samurai_offset", *config, inputs) == Result::ERROR);
+                CHECK(module->state() == Module::State::ERRORED);
+            }
+        }
+    }
+}
+
+TEST_CASE("Samurai - Output Axes Replace Inherited Roles and Clear Incompatible Shapes", "[modules][samurai][axes]") {
+    const auto implementations = ListUsableSamuraiModules();
+    if (implementations.empty()) {
+        SKIP("No Samurai module implementations are available on this host.");
+    }
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            {
+                TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
+                Modules::Samurai config;
+                config.outputTensorSpecs = {{.shape = "[4, 8]", .axes = "[S, _]", .dtype = "F32"}};
+                ctx.setConfig(config);
+
+                Tensor input = ctx.createTensor<F32>({4, 8});
+                REQUIRE(SetSignalAxes(input, {.sample = 1, .batch = 0}) == Result::SUCCESS);
+                ctx.setInput("input0", input);
+
+                REQUIRE(ctx.run() == Result::SUCCESS);
+                const Tensor& output = ctx.output("output0");
+                CHECK_FALSE(output.hasAttribute(std::string(BatchAxisAttribute)));
+                REQUIRE(output.hasAttribute(std::string(SampleAxisAttribute)));
+                CHECK(std::any_cast<Index>(output.attribute(std::string(SampleAxisAttribute))) == 0);
+            }
+
+            {
+                TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
+                Modules::Samurai config;
+                config.outputTensorSpecs = {{.shape = "[4, 8]", .axes = "[_, _]", .dtype = "F32"}};
+                ctx.setConfig(config);
+
+                Tensor input = ctx.createTensor<F32>({4, 8});
+                REQUIRE(SetSignalAxes(input, {.sample = 1, .batch = 0}) == Result::SUCCESS);
+                ctx.setInput("input0", input);
+
+                REQUIRE(ctx.run() == Result::SUCCESS);
+                const Tensor& output = ctx.output("output0");
+                CHECK_FALSE(output.hasAttribute(std::string(BatchAxisAttribute)));
+                CHECK_FALSE(output.hasAttribute(std::string(SampleAxisAttribute)));
+            }
+
+            {
+                TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
+                Modules::Samurai config;
+                config.outputTensorSpecs = {{.shape = "[32]", .axes = "", .dtype = "F32"}};
+                ctx.setConfig(config);
+
+                Tensor input = ctx.createTensor<F32>({4, 8});
+                REQUIRE(SetSignalAxes(input, {.sample = 1, .batch = 0}) == Result::SUCCESS);
+                ctx.setInput("input0", input);
+
+                REQUIRE(ctx.run() == Result::SUCCESS);
+                const Tensor& output = ctx.output("output0");
+                CHECK_FALSE(output.hasAttribute(std::string(BatchAxisAttribute)));
+                CHECK_FALSE(output.hasAttribute(std::string(SampleAxisAttribute)));
+            }
+
+            {
+                TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
+                Modules::Samurai config;
+                config.outputTensorSpecs = {{.shape = "[4, 8]", .axes = "", .dtype = "F32"}};
+                ctx.setConfig(config);
+
+                Tensor input = ctx.createTensor<F32>({4, 8});
+                REQUIRE(SetSignalAxes(input, {.sample = 1, .batch = 0}) == Result::SUCCESS);
+                ctx.setInput("input0", input);
+
+                REQUIRE(ctx.run() == Result::SUCCESS);
+                const Tensor& output = ctx.output("output0");
+                REQUIRE(output.hasAttribute(std::string(BatchAxisAttribute)));
+                REQUIRE(output.hasAttribute(std::string(SampleAxisAttribute)));
+                CHECK(std::any_cast<Index>(output.attribute(std::string(BatchAxisAttribute))) == 0);
+                CHECK(std::any_cast<Index>(output.attribute(std::string(SampleAxisAttribute))) == 1);
+            }
+        }
+    }
+}
