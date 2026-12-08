@@ -140,8 +140,8 @@ std::vector<std::pair<F64, F64>> ReadTrack(const Parser::Map& map) {
         track.emplace_back(latitude, longitude);
     }
 
-    if (track.size() > AdsbMapState::MaxTrackPoints) {
-        track.erase(track.begin(), track.end() - AdsbMapState::MaxTrackPoints);
+    if (track.size() > MapState::MaxTrackPoints) {
+        track.erase(track.begin(), track.end() - MapState::MaxTrackPoints);
     }
 
     return track;
@@ -149,8 +149,8 @@ std::vector<std::pair<F64, F64>> ReadTrack(const Parser::Map& map) {
 
 }  // namespace
 
-std::vector<MapImpl::Target> MapImpl::ParseTargets(const Parser::Map& source) {
-    std::vector<Target> targets;
+std::vector<MapImpl::Entry> MapImpl::ParseTargets(const Parser::Map& source) {
+    std::vector<Entry> targets;
     if (ReadText(source, "kind") != "targets" || !source.contains("targets")) {
         return targets;
     }
@@ -172,68 +172,68 @@ std::vector<MapImpl::Target> MapImpl::ParseTargets(const Parser::Map& source) {
             continue;
         }
 
-        Target target;
-        target.id = ReadText(*entry, "id");
-        auto& aircraft = target.aircraft;
-        aircraft.icao = TargetIdentifier(target.id);
-        aircraft.callsign = ReadText(*entry, "label");
-        aircraft.latitude = static_cast<F32>(*latitude);
-        aircraft.longitude = static_cast<F32>(*longitude);
-        aircraft.track = ReadTrack(*entry);
+        Entry result;
+        result.id = ReadText(*entry, "id");
+        auto& target = result.target;
+        target.icao = TargetIdentifier(result.id);
+        target.label = ReadText(*entry, "label");
+        target.latitude = static_cast<F32>(*latitude);
+        target.longitude = static_cast<F32>(*longitude);
+        target.track = ReadTrack(*entry);
 
         if (const auto altitude = ReadNumber(*entry, "altitude")) {
-            aircraft.altitude = static_cast<F32>(*altitude);
-            aircraft.hasAltitude = true;
+            target.altitude = static_cast<F32>(*altitude);
+            target.hasAltitude = true;
         }
 
         const auto heading = ReadNumber(*entry, "heading");
         const auto speed = ReadNumber(*entry, "speed");
         if (heading || speed) {
-            aircraft.heading = heading ? static_cast<F32>(*heading) : std::numeric_limits<F32>::quiet_NaN();
-            aircraft.groundSpeed = speed ? static_cast<F32>(*speed) : std::numeric_limits<F32>::quiet_NaN();
-            aircraft.hasVelocity = true;
+            target.heading = heading ? static_cast<F32>(*heading) : std::numeric_limits<F32>::quiet_NaN();
+            target.speed = speed ? static_cast<F32>(*speed) : std::numeric_limits<F32>::quiet_NaN();
+            target.hasVelocity = true;
         }
 
         if (const auto updated = ReadNumber(*entry, "updated");
             updated && *updated >= 0.0 && *updated < kTimestampLimit) {
-            target.updated = static_cast<U64>(*updated);
+            result.updated = static_cast<U64>(*updated);
         }
 
-        targets.push_back(std::move(target));
+        targets.push_back(std::move(result));
     }
 
     return targets;
 }
 
-std::vector<AdsbMapAircraft> MapImpl::CollectTargets(const std::map<std::string, Source>& sources,
-                                                     const U64 now) {
-    std::vector<AdsbMapAircraft> aircraft;
+std::vector<MapTarget> MapImpl::CollectTargets(const std::map<std::string, Source>& sources,
+                                               const U64 now) {
+    std::vector<MapTarget> targets;
     std::unordered_map<std::string, std::pair<U64, U64>> newest;
     for (const auto& [_, source] : sources) {
-        for (const auto& target : source.targets) {
-            auto collected = target.aircraft;
-            if (target.updated) {
+        for (const auto& entry : source.targets) {
+            auto collected = entry.target;
+            if (entry.updated) {
                 collected.positionAgeSeconds =
-                    static_cast<F32>(now >= *target.updated ? now - *target.updated : 0) / 1000.0f;
+                    static_cast<F32>(now >= *entry.updated ? now - *entry.updated : 0) / 1000.0f;
             }
 
-            if (target.id.empty()) {
-                aircraft.push_back(std::move(collected));
+            if (entry.id.empty()) {
+                targets.push_back(std::move(collected));
                 continue;
             }
 
-            const U64 updated = target.updated.value_or(0);
-            const auto [entry, inserted] = newest.try_emplace(target.id, aircraft.size(), updated);
+            const U64 updated = entry.updated.value_or(0);
+            const auto [slot, inserted] = newest.try_emplace(entry.id, targets.size(), updated);
             if (inserted) {
-                aircraft.push_back(std::move(collected));
-            } else if (updated > entry->second.second) {
-                aircraft[entry->second.first] = std::move(collected);
-                entry->second.second = updated;
+                targets.push_back(std::move(collected));
+            } else if (updated > slot->second.second) {
+                targets[slot->second.first] = std::move(collected);
+                slot->second.second = updated;
             }
         }
     }
 
-    return aircraft;
+    return targets;
 }
 
 Result MapImpl::validate() {
@@ -306,12 +306,12 @@ Result MapImpl::createPresent() {
     auto& window = render();
     if (!window) return Result::SUCCESS;
 
-    mapState = std::make_shared<AdsbMapState>();
+    mapState = std::make_shared<MapState>();
     geoMapComponent = std::make_unique<Render::Components::GeoMap>(
         Render::Components::GeoMap::Config{});
     // This is the entire domain-specific contribution to the base map. Layer
     // implementations and their shaders live alongside this module.
-    JST_CHECK(AddAdsbMapLayers(*geoMapComponent, mapState));
+    JST_CHECK(AddMapLayers(*geoMapComponent, mapState));
     if (savedMapView) JST_CHECK(geoMapComponent->updateUniforms(*savedMapView));
     const SurfaceEvent initialView{SurfaceEventType::Resize, viewSize, viewScale};
     JST_CHECK(geoMapComponent->processInteraction({&initialView, 1}, {}));
@@ -364,7 +364,7 @@ Result MapImpl::capture() {
     // no longer read independently from compute-owned tensors and maps.
     const auto now = static_cast<U64>(std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count());
-    mapState->aircraft = CollectTargets(sources, now);
+    mapState->targets = CollectTargets(sources, now);
 
     return Result::SUCCESS;
 }
@@ -382,7 +382,7 @@ Result MapImpl::present() {
         }
     }
     JST_CHECK(geoMapComponent->processInteraction(surfaceEvents, mouseEvents));
-    if (const auto fitted = mapAutoFit.update(mapState->aircraft,
+    if (const auto fitted = mapAutoFit.update(mapState->targets,
                                               geoMapComponent->getContext(), mouseEvents, now)) {
         JST_CHECK(geoMapComponent->updateUniforms(*fitted));
     }

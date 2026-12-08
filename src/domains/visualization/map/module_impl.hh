@@ -26,20 +26,20 @@ struct MapImpl : public Module::Impl, public DynamicConfig<Map> {
     Result create() override;
     Result destroy() override;
 
-    struct Target {
+    struct Entry {
         std::string id;
-        AdsbMapAircraft aircraft;
+        MapTarget target;
         std::optional<U64> updated;
     };
 
     struct Source {
         U64 version = 0;
-        std::vector<Target> targets;
+        std::vector<Entry> targets;
     };
 
-    JETSTREAM_API static std::vector<Target> ParseTargets(const Parser::Map& source);
-    JETSTREAM_API static std::vector<AdsbMapAircraft> CollectTargets(const std::map<std::string, Source>& sources,
-                                                                      U64 now);
+    JETSTREAM_API static std::vector<Entry> ParseTargets(const Parser::Map& source);
+    JETSTREAM_API static std::vector<MapTarget> CollectTargets(const std::map<std::string, Source>& sources,
+                                                               U64 now);
 
  protected:
     std::string validatedPrefix;
@@ -49,9 +49,9 @@ struct MapImpl : public Module::Impl, public DynamicConfig<Map> {
     Extent2D<U64> viewSize = {512, 512};
     F32 viewScale = 1.0f;
     std::optional<Render::Components::GeoMap::Uniforms> savedMapView;
-    AdsbMapAutoFit mapAutoFit;
+    MapAutoFit mapAutoFit;
     std::unique_ptr<Render::Components::GeoMap> geoMapComponent;
-    std::shared_ptr<AdsbMapState> mapState;
+    std::shared_ptr<MapState> mapState;
     std::shared_ptr<Render::Texture> framebufferTexture;
     std::shared_ptr<Render::Surface> renderSurface;
 

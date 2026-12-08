@@ -84,54 +84,54 @@ TEST_CASE("Map parses published targets with any numeric type",
 
     const auto& first = targets[0];
     REQUIRE(first.id == "ABC123");
-    REQUIRE(first.aircraft.icao == 0xABC123);
-    REQUIRE(first.aircraft.callsign == "UAL123");
-    REQUIRE(first.aircraft.latitude == 38.5f);
-    REQUIRE(first.aircraft.longitude == -122.25f);
-    REQUIRE(first.aircraft.hasAltitude);
-    REQUIRE(first.aircraft.altitude == 32000.0f);
-    REQUIRE(first.aircraft.hasVelocity);
-    REQUIRE(first.aircraft.heading == 45.0f);
-    REQUIRE(first.aircraft.groundSpeed == 240.0f);
+    REQUIRE(first.target.icao == 0xABC123);
+    REQUIRE(first.target.label == "UAL123");
+    REQUIRE(first.target.latitude == 38.5f);
+    REQUIRE(first.target.longitude == -122.25f);
+    REQUIRE(first.target.hasAltitude);
+    REQUIRE(first.target.altitude == 32000.0f);
+    REQUIRE(first.target.hasVelocity);
+    REQUIRE(first.target.heading == 45.0f);
+    REQUIRE(first.target.speed == 240.0f);
     REQUIRE(first.updated == U64{1000});
-    REQUIRE(first.aircraft.track == std::vector<std::pair<F64, F64>>{
+    REQUIRE(first.target.track == std::vector<std::pair<F64, F64>>{
         {38.0, -122.5}, {38.0, -122.0}, {38.1, -121.9}, {38.25, -121.75}});
-    REQUIRE(Modules::FormatAdsbDataBlock(first.aircraft) == "UAL123\n320 24\nAGE ?");
+    REQUIRE(Modules::FormatMapDataBlock(first.target) == "UAL123\n320 24\nAGE ?");
 
     const auto& second = targets[1];
-    REQUIRE(second.aircraft.icao != 0);
-    REQUIRE(second.aircraft.latitude == -10.0f);
-    REQUIRE(second.aircraft.longitude == 20.0f);
-    REQUIRE(second.aircraft.callsign.empty());
-    REQUIRE_FALSE(second.aircraft.hasAltitude);
-    REQUIRE(second.aircraft.hasVelocity);
-    REQUIRE(std::isnan(second.aircraft.groundSpeed));
+    REQUIRE(second.target.icao != 0);
+    REQUIRE(second.target.latitude == -10.0f);
+    REQUIRE(second.target.longitude == 20.0f);
+    REQUIRE(second.target.label.empty());
+    REQUIRE_FALSE(second.target.hasAltitude);
+    REQUIRE(second.target.hasVelocity);
+    REQUIRE(std::isnan(second.target.speed));
     REQUIRE_FALSE(second.updated.has_value());
-    REQUIRE(second.aircraft.track.empty());
+    REQUIRE(second.target.track.empty());
 
     const auto& third = targets[2];
-    REQUIRE(third.aircraft.hasVelocity);
-    REQUIRE(std::isnan(third.aircraft.heading));
-    REQUIRE(third.aircraft.groundSpeed == 240.0f);
-    REQUIRE(Modules::FormatAdsbDataBlock(third.aircraft) == "SWA22\n--- 24\nAGE ?");
+    REQUIRE(third.target.hasVelocity);
+    REQUIRE(std::isnan(third.target.heading));
+    REQUIRE(third.target.speed == 240.0f);
+    REQUIRE(Modules::FormatMapDataBlock(third.target) == "SWA22\n--- 24\nAGE ?");
 }
 
 TEST_CASE("Map shows an aircraft reported by several sources once, from the newest report",
           "[modules][map][environment]") {
     std::map<std::string, Modules::MapImpl::Source> sources;
     sources["geo/A/north"].targets = {
-        {.id = "ABC123", .aircraft = {.icao = 0xABC123, .latitude = 38}, .updated = 9000},
-        {.id = "1", .aircraft = {.icao = 1, .latitude = 1}},
-        {.aircraft = {.latitude = 10}},
+        {.id = "ABC123", .target = {.icao = 0xABC123, .latitude = 38}, .updated = 9000},
+        {.id = "1", .target = {.icao = 1, .latitude = 1}},
+        {.target = {.latitude = 10}},
     };
     sources["geo/A/south"].targets = {
-        {.id = "ABC123", .aircraft = {.icao = 0xABC123, .latitude = 39}, .updated = 9500},
-        {.id = "1", .aircraft = {.icao = 1, .latitude = 2}},
-        {.id = "01", .aircraft = {.icao = 1, .latitude = 3}},
-        {.aircraft = {.latitude = 11}},
+        {.id = "ABC123", .target = {.icao = 0xABC123, .latitude = 39}, .updated = 9500},
+        {.id = "1", .target = {.icao = 1, .latitude = 2}},
+        {.id = "01", .target = {.icao = 1, .latitude = 3}},
+        {.target = {.latitude = 11}},
     };
     sources["geo/A/west"].targets = {
-        {.id = "ABC123", .aircraft = {.icao = 0xABC123, .latitude = 37}, .updated = 9200},
+        {.id = "ABC123", .target = {.icao = 0xABC123, .latitude = 37}, .updated = 9200},
     };
 
     const auto aircraft = Modules::MapImpl::CollectTargets(sources, 10000);
@@ -170,21 +170,21 @@ TEST_CASE("Map skips sources and targets it cannot place",
     }));
 
     REQUIRE(targets.size() == 2);
-    REQUIRE(targets[0].aircraft.icao == 6);
+    REQUIRE(targets[0].target.icao == 6);
     REQUIRE_FALSE(targets[0].updated.has_value());
-    REQUIRE(targets[1].aircraft.icao == 7);
+    REQUIRE(targets[1].target.icao == 7);
     REQUIRE_FALSE(targets[1].updated.has_value());
 }
 
 TEST_CASE("Map keeps every target and bounds its track points",
           "[modules][map][environment]") {
     Parser::Sequence track;
-    for (U64 i = 0; i < Modules::AdsbMapState::MaxTrackPoints + 10; ++i) {
+    for (U64 i = 0; i < Modules::MapState::MaxTrackPoints + 10; ++i) {
         track.push_back(Parser::Sequence{F64{0.0}, static_cast<F64>(i) * 0.01});
     }
 
     Parser::Sequence entries;
-    for (U64 i = 0; i < Modules::AdsbMapState::MaxAircraft + 5; ++i) {
+    for (U64 i = 0; i < Modules::MapState::MaxTargets + 5; ++i) {
         entries.push_back(Parser::Map{
             {"id", jst::fmt::format("{:06X}", i)},
             {"latitude", F64{0.0}},
@@ -194,9 +194,9 @@ TEST_CASE("Map keeps every target and bounds its track points",
     }
 
     const auto targets = Modules::MapImpl::ParseTargets(AircraftSource(entries));
-    REQUIRE(targets.size() == Modules::AdsbMapState::MaxAircraft + 5);
-    REQUIRE(targets.front().aircraft.track.size() == Modules::AdsbMapState::MaxTrackPoints);
-    REQUIRE(targets.front().aircraft.track.front().second == Catch::Approx(0.1));
+    REQUIRE(targets.size() == Modules::MapState::MaxTargets + 5);
+    REQUIRE(targets.front().target.track.size() == Modules::MapState::MaxTrackPoints);
+    REQUIRE(targets.front().target.track.front().second == Catch::Approx(0.1));
 }
 
 TEST_CASE("Map rejects slots outside A to D",
@@ -273,14 +273,14 @@ TEST_CASE_METHOD(FlowgraphFixture,
             REQUIRE(scheduler->presentCapture() == Result::SUCCESS);
             REQUIRE(sources.size() == 1);
             REQUIRE(sources.at("geo/B/first").targets.size() == 1);
-            REQUIRE(sources.at("geo/B/first").targets[0].aircraft.latitude == 2.0f);
+            REQUIRE(sources.at("geo/B/first").targets[0].target.latitude == 2.0f);
 
             REQUIRE(environment->set("geo/B/first", target(4.0)) == Result::SUCCESS);
             REQUIRE(environment->set("geo/B/second", target(5.0)) == Result::SUCCESS);
             REQUIRE(scheduler->presentCapture() == Result::SUCCESS);
             REQUIRE(sources.size() == 2);
-            REQUIRE(sources.at("geo/B/first").targets[0].aircraft.latitude == 4.0f);
-            REQUIRE(sources.at("geo/B/second").targets[0].aircraft.latitude == 5.0f);
+            REQUIRE(sources.at("geo/B/first").targets[0].target.latitude == 4.0f);
+            REQUIRE(sources.at("geo/B/second").targets[0].target.latitude == 5.0f);
 
             REQUIRE(environment->clear("geo/B/first") == Result::SUCCESS);
             REQUIRE(scheduler->presentCapture() == Result::SUCCESS);
@@ -295,12 +295,12 @@ TEST_CASE_METHOD(FlowgraphFixture,
 
 TEST_CASE("Map startup fit waits for positions and frames the collected aircraft only once",
           "[modules][map][render][fit]") {
-    Modules::AdsbMapAutoFit autoFit;
+    Modules::MapAutoFit autoFit;
     Render::Components::MapContext context;
     REQUIRE_FALSE(autoFit.update({}, context, {}, 0).has_value());
-    std::vector<Modules::AdsbMapAircraft> aircraft = {{.latitude = 37, .longitude = -124}};
+    std::vector<Modules::MapTarget> aircraft = {{.latitude = 37, .longitude = -124}};
     constexpr U64 start = 10000;
-    constexpr U64 delay = Modules::AdsbMapAutoFit::CollectionMilliseconds;
+    constexpr U64 delay = Modules::MapAutoFit::CollectionMilliseconds;
     REQUIRE_FALSE(autoFit.update(aircraft, context, {}, start).has_value());
     aircraft.push_back({.latitude = 39, .longitude = -120});
     const std::array<MouseEvent, 2> passiveEvents = {{
@@ -333,15 +333,15 @@ TEST_CASE("Map startup fit waits for positions and frames the collected aircraft
 
 TEST_CASE("Map startup fit ignores expired and invalid positions and restarts an empty collection",
           "[modules][map][render][fit]") {
-    Modules::AdsbMapAutoFit autoFit;
+    Modules::MapAutoFit autoFit;
     Render::Components::MapContext context;
     const F32 nan = std::numeric_limits<F32>::quiet_NaN();
-    std::vector<Modules::AdsbMapAircraft> aircraft = {
+    std::vector<Modules::MapTarget> aircraft = {
         {.latitude = 0, .longitude = 0, .positionAgeSeconds = 121},
         {.latitude = nan, .longitude = 0}, {.latitude = 91, .longitude = 0},
         {.latitude = 0, .longitude = nan}, {.positionAgeSeconds = nan},
     };
-    constexpr U64 delay = Modules::AdsbMapAutoFit::CollectionMilliseconds;
+    constexpr U64 delay = Modules::MapAutoFit::CollectionMilliseconds;
     REQUIRE_FALSE(autoFit.update(aircraft, context, {}, 0).has_value());
     REQUIRE_FALSE(autoFit.update(aircraft, context, {}, delay).has_value());
     aircraft.push_back({.latitude = 38, .longitude = -122, .positionAgeSeconds = 0});
@@ -357,15 +357,15 @@ TEST_CASE("Map startup fit ignores expired and invalid positions and restarts an
 
 TEST_CASE("Map startup fit yields to map navigation before or during collection",
           "[modules][map][render][fit]") {
-    const std::array<Modules::AdsbMapAircraft, 1> aircraft{{{.latitude = 38, .longitude = -122}}};
+    const std::array<Modules::MapTarget, 1> aircraft{{{.latitude = 38, .longitude = -122}}};
     const std::array<MouseEvent, 2> interactions = {{
         {.type = MouseEventType::Click, .button = MouseButton::Left, .position = {0.5f, 0.5f}},
         {.type = MouseEventType::Scroll, .position = {0.5f, 0.5f}, .scroll = {0, 1}},
     }};
-    constexpr U64 delay = Modules::AdsbMapAutoFit::CollectionMilliseconds;
+    constexpr U64 delay = Modules::MapAutoFit::CollectionMilliseconds;
     for (const auto& event : interactions) {
         for (const bool collecting : {false, true}) {
-            Modules::AdsbMapAutoFit autoFit;
+            Modules::MapAutoFit autoFit;
             Render::Components::MapContext context;
             if (collecting) REQUIRE_FALSE(autoFit.update(aircraft, context, {}, 0).has_value());
             REQUIRE_FALSE(autoFit.update({}, context, {&event, 1}, delay).has_value());
@@ -377,7 +377,7 @@ TEST_CASE("Map startup fit yields to map navigation before or during collection"
 
 TEST_CASE("Map radar history uses bounded geographic fixes across the antimeridian",
           "[modules][map][render]") {
-    Modules::AdsbMapAircraft ac;
+    Modules::MapTarget ac;
     ac.longitude = -170;
     ac.track = {{0, 170}, {0, -176}, {0, -173}, {0, -170}};
     Render::Components::MapContext context;
@@ -385,7 +385,7 @@ TEST_CASE("Map radar history uses bounded geographic fixes across the antimeridi
     view.centerLon = 180;
     view.zoom = 2;
     REQUIRE(context.update(view) == Result::SUCCESS);
-    auto dots = Modules::AdsbHistoryDots(ac, context);
+    auto dots = Modules::MapHistoryDots(ac, context);
     REQUIRE(dots.size() == 3);
     F32 x, y;
     REQUIRE(context.projectLonLat(-173, 0, x, y));
@@ -394,34 +394,34 @@ TEST_CASE("Map radar history uses bounded geographic fixes across the antimeridi
     const auto pixel = context.pixelSize();
     for (U64 i = 1; i < dots.size(); ++i) {
         REQUIRE(std::hypot((dots[i].x - dots[i - 1].x) / pixel.x,
-                           (dots[i].y - dots[i - 1].y) / pixel.y) >= 7 * Modules::AdsbTrackingScale);
+                           (dots[i].y - dots[i - 1].y) / pixel.y) >= 7 * Modules::MapTrackingScale);
     }
     ac.track.clear();
-    REQUIRE(Modules::AdsbHistoryDots(ac, context).empty());
+    REQUIRE(Modules::MapHistoryDots(ac, context).empty());
     for (int i = 0; i < 50; ++i) ac.track.emplace_back(0, -180 + i * 0.2);
-    dots = Modules::AdsbHistoryDots(ac, context);
+    dots = Modules::MapHistoryDots(ac, context);
     REQUIRE_FALSE(dots.empty());
     REQUIRE(dots.size() <= 6);
     ac.positionAgeSeconds = 121;
-    REQUIRE(Modules::AdsbHistoryDots(ac, context).empty());
+    REQUIRE(Modules::MapHistoryDots(ac, context).empty());
 }
 
 TEST_CASE("Map radar projection uses current camera and hides back-side aircraft",
           "[modules][map][render]") {
     Render::Components::MapContext context;
-    const std::vector<Modules::AdsbMapAircraft> aircraft = {
+    const std::vector<Modules::MapTarget> aircraft = {
         {.icao = 1, .longitude = 180}, {.icao = 2, .longitude = 0},
     };
-    auto targets = Modules::AdsbVisibleTargets(aircraft, context);
+    auto targets = Modules::MapVisibleTargets(aircraft, context);
     REQUIRE(targets.size() == 1);
     REQUIRE(aircraft[targets[0].index].icao == 2);
     auto view = context.view;
     view.centerLon = 180;
     REQUIRE(context.update(view) == Result::SUCCESS);
-    targets = Modules::AdsbVisibleTargets(aircraft, context);
+    targets = Modules::MapVisibleTargets(aircraft, context);
     REQUIRE(targets.size() == 1);
     REQUIRE(aircraft[targets[0].index].icao == 1);
-    REQUIRE(Modules::AdsbVisibleTargets({}, context).empty());
+    REQUIRE(Modules::MapVisibleTargets({}, context).empty());
 }
 
 TEST_CASE("Map radar headings align with geographic motion through the globe camera",
@@ -452,14 +452,14 @@ TEST_CASE("Map radar headings align with geographic motion through the globe cam
                 view.surfaceScale = scale;
                 REQUIRE(context.update(view) == Result::SUCCESS);
 
-                Modules::AdsbMapAircraft ac;
+                Modules::MapTarget ac;
                 ac.longitude = viewCase.position.x;
                 ac.latitude = viewCase.position.y;
                 ac.hasVelocity = true;
                 for (const F32 heading : {0.0f, 45.0f, 90.0f, 180.0f, 270.0f}) {
                     CAPTURE(viewCase.center, viewCase.position, viewCase.zoom, size, scale, heading);
                     ac.heading = heading;
-                    const auto targets = Modules::AdsbVisibleTargets({&ac, 1}, context);
+                    const auto targets = Modules::MapVisibleTargets({&ac, 1}, context);
                     REQUIRE(targets.size() == 1);
                     REQUIRE(targets.front().heading.has_value());
 
@@ -499,8 +499,8 @@ TEST_CASE("Map radar headings align with geographic motion through the globe cam
 TEST_CASE("Map radar targets have no directional heading without valid velocity",
           "[modules][map][render][heading]") {
     Render::Components::MapContext context;
-    Modules::AdsbMapAircraft ac;
-    auto targets = Modules::AdsbVisibleTargets({&ac, 1}, context);
+    Modules::MapTarget ac;
+    auto targets = Modules::MapVisibleTargets({&ac, 1}, context);
     REQUIRE(targets.size() == 1);
     REQUIRE_FALSE(targets.front().heading.has_value());
 
@@ -508,67 +508,67 @@ TEST_CASE("Map radar targets have no directional heading without valid velocity"
     for (const F32 heading : {std::numeric_limits<F32>::quiet_NaN(),
                               std::numeric_limits<F32>::infinity()}) {
         ac.heading = heading;
-        targets = Modules::AdsbVisibleTargets({&ac, 1}, context);
+        targets = Modules::MapVisibleTargets({&ac, 1}, context);
         REQUIRE(targets.size() == 1);
         REQUIRE_FALSE(targets.front().heading.has_value());
     }
 }
 
 TEST_CASE("Map radar data blocks distinguish reported and unavailable fields", "[modules][map][render]") {
-    Modules::AdsbMapAircraft ac;
+    Modules::MapTarget ac;
     ac.icao = 0xABC123;
-    ac.callsign = "ual123";
+    ac.label = "ual123";
     ac.altitude = 8000;
-    ac.groundSpeed = 240;
+    ac.speed = 240;
     ac.positionAgeSeconds = 0;
-    REQUIRE(Modules::FormatAdsbDataBlock(ac) == "UAL123\n--- --");
+    REQUIRE(Modules::FormatMapDataBlock(ac) == "UAL123\n--- --");
     ac.hasAltitude = ac.hasVelocity = true;
-    REQUIRE(Modules::FormatAdsbDataBlock(ac) == "UAL123\n080 24");
+    REQUIRE(Modules::FormatMapDataBlock(ac) == "UAL123\n080 24");
     ac.altitude = 0;
-    ac.groundSpeed = 0;
-    REQUIRE(Modules::FormatAdsbDataBlock(ac) == "UAL123\n000 00");
+    ac.speed = 0;
+    REQUIRE(Modules::FormatMapDataBlock(ac) == "UAL123\n000 00");
     ac.altitude = std::numeric_limits<F32>::quiet_NaN();
-    ac.groundSpeed = std::numeric_limits<F32>::infinity();
-    REQUIRE(Modules::FormatAdsbDataBlock(ac) == "UAL123\n--- --");
+    ac.speed = std::numeric_limits<F32>::infinity();
+    REQUIRE(Modules::FormatMapDataBlock(ac) == "UAL123\n--- --");
     ac.positionAgeSeconds = 15;
-    REQUIRE(Modules::FormatAdsbDataBlock(ac).find("STALE 15s") != std::string::npos);
-    REQUIRE(Modules::AdsbTargetVisible(ac));
+    REQUIRE(Modules::FormatMapDataBlock(ac).find("STALE 15s") != std::string::npos);
+    REQUIRE(Modules::MapTargetVisible(ac));
     ac.positionAgeSeconds = 121;
-    REQUIRE_FALSE(Modules::AdsbTargetVisible(ac));
+    REQUIRE_FALSE(Modules::MapTargetVisible(ac));
     ac.positionAgeSeconds.reset();
-    ac.callsign.clear();
-    REQUIRE(Modules::FormatAdsbDataBlock(ac) == "ICAO ABC123\n--- --\nAGE ?");
-    ac.callsign = "AB\n123";
-    REQUIRE(Modules::FormatAdsbDataBlock(ac) == "ICAO ABC123\n--- --\nAGE ?");
+    ac.label.clear();
+    REQUIRE(Modules::FormatMapDataBlock(ac) == "ICAO ABC123\n--- --\nAGE ?");
+    ac.label = "AB\n123";
+    REQUIRE(Modules::FormatMapDataBlock(ac) == "ICAO ABC123\n--- --\nAGE ?");
 }
 
 TEST_CASE("Map old or hidden records cannot crowd live targets out of the display", "[modules][map][render]") {
-    std::vector<Modules::AdsbMapAircraft> aircraft(Modules::AdsbMapState::MaxAircraft + 1);
+    std::vector<Modules::MapTarget> aircraft(Modules::MapState::MaxTargets + 1);
     for (auto& ac : aircraft) ac.positionAgeSeconds = 121;
     aircraft.back().positionAgeSeconds = 0;
     Render::Components::MapContext context;
-    const auto targets = Modules::AdsbVisibleTargets(aircraft, context);
+    const auto targets = Modules::MapVisibleTargets(aircraft, context);
     REQUIRE(targets.size() == 1);
-    REQUIRE(targets[0].index == Modules::AdsbMapState::MaxAircraft);
+    REQUIRE(targets[0].index == Modules::MapState::MaxTargets);
     for (auto& ac : aircraft) ac.positionAgeSeconds = 0;
-    REQUIRE(Modules::AdsbVisibleTargets(aircraft, context).size() == Modules::AdsbMapState::MaxAircraft);
+    REQUIRE(Modules::MapVisibleTargets(aircraft, context).size() == Modules::MapState::MaxTargets);
 }
 
 TEST_CASE("Map data blocks avoid occupied labels and stay inside the viewport", "[modules][map][render]") {
-    const auto first = Modules::PlaceAdsbDataBlock({150, 150}, {80, 36}, {300, 300}, {});
-    REQUIRE(first.box.x == 150 + 24 * Modules::AdsbTrackingScale);
-    REQUIRE(first.box.y == 150 - 24 * Modules::AdsbTrackingScale - 36);
-    const std::array<Modules::AdsbLabelBox, 1> occupied{first.box};
-    const auto second = Modules::PlaceAdsbDataBlock({150, 150}, {80, 36}, {300, 300}, occupied);
+    const auto first = Modules::PlaceMapDataBlock({150, 150}, {80, 36}, {300, 300}, {});
+    REQUIRE(first.box.x == 150 + 24 * Modules::MapTrackingScale);
+    REQUIRE(first.box.y == 150 - 24 * Modules::MapTrackingScale - 36);
+    const std::array<Modules::MapLabelBox, 1> occupied{first.box};
+    const auto second = Modules::PlaceMapDataBlock({150, 150}, {80, 36}, {300, 300}, occupied);
     REQUIRE(second.direction != first.direction);
     REQUIRE((second.box.y >= first.box.y + first.box.height ||
              second.box.x >= first.box.x + first.box.width ||
              second.box.y + second.box.height <= first.box.y ||
              second.box.x + second.box.width <= first.box.x));
-    const auto stable = Modules::PlaceAdsbDataBlock({150, 150}, {80, 36}, {300, 300}, {}, 5);
+    const auto stable = Modules::PlaceMapDataBlock({150, 150}, {80, 36}, {300, 300}, {}, 5);
     REQUIRE(stable.direction == 5);
     for (const auto anchor : {Extent2D<F32>{0, 0}, Extent2D<F32>{300, 300}}) {
-        const auto placement = Modules::PlaceAdsbDataBlock(anchor, {80, 36}, {300, 300}, {});
+        const auto placement = Modules::PlaceMapDataBlock(anchor, {80, 36}, {300, 300}, {});
         REQUIRE(placement.box.x >= 6);
         REQUIRE(placement.box.y >= 6);
         REQUIRE(placement.box.x + placement.box.width <= 294);
@@ -654,9 +654,9 @@ TEST_CASE("Map layered surface presents, resizes, clears and recreates",
     // No compute runs in this fixture; mutation is synchronized with present.
     auto& published = sources["geo/A/test"].targets;
     published.push_back({
-        .aircraft = {
-            .icao = 0xABC123, .callsign = "POC123", .latitude = 38, .longitude = -122,
-            .heading = 45, .altitude = 32000, .groundSpeed = 240,
+        .target = {
+            .icao = 0xABC123, .label = "POC123", .latitude = 38, .longitude = -122,
+            .heading = 45, .altitude = 32000, .speed = 240,
             .hasAltitude = true, .hasVelocity = true,
             .track = {{37.7, -122.5}, {37.9, -122.3}, {38, -122}},
         },
@@ -665,12 +665,12 @@ TEST_CASE("Map layered surface presents, resizes, clears and recreates",
     });
     // Prime the collection clock without sleeping; present() must apply the
     // fitted view from the published targets after processing the resize.
-    const Modules::AdsbMapAircraft startup{.latitude = 38, .longitude = -122};
+    const Modules::MapTarget startup{.latitude = 38, .longitude = -122};
     auto& autoFit = mapImpl->*MapImplAccess::mapAutoFitMember();
     const U64 start = static_cast<U64>(std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count());
     REQUIRE_FALSE(autoFit.update({&startup, 1}, map->getContext(), {},
-        start - Modules::AdsbMapAutoFit::CollectionMilliseconds).has_value());
+        start - Modules::MapAutoFit::CollectionMilliseconds).has_value());
     guard.module->surface()->pushSurfaceEvent({SurfaceEventType::Resize, {800, 600}, 1});
     guard.module->surface()->pushInputEvent(MouseEvent{.type = MouseEventType::Move,
                                                        .position = {0.5f, 0.5f}});
@@ -686,13 +686,13 @@ TEST_CASE("Map layered surface presents, resizes, clears and recreates",
     REQUIRE(map->getUniforms().centerLat == Catch::Approx(38));
     REQUIRE(map->getUniforms().zoom == 5);
     const auto initialFit = map->getUniforms();
-    published.push_back({.aircraft = {.icao = 0xDEF456, .latitude = -38, .longitude = 58}});
+    published.push_back({.target = {.icao = 0xDEF456, .latitude = -38, .longitude = 58}});
     frame();
     REQUIRE(map->getUniforms() == initialFit);
-    REQUIRE(state->aircraft.size() == 2);
-    const auto targets = Modules::AdsbVisibleTargets(state->aircraft, map->getContext());
+    REQUIRE(state->targets.size() == 2);
+    const auto targets = Modules::MapVisibleTargets(state->targets, map->getContext());
     REQUIRE(targets.size() == 1);
-    REQUIRE(state->aircraft[targets[0].index].icao == 0xABC123);
+    REQUIRE(state->targets[targets[0].index].icao == 0xABC123);
     const auto manifests = guard.module->surface()->manifests();
     REQUIRE(manifests.size() == 1);
     REQUIRE(manifests[0].surface->raw() != 0);
@@ -721,7 +721,7 @@ TEST_CASE("Map layered surface presents, resizes, clears and recreates",
     guard.module->surface()->pushInputEvent(MouseEvent{.type = MouseEventType::Leave});
     guard.module->surface()->pushSurfaceEvent({SurfaceEventType::Resize, {600, 800}, 2});
     frame();
-    REQUIRE(state->aircraft.empty());
+    REQUIRE(state->targets.empty());
     REQUIRE_FALSE(map->getContext().cursor.has_value());
     REQUIRE(map->getUniforms().surfaceScale == 2);
     REQUIRE(guard.module->surface()->manifests()[0].size.x == 600);

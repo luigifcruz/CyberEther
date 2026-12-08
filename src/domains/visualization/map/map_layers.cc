@@ -8,7 +8,7 @@
 
 #include "jetstream/render/base.hh"
 #include "jetstream/render/components/text.hh"
-#include "resources/shaders/adsb_shaders.hh"
+#include "resources/shaders/map_targets_shaders.hh"
 
 namespace Jetstream::Modules {
 
@@ -19,7 +19,7 @@ using Render::Components::Text;
 
 constexpr ColorRGBA<F32> TargetColor{0.35f, 1.0f, 0.55f, 1.0f};
 constexpr ColorRGBA<F32> StaleColor{1.0f, 0.68f, 0.30f, 1.0f};
-constexpr F32 LabelScale = 0.60f * AdsbTrackingScale;
+constexpr F32 LabelScale = 0.60f * MapTrackingScale;
 
 std::string LeftAlignedBlock(const std::string& fill) {
     // Text centers individual lines within a multiline block. Right-pad this
@@ -112,7 +112,7 @@ struct Batch {
 
 class RadarLayer final : public MapLayer {
  public:
-    explicit RadarLayer(std::shared_ptr<const AdsbMapState> state) : state(std::move(state)) {}
+    explicit RadarLayer(std::shared_ptr<const MapState> state) : state(std::move(state)) {}
 
     Result create(Render::Window* window, const MapContext&) override {
         static F32 quad[] = {-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1};
@@ -132,16 +132,16 @@ class RadarLayer final : public MapLayer {
             cfg.target = Render::Buffer::Target::UNIFORM;
             JST_CHECK(window->build(uniformBuffer, cfg));
         }
-        JST_CHECK(targets.create(window, "target", 12, AdsbMapState::MaxAircraft * 7,
+        JST_CHECK(targets.create(window, "target", 12, MapState::MaxTargets * 7,
                                   quadBuffer, uniformBuffer));
-        JST_CHECK(leaders.create(window, "leader", 8, AdsbMapState::MaxAircraft,
+        JST_CHECK(leaders.create(window, "leader", 8, MapState::MaxTargets,
                                   quadBuffer, uniformBuffer));
         if (window->hasFont("default_mono")) {
             Text::Config cfg;
             cfg.font = window->font("default_mono");
             cfg.maxCharacters = 64;
             cfg.color = TargetColor;
-            ids.resize(AdsbMapState::MaxAircraft);
+            ids.resize(MapState::MaxTargets);
             for (U64 i = 0; i < ids.size(); ++i) {
                 ids[i] = jst::fmt::format("track{:03d}", i);
                 cfg.elements[ids[i]] = {.scale = 0, .alignment = {0, 0}};
@@ -189,14 +189,14 @@ class RadarLayer final : public MapLayer {
             return Extent2D<F32>{p.x * pixel.x - 1, 1 - p.y * pixel.y};
         };
         std::unordered_set<U32> live;
-        const auto visible = AdsbVisibleTargets(state->aircraft, context);
-        std::vector<AdsbLabelBox> occupied;
-        for (const auto& ac : state->aircraft) {
-            if (AdsbTargetVisible(ac)) live.insert(ac.icao);
+        const auto visible = MapVisibleTargets(state->targets, context);
+        std::vector<MapLabelBox> occupied;
+        for (const auto& item : state->targets) {
+            if (MapTargetVisible(item)) live.insert(item.icao);
         }
         for (const auto& target : visible) {
             const auto p = toPixels(target.ndc);
-            constexpr F32 radius = 10.0f * AdsbTrackingScale;
+            constexpr F32 radius = 10.0f * MapTrackingScale;
             occupied.push_back({p.x - radius, p.y - radius, 2 * radius, 2 * radius});
         }
         std::erase_if(preferredDirections, [&](const auto& item) { return !live.contains(item.first); });
@@ -207,32 +207,32 @@ class RadarLayer final : public MapLayer {
             JST_CHECK(shadow->updatePixelSize(pixel));
         }
         for (const auto& target : visible) {
-            const auto& ac = state->aircraft[target.index];
-            const bool stale = !ac.positionAgeSeconds || *ac.positionAgeSeconds >= AdsbStaleSeconds;
+            const auto& item = state->targets[target.index];
+            const bool stale = !item.positionAgeSeconds || *item.positionAgeSeconds >= MapStaleSeconds;
             const auto color = stale ? StaleColor : TargetColor;
             auto marker = [&](Extent2D<F32> position, F32 radius, F32 kind, F32 opacity) {
-                targets.append<12>({position.x, position.y, radius * AdsbTrackingScale,
+                targets.append<12>({position.x, position.y, radius * MapTrackingScale,
                     target.heading.value_or(0.0f),
                     color.r, color.g, color.b, color.a * opacity, kind, 0, 0, 0});
             };
-            const auto history = AdsbHistoryDots(ac, context);
+            const auto history = MapHistoryDots(item, context);
             for (U64 i = 0; i < history.size(); ++i) {
                 marker(history[i], 2.0f, 1, 0.60f - static_cast<F32>(i) * 0.08f);
             }
             marker(target.ndc, 10, target.heading ? 0 : 2, 1);
 
             if (!text) continue;
-            const auto fill = LeftAlignedBlock(FormatAdsbDataBlock(ac));
-            const Extent2D<F32> size{text->advance(fill, LabelScale) + 4 * AdsbTrackingScale,
+            const auto fill = LeftAlignedBlock(FormatMapDataBlock(item));
+            const Extent2D<F32> size{text->advance(fill, LabelScale) + 4 * MapTrackingScale,
                 text->lineHeight(LabelScale) *
-                    (1 + static_cast<F32>(std::count(fill.begin(), fill.end(), '\n'))) + 4 * AdsbTrackingScale};
+                    (1 + static_cast<F32>(std::count(fill.begin(), fill.end(), '\n'))) + 4 * MapTrackingScale};
             if (size.x + 12 > viewport.x || size.y + 12 > viewport.y) continue;
             const auto anchor = toPixels(target.ndc);
-            const auto placement = PlaceAdsbDataBlock(anchor, size, viewport, occupied, preferredDirections[ac.icao]);
-            preferredDirections[ac.icao] = placement.direction;
+            const auto placement = PlaceMapDataBlock(anchor, size, viewport, occupied, preferredDirections[item.icao]);
+            preferredDirections[item.icao] = placement.direction;
             const auto& box = placement.box;
-            occupied.push_back({box.x - 4 * AdsbTrackingScale, box.y - 4 * AdsbTrackingScale,
-                                box.width + 8 * AdsbTrackingScale, box.height + 8 * AdsbTrackingScale});
+            occupied.push_back({box.x - 4 * MapTrackingScale, box.y - 4 * MapTrackingScale,
+                                box.width + 8 * MapTrackingScale, box.height + 8 * MapTrackingScale});
             const auto end = toNdc({std::clamp(anchor.x, box.x, box.x + box.width),
                                     std::clamp(anchor.y, box.y, box.y + box.height)});
             leaders.append<8>({target.ndc.x, target.ndc.y, end.x, end.y,
@@ -240,11 +240,11 @@ class RadarLayer final : public MapLayer {
             auto element = text->get(ids[slot]);
             element.fill = fill;
             element.scale = LabelScale;
-            element.position = toNdc({box.x + 2 * AdsbTrackingScale, box.y + 2 * AdsbTrackingScale});
+            element.position = toNdc({box.x + 2 * MapTrackingScale, box.y + 2 * MapTrackingScale});
             element.color = color;
             JST_CHECK(text->update(ids[slot], element));
-            element.position.x += pixel.x * AdsbTrackingScale;
-            element.position.y -= pixel.y * AdsbTrackingScale;
+            element.position.x += pixel.x * MapTrackingScale;
+            element.position.y -= pixel.y * MapTrackingScale;
             element.color = std::nullopt;
             JST_CHECK(shadow->update(ids[slot], element));
             ++slot;
@@ -261,7 +261,7 @@ class RadarLayer final : public MapLayer {
             JST_CHECK(shadow->present());
             JST_CHECK(text->present());
         }
-        uniforms = {pixel.x, pixel.y, 2.0f * AdsbTrackingScale, 0};
+        uniforms = {pixel.x, pixel.y, 2.0f * MapTrackingScale, 0};
         if (uniforms != uploadedUniforms) {
             JST_CHECK(uniformBuffer->update());
             uploadedUniforms = uniforms;
@@ -271,7 +271,7 @@ class RadarLayer final : public MapLayer {
     }
 
  private:
-    std::shared_ptr<const AdsbMapState> state;
+    std::shared_ptr<const MapState> state;
     std::unordered_map<U32, U8> preferredDirections;
     std::vector<std::string> ids;
     U64 previousSlots = 0;
@@ -283,8 +283,8 @@ class RadarLayer final : public MapLayer {
 };
 }  // namespace
 
-Result AddAdsbMapLayers(Render::Components::GeoMap& map,
-                       const std::shared_ptr<const AdsbMapState>& state) {
+Result AddMapLayers(Render::Components::GeoMap& map,
+                    const std::shared_ptr<const MapState>& state) {
     if (!state) return Result::ERROR;
     return map.addLayer(std::make_shared<RadarLayer>(state));
 }

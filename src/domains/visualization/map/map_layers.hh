@@ -15,33 +15,33 @@ namespace Jetstream::Modules {
 // Presentation-only snapshot. The module builds it once per frame from the
 // environment; all radar overlay passes see the same aircraft.
 // Nothing in the map renderer knows this type or depends on the ADS-B decoder.
-struct AdsbMapAircraft {
+struct MapTarget {
     U32 icao = 0;
-    std::string callsign;
+    std::string label;
     F32 latitude = 0.0f;
     F32 longitude = 0.0f;
     F32 heading = 0.0f;
     F32 altitude = 0.0f;
-    F32 groundSpeed = 0.0f;
+    F32 speed = 0.0f;
     bool hasAltitude = false;
     bool hasVelocity = false;
     std::optional<F32> positionAgeSeconds;
     std::vector<std::pair<F64, F64>> track;  // latitude, longitude
 };
 
-struct AdsbMapState {
-    static constexpr U64 MaxAircraft = 256;
+struct MapState {
+    static constexpr U64 MaxTargets = 256;
     static constexpr U64 MaxTrackPoints = 128;
-    std::vector<AdsbMapAircraft> aircraft;
+    std::vector<MapTarget> targets;
 };
 
 // One-shot startup policy, retained by the module across surface recreation.
 // The explicit steady-clock time keeps the collection window testable without sleeps.
-class AdsbMapAutoFit {
+class MapAutoFit {
  public:
     static constexpr U64 CollectionMilliseconds = 2000;
     JETSTREAM_API std::optional<Render::Components::MapContext::Uniforms> update(
-        std::span<const AdsbMapAircraft> aircraft,
+        std::span<const MapTarget> targets,
         const Render::Components::MapContext& context,
         std::span<const MouseEvent> mouseEvents, U64 now);
 
@@ -50,7 +50,7 @@ class AdsbMapAutoFit {
     std::optional<U64> firstPositionTimestamp;
 };
 
-struct AdsbMapTarget {
+struct MapScreenTarget {
     U64 index;
     Extent2D<F32> ndc;
     std::optional<F32> heading;  // Radians clockwise from screen north.
@@ -58,32 +58,32 @@ struct AdsbMapTarget {
 
 // CPU helpers shared by the module-owned radar overlay and regression tests.
 // Uniform scaling for tracking visuals, independent of map/DPI scale.
-inline constexpr F32 AdsbTrackingScale = 1.25f;
-inline constexpr F32 AdsbStaleSeconds = 15.0f;
-inline constexpr F32 AdsbVisibleSeconds = 120.0f;
-JETSTREAM_API bool AdsbTargetVisible(const AdsbMapAircraft& aircraft);
-JETSTREAM_API std::string FormatAdsbDataBlock(const AdsbMapAircraft& aircraft);
-JETSTREAM_API std::vector<Extent2D<F32>> AdsbHistoryDots(
-    const AdsbMapAircraft& aircraft, const Render::Components::MapContext& context);
-JETSTREAM_API std::vector<AdsbMapTarget> AdsbVisibleTargets(
-    std::span<const AdsbMapAircraft> aircraft, const Render::Components::MapContext& context);
+inline constexpr F32 MapTrackingScale = 1.25f;
+inline constexpr F32 MapStaleSeconds = 15.0f;
+inline constexpr F32 MapVisibleSeconds = 120.0f;
+JETSTREAM_API bool MapTargetVisible(const MapTarget& target);
+JETSTREAM_API std::string FormatMapDataBlock(const MapTarget& target);
+JETSTREAM_API std::vector<Extent2D<F32>> MapHistoryDots(
+    const MapTarget& target, const Render::Components::MapContext& context);
+JETSTREAM_API std::vector<MapScreenTarget> MapVisibleTargets(
+    std::span<const MapTarget> targets, const Render::Components::MapContext& context);
 
-struct AdsbLabelBox {
+struct MapLabelBox {
     F32 x, y, width, height;  // Logical pixels, origin top left.
 };
-struct AdsbLabelPlacement {
-    AdsbLabelBox box;
+struct MapLabelPlacement {
+    MapLabelBox box;
     U8 direction;
 };
-JETSTREAM_API AdsbLabelPlacement PlaceAdsbDataBlock(
+JETSTREAM_API MapLabelPlacement PlaceMapDataBlock(
     const Extent2D<F32>& anchor, const Extent2D<F32>& size,
-    const Extent2D<F32>& viewport, std::span<const AdsbLabelBox> occupied,
+    const Extent2D<F32>& viewport, std::span<const MapLabelBox> occupied,
     U8 preferredDirection = 0);
 
 // The module contributes its tracking overlay to an otherwise unchanged base map.
 // The same public GeoMap/MapLayer API is available to out-of-tree plugins.
-Result AddAdsbMapLayers(Render::Components::GeoMap& map,
-                       const std::shared_ptr<const AdsbMapState>& state);
+Result AddMapLayers(Render::Components::GeoMap& map,
+                    const std::shared_ptr<const MapState>& state);
 
 }  // namespace Jetstream::Modules
 
