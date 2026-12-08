@@ -1880,6 +1880,33 @@ TEST_CASE("Node progress bars and tables measure to fixed row heights", kTags) {
     host.place(ctx, {0.0f, 0.0f, 300.0f, 92.0f});
 }
 
+TEST_CASE("Node tables cap their height at the visible row count", kTags) {
+    const Scene scene;
+    auto ctx = scene.ctx;
+    std::vector<std::vector<std::string>> rows;
+    for (U64 i = 0; i < 36; ++i) {
+        rows.push_back({jst::fmt::format("row{}", i), jst::fmt::format("{}", i * 10)});
+    }
+
+    Sakura::NodeTable table;
+    Host host(table);
+    table.update({.id = "table", .columns = {"Key", "Value"}, .rows = rows, .visibleRows = 12});
+    CHECK(host.measureOf(ctx, {300.0f, kInfinite}) == Extent2D<F32>{300.0f, 299.0f});
+    host.place(ctx, {0.0f, 0.0f, 300.0f, 299.0f});
+
+    table.update({.id = "table", .columns = {"Key", "Value"}, .rows = rows});
+    CHECK(host.measureOf(ctx, {300.0f, kInfinite}) == Extent2D<F32>{300.0f, 851.0f});
+    table.update({.id = "table", .columns = {"Key", "Value"}, .rows = rows, .visibleRows = 40});
+    CHECK(host.measureOf(ctx, {300.0f, kInfinite}) == Extent2D<F32>{300.0f, 851.0f});
+    table.update({.id = "table", .columns = {"Key", "Value"}, .rows = rows, .showHeaders = false, .visibleRows = 12});
+    CHECK(host.measureOf(ctx, {300.0f, kInfinite}) == Extent2D<F32>{300.0f, 276.0f});
+
+    ctx.pixelRatio = 2.0f;
+    table.update({.id = "table", .columns = {"Key", "Value"}, .rows = rows, .visibleRows = 12});
+    CHECK(host.measureOf(ctx, {300.0f, kInfinite}) == Extent2D<F32>{300.0f, 598.0f});
+    host.place(ctx, {0.0f, 0.0f, 300.0f, 598.0f});
+}
+
 TEST_CASE("Node surfaces report their size and scale their minimum height", kTags) {
     const Scene scene;
     auto ctx = scene.ctx;
@@ -2344,6 +2371,101 @@ TEST_CASE("Node tables settle, repaint only for cell and row changes and restruc
 
     columns.push_back("Unit");
     CheckRestructuresOnce(bench.frames, update);
+}
+
+TEST_CASE("Node tables scroll rows under a fixed header and leave the wheel alone when they fit",
+          kRetentionTags) {
+    Sakura::NodeTable table;
+    Bench bench(table, {10.0f, 10.0f, 300.0f, 299.0f});
+    std::vector<std::vector<std::string>> rows;
+    for (U64 i = 0; i < 36; ++i) {
+        rows.push_back({jst::fmt::format("row{}", i), jst::fmt::format("{}", i * 10)});
+    }
+    const auto update = [&] {
+        table.update({.id = "table", .columns = {"Key", "Value"}, .rows = rows, .visibleRows = 12});
+    };
+    REQUIRE(bench.settle(update));
+
+    const auto labels = Find<Sakura::Label>(table);
+    REQUIRE(labels.size() == 4);
+    const auto* header = labels[0];
+    const auto* keys = labels[2];
+    REQUIRE(header->config().instances.size() == 1);
+    CHECK(header->config().instances[0].str == "Key");
+    const Rect headerRect = header->config().instances[0].rect;
+    REQUIRE_FALSE(keys->config().instances.empty());
+    CHECK(keys->config().instances.front().str == "row0");
+    CHECK(keys->config().instances.size() <= 13);
+    REQUIRE(keys->config().clip.has_value());
+    CHECK(keys->config().clip->y >= headerRect.y + headerRect.height - 1.0f);
+
+    const U64 rebuilds = bench.frames.rebuilds;
+    const U64 restructures = bench.frames.restructures;
+    CHECK(bench.sender()(Wheel(100.0f, 200.0f, -3.0f)));
+    REQUIRE(bench.frames.settle(update));
+    CHECK(bench.frames.rebuilds == rebuilds);
+    CHECK(bench.frames.restructures == restructures);
+    CHECK(Retains(bench.frames, update));
+    const std::string scrolled = keys->config().instances.front().str;
+    CHECK(scrolled != "row0");
+    CHECK(header->config().instances[0].str == "Key");
+    CHECK(header->config().instances[0].rect == headerRect);
+
+    bench.frames.ctx.pixelRatio = 2.0f;
+    Sakura::Access::invalidateLayout(bench.host);
+    REQUIRE(bench.frames.settle(update));
+    CHECK(keys->config().instances.front().str == scrolled);
+    bench.frames.ctx.pixelRatio = 1.0f;
+    Sakura::Access::invalidateLayout(bench.host);
+    REQUIRE(bench.frames.settle(update));
+    CHECK(keys->config().instances.front().str == scrolled);
+
+    std::string id = "other";
+    const auto renamed = [&] {
+        table.update({.id = id, .columns = {"Key", "Value"}, .rows = rows, .visibleRows = 12});
+    };
+    REQUIRE(bench.frames.settle(renamed));
+    CHECK(keys->config().instances.front().str == "row0");
+
+    rows.resize(3);
+    REQUIRE(bench.frames.settle(update));
+    CHECK(keys->config().instances.front().str == "row0");
+    CHECK_FALSE(bench.sender()(Wheel(100.0f, 40.0f, -3.0f)));
+}
+
+TEST_CASE("Node tables without a visible row count never scroll", kRetentionTags) {
+    Sakura::NodeTable table;
+    Bench bench(table, {10.0f, 10.0f, 300.0f, 120.0f});
+    std::vector<std::vector<std::string>> rows;
+    for (U64 i = 0; i < 36; ++i) {
+        rows.push_back({jst::fmt::format("row{}", i), jst::fmt::format("{}", i * 10)});
+    }
+    const auto update = [&] {
+        table.update({.id = "table", .columns = {"Key", "Value"}, .rows = rows});
+    };
+    REQUIRE(bench.settle(update));
+    CHECK_FALSE(bench.sender()(Wheel(100.0f, 80.0f, -3.0f)));
+    REQUIRE(bench.frames.settle(update));
+    CHECK(Find<Sakura::Label>(table)[2]->config().instances.front().str == "row0");
+
+    Sakura::NodeTable roomy;
+    Bench roomyBench(roomy, {10.0f, 10.0f, 300.0f, 460.0f});
+    const auto roomyUpdate = [&] {
+        roomy.update({.id = "roomy", .columns = {"Key", "Value"},
+                      .rows = std::vector<std::vector<std::string>>(rows.begin(), rows.begin() + 16),
+                      .visibleRows = 12});
+    };
+    REQUIRE(roomyBench.settle(roomyUpdate));
+    CHECK_FALSE(roomyBench.sender()(Wheel(100.0f, 200.0f, -3.0f)));
+    CHECK(Find<Sakura::Label>(roomy)[2]->config().instances.size() == 16);
+
+    Sakura::NodeTable empty;
+    Bench emptyBench(empty, {10.0f, 10.0f, 300.0f, 120.0f});
+    const auto emptyUpdate = [&] {
+        empty.update({.id = "empty", .rows = std::vector<std::vector<std::string>>(36), .visibleRows = 12});
+    };
+    REQUIRE(emptyBench.settle(emptyUpdate));
+    CHECK_FALSE(emptyBench.sender()(Wheel(100.0f, 80.0f, -3.0f)));
 }
 
 TEST_CASE("Node fields build a new child in one restructure, swap children with a repaint and restructure once per title change",

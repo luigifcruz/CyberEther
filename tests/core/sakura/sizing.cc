@@ -166,6 +166,11 @@ TEST_CASE("Components measure to finite sizes within the available space", "[cor
     subjects.push_back(Make<Sakura::NodeLabel>("boxed node label", {.str = "Gain", .boxed = true}));
     subjects.push_back(Make<Sakura::NodeProgressBar>("node progress bar", {.value = 0.5f, .overlay = "50%"}));
     subjects.push_back(Make<Sakura::NodeTable>("node table", {.columns = {"Key", "Value"}, .rows = {{"Gain", "1.0"}}}));
+    subjects.push_back(Make<Sakura::NodeTable>("capped node table", {
+        .columns = {"Key", "Value"},
+        .rows = {{"Gain", "1.0"}, {"Rate", "2.0"}, {"Mode", "AM"}},
+        .visibleRows = 2,
+    }));
     subjects.push_back(Make<Sakura::NodeTextInput>("node text input", {.value = "alpha"}));
     subjects.push_back(Make<Sakura::NodeFloatInput>("node float input", {.value = 1.0f}));
     subjects.push_back(Make<Sakura::NodeFloatInput>("stepped node float input", {.value = 1.0f, .step = 0.1f}));
