@@ -5,6 +5,7 @@ src_lst += files([
     'bool_input.cc',
     'combo.cc',
     'content_stack.cc',
+    'device_picker.cc',
     'field_grid.cc',
     'field_panel.cc',
     'float_input.cc',

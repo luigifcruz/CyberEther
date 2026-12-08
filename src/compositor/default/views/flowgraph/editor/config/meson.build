@@ -4,6 +4,7 @@ src_lst += files([
     'base.cc',
     'bool.cc',
     'console.cc',
+    'device.cc',
     'dropdown.cc',
     'float.cc',
     'int.cc',

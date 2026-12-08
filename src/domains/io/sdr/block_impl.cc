@@ -349,7 +349,7 @@ Parser::Map SdrImpl::deviceFormat(const Blocks::Sdr& config) {
         }
         deviceOptions.emplace_back(std::move(option));
     }
-    return {{"type", "dropdown"}, {"options", std::move(deviceOptions)}};
+    return {{"type", "device"}, {"options", std::move(deviceOptions)}};
 }
 
 Parser::Map SdrImpl::channelsFormat(const Blocks::Sdr& config) {

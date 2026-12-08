@@ -184,6 +184,10 @@ TEST_CASE("Components measure to finite sizes within the available space", "[cor
         .sampleSize = sizeof(CF32),
     }));
     subjects.push_back(Make<Sakura::NodeTuner>("node tuner", {.value = 96.9e6, .step = 1.0e6}));
+    subjects.push_back(Make<Sakura::NodeDevicePicker>("node device picker", {
+        .options = {{.title = "Radio", .tags = {"Driver", "S/N 0001", "1 CH"}}},
+        .selected = 0,
+    }));
     subjects.push_back(Make<Sakura::NodeInputRow>("node input row", {
         .shape = "[8]",
         .axes = "0",

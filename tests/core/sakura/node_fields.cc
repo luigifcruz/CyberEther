@@ -10,6 +10,7 @@
 #include <jetstream/render/sakura/components/node/bool_input.hh>
 #include <jetstream/render/sakura/components/node/combo.hh>
 #include <jetstream/render/sakura/components/node/content_stack.hh>
+#include <jetstream/render/sakura/components/node/device_picker.hh>
 #include <jetstream/render/sakura/components/node/field.hh>
 #include <jetstream/render/sakura/components/node/field_grid.hh>
 #include <jetstream/render/sakura/components/node/field_panel.hh>
@@ -146,6 +147,20 @@ std::vector<T*> ChildrenOf(const Sakura::Component& component) {
 bool Mounted(const Sakura::Component& parent, const Sakura::Component& child) {
     const auto& children = Peek::Children(parent);
     return std::find(children.begin(), children.end(), &child) != children.end();
+}
+
+Sakura::NodeDevicePicker::Config DevicePickerConfig(std::vector<U64>& selections) {
+    return {
+        .id = "device-picker",
+        .options = {
+            {.title = "None", .note = "No radio selected", .muted = true},
+            {.title = "Radio A", .tags = {"Driver", "S/N 0001", "1 CH"}},
+            {.title = "Radio B", .tags = {"Driver", "S/N 0002", "2 CH"}},
+        },
+        .selected = 1,
+        .placeholder = {.title = "None", .note = "No radio selected", .muted = true},
+        .onSelect = [&selections](U64 index) { selections.push_back(index); },
+    };
 }
 
 }  // namespace
@@ -1202,6 +1217,146 @@ TEST_CASE("Node tuners drop a held step button press on cancel", kTags) {
 
     CHECK(host.click(15.0f, 30.0f));
     CHECK(changes == std::vector<F64>{95.9e6});
+}
+
+TEST_CASE("Node device pickers open a row list below the well and report the chosen row", kTags) {
+    const Scene scene;
+    std::vector<U64> selections;
+    Sakura::NodeDevicePicker picker;
+    picker.update(DevicePickerConfig(selections));
+    const F32 height = MeasureOf(scene.ctx, picker, {300.0f, kInfinite}).y;
+    const F32 row = height - 9.0f;
+    const F32 wellY = 103.0f;
+    LayerSlot mount;
+    mount.hold(picker, {100.0f, 100.0f, 300.0f, height});
+    LayerHost host({&mount});
+    host.place(scene.ctx, kScreen);
+    CHECK_FALSE(host.popups.interactiveAt({200.0f, wellY + row + 10.0f}));
+
+    using Queue = Render::InputQueue;
+    InputDriver driver;
+    driver.run(host, scene.ctx, kScreen, {
+        Queue::Pointer{Extent2D<F32>{200.0f, wellY + row * 0.5f}},
+        Queue::Button{MouseButton::Left, true},
+        Queue::Button{MouseButton::Left, false},
+    });
+    host.place(scene.ctx, kScreen);
+    const F32 listTop = wellY + row + 4.0f;
+    CHECK(host.popups.interactiveAt({200.0f, listTop + row * 0.5f}));
+    CHECK(selections.empty());
+
+    driver.run(host, scene.ctx, kScreen, {
+        Queue::Pointer{Extent2D<F32>{200.0f, listTop + 2.0f * (row + 2.0f) + row * 0.5f}},
+        Queue::Button{MouseButton::Left, true},
+        Queue::Button{MouseButton::Left, false},
+    });
+    host.place(scene.ctx, kScreen);
+    CHECK(selections == std::vector<U64>{2});
+    CHECK_FALSE(host.popups.interactiveAt({200.0f, listTop + row * 0.5f}));
+}
+
+TEST_CASE("Node device pickers close their list on a second click without selecting", kTags) {
+    const Scene scene;
+    std::vector<U64> selections;
+    Sakura::NodeDevicePicker picker;
+    picker.update(DevicePickerConfig(selections));
+    const F32 height = MeasureOf(scene.ctx, picker, {300.0f, kInfinite}).y;
+    const F32 row = height - 9.0f;
+    LayerSlot mount;
+    mount.hold(picker, {100.0f, 100.0f, 300.0f, height});
+    LayerHost host({&mount});
+    host.place(scene.ctx, kScreen);
+
+    const Extent2D<F32> well = {200.0f, 103.0f + row * 0.5f};
+    const Extent2D<F32> list = {200.0f, 103.0f + row + 4.0f + row * 0.5f};
+    host.click(well.x, well.y);
+    host.place(scene.ctx, kScreen);
+    REQUIRE(host.popups.interactiveAt(list));
+    host.click(well.x, well.y);
+    host.place(scene.ctx, kScreen);
+    CHECK_FALSE(host.popups.interactiveAt(list));
+    CHECK(selections.empty());
+}
+
+TEST_CASE("Node device pickers drop a held row press on cancel and select on the next full click", kTags) {
+    const Scene scene;
+    std::vector<U64> selections;
+    Sakura::NodeDevicePicker picker;
+    picker.update(DevicePickerConfig(selections));
+    const F32 height = MeasureOf(scene.ctx, picker, {300.0f, kInfinite}).y;
+    const F32 row = height - 9.0f;
+    LayerSlot mount;
+    mount.hold(picker, {100.0f, 100.0f, 300.0f, height});
+    LayerHost host({&mount});
+    host.place(scene.ctx, kScreen);
+
+    host.click(200.0f, 103.0f + row * 0.5f);
+    host.place(scene.ctx, kScreen);
+    const F32 target = 103.0f + row + 4.0f + (row + 2.0f) + row * 0.5f;
+    CHECK(host.send(Mouse(MouseEventType::Click, 200.0f, target)));
+    host.send(Mouse(MouseEventType::Cancel, 200.0f, target));
+    host.send(Mouse(MouseEventType::Release, 200.0f, target));
+    host.place(scene.ctx, kScreen);
+    CHECK(selections.empty());
+    CHECK(host.popups.interactiveAt({200.0f, target}));
+
+    CHECK(host.click(200.0f, target));
+    CHECK(selections == std::vector<U64>{1});
+}
+
+TEST_CASE("Node device picker lists scroll with the trackpad and select the revealed row", kTags) {
+    const Scene scene;
+    std::vector<U64> selections;
+    auto config = DevicePickerConfig(selections);
+    config.options.clear();
+    for (U64 index = 0; index < 10; ++index) {
+        config.options.push_back({.title = "Radio " + std::to_string(index), .tags = {"Driver"}});
+    }
+    config.selected = 0;
+    Sakura::NodeDevicePicker picker;
+    picker.update(config);
+    const F32 height = MeasureOf(scene.ctx, picker, {300.0f, kInfinite}).y;
+    LayerSlot mount;
+    mount.hold(picker, {100.0f, 100.0f, 300.0f, height});
+    LayerHost host({&mount});
+    auto ctx = scene.ctx;
+    ctx.time = 1.0;
+    host.place(ctx, kScreen);
+    host.click(200.0f, 103.0f + (height - 9.0f) * 0.5f);
+    host.place(ctx, kScreen);
+
+    const auto title = [&](const std::string& str) -> std::optional<Rect> {
+        for (auto* label : Find<Sakura::Label>(host.popups)) {
+            for (const auto& instance : label->config().instances) {
+                if (instance.str == str && instance.visible) {
+                    return instance.rect;
+                }
+            }
+        }
+        return std::nullopt;
+    };
+    REQUIRE(title("Radio 0").has_value());
+    CHECK_FALSE(title("Radio 9").has_value());
+
+    const auto start = title("Radio 0");
+    const auto trackpad = [&](F32 dy, ScrollPhase phase) {
+        auto event = Wheel(start->x + 20.0f, start->y, 0.0f, dy);
+        event.phase = phase;
+        host.send(event);
+        host.place(ctx, kScreen);
+    };
+    trackpad(0.0f, ScrollPhase::Began);
+    trackpad(-200.0f, ScrollPhase::Changed);
+    trackpad(0.0f, ScrollPhase::Ended);
+    for (U64 frame = 0; frame < 120; ++frame) {
+        ctx.time += 1.0 / 60.0;
+        host.place(ctx, kScreen);
+    }
+
+    const auto last = title("Radio 9");
+    REQUIRE(last.has_value());
+    CHECK(host.click(last->x + 10.0f, last->y + last->height * 0.5f));
+    CHECK(selections == std::vector<U64>{9});
 }
 
 TEST_CASE("Stepped node float inputs nudge the value by the step when the buttons are released", kTags) {
@@ -2715,6 +2870,39 @@ TEST_CASE("Node tuner buttons, well and step underline scale with the pixel rati
     }
 }
 
+TEST_CASE("Node device picker wells and row lists scale with the pixel ratio", kTags) {
+    const Scene scene;
+    for (const F32 scale : {1.0f, 2.0f}) {
+        CAPTURE(scale);
+        auto ctx = scene.ctx;
+        ctx.pixelRatio = scale;
+        ctx.fontSize = 15.0f;
+        std::vector<U64> selections;
+        Sakura::NodeDevicePicker picker;
+        picker.update(DevicePickerConfig(selections));
+        CHECK(MeasureOf(ctx, picker, {320.0f * scale, kInfinite}) == Extent2D<F32>{320.0f * scale, 57.0f * scale});
+        LayerSlot slot;
+        slot.hold(picker, {100.0f, 100.0f, 320.0f * scale, 57.0f * scale});
+        LayerHost host({&slot});
+        host.place(ctx, kScreen);
+
+        const auto boxes = ChildrenOf<Sakura::Box>(picker);
+        REQUIRE(boxes.size() == 4);
+        REQUIRE(boxes[1]->config().instances.size() == 1);
+        CHECK(boxes[1]->config().instances[0].rect ==
+              Rect{100.0f + 6.0f * scale, 100.0f + 3.0f * scale, 308.0f * scale, 48.0f * scale});
+
+        CHECK(host.click(200.0f, 100.0f + 27.0f * scale));
+        host.place(ctx, kScreen);
+        const F32 listTop = 100.0f + 51.0f * scale;
+        const F32 listBottom = listTop + 156.0f * scale;
+        CHECK(host.popups.interactiveAt({100.0f + 3.0f * scale, listTop + 1.0f}));
+        CHECK(host.popups.interactiveAt({200.0f, listBottom - 1.0f}));
+        CHECK_FALSE(host.popups.interactiveAt({200.0f, listBottom + 1.0f}));
+        CHECK_FALSE(host.popups.interactiveAt({100.0f + 1.0f * scale, listTop + 1.0f}));
+    }
+}
+
 TEST_CASE("Node combos at a pixel ratio of two hit test a doubled frame and open a doubled dropdown", kTags) {
     const Scene scene;
     auto ctx = scene.ctx;
@@ -3031,6 +3219,53 @@ TEST_CASE("Node tuners settle and repaint only when the frequency, step or hover
     step = 1.0e3;
     CheckRepaintOnly(bench.frames, update);
     CHECK(bench.unchanged());
+}
+
+TEST_CASE("Node device pickers settle and repaint only on hover, selection or option changes", kRetentionTags) {
+    std::vector<U64> selections;
+    Sakura::NodeDevicePicker picker;
+    Bench bench(picker, {10.0f, 10.0f, 320.0f, 55.0f});
+    auto config = DevicePickerConfig(selections);
+    const auto update = [&] {
+        picker.update(config);
+    };
+    REQUIRE(bench.settle(update));
+    CHECK(QuietMoves(bench.frames, update, {{600.0f, 400.0f}, {610.0f, 410.0f}}, bench.sender()));
+    bench.pointer.send(Mouse(MouseEventType::Move, 120.0f, 35.0f));
+    CheckRepaintOnly(bench.frames, update);
+    CHECK(QuietMoves(bench.frames, update, {{121.0f, 35.0f}}, bench.sender()));
+    bench.pointer.send(Mouse(MouseEventType::Leave, 600.0f, 400.0f));
+    CheckRepaintOnly(bench.frames, update);
+    config.selected = 2;
+    CheckRepaintOnly(bench.frames, update);
+    config.options[2].tags.push_back("Not connected");
+    CheckRepaintOnly(bench.frames, update);
+    CHECK(bench.unchanged());
+}
+
+TEST_CASE("Node device pickers reopen their built row list without a rebuild or restructure", kRetentionTags) {
+    std::vector<U64> selections;
+    Sakura::NodeDevicePicker picker;
+    Bench bench(picker, {10.0f, 10.0f, 320.0f, 55.0f});
+    const auto config = DevicePickerConfig(selections);
+    const auto update = [&] {
+        picker.update(config);
+    };
+    REQUIRE(bench.settle(update));
+    const auto toggle = [&] {
+        bench.pointer.send(Mouse(MouseEventType::Click, 120.0f, 35.0f));
+        bench.pointer.send(Mouse(MouseEventType::Release, 120.0f, 35.0f));
+        REQUIRE(bench.frames.settle(update));
+    };
+    toggle();
+    toggle();
+    const U64 rebuilds = bench.frames.rebuilds;
+    const U64 restructures = bench.frames.restructures;
+    toggle();
+    toggle();
+    CHECK(bench.frames.rebuilds == rebuilds);
+    CHECK(bench.frames.restructures == restructures);
+    CHECK(selections.empty());
 }
 
 TEST_CASE("Node playback settles and repaints only when playback state changes", kRetentionTags) {

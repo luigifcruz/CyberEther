@@ -35,7 +35,6 @@ constexpr F32 kUnderlineGap = 5.0f;
 constexpr F32 kPreciseScrollStep = 12.0f;
 constexpr F32 kCellHeightScale = 1.2f;
 constexpr F64 kStepTolerance = 1e-6;
-constexpr F32 kRimFloorAlpha = 0.6f;
 constexpr F64 kHzPerMHz = 1.0e6;
 constexpr I32 kMinIntegerDigits = 4;
 constexpr I32 kFractionDigits = 6;
@@ -289,7 +288,7 @@ void NodeTuner::layout(const Context& ctx) {
         .clip = bounds,
         .cornerRadius = rounding,
         .borderWidth = borderWidth,
-        .borderColor = WithAlpha(ctx.color("button_outline"), kRimFloorAlpha),
+        .borderColor = WithAlpha(ctx.color("button_outline"), kNodeRimFloorAlpha),
         .strokeFringe = true,
     });
 
