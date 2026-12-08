@@ -145,7 +145,12 @@ TEST_CASE_METHOD(FlowgraphFixture,
             }
             REQUIRE(viewBlock("channel").state == Block::State::Created);
 
-            for (U64 buffer = 0; buffer < kRecordingBuffers && MetricLabel(*flowgraph, "status") != "Playing"; ++buffer) {
+            const auto native = [this]() {
+                return viewBlock("channel").outputs.at("frame").tensor.shape() == Shape{1080, 1920, 3};
+            };
+            for (U64 buffer = 0;
+                 buffer < kRecordingBuffers && !(native() && MetricLabel(*flowgraph, "status") == "Playing");
+                 ++buffer) {
                 REQUIRE(flowgraph->compute() == Result::SUCCESS);
             }
 
@@ -153,18 +158,8 @@ TEST_CASE_METHOD(FlowgraphFixture,
             REQUIRE(MetricLabel(*flowgraph, "service") == "4.1 KRON-TV");
             REQUIRE(MetricLabel(*flowgraph, "video").starts_with("hevc 1920x1080"));
             REQUIRE(MetricLabel(*flowgraph, "status") == "Playing");
-
-            Parser::Map resized;
-            resized["width"] = std::string("640");
-            resized["height"] = std::string("360");
-            REQUIRE(flowgraph->blockReconfigure("channel", resized) == Result::SUCCESS);
-            REQUIRE(viewBlock("channel").state == Block::State::Created);
-            REQUIRE(viewBlock("channel").outputs.at("frame").tensor.shape() == Shape{360, 640, 3});
-
-            for (U64 buffer = 0; buffer < kRecordingBuffers && MetricLabel(*flowgraph, "status") != "Playing"; ++buffer) {
-                REQUIRE(flowgraph->compute() == Result::SUCCESS);
-            }
-            REQUIRE(MetricLabel(*flowgraph, "status") == "Playing");
+            REQUIRE(native());
+            REQUIRE(flowgraph->notifyRecreates() == 1);
         }
     }
 }

@@ -13,6 +13,8 @@ namespace Jetstream::Blocks {
 namespace {
 
 constexpr U64 kBufferMs = 750;
+constexpr U64 kDefaultWidth = 1280;
+constexpr U64 kDefaultHeight = 720;
 constexpr U64 kRouteProtocol = 1;
 
 Parser::Sequence AutoOption() {
@@ -85,8 +87,9 @@ Parser::Sequence Atsc3ChannelImpl::serviceOptions() {
 Result Atsc3ChannelImpl::configure() {
     atsc3TransportConfig->service = service;
 
-    videoDecoderConfig->width = width;
-    videoDecoderConfig->height = height;
+    const auto size = notice<Extent2D<U64>>("size", {kDefaultWidth, kDefaultHeight});
+    videoDecoderConfig->width = size.x;
+    videoDecoderConfig->height = size.y;
     videoDecoderConfig->inputFormat = "mp4";
     videoDecoderConfig->bufferMs = kBufferMs;
 
@@ -102,16 +105,6 @@ Result Atsc3ChannelImpl::define() {
                                     "Service to play: auto, or a service listed by the ATSC 3.0 Receiver.",
                                     {{"type", "dropdown"}},
                                     [this]() { return serviceOptions(); }));
-
-    JST_CHECK(defineInterfaceConfig("width",
-                                    "Width",
-                                    "Width of the output frame.",
-                                    {{"type", "uint"}, {"unit", "px"}}));
-
-    JST_CHECK(defineInterfaceConfig("height",
-                                    "Height",
-                                    "Height of the output frame.",
-                                    {{"type", "uint"}, {"unit", "px"}}));
 
     JST_CHECK(defineInterfaceMetric("service",
                                     "Service",

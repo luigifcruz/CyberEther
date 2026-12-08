@@ -102,7 +102,7 @@ TEST_CASE_METHOD(FlowgraphFixture,
                  "[modules][dsp][atsc1_channel][block][recording]") {
     const char* recording = std::getenv("JETSTREAM_TEST_ATSC1_RECORDING");
     if (recording == nullptr) {
-        SKIP("Set JETSTREAM_TEST_ATSC1_RECORDING to a 10 MS/s CS8 ATSC 1.0 capture.");
+        SKIP("Set JETSTREAM_TEST_ATSC1_RECORDING to a 10 MS/s CS8 ATSC 1.0 capture whose program picked by Auto is 1,920 by 1,080.");
     }
 
     for (const auto& target : Registry::ListAvailableBlockTargets("atsc1_channel")) {
@@ -153,12 +153,20 @@ TEST_CASE_METHOD(FlowgraphFixture,
             }
             REQUIRE(viewBlock("channel").state == Block::State::Created);
 
-            for (U64 buffer = 0; buffer < kRecordingBuffers && MetricLabel(*flowgraph, "status") != "Playing"; ++buffer) {
+            const auto native = [this]() {
+                return viewBlock("channel").outputs.at("frame").tensor.shape() == Shape{1080, 1920, 3};
+            };
+            for (U64 buffer = 0;
+                 buffer < kRecordingBuffers && !(native() && MetricLabel(*flowgraph, "status") == "Playing");
+                 ++buffer) {
                 REQUIRE(flowgraph->compute() == Result::SUCCESS);
             }
 
             INFO("Status " << MetricLabel(*flowgraph, "status"));
             INFO("Service " << MetricLabel(*flowgraph, "service"));
+            INFO("Video " << MetricLabel(*flowgraph, "video"));
+            REQUIRE(native());
+            REQUIRE(flowgraph->notifyRecreates() == 1);
             REQUIRE(MetricLabel(*flowgraph, "service") != "None");
             REQUIRE(MetricLabel(*flowgraph, "video").starts_with("mpeg2video"));
             REQUIRE(MetricLabel(*flowgraph, "status") == "Playing");

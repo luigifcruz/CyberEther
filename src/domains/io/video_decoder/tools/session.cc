@@ -15,6 +15,10 @@ namespace Jetstream::Modules {
 
 namespace {
 
+constexpr U64 kStablePictures = 3;
+constexpr U64 kSizeShift = 32;
+constexpr U64 kSizeMask = 0xFFFFFFFF;
+
 constexpr int kIoBufferSize = 65536;
 constexpr auto kReadTimeout = std::chrono::milliseconds(20);
 constexpr U64 kChannelCount = 2;
@@ -199,6 +203,11 @@ U64 FfmpegSession::pictureCount() const {
 std::string FfmpegSession::videoDescription() const {
     std::lock_guard lock(mutex);
     return video;
+}
+
+std::pair<U64, U64> FfmpegSession::displaySize() const {
+    const U64 size = stableSize.load(std::memory_order_relaxed);
+    return {size >> kSizeShift, size & kSizeMask};
 }
 
 std::string FfmpegSession::audioDescription() const {
@@ -390,6 +399,8 @@ void FfmpegSession::convertPicture(Decoder& decoder, FfmpegAbi::Frame& frame, Co
     const F64 height = static_cast<F64>(config.height);
     const int fitWidth = std::max(1, static_cast<int>(std::lround(std::min(width, height * aspect))));
     const int fitHeight = std::max(1, static_cast<int>(std::lround(std::min(height, width / aspect))));
+    const U64 size = (static_cast<U64>(std::max(1L, std::lround(frame.height * aspect))) << kSizeShift) |
+                     static_cast<U64>(frame.height);
 
     int64_t colorspace = kColorspaceUnspecified;
     int64_t range = 0;
@@ -543,11 +554,15 @@ void FfmpegSession::convertPicture(Decoder& decoder, FfmpegAbi::Frame& frame, Co
         const bool wasEmpty = pictures.empty();
         lastTime = time;
         pictures.push_back(std::move(picture));
+        candidatePictures = (size == candidateSize) ? candidatePictures + 1 : 1;
+        candidateSize = size;
+        const bool resized = candidatePictures >= kStablePictures &&
+                             stableSize.exchange(size, std::memory_order_relaxed) != size;
         publishSnapshot();
         ++decodedPictures;
         const auto first = earliestTime();
         const bool reachedBuffer = first && (lastTime - *first) * kMillisecondsPerSecond >= static_cast<F64>(config.bufferMs);
-        notify = wasEmpty || reachedBuffer;
+        notify = wasEmpty || reachedBuffer || resized;
     }
     if (notify) {
         Scheduler::Context::NotifyPendingCompute();

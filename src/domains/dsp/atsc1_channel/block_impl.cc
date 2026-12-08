@@ -13,6 +13,8 @@ namespace Jetstream::Blocks {
 namespace {
 
 constexpr U64 kBufferMs = 750;
+constexpr U64 kDefaultWidth = 1280;
+constexpr U64 kDefaultHeight = 720;
 
 Parser::Sequence AutoOption() {
     return {Parser::Map{{"label", std::string("Auto")}, {"value", std::string("auto")}}};
@@ -86,8 +88,9 @@ Parser::Sequence Atsc1ChannelImpl::serviceOptions() {
 Result Atsc1ChannelImpl::configure() {
     mpegtsProgramConfig->service = service;
 
-    videoDecoderConfig->width = width;
-    videoDecoderConfig->height = height;
+    const auto size = notice<Extent2D<U64>>("size", {kDefaultWidth, kDefaultHeight});
+    videoDecoderConfig->width = size.x;
+    videoDecoderConfig->height = size.y;
     videoDecoderConfig->inputFormat = "mpegts";
     videoDecoderConfig->bufferMs = kBufferMs;
 
@@ -104,16 +107,6 @@ Result Atsc1ChannelImpl::define() {
                                     "Program to play: auto, or a program listed by the ATSC 1.0 Receiver.",
                                     {{"type", "dropdown"}},
                                     [this]() { return serviceOptions(); }));
-
-    JST_CHECK(defineInterfaceConfig("width",
-                                    "Width",
-                                    "Width of the output frame.",
-                                    {{"type", "uint"}, {"unit", "px"}}));
-
-    JST_CHECK(defineInterfaceConfig("height",
-                                    "Height",
-                                    "Height of the output frame.",
-                                    {{"type", "uint"}, {"unit", "px"}}));
 
     JST_CHECK(defineInterfaceMetric("service",
                                     "Service",

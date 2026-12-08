@@ -117,6 +117,7 @@ Result VideoDecoderImpl::create() {
     pendingSamples = 0;
     shownFrames = 0;
     skippedFrames = 0;
+    notifiedSize = {0, 0};
     status.publish(std::string("Waiting for stream"));
     videoStream.publish(std::string("None"));
     audioStream.publish(std::string("None"));

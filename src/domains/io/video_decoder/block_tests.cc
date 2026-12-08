@@ -26,8 +26,8 @@ using namespace Jetstream;
 namespace {
 
 constexpr U64 kChunkBytes = 752;
-constexpr U64 kFrameWidth = 64;
-constexpr U64 kFrameHeight = 32;
+constexpr U64 kFrameWidth = 32;
+constexpr U64 kFrameHeight = 16;
 constexpr U64 kMaximumTicks = 4000;
 constexpr auto kTickPause = std::chrono::milliseconds(2);
 
@@ -115,11 +115,10 @@ TEST_CASE_METHOD(FlowgraphFixture,
             readerConfig.filepath = Platform::PathToUtf8(path);
             readerConfig.dataType = "U8";
             readerConfig.batchSize = kChunkBytes;
+            readerConfig.loop = true;
             REQUIRE(flowgraph->blockCreate("reader", readerConfig, {}) == Result::SUCCESS);
 
             Blocks::VideoDecoder decoderConfig;
-            decoderConfig.width = kFrameWidth;
-            decoderConfig.height = kFrameHeight;
             decoderConfig.inputFormat = "mpegts";
             decoderConfig.bufferMs = 0;
             TensorMap inputs;
@@ -127,16 +126,23 @@ TEST_CASE_METHOD(FlowgraphFixture,
             REQUIRE(flowgraph->blockCreate("decoder", decoderConfig, inputs,
                                            target.device, target.runtime, target.provider) == Result::SUCCESS);
 
-            for (U64 tick = 0; tick < kMaximumTicks && MetricString(*flowgraph, "frames") == "0"; ++tick) {
+            const auto native = [this]() {
+                return viewBlock("decoder").outputs.at("frame").tensor.shape() == Shape{kFrameHeight, kFrameWidth, 3};
+            };
+            for (U64 tick = 0; tick < kMaximumTicks && !(native() && MetricString(*flowgraph, "frames") != "0");
+                 ++tick) {
                 REQUIRE(flowgraph->compute() == Result::SUCCESS);
                 std::this_thread::sleep_for(kTickPause);
             }
 
+            const auto shape = viewBlock("decoder").outputs.at("frame").tensor.shape();
+            INFO("Frame " << shape[0] << "x" << shape[1] << ", rebuilds " << flowgraph->notifyRecreates());
+            REQUIRE(native());
+            REQUIRE(flowgraph->notifyRecreates() == 1);
             REQUIRE(MetricString(*flowgraph, "frames") != "0");
             REQUIRE(MetricString(*flowgraph, "status") == "Playing");
             REQUIRE(MetricString(*flowgraph, "video").starts_with("mpeg2video 32x16"));
             REQUIRE(MetricString(*flowgraph, "audio") == "mp2 48000 Hz 2 ch");
-            REQUIRE(viewBlock("decoder").outputs.at("frame").tensor.shape() == Shape{kFrameHeight, kFrameWidth, 3});
 
             REQUIRE(flowgraph->blockDestroy("decoder", false) == Result::SUCCESS);
             REQUIRE(flowgraph->blockDestroy("reader", false) == Result::SUCCESS);
