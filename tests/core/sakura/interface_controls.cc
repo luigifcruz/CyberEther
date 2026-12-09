@@ -14,6 +14,19 @@
 
 using namespace Jetstream;
 
+namespace {
+
+Sakura::Component& VectorGrid(FlowgraphConfigVectorField& field, Sakura::NodeFieldGrid& grid) {
+    std::vector<Sakura::NodeFieldGrid::Item> items;
+    for (auto* cell : field.cells()) {
+        items.push_back({.child = cell});
+    }
+    grid.update({.items = std::move(items)});
+    return grid;
+}
+
+}  // namespace
+
 TEST_CASE("Shared config presenter preserves descriptors values and Python diagnostics", "[core][sakura][interface]") {
     Flowgraph::View::BlockData block;
     block.config = {{"count", U64{9007199254740993ULL}}, {"code", "pass"}};
@@ -107,6 +120,7 @@ TEST_CASE("Vector controls recover their cached values after a decoding error", 
 TEST_CASE("String vectors show one dropdown per entry and patch the whole list",
           "[core][sakura][interface]") {
     FlowgraphConfigVectorField field;
+    Sakura::NodeFieldGrid grid;
     std::vector<Parser::Map> edits;
     std::vector<std::function<void(Result)>> completions;
     FlowgraphConfigFieldConfig config{
@@ -133,7 +147,7 @@ TEST_CASE("String vectors show one dropdown per entry and patch the whole list",
     REQUIRE(Parser::Hash(std::any(config.format)) != 0);
 
     REQUIRE(field.update(config) == Result::SUCCESS);
-    auto combos = SakuraTest::Find<Sakura::NodeCombo>(field.component());
+    auto combos = SakuraTest::Find<Sakura::NodeCombo>(VectorGrid(field, grid));
     REQUIRE(combos.size() == 2);
     CHECK(combos[0]->config().selectedIndex == std::optional<U64>{1});
     CHECK(combos[1]->config().selectedIndex == std::optional<U64>{1});
@@ -144,7 +158,7 @@ TEST_CASE("String vectors show one dropdown per entry and patch the whole list",
             std::vector<std::string>{"LNAH", "LNAW"});
 
     REQUIRE(field.update(config) == Result::SUCCESS);
-    combos = SakuraTest::Find<Sakura::NodeCombo>(field.component());
+    combos = SakuraTest::Find<Sakura::NodeCombo>(VectorGrid(field, grid));
     REQUIRE(combos.size() == 2);
     CHECK(combos[1]->config().selectedIndex == std::optional<U64>{2});
     combos[0]->config().onSelect(0);
@@ -157,13 +171,14 @@ TEST_CASE("String vectors show one dropdown per entry and patch the whole list",
 
     config.values["antennas"] = std::vector<std::string>{"LNAH"};
     REQUIRE(field.update(config) == Result::SUCCESS);
-    CHECK(SakuraTest::Find<Sakura::NodeCombo>(field.component()).size() == 1);
+    CHECK(SakuraTest::Find<Sakura::NodeCombo>(VectorGrid(field, grid)).size() == 1);
 }
 
 TEST_CASE("Scaled float vector entries stay unchanged when committed without an edit",
           "[core][sakura][interface]") {
     SakuraTest::Typist typist;
     FlowgraphConfigVectorField field;
+    Sakura::NodeFieldGrid grid;
     std::vector<Parser::Map> edits;
     REQUIRE(field.update({
         .id = "taps",
@@ -173,11 +188,11 @@ TEST_CASE("Scaled float vector entries stay unchanged when committed without an 
         .values = {{"center", std::vector<F32>{1001000.0f}}},
         .onApply = [&](Parser::Map patch, bool, std::function<void(Result)>) { edits.push_back(std::move(patch)); },
     }) == Result::SUCCESS);
-    SakuraTest::Host host(field.component());
+    SakuraTest::Host host(VectorGrid(field, grid));
     typist.root = &host;
     typist.place = [&] { host.place(typist.ctx, {0.0f, 0.0f, 320.0f, 100.0f}); };
     typist.frame();
-    const auto inputs = SakuraTest::Find<Sakura::NodeFloatInput>(field.component());
+    const auto inputs = SakuraTest::Find<Sakura::NodeFloatInput>(VectorGrid(field, grid));
     REQUIRE(inputs.size() == 1);
     const auto bounds = SakuraTest::Peek::Frame(*inputs.front());
 
@@ -198,6 +213,7 @@ TEST_CASE("F32 vector entries skip edits that narrow to the stored value",
           "[core][sakura][interface]") {
     SakuraTest::Typist typist;
     FlowgraphConfigVectorField field;
+    Sakura::NodeFieldGrid grid;
     std::vector<Parser::Map> edits;
     REQUIRE(field.update({
         .id = "taps",
@@ -206,11 +222,11 @@ TEST_CASE("F32 vector entries skip edits that narrow to the stored value",
         .values = {{"values", std::vector<F32>{0.1f}}},
         .onApply = [&](Parser::Map patch, bool, std::function<void(Result)>) { edits.push_back(std::move(patch)); },
     }) == Result::SUCCESS);
-    SakuraTest::Host host(field.component());
+    SakuraTest::Host host(VectorGrid(field, grid));
     typist.root = &host;
     typist.place = [&] { host.place(typist.ctx, {0.0f, 0.0f, 320.0f, 100.0f}); };
     typist.frame();
-    const auto inputs = SakuraTest::Find<Sakura::NodeFloatInput>(field.component());
+    const auto inputs = SakuraTest::Find<Sakura::NodeFloatInput>(VectorGrid(field, grid));
     REQUIRE(inputs.size() == 1);
     const auto bounds = SakuraTest::Peek::Frame(*inputs.front());
 

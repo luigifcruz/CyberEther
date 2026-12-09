@@ -152,12 +152,20 @@ bool FlowgraphConfigFieldInstance::isSimple() const {
         case Kind::Bool:
         case Kind::Range:
         case Kind::Text:
+        case Kind::Vector:
         case Kind::VectorInline:
         case Kind::Path:
             return true;
         default:
             return false;
     }
+}
+
+std::vector<Sakura::Component*> FlowgraphConfigFieldInstance::cells() {
+    if (!failed && kind == Kind::Vector && vectorField) {
+        return vectorField->cells();
+    }
+    return {&component()};
 }
 
 Sakura::Component& FlowgraphConfigFieldInstance::component() {
@@ -173,8 +181,6 @@ Sakura::Component& FlowgraphConfigFieldInstance::component() {
             return intField ? intField->component() : unknownFrame;
         case Kind::UInt:
             return uintField ? uintField->component() : unknownFrame;
-        case Kind::Vector:
-            return vectorField ? vectorField->component() : unknownFrame;
         case Kind::VectorInline:
             return vectorInline ? vectorInline->component() : unknownFrame;
         case Kind::Path:
@@ -209,6 +215,7 @@ Sakura::Component& FlowgraphConfigFieldInstance::component() {
             return multiline ? multiline->component() : unknownFrame;
         case Kind::Text:
             return text ? text->component() : unknownFrame;
+        case Kind::Vector:
         case Kind::Unknown:
             return unknownFrame;
     }

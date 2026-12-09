@@ -64,6 +64,7 @@ struct FlowgraphConfigFieldInstance {
     FlowgraphNodeHeightSpec heightSpec() const;
     void update(FlowgraphConfigFieldConfig config);
     bool isSimple() const;
+    std::vector<Sakura::Component*> cells();
     Sakura::Component& component();
 
  private:
