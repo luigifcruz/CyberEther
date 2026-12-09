@@ -52,6 +52,7 @@ struct Flowgraph::Impl {
 
     Parser::Map metadataValues;
     std::unordered_map<std::string, Parser::Map> blockMetadataValues;
+    Parser::Map extraValues;
 
     std::unordered_map<std::string, std::vector<EnvironmentEntry>> environmentValues;
     U64 environmentSequence = 0;

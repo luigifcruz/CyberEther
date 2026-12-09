@@ -800,6 +800,60 @@ TEST_CASE("Flowgraph export omits transient and empty state and round-trips grap
     REQUIRE(std::any_cast<U64>(config.at("bufferSize")) == 8192);
 }
 
+TEST_CASE("Flowgraph export writes unknown top-level fields back unchanged",
+          "[core][flowgraph][state][serialization]") {
+    CreatedFlowgraph source;
+    REQUIRE(Import(source.flowgraph, R"(---
+version: 2
+revision: 1
+title: Extra Fields
+category: DSP
+accent: '#cc95f9'
+diagram: |-
+  source[Source] --> sink[Sink]
+  other[Other] --> sink
+compatibility: '>=1.16.0'
+tags:
+  - alpha
+  - beta
+links:
+  docs: https://example.com
+graph:
+  - name: source
+    module: flowgraph_test_source
+)") == Result::SUCCESS);
+
+    std::vector<char> blob;
+    REQUIRE(source.flowgraph.exportToBlob(blob) == Result::SUCCESS);
+
+    Parser::Map root;
+    REQUIRE(Parser::YamlDecode(std::string(blob.begin(), blob.end()), root) == Result::SUCCESS);
+
+    std::vector<std::string> keys;
+    for (const auto& entry : root) {
+        keys.push_back(entry.key);
+    }
+    REQUIRE(keys == std::vector<std::string>{
+        "version", "title", "graph", "revision", "category", "accent", "diagram", "compatibility", "tags", "links",
+    });
+
+    REQUIRE(std::any_cast<std::string>(root.at("title")) == "Extra Fields");
+    REQUIRE(std::any_cast<std::string>(root.at("revision")) == "1");
+    REQUIRE(std::any_cast<std::string>(root.at("category")) == "DSP");
+    REQUIRE(std::any_cast<std::string>(root.at("accent")) == "#cc95f9");
+    REQUIRE(std::any_cast<std::string>(root.at("diagram")) == "source[Source] --> sink[Sink]\nother[Other] --> sink");
+    REQUIRE(std::any_cast<std::string>(root.at("compatibility")) == ">=1.16.0");
+    REQUIRE(Parser::Equal(root.at("tags"), Parser::MakeSequence({std::string("alpha"), std::string("beta")})));
+    REQUIRE(Parser::Equal(root.at("links"), Parser::Map{{"docs", std::string("https://example.com")}}));
+
+    CreatedFlowgraph restored;
+    REQUIRE(restored.flowgraph.importFromBlob(blob) == Result::SUCCESS);
+
+    std::vector<char> resaved;
+    REQUIRE(restored.flowgraph.exportToBlob(resaved) == Result::SUCCESS);
+    REQUIRE(resaved == blob);
+}
+
 TEST_CASE("Flowgraph serialization preserves a non-default module provider",
           "[core][flowgraph][state][serialization][provider]") {
     CreatedFlowgraph source;

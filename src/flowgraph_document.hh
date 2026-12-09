@@ -35,9 +35,11 @@ struct FlowgraphDocument {
     std::optional<std::vector<std::string>> plugins;
     std::vector<Block> graph;
     std::optional<Parser::Map> meta;
+    Parser::Map extra;
 
     JST_SERDES(version, title, summary, author, license, description, plugins, graph, meta);
 
+    Result decode(const Parser::Map& root);
     Result encode(std::string& yaml) const;
 
     static std::optional<Parser::Map> CompactMeta(const Parser::Map& meta);
