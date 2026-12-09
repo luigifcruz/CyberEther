@@ -1261,3 +1261,81 @@ TEST_CASE("Registry factories can enqueue deferred registry work", "[core][regis
     REQUIRE(Registry::BuildBlock(blockType, builtBlock) == Result::SUCCESS);
     REQUIRE(builtBlock != nullptr);
 }
+
+TEST_CASE("Registry resolves block targets with fixed child target overrides",
+          "[core][registry][block][targets]") {
+    PrepareRegistry();
+
+    const std::string cpuHelperType = "__ce_registry_test_mixed_cpu_helper";
+    const std::string gpuStageType = "__ce_registry_test_mixed_gpu_stage";
+    const ProviderType cpuProvider = "__ce_registry_test_cpu_helper_provider";
+    const ProviderType gpuProvider = "__ce_registry_test_gpu_stage_provider";
+    const std::string blockType = "__ce_registry_test_mixed_target_block";
+
+    RegistryCleanup cleanup;
+    cleanup.module(cpuHelperType, DeviceType::CPU, RuntimeType::NATIVE, cpuProvider);
+    cleanup.module(gpuStageType, DeviceType::CUDA, RuntimeType::NATIVE, gpuProvider);
+    cleanup.block(blockType);
+
+    REQUIRE(Registry::RegisterModule(
+                cpuHelperType,
+                DeviceType::CPU,
+                RuntimeType::NATIVE,
+                cpuProvider,
+                [](const auto&, const auto&) { return MakeTestModule(); }) == Result::SUCCESS);
+    REQUIRE(Registry::RegisterModule(
+                gpuStageType,
+                DeviceType::CUDA,
+                RuntimeType::NATIVE,
+                gpuProvider,
+                [](const auto&, const auto&) { return MakeTestModule(); }) == Result::SUCCESS);
+
+    const std::vector<Registry::BlockModuleRequirement> requirements = {
+        {cpuHelperType, false, DeviceType::CPU, RuntimeType::NATIVE, cpuProvider},
+        {gpuStageType},
+    };
+    REQUIRE(Registry::RegisterBlock(
+                blockType,
+                "__ce_registry_test_domain",
+                "Mixed Target Block",
+                "Mixed summary",
+                "Mixed description",
+                []() { return MakeTestBlock(); },
+                requirements) == Result::SUCCESS);
+
+    const auto targets = Registry::ListAvailableBlockTargets(blockType);
+    REQUIRE(targets.size() == 1);
+    REQUIRE(targets[0].device == DeviceType::CUDA);
+    REQUIRE(targets[0].runtime == RuntimeType::NATIVE);
+    REQUIRE(targets[0].provider == gpuProvider);
+
+    REQUIRE(Registry::UnregisterModule(
+                cpuHelperType,
+                DeviceType::CPU,
+                RuntimeType::NATIVE,
+                cpuProvider) == Result::SUCCESS);
+    REQUIRE(Registry::ListAvailableBlockTargets(blockType).empty());
+
+    const std::string partialBlockType = "__ce_registry_test_partial_override_block";
+    cleanup.block(partialBlockType);
+    REQUIRE(Registry::RegisterModule(
+                cpuHelperType,
+                DeviceType::CPU,
+                RuntimeType::NATIVE,
+                cpuProvider,
+                [](const auto&, const auto&) { return MakeTestModule(); }) == Result::SUCCESS);
+    REQUIRE(Registry::RegisterBlock(
+                partialBlockType,
+                "__ce_registry_test_domain",
+                "Partial Override Block",
+                "Partial summary",
+                "Partial description",
+                []() { return MakeTestBlock(); },
+                {{cpuHelperType, false, DeviceType::CPU, RuntimeType::NONE, {}}}) == Result::SUCCESS);
+
+    const auto partialTargets = Registry::ListAvailableBlockTargets(partialBlockType);
+    REQUIRE(partialTargets.size() == 1);
+    REQUIRE(partialTargets[0].device == DeviceType::CPU);
+    REQUIRE(partialTargets[0].runtime == RuntimeType::NATIVE);
+    REQUIRE(partialTargets[0].provider == cpuProvider);
+}

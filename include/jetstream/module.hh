@@ -1,8 +1,11 @@
 #ifndef JETSTREAM_MODULE_HH
 #define JETSTREAM_MODULE_HH
 
+#include <any>
 #include <chrono>
 #include <memory>
+#include <string>
+#include <utility>
 
 #include "jetstream/types.hh"
 #include "jetstream/macros.hh"
@@ -69,6 +72,7 @@ class JETSTREAM_API Module {
         THROTTLED           = 1 << 5, ///< Compute runs at a slow fixed cadence instead of the loop rate.
         STATIC_OUTPUT       = 1 << 6, ///< Output remains valid and unchanged after a successful compute.
         STATELESS           = 1 << 7, ///< Deterministic and side-effect-free for fixed inputs and configuration.
+        BUFFERED            = 1 << 8, ///< Decouples input and output rates behind an internal buffer or clock.
     };
 
     // Constructor
@@ -119,6 +123,20 @@ class JETSTREAM_API Module {
     const TensorMap& inputs() const;
     const TensorMap& outputs() const;
     const std::shared_ptr<Module::Interface>& interface() const;
+    Result readout(const std::string& key, std::any& value) const;
+
+    template<typename T>
+    Result readout(const std::string& key, T& value) const {
+        std::any source;
+        JST_CHECK(readout(key, source));
+        auto* typed = std::any_cast<T>(&source);
+        if (!typed) {
+            return readoutTypeError(key, source);
+        }
+        value = std::move(*typed);
+
+        return Result::SUCCESS;
+    }
 
     // Components
 
@@ -138,6 +156,8 @@ class JETSTREAM_API Module {
     }
 
  private:
+    Result readoutTypeError(const std::string& key, const std::any& value) const;
+
     std::shared_ptr<Impl> impl;
 
     friend class Block;

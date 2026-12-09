@@ -18,4 +18,8 @@ const Module::Interface::EntryList& Module::Interface::outputs() const {
     return impl->outputs;
 }
 
+const Module::Interface::EntryList& Module::Interface::readouts() const {
+    return impl->readouts;
+}
+
 }  // namespace Jetstream

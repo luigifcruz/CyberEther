@@ -22,10 +22,6 @@ struct WebsocketTransmitterImpl : public Module::Impl, public DynamicConfig<Webs
     Result create() override;
     Result destroy() override;
 
-    F32 getThroughput() const;
-    U64 getClients() const;
-    bool getConnected() const;
-
  protected:
     U64 send(std::string_view data);
     void updateThroughput(const U64 deltaBytes);

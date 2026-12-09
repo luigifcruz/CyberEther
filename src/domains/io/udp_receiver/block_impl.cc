@@ -2,7 +2,6 @@
 #include <jetstream/detail/block_impl.hh>
 
 #include <jetstream/domains/io/udp_receiver/module.hh>
-#include "module_impl.hh"
 
 #include <jetstream/platform.hh>
 
@@ -17,7 +16,6 @@ struct UdpReceiverImpl : public Block::Impl,
  protected:
     std::shared_ptr<Modules::UdpReceiver> moduleConfig =
         std::make_shared<Modules::UdpReceiver>();
-    Modules::UdpReceiverImpl* moduleImpl = nullptr;
     Parser::Map interfaceDropdown;
 };
 
@@ -111,10 +109,11 @@ Result UdpReceiverImpl::define() {
                                     "How full the internal buffer is. Near 100% means the chain is falling behind.",
                                     {{"type", "progressbar"}, {"warning_above", 0.5f}, {"error_above", 0.75f}},
         [this]() -> std::any {
-            if (!moduleImpl) {
+            const auto fill = moduleReadout<F32>("udp_receiver", "bufferFill");
+            if (!fill) {
                 return std::pair<std::string, F32>{"0.0%", 0.0f};
             }
-            const F32 bufferFill = moduleImpl->getBufferFill();
+            const F32 bufferFill = *fill;
             return std::pair<std::string, F32>{jst::fmt::format("{:.1f}%", bufferFill * 100.0f),
                                                bufferFill};
         }));
@@ -124,7 +123,7 @@ Result UdpReceiverImpl::define() {
                                     "Share of samples overwritten before the chain read them since the stream started.",
                                     {{"type", "progressbar"}, {"warning_above", 0.0f}, {"error_above", 0.01f}},
         [this]() -> std::any {
-            const F64 loss = moduleImpl ? moduleImpl->getBufferLoss() : 0.0;
+            const F64 loss = moduleReadout<F64>("udp_receiver", "bufferLoss").value_or(0.0);
             const auto label = loss > 0.0 && loss < 0.0001
                 ? std::string("<0.01%") : jst::fmt::format("{:.2f}%", loss * 100.0);
             return std::pair<std::string, F32>{label, static_cast<F32>(loss)};
@@ -135,11 +134,11 @@ Result UdpReceiverImpl::define() {
                                     "Rate the chain reads.",
                                     {{"type", "label"}},
         [this]() -> std::any {
-            if (!moduleImpl) {
+            const auto throughput = moduleReadout<F32>("udp_receiver", "throughput");
+            if (!throughput) {
                 return std::string("N/A");
             }
-            return jst::fmt::format("{:.1f} MB/s",
-                                    moduleImpl->getThroughput());
+            return jst::fmt::format("{:.1f} MB/s", *throughput);
         }));
 
     return Result::SUCCESS;
@@ -148,8 +147,6 @@ Result UdpReceiverImpl::define() {
 Result UdpReceiverImpl::create() {
     JST_CHECK(moduleCreate("udp_receiver", moduleConfig, {}));
     JST_CHECK(moduleExposeOutput("signal", {"udp_receiver", "signal"}));
-
-    moduleImpl = moduleHandle("udp_receiver")->getImpl<Modules::UdpReceiverImpl>();
 
     return Result::SUCCESS;
 }

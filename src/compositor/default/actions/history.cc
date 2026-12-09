@@ -175,16 +175,30 @@ void HistoryActions::settle(const std::string& id, const FlowgraphHistory::Entry
     history.mergeKey.clear();
 
     auto report = std::make_shared<FlowgraphRestoreReport>();
-    callbacks.enqueueCommandWithCompletion([flowgraph = item->second, target = history.entries[history.cursor], report]() {
+    auto diagnostic = std::make_shared<std::string>();
+    callbacks.enqueueCommandWithCompletion([flowgraph = item->second, target = history.entries[history.cursor], report, diagnostic]() {
+        JST_LOG_LAST_ERROR().clear();
+        JST_LOG_LAST_WARNING().clear();
+        JST_LOG_LAST_FATAL().clear();
         const Result result = ApplyFlowgraphSnapshot(*flowgraph, *target, *report);
+        if (result == Result::WARNING) {
+            *diagnostic = JST_LOG_LAST_WARNING();
+        } else if (result == Result::FATAL) {
+            *diagnostic = JST_LOG_LAST_FATAL();
+        } else if (result != Result::SUCCESS && result != Result::INCOMPLETE && result != Result::RELOAD) {
+            *diagnostic = JST_LOG_LAST_ERROR();
+        }
         report->reached = CaptureFlowgraphSnapshot(*flowgraph);
         return result;
-    }, true, [this, id, report](Result result) {
-        finishRestore(id, *report, result);
+    }, true, [this, id, report, diagnostic](Result result) {
+        finishRestore(id, *report, result, *diagnostic);
     });
 }
 
-void HistoryActions::finishRestore(const std::string& id, const FlowgraphRestoreReport& report, Result result) {
+void HistoryActions::finishRestore(const std::string& id,
+                                   const FlowgraphRestoreReport& report,
+                                   Result result,
+                                   const std::string& diagnostic) {
     for (const auto& [oldId, newId] : report.renamed) {
         callbacks.enqueueMail(MailRenameLayoutBlock{.flowgraph = id, .oldId = oldId, .newId = newId});
     }
@@ -193,7 +207,7 @@ void HistoryActions::finishRestore(const std::string& id, const FlowgraphRestore
     }
 
     if (result != Result::SUCCESS && result != Result::INCOMPLETE && result != Result::RELOAD) {
-        callbacks.notifyResult(result, "");
+        callbacks.notifyResult(result, diagnostic);
     }
 
     const auto entry = state.flowgraph.history.find(id);

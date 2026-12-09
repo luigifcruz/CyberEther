@@ -21,10 +21,6 @@ struct ZeromqTransmitterImpl : public Module::Impl, public DynamicConfig<ZeromqT
     Result create() override;
     Result destroy() override;
 
-    F32 getThroughput() const;
-    U64 getPeers() const;
-    U64 getDroppedBuffers() const;
-
  protected:
     void send(const Tensor& input);
     void updateThroughput(const U64 deltaBytes);

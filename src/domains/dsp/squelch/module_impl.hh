@@ -15,9 +15,6 @@ struct SquelchImpl : public Module::Impl, public DynamicConfig<Squelch> {
     Result destroy() override;
     Result reconfigure() override;
 
-    bool getPassing() const;
-    F32 getAmplitude() const;
-
   protected:
     Tensor input;
     Tensor output;

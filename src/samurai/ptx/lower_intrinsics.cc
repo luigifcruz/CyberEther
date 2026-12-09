@@ -49,6 +49,14 @@ bool LowerIntrinsic(Context& ctx, const Analysis& /*analysis*/, const Inst& in) 
             out << "    cos.approx.f32 " << ctx.reg(in.id) << ", " << ctx.reg(in.args[0]) << ";\n";
             return true;
 
+        case OpCode::Log2:
+            out << "    lg2.approx.f32 " << ctx.reg(in.id) << ", " << ctx.reg(in.args[0]) << ";\n";
+            return true;
+
+        case OpCode::Exp2:
+            out << "    ex2.approx.f32 " << ctx.reg(in.id) << ", " << ctx.reg(in.args[0]) << ";\n";
+            return true;
+
         case OpCode::Tanh:
             if (ctx.supportsSm(75)) {
                 out << "    tanh.approx.f32 " << ctx.reg(in.id) << ", " << ctx.reg(in.args[0]) << ";\n";

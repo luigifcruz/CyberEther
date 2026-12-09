@@ -2,7 +2,6 @@
 #include <jetstream/detail/block_impl.hh>
 
 #include <jetstream/domains/dsp/adsb/module.hh>
-#include "module_impl.hh"
 
 namespace Jetstream::Blocks {
 
@@ -13,7 +12,6 @@ struct AdsbImpl : public Block::Impl, public DynamicConfig<Blocks::Adsb> {
 
  protected:
     std::shared_ptr<Modules::Adsb> adsbConfig = std::make_shared<Modules::Adsb>();
-    Modules::AdsbImpl* moduleImpl = nullptr;
 };
 
 Result AdsbImpl::configure() {
@@ -34,10 +32,7 @@ Result AdsbImpl::define() {
                                     "ADS-B frames.",
                                     {{"type", "table"}},
         [this]() -> std::any {
-            if (!moduleImpl) {
-                return Parser::Map{};
-            }
-            return moduleImpl->getAircraftTable();
+            return moduleReadout<Parser::Map>("adsb", "aircraftTable").value_or(Parser::Map{});
         }));
 
     JST_CHECK(defineInterfaceConfig("slot",
@@ -57,8 +52,6 @@ Result AdsbImpl::create() {
     JST_CHECK(moduleCreate("adsb", adsbConfig, {
         {"signal", inputs().at("signal")}
     }));
-
-    moduleImpl = moduleHandle("adsb")->getImpl<Modules::AdsbImpl>();
 
     return Result::SUCCESS;
 }

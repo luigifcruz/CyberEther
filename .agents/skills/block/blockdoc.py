@@ -41,6 +41,10 @@ DEVICE_CLAIM = r"\b(runs|computes|draws) on (the )?(CPU|CUDA|GPU|Metal|Vulkan|We
 FORMULA = r"\s[=*+^/-]\s"
 LEGACY = {"Arguments", "Useful For", "Examples", "Implementation", "Behavior", "Interaction"}
 
+SUMMARY_TARGET_WORDS = 7
+SUMMARY_TARGET_CHARS = 40
+SUMMARY_WORDS = 12
+SUMMARY_CHARS = 70
 INTRO_SENTENCE_WORDS = 25
 BULLETS = (2, 4)
 LEAD_WORDS = 8
@@ -238,7 +242,7 @@ class Checker:
             self.fail("text", "use 'such as' instead of 'e.g.'")
         for match in re.findall(r"\b[CFIU]+\d+\[[^\]]*\]", code_free):
             self.fail("text", f"bracket shape {match!r}, use named dimensions")
-        for match in re.findall(r"(?<![\w.,])(?<!Python )\d+\.\d*0(?![\d.])", code_free):
+        for match in re.findall(r"(?<![\w.,])(?<!Python )(?<!ATSC )\d+\.\d*0(?![\d.])", code_free):
             self.fail("text", f"padded zero in {match!r}")
         bare = re.sub(r"\*\*[^*\n]+\*\*", "", re.sub(r"`[^`]*`", "", code_free)).replace("\\*", "")
         for match in re.findall(r"\[[^\]\n]*[*_][^\]\n]*\]", bare):
@@ -582,6 +586,13 @@ def main(argv):
             if not re.match(r"^[A-Z][a-z]+s\b[^.]*\.$", summary) or ";" in summary or \
                     any(ord(c) > 127 for c in summary) or len(sentences(summary)) != 1:
                 errors.append(f"summary: one ASCII sentence starting with a verb, such as 'Demodulates ...': {summary!r}")
+            if words(summary) > SUMMARY_TARGET_WORDS or len(summary) > SUMMARY_TARGET_CHARS:
+                checker.warnings.append(f"summary: {words(summary)} words and {len(summary)} characters, "
+                                        f"longer than the average of about 7 words and 40 characters: "
+                                        f"{summary!r}")
+            if words(summary) > SUMMARY_WORDS or len(summary) > SUMMARY_CHARS:
+                errors.append(f"summary: {words(summary)} words and {len(summary)} characters, "
+                              f"max {SUMMARY_WORDS} words and {SUMMARY_CHARS} characters: {summary!r}")
         if "--model" in argv:
             target = argv[argv.index("--model") + 1]
             if os.path.exists(target) and os.path.samefile(target, path):

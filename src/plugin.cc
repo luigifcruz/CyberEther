@@ -134,6 +134,10 @@ struct Plugin::Impl {
     Result collect(std::vector<Plugin::Info>& rows);
     std::filesystem::path path(const std::string& id);
     std::string owner(const std::string& block, const std::string& provider);
+    std::string moduleOwner(const std::string& module,
+                            DeviceType device,
+                            RuntimeType runtime,
+                            const std::string& provider);
 
  private:
     static bool validName(const std::string& value, U64 limit);
@@ -1569,6 +1573,31 @@ std::string Plugin::Impl::owner(const std::string& block, const std::string& pro
     return {};
 }
 
+std::string Plugin::Impl::moduleOwner(const std::string& module,
+                                      const DeviceType device,
+                                      const RuntimeType runtime,
+                                      const std::string& provider) {
+    if (module.empty() || device == DeviceType::None || runtime == RuntimeType::NONE || provider.empty()) {
+        return {};
+    }
+
+    std::lock_guard<std::mutex> guard(pluginsMutex);
+    for (const auto& plugin : plugins) {
+        const auto& modules = plugin.registrations.modules;
+        const auto match = std::find_if(modules.begin(), modules.end(), [&](const auto& entry) {
+            return entry.type == module &&
+                   entry.device == device &&
+                   entry.runtime == runtime &&
+                   entry.provider == provider;
+        });
+        if (match != modules.end()) {
+            return plugin.manifest.id;
+        }
+    }
+
+    return {};
+}
+
 void Plugin::Impl::cleanup() {
     std::lock_guard<std::mutex> lifecycleGuard(lifecycleMutex);
 
@@ -1737,6 +1766,13 @@ std::filesystem::path Plugin::Path(const std::string& id) {
 
 std::string Plugin::Owner(const std::string& block, const std::string& provider) {
     return plugin().owner(block, provider);
+}
+
+std::string Plugin::ModuleOwner(const std::string& module,
+                                const DeviceType device,
+                                const RuntimeType runtime,
+                                const std::string& provider) {
+    return plugin().moduleOwner(module, device, runtime, provider);
 }
 
 }  // namespace Jetstream

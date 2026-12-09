@@ -2,9 +2,12 @@
 #include <jetstream/detail/block_impl.hh>
 
 #include <jetstream/domains/io/audio/module.hh>
+#include <jetstream/memory/attributes.hh>
 #include "module_impl.hh"
 
 #include <miniaudio.h>
+
+#include <optional>
 
 namespace Jetstream::Blocks {
 
@@ -45,9 +48,20 @@ struct AudioImpl : public Block::Impl, public DynamicConfig<Blocks::Audio> {
     Result create() override;
 
  protected:
+    std::optional<F32> inputRate() const;
+
     std::shared_ptr<Modules::Audio> moduleConfig = std::make_shared<Modules::Audio>();
     Parser::Map deviceDropdown;
 };
+
+std::optional<F32> AudioImpl::inputRate() const {
+    std::optional<F32> rate;
+    if (inputs().contains("buffer") &&
+        ReadAttribute(inputs().at("buffer").tensor, "sampleRate", rate) != Result::SUCCESS) {
+        rate.reset();
+    }
+    return rate;
+}
 
 Result AudioImpl::configure() {
     moduleConfig->deviceName = deviceName;
@@ -101,15 +115,21 @@ Result AudioImpl::define() {
                                     "Select from available audio devices.",
                                     deviceDropdown));
 
-    JST_CHECK(defineInterfaceConfig("inSampleRate",
-                                    "Sample Rate",
-                                    "Sample rate of the input signal.",
-                                    {{"type", "float"}, {"unit", "kHz"}, {"scale", 1.0e3f}, {"precision", 1}}));
+    if (!inputRate()) {
+        JST_CHECK(defineInterfaceConfig("inSampleRate",
+                                        "Sample Rate",
+                                        "Sample rate of an input that carries none.",
+                                        {{"type", "float"}, {"unit", "kHz"}, {"scale", 1.0e3f}, {"precision", 1}}));
+    }
 
     return Result::SUCCESS;
 }
 
 Result AudioImpl::create() {
+    if (const auto rate = inputRate()) {
+        moduleConfig->inSampleRate = *rate;
+    }
+
     JST_CHECK(moduleCreate("audio", moduleConfig, {
         {"buffer", inputs().at("buffer")}
     }));

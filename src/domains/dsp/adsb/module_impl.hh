@@ -46,7 +46,6 @@ struct AdsbImpl : public Module::Impl, public DynamicConfig<Adsb> {
         U64 oddTimestamp = 0;
     };
 
-    JETSTREAM_API Parser::Map getAircraftTable() const;
     JETSTREAM_API void updateAircraftTable();
     JETSTREAM_API Result publishMapTargets(U64 steadyNow, U64 systemNow);
     JETSTREAM_API const std::string& getMapKey() const;

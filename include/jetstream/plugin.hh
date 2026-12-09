@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "jetstream/runtime.hh"
 #include "jetstream/types.hh"
 
 namespace Jetstream {
@@ -48,6 +49,10 @@ class JETSTREAM_API Plugin {
     static std::vector<Info> List();
     static std::filesystem::path Path(const std::string& id);
     static std::string Owner(const std::string& block, const std::string& provider);
+    static std::string ModuleOwner(const std::string& module,
+                                   DeviceType device,
+                                   RuntimeType runtime,
+                                   const std::string& provider);
     static bool IsCepPath(const std::string& path);
 
  private:

@@ -17,6 +17,7 @@ struct JETSTREAM_API Module::Interface {
 
     const EntryList& inputs() const;
     const EntryList& outputs() const;
+    const EntryList& readouts() const;
 
  private:
     struct Impl;

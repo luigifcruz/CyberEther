@@ -33,6 +33,9 @@ Result UdpTransmitterImpl::validate() {
 Result UdpTransmitterImpl::define() {
     JST_CHECK(defineInterfaceInput("buffer"));
 
+    JST_CHECK(defineReadout("throughput", [this]() -> std::any { return throughputMBs.get(); }));
+    JST_CHECK(defineReadout("droppedPackets", [this]() -> std::any { return droppedPackets.get(); }));
+
     return Result::SUCCESS;
 }
 
@@ -83,14 +86,6 @@ Result UdpTransmitterImpl::destroy() {
     bytesSinceLastMeasurement = 0;
 
     return Result::SUCCESS;
-}
-
-F32 UdpTransmitterImpl::getThroughput() const {
-    return throughputMBs.get();
-}
-
-U64 UdpTransmitterImpl::getDroppedPackets() const {
-    return droppedPackets.get();
 }
 
 void UdpTransmitterImpl::updateThroughput(const U64 deltaBytes) {

@@ -103,6 +103,7 @@ Inside `Block::Impl`, use these helpers to build modules and declare the node in
 | `moduleExposeOutput(blockPort, {module, modulePort})` | Connects a child module output to a declared block output (every output declared in `define()` must be exposed). |
 | `moduleGetOutput({module, modulePort})` | Retrieves a child output to wire internal module chains. |
 | `moduleBindConfigEdit(module, moduleKey, blockKey)` | Allows an interactive child module to propose edits to a block config field (see [Module-Originated Configuration Edits](/docs/module-contract#module-originated-configuration-edits)). |
+| `notice<T>(key, default)` | Reads a value a child module reported with `notifyBlock`, in `configure()` or `create()` (see [Module Notifications](/docs/module-contract#module-notifications)). |
 | `defineInterfaceConfig()` / `defineInterfaceMetric()` | Declares editable controls and live readouts (see [Block Metrics](/docs/metadata#block-metrics)). |
 | `defineInterfaceAction()` | Declares a one-time command that runs a handler without changing the config (see [Actions](#actions)). |
 | `updateInterfaceConfigFormat(key, format)` | Refines a control's format once runtime state exists (for example, dropdown options reported by a hardware module). Declare a placeholder format in `define()`, then update it from a shared helper called in `create()` and `reconfigure()`. |
@@ -135,13 +136,15 @@ JST_CHECK(defineInterfaceConfig("mode", "Mode", "Select a processing mode.", {
 | `int`, `uint` | Optional `unit` suffix (defaults to `""`). |
 | `float` | Defaults: `unit` `""`, `scale` `1`, `precision` `2`. Optional `step_config` links a step-size config key. Displayed values and steps divide by `scale`, while edits multiply by `scale`. Units are display labels only. |
 | `range` | Defaults: `min` `0`, `max` `1`, `unit` `""`, `value_type` `float`. Setting `value_type` to `uint` changes default `max` to `100`. Bounds govern the slider only, while block and module validation enforces hard limits. |
-| `dropdown` | Required `options` sequence of maps with string `label` and string `value`. Preserves order, supports duplicate labels via index, never splits on delimiters, displays unknown saved values as unavailable until changed, and converts string values during config deserialization. |
+| `dropdown` | Required `options` sequence of maps with string `label` and string `value`, unless the config has an options provider. Preserves order, supports duplicate labels via index, never splits on delimiters, displays an unknown saved value as typed (or as unavailable when empty) until changed, and converts string values during config deserialization. |
 | `vector`, `vector-inline` | Defaults: `value_type` `float`, `unit` `""`, `scale` `1`, `precision` `2`. Also supports `uint` elements (and `value_type: "string"` on `vector`, which requires an `options` sequence of label/value maps). On `vector`, optional non-empty `item_label` customizes each element label. Scaling and precision apply to float elements. |
 | `filepicker`, `filesave` | Optional `extensions` string sequence (defaults to empty). |
 | `multiline` | Optional `collapsible` boolean (defaults to `false`). |
 | `tensor-config` | Required `source` naming the config key with tensor specs. Optional `index` (defaults to `0`) and boolean `showDevice` (defaults to `true`; when `false`, hides only the device picker while preserving the stored device on edits). |
 
 Any config control except editor fields (`markdown`, `python`, `python-console`, `samurai`) also accepts an optional boolean `advanced` flag to group less common parameters under the block's **Advanced** section.
+
+A `dropdown` can also take its options at runtime. Pass an options provider as the last argument of `defineInterfaceConfig`, a function that returns the current `options` sequence of label/value maps. Such a dropdown may leave `options` out of its format. The view calls the provider every time it snapshots the block and replaces any declared `options` with whatever it returns, even an empty sequence, so a declared list is only what readers see where the provider is not called. The provider must not throw, must be safe to call from several threads at once, and must return valid label/value maps, since its result is not validated again. Keep it cheap: cache the list and rebuild it only when its source changes, since snapshots run on every frame. A live dropdown cannot be changed into another control with `updateInterfaceConfigFormat`.
 
 ### Actions
 

@@ -1,8 +1,11 @@
 #ifndef JETSTREAM_MODULE_IMPL_HH
 #define JETSTREAM_MODULE_IMPL_HH
 
+#include <any>
 #include <atomic>
+#include <functional>
 #include <mutex>
+#include <string>
 #include <unordered_map>
 
 #include "jetstream/module.hh"
@@ -37,6 +40,14 @@ struct JETSTREAM_API Module::Impl {
     virtual ~Impl() = default;
 
 #ifdef JST_OS_BROWSER
+    struct ProxyCall {
+        Impl* impl = nullptr;
+        Result result = Result::ERROR;
+        std::string lastWarning;
+        std::string lastError;
+        std::string lastFatal;
+    };
+
     static void proxyCreate(void* arg);
     static void proxyDestroy(void* arg);
 #endif
@@ -74,6 +85,8 @@ struct JETSTREAM_API Module::Impl {
 
     Result defineInterfaceInput(const std::string& key);
     Result defineInterfaceOutput(const std::string& key);
+    Result defineReadout(const std::string& key, std::function<std::any()> source);
+    Result notifyBlock(const std::string& key, const std::any& value);
 
     // Components
 
@@ -113,6 +126,7 @@ struct JETSTREAM_API Module::Impl {
     TensorMap _inputs;
     TensorMap _outputs;
     std::shared_ptr<Interface> _interface;
+    std::unordered_map<std::string, std::function<std::any()>> _readoutSources;
 
     // Components
 
@@ -131,6 +145,10 @@ struct JETSTREAM_API Module::Impl {
     bool _configChangeInFlight = false;
     Result _configChangeResult = Result::SUCCESS;
     std::shared_ptr<std::atomic<bool>> _configChangesPending;
+
+    mutable std::mutex _notificationMutex;
+    Parser::Map _notifications;
+    std::shared_ptr<std::atomic<bool>> _notificationsPending;
 
     friend class Module;
     friend class Block;

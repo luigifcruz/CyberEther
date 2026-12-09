@@ -8,6 +8,7 @@ namespace Jetstream {
 struct Module::Interface::Impl {
     Module::Interface::EntryList inputs;
     Module::Interface::EntryList outputs;
+    Module::Interface::EntryList readouts;
 };
 
 }  // namespace Jetstream

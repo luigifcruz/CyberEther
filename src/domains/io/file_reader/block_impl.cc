@@ -98,26 +98,30 @@ Result FileReaderImpl::define() {
                                     {{"type", "playback-state"}, {"visibility", "internal"}},
         [this]() -> std::any {
             Parser::Map state;
-            const auto module = moduleHandle("file_reader");
-            const auto* impl = module ? module->getImpl<Modules::FileReaderImpl>() : nullptr;
-            if (!impl) {
+            const auto loaded = moduleReadout<bool>("file_reader", "loaded");
+            const auto streaming = moduleReadout<bool>("file_reader", "streaming");
+            const auto seekApplied = moduleReadout<U64>("file_reader", "seekApplied");
+            const auto fileSize = moduleReadout<U64>("file_reader", "fileSize");
+            const auto currentPosition = moduleReadout<U64>("file_reader", "currentPosition");
+            const auto sampleRate = moduleReadout<F32>("file_reader", "sampleRate");
+            const auto sampleSize = moduleReadout<U64>("file_reader", "sampleSize");
+            const auto throughput = moduleReadout<F32>("file_reader", "throughput");
+            if (!loaded || !streaming || !seekApplied || !fileSize || !currentPosition || !sampleRate ||
+                !sampleSize || !throughput) {
                 return state;
             }
-            const U64 fileSize = impl->getFileSize();
-            const U64 currentPosition = impl->getCurrentPosition();
-            const bool streaming = impl->isStream();
-            const F32 progress = (!streaming && fileSize > 0)
-                                     ? static_cast<F32>(currentPosition) / static_cast<F32>(fileSize)
+            const F32 progress = (!*streaming && *fileSize > 0)
+                                     ? static_cast<F32>(*currentPosition) / static_cast<F32>(*fileSize)
                                      : 0.0f;
-            state["loaded"] = impl->isLoaded();
-            state["streaming"] = streaming;
-            state["seekApplied"] = impl->getSeekApplied();
+            state["loaded"] = *loaded;
+            state["streaming"] = *streaming;
+            state["seekApplied"] = *seekApplied;
             state["progress"] = progress;
-            state["fileSize"] = fileSize;
-            state["currentPosition"] = currentPosition;
-            state["sampleRate"] = impl->getSampleRate();
-            state["sampleSize"] = impl->getSampleSize();
-            state["throughput"] = impl->getThroughput();
+            state["fileSize"] = *fileSize;
+            state["currentPosition"] = *currentPosition;
+            state["sampleRate"] = *sampleRate;
+            state["sampleSize"] = *sampleSize;
+            state["throughput"] = *throughput;
             return state;
         }));
 
@@ -126,12 +130,11 @@ Result FileReaderImpl::define() {
                                     "Smoothed recent read rate.",
                                     {{"type", "label"}, {"visibility", "internal"}},
         [this]() -> std::any {
-            const auto module = moduleHandle("file_reader");
-            const auto* impl = module ? module->getImpl<Modules::FileReaderImpl>() : nullptr;
-            if (!impl) {
+            const auto throughput = moduleReadout<F32>("file_reader", "throughput");
+            if (!throughput) {
                 return std::string("N/A");
             }
-            return jst::fmt::format("{:.1f} MB/s", impl->getThroughput());
+            return jst::fmt::format("{:.1f} MB/s", *throughput);
         }));
 
     return Result::SUCCESS;

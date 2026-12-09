@@ -64,6 +64,10 @@ Result WebsocketTransmitterImpl::validate() {
 Result WebsocketTransmitterImpl::define() {
     JST_CHECK(defineInterfaceInput("buffer"));
 
+    JST_CHECK(defineReadout("throughput", [this]() -> std::any { return throughputMBs.get(); }));
+    JST_CHECK(defineReadout("clients", [this]() -> std::any { return static_cast<U64>(server ? server->clients() : 0); }));
+    JST_CHECK(defineReadout("connected", [this]() -> std::any { return connected.load(); }));
+
     return Result::SUCCESS;
 }
 
@@ -198,18 +202,6 @@ void WebsocketTransmitterImpl::connectLoop(const std::string& url) {
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
     }
-}
-
-F32 WebsocketTransmitterImpl::getThroughput() const {
-    return throughputMBs.get();
-}
-
-U64 WebsocketTransmitterImpl::getClients() const {
-    return server ? server->clients() : 0;
-}
-
-bool WebsocketTransmitterImpl::getConnected() const {
-    return connected;
 }
 
 void WebsocketTransmitterImpl::updateThroughput(const U64 deltaBytes) {

@@ -29,6 +29,7 @@ struct AdsbImplAccess : Modules::AdsbImpl {
     }
 
     static auto aircraftMapMember() { return &AdsbImplAccess::aircraftMap; }
+    static auto aircraftTableMember() { return &AdsbImplAccess::aircraftTable; }
     static auto aircraftTableDirtyMember() { return &AdsbImplAccess::aircraftTableDirty; }
     static auto mapTargetsDirtyMember() { return &AdsbImplAccess::mapTargetsDirty; }
 };
@@ -57,7 +58,15 @@ void RequireAdsbValidationError(const Registry::ModuleRegistration& impl,
     REQUIRE(adsb != nullptr);
     REQUIRE((adsb->*AdsbImplAccess::inputMember()).empty());
     REQUIRE((adsb->*AdsbImplAccess::aircraftMapMember()).empty());
-    REQUIRE(adsb->getAircraftTable().empty());
+    REQUIRE((adsb->*AdsbImplAccess::aircraftTableMember()).get().empty());
+    Parser::Map table;
+    REQUIRE(module->readout("aircraftTable", table) == Result::ERROR);
+}
+
+Parser::Map AircraftTable(const std::shared_ptr<Module>& module) {
+    Parser::Map table;
+    REQUIRE(module->readout("aircraftTable", table) == Result::SUCCESS);
+    return table;
 }
 
 }  // namespace
@@ -235,7 +244,7 @@ TEST_CASE("ADS-B - Metadata Validation Preserves Live State",
             const Tensor& activeInput = adsb->*AdsbImplAccess::inputMember();
             const Index inputId = activeInput.id();
             REQUIRE(module->outputs().empty());
-            const auto emptyTable = adsb->getAircraftTable();
+            const auto emptyTable = AircraftTable(module);
             REQUIRE(Parser::Get<std::vector<std::string>>(emptyTable, "columns") ==
                     std::vector<std::string>{"ICAO", "Callsign", "Alt (ft)", "Speed (kt)", "Hdg", "Lat", "Lon"});
             REQUIRE(Parser::Get<std::vector<std::vector<std::string>>>(emptyTable, "rows").empty());
@@ -247,12 +256,12 @@ TEST_CASE("ADS-B - Metadata Validation Preserves Live State",
             };
             tableDirty = true;
             adsb->updateAircraftTable();
-            const auto table = adsb->getAircraftTable();
+            const auto table = AircraftTable(module);
             REQUIRE(Parser::Get<std::vector<std::vector<std::string>>>(table, "rows") ==
                     std::vector<std::vector<std::string>>{{"ABC123", "TEST123", "-", "-", "-", "38.0000", "-122.0000"}});
             REQUIRE_FALSE(tableDirty);
             adsb->updateAircraftTable();
-            REQUIRE(adsb->getAircraftTable() == table);
+            REQUIRE(AircraftTable(module) == table);
 
             REQUIRE(input.setAttribute("sampleRate", F64{2e6}) ==
                     Result::SUCCESS);
@@ -262,17 +271,17 @@ TEST_CASE("ADS-B - Metadata Validation Preserves Live State",
             REQUIRE(aircraft.size() == 1);
             REQUIRE(aircraft.at(0xABC123).callsign == "TEST123");
             REQUIRE(aircraft.at(0xABC123).hasPosition);
-            REQUIRE(adsb->getAircraftTable() == table);
+            REQUIRE(AircraftTable(module) == table);
 
             REQUIRE(input.setAttribute("sampleRate", F32{4e6f}) == Result::SUCCESS);
             REQUIRE(adsb->validate() == Result::ERROR);
             REQUIRE(std::any_cast<F32>(activeInput.attribute("sampleRate")) ==
                     4e6f);
-            REQUIRE(adsb->getAircraftTable() == table);
+            REQUIRE(AircraftTable(module) == table);
             aircraft.clear();
             tableDirty = true;
             adsb->updateAircraftTable();
-            REQUIRE(adsb->getAircraftTable() == emptyTable);
+            REQUIRE(AircraftTable(module) == emptyTable);
 
             REQUIRE(input.setAttribute("sampleRate", F32{2e6f}) == Result::SUCCESS);
             REQUIRE(adsb->validate() == Result::SUCCESS);

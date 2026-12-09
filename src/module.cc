@@ -60,6 +60,7 @@ Result Module::create(const std::string& name,
     impl->_inputs = inputs;
     impl->_outputs = TensorMap();
     impl->_interface = std::make_shared<Interface>();
+    impl->_readoutSources.clear();
     impl->_surface = std::make_shared<Surface>();
     impl->_name = name;
     impl->_render = render;
@@ -70,6 +71,10 @@ Result Module::create(const std::string& name,
         impl->_pendingConfigChanges.clear();
         impl->_configChangeInFlight = false;
         impl->_configChangeResult = Result::SUCCESS;
+    }
+    {
+        std::lock_guard lock(impl->_notificationMutex);
+        impl->_notifications.clear();
     }
 
     JST_DEBUG("[MODULE] Creating module '{}'.", impl->_name);
@@ -170,12 +175,23 @@ Result Module::create(const std::string& name,
     Result createResult;
 #ifdef JST_OS_BROWSER
     if ((impl->_taint & Taint::BROWSER_MAIN_THREAD) == Taint::BROWSER_MAIN_THREAD) {
-        std::pair<Impl*, Result*> ctx{impl.get(), &createResult};
+        Impl::ProxyCall ctx;
+        ctx.impl = impl.get();
         emscripten_proxy_sync(
             emscripten_proxy_get_system_queue(),
             emscripten_main_runtime_thread_id(),
             Impl::proxyCreate,
             &ctx);
+        if (!ctx.lastWarning.empty()) {
+            JST_LOG_LAST_WARNING() = ctx.lastWarning;
+        }
+        if (!ctx.lastError.empty()) {
+            JST_LOG_LAST_ERROR() = ctx.lastError;
+        }
+        if (!ctx.lastFatal.empty()) {
+            JST_LOG_LAST_FATAL() = ctx.lastFatal;
+        }
+        createResult = ctx.result;
     } else {
         createResult = impl->create();
     }
@@ -367,6 +383,29 @@ const TensorMap& Module::outputs() const {
 
 const std::shared_ptr<Module::Interface>& Module::interface() const {
     return impl->_interface;
+}
+
+Result Module::readout(const std::string& key, std::any& value) const {
+    if (impl->_state != State::CREATED) {
+        JST_ERROR("[MODULE] Module '{}' is not created, so readout '{}' is unavailable.", impl->_name, key);
+        return Result::ERROR;
+    }
+
+    if (!impl->_readoutSources.contains(key)) {
+        JST_ERROR("[MODULE] Module '{}' has no readout '{}'.", impl->_name, key);
+        return Result::ERROR;
+    }
+
+    value = impl->_readoutSources.at(key)();
+
+    return Result::SUCCESS;
+}
+
+Result Module::readoutTypeError(const std::string& key, const std::any& value) const {
+    JST_ERROR("[MODULE] Readout '{}' of module '{}' holds a different type ({}).",
+              key, impl->_name, value.type().name());
+
+    return Result::ERROR;
 }
 
 const std::string& Module::name() const {

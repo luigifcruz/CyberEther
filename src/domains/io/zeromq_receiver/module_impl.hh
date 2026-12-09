@@ -26,12 +26,6 @@ struct ZeromqReceiverImpl : public Module::Impl, public DynamicConfig<ZeromqRece
     Result create() override;
     Result destroy() override;
 
-    F32 getBufferFill() const;
-    F64 getBufferLoss() const;
-    F32 getThroughput() const;
-    U64 getPeers() const;
-    U64 getLostMessages() const;
-
  protected:
     struct Mark {
         U64 start = 0;

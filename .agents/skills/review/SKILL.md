@@ -122,6 +122,7 @@ These rules apply to:
 - UI labels and help strings in `define()`;
 - log and error messages;
 - block docs (which have more rules in the `block` skill);
+- Markdown under `docs/` and in the skills;
 - view text.
 
 The rules:

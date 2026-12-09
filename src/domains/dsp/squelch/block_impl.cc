@@ -2,7 +2,6 @@
 #include <jetstream/detail/block_impl.hh>
 
 #include <jetstream/domains/dsp/squelch/module.hh>
-#include "module_impl.hh"
 
 namespace Jetstream::Blocks {
 
@@ -36,13 +35,13 @@ Result SquelchImpl::define() {
                                     {{"type", "squelch-state"}, {"visibility", "internal"}},
         [this]() -> std::any {
             Parser::Map state;
-            const auto module = moduleHandle("squelch");
-            const auto* impl = module ? module->getImpl<Modules::SquelchImpl>() : nullptr;
-            if (!impl) {
+            const auto passing = moduleReadout<bool>("squelch", "passing");
+            const auto amplitude = moduleReadout<F32>("squelch", "amplitude");
+            if (!passing || !amplitude) {
                 return state;
             }
-            state["open"] = impl->getPassing();
-            state["level"] = impl->getAmplitude();
+            state["open"] = *passing;
+            state["level"] = *amplitude;
             return state;
         }));
 

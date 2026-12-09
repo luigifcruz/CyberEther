@@ -28,6 +28,10 @@ struct Flowgraph::Impl {
     std::shared_ptr<std::atomic<bool>> configChangesPending =
         std::make_shared<std::atomic<bool>>(false);
     std::atomic<U64> moduleConfigEdits = 0;
+    std::shared_ptr<std::atomic<bool>> notificationsPending =
+        std::make_shared<std::atomic<bool>>(false);
+    std::atomic<U64> notifyRecreates = 0;
+    std::unordered_map<std::string, Parser::Map> blockNotices;
 
     std::unique_ptr<Metadata> metadata;
     std::shared_ptr<Environment> environment;

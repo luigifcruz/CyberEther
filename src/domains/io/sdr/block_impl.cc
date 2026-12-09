@@ -33,7 +33,6 @@ struct SdrImpl : public Block::Impl, public DynamicConfig<Blocks::Sdr> {
     bool bandwidthDefined = false;
     bool lastShowAllDrivers = false;
     std::shared_ptr<Modules::Sdr> moduleConfig = std::make_shared<Modules::Sdr>();
-    Modules::SdrImpl* moduleImpl = nullptr;
 
  private:
     const Modules::SdrImpl* createdModule(const Blocks::Sdr& config);
@@ -226,7 +225,7 @@ Result SdrImpl::define() {
                                     "How full the internal buffer is. Near 100% means the chain is falling behind.",
                                     {{"type", "progressbar"}, {"warning_above", 0.5f}, {"error_above", 0.75f}},
         [this]() -> std::any {
-            const F32 fill = moduleImpl ? moduleImpl->getBufferFill() : 0.0f;
+            const F32 fill = moduleReadout<F32>("sdr", "bufferFill").value_or(0.0f);
             return std::pair<std::string, F32>{jst::fmt::format("{:.0f}%", fill * 100.0f), fill};
         }));
 
@@ -236,14 +235,14 @@ Result SdrImpl::define() {
                                     "Gaps the radio reported (GAP) show next to it.",
                                     {{"type", "progressbar"}, {"warning_above", 0.0f}, {"error_above", 0.01f}},
         [this]() -> std::any {
-            const auto loss = moduleImpl ? moduleImpl->getLoss()
-                                         : Modules::SdrImpl::LossSnapshot{};
-            auto label = loss.bufferLoss > 0.0 && loss.bufferLoss < 0.001
-                ? std::string("<0.1%") : jst::fmt::format("{:.1f}%", loss.bufferLoss * 100.0);
-            if (loss.deviceGaps > 0) {
-                label = jst::fmt::format("{} ({} GAP)", label, loss.deviceGaps);
+            const F64 loss = moduleReadout<F64>("sdr", "bufferLoss").value_or(0.0);
+            const U64 gaps = moduleReadout<U64>("sdr", "deviceGaps").value_or(0);
+            auto label = loss > 0.0 && loss < 0.001
+                ? std::string("<0.1%") : jst::fmt::format("{:.1f}%", loss * 100.0);
+            if (gaps > 0) {
+                label = jst::fmt::format("{} ({} GAP)", label, gaps);
             }
-            return std::pair<std::string, F32>{label, static_cast<F32>(loss.bufferLoss)};
+            return std::pair<std::string, F32>{label, static_cast<F32>(loss)};
         }));
 
     JST_CHECK(defineInterfaceMetric("throughput",
@@ -251,8 +250,8 @@ Result SdrImpl::define() {
                                     "Rate the chain reads next to the rate the radio sends.",
                                     {{"type", "progressbar"}, {"warning_below", 0.95f}, {"error_below", 0.8f}},
         [this]() -> std::any {
-            const auto [actual, expected] = moduleImpl ? moduleImpl->getThroughput()
-                                                       : std::pair<F32, F32>{0.0f, 0.0f};
+            const auto [actual, expected] = moduleReadout<std::pair<F32, F32>>("sdr", "throughput")
+                                                .value_or(std::pair<F32, F32>{0.0f, 0.0f});
             const F32 fraction = actual > 0.0f && expected > 0.0f ? actual / expected
                                                                   : std::numeric_limits<F32>::quiet_NaN();
             return std::pair<std::string, F32>{
@@ -272,8 +271,7 @@ Result SdrImpl::create() {
     JST_CHECK(result);
     JST_CHECK(moduleExposeOutput("signal", {"sdr", "signal"}));
 
-    moduleImpl = moduleHandle("sdr")->getImpl<Modules::SdrImpl>();
-    sampleRate = moduleImpl->sampleRate;
+    sampleRate = moduleHandle("sdr")->getImpl<Modules::SdrImpl>()->sampleRate;
     moduleConfig->sampleRate = sampleRate;
     if (channels == 1) {
         JST_CHECK(updateInterfaceConfigFormat("antenna", antennaFormat(*this)));

@@ -47,15 +47,15 @@ void PushToastResult(const Result value, const std::string& message) {
     };
 
     if (value == Result::ERROR) {
-        PushToast(ToastType::Error, 5000, resolveMessage(JST_LOG_LAST_ERROR()));
+        PushToast(ToastType::Error, 5000, resolveMessage(Logging::LastError()));
     } else if (value == Result::FATAL) {
-        PushToast(ToastType::Error, 5000, resolveMessage(JST_LOG_LAST_FATAL()));
+        PushToast(ToastType::Error, 5000, resolveMessage(Logging::LastFatal()));
     } else if (value == Result::WARNING) {
-        PushToast(ToastType::Warning, 5000, resolveMessage(JST_LOG_LAST_WARNING()));
+        PushToast(ToastType::Warning, 5000, resolveMessage(Logging::LastWarning()));
     } else if (value == Result::SUCCESS) {
         PushToast(ToastType::Success, 1000, "");
     } else if (value == Result::INCOMPLETE) {
-        PushToast(ToastType::Info, 1000, resolveMessage(JST_LOG_LAST_ERROR()));
+        PushToast(ToastType::Info, 1000, resolveMessage(Logging::LastError()));
     }
 }
 

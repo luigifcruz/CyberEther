@@ -30,15 +30,6 @@ struct FileReaderImpl : public Module::Impl, public DynamicConfig<FileReader> {
 
     Result seek(F32 normalized);
 
-    bool isLoaded() const;
-    bool isStream() const;
-    U64 getSeekApplied() const;
-    U64 getCurrentPosition() const;
-    U64 getFileSize() const;
-    F32 getSampleRate() const;
-    U64 getSampleSize() const;
-    F32 getThroughput() const;
-
  protected:
     std::pair<U64, U64> playbackByteBounds(U64 totalSize) const;
     U64 positionToByteOffset(F32 normalized, U64 totalSize) const;

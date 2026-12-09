@@ -88,6 +88,15 @@ Result FileReaderImpl::validate() {
 Result FileReaderImpl::define() {
     JST_CHECK(defineInterfaceOutput("signal"));
 
+    JST_CHECK(defineReadout("loaded", [this]() -> std::any { return loaded.load(); }));
+    JST_CHECK(defineReadout("streaming", [this]() -> std::any { return streaming.load(); }));
+    JST_CHECK(defineReadout("seekApplied", [this]() -> std::any { return seekApplied.get(); }));
+    JST_CHECK(defineReadout("currentPosition", [this]() -> std::any { return currentPosition.get(); }));
+    JST_CHECK(defineReadout("fileSize", [this]() -> std::any { return fileSize.get(); }));
+    JST_CHECK(defineReadout("sampleRate", [this]() -> std::any { return sampleRate.get(); }));
+    JST_CHECK(defineReadout("sampleSize", [this]() -> std::any { return sampleSize.get(); }));
+    JST_CHECK(defineReadout("throughput", [this]() -> std::any { return throughputMBs.get(); }));
+
     return Result::SUCCESS;
 }
 
@@ -495,38 +504,6 @@ Result FileReaderImpl::publishCapture(const U64 sampleIndex) {
     publishedFrequency = frequency;
 
     return Result::SUCCESS;
-}
-
-bool FileReaderImpl::isLoaded() const {
-    return loaded;
-}
-
-bool FileReaderImpl::isStream() const {
-    return streaming;
-}
-
-U64 FileReaderImpl::getSeekApplied() const {
-    return seekApplied.get();
-}
-
-U64 FileReaderImpl::getCurrentPosition() const {
-    return currentPosition.get();
-}
-
-U64 FileReaderImpl::getFileSize() const {
-    return fileSize.get();
-}
-
-F32 FileReaderImpl::getSampleRate() const {
-    return sampleRate.get();
-}
-
-U64 FileReaderImpl::getSampleSize() const {
-    return sampleSize.get();
-}
-
-F32 FileReaderImpl::getThroughput() const {
-    return throughputMBs.get();
 }
 
 void FileReaderImpl::updateThroughput(const U64 deltaBytes) {

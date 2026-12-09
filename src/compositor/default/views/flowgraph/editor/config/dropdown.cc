@@ -7,7 +7,7 @@ Result FlowgraphConfigDropdownField::update(Config config) {
     if (this->config.format != parsedFormat) {
         parseFormat();
     }
-    std::string selected;
+    selected.clear();
     if (this->config.values.contains(this->config.name)) {
         JST_CHECK(Parser::TypedToString(this->config.values.at(this->config.name), selected));
     }
@@ -47,7 +47,7 @@ Sakura::Component& FlowgraphConfigDropdownField::component() {
 
 std::string FlowgraphConfigDropdownField::currentLabel() const {
     if (currentIndex < 0 || static_cast<U64>(currentIndex) >= labels.size()) {
-        return "Selection unavailable";
+        return selected.empty() ? "Selection unavailable" : selected;
     }
     return labels[static_cast<U64>(currentIndex)];
 }

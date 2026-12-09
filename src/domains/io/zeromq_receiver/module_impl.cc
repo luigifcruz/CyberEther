@@ -102,6 +102,17 @@ Result ZeromqReceiverImpl::validate() {
 Result ZeromqReceiverImpl::define() {
     JST_CHECK(defineInterfaceOutput("signal"));
 
+    JST_CHECK(defineReadout("bufferFill", [this]() -> std::any { return bufferFill.get(); }));
+    JST_CHECK(defineReadout("bufferLoss", [this]() -> std::any {
+        const auto stats = circularBuffer.statistics();
+        return stats.pushedElements > 0
+            ? static_cast<F64>(stats.overwrittenElements) / static_cast<F64>(stats.pushedElements)
+            : 0.0;
+    }));
+    JST_CHECK(defineReadout("throughput", [this]() -> std::any { return throughputMBs.get(); }));
+    JST_CHECK(defineReadout("peers", [this]() -> std::any { return static_cast<U64>(link.peers()); }));
+    JST_CHECK(defineReadout("lostMessages", [this]() -> std::any { return lostMessages.load(); }));
+
     return Result::SUCCESS;
 }
 
@@ -372,29 +383,6 @@ void ZeromqReceiverImpl::applyAttributes(const Mark& mark) {
     }
 
     appliedSignature = mark.signature;
-}
-
-F32 ZeromqReceiverImpl::getBufferFill() const {
-    return bufferFill.get();
-}
-
-F64 ZeromqReceiverImpl::getBufferLoss() const {
-    const auto stats = circularBuffer.statistics();
-    return stats.pushedElements > 0
-        ? static_cast<F64>(stats.overwrittenElements) / static_cast<F64>(stats.pushedElements)
-        : 0.0;
-}
-
-F32 ZeromqReceiverImpl::getThroughput() const {
-    return throughputMBs.get();
-}
-
-U64 ZeromqReceiverImpl::getPeers() const {
-    return link.peers();
-}
-
-U64 ZeromqReceiverImpl::getLostMessages() const {
-    return lostMessages;
 }
 
 }  // namespace Jetstream::Modules

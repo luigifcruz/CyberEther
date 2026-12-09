@@ -43,6 +43,7 @@ enum class DuplicateInterface {
     Output,
     Config,
     Metric,
+    Readout,
 };
 
 Result DeserializeValue(const Parser::Map& data, std::string& value) {
@@ -72,14 +73,24 @@ struct BlockProbe {
     bool declareOutput = false;
     bool declareConfig = false;
     bool declareMetric = false;
+    bool declareLiveOptions = false;
+    bool liveOptionsOnText = false;
+    Parser::Sequence liveOptions;
     bool produceOutput = false;
     bool produceChildOutput = false;
     bool exposeChildOutput = false;
     bool recordChildReconfigureEvents = false;
     bool recordSchedulerEvents = false;
     bool surfaceChild = false;
+    bool childReadout = false;
     bool throwDefine = false;
     std::vector<std::string> children;
+    struct ChildTargetOverride {
+        DeviceType device = DeviceType::None;
+        RuntimeType runtime = RuntimeType::NONE;
+        ProviderType provider;
+    };
+    std::unordered_map<std::string, ChildTargetOverride> childTargets;
     std::string childModuleType = kChildModuleType;
     std::string failingChildCreate;
     std::string incompleteChildCreate;
@@ -189,8 +200,14 @@ struct LifecycleChildConfig : Module::Config {
 
 struct LifecycleChildModule;
 
+const Parser::Map kLiveOptionsFormat = {
+    {"type", std::string("dropdown")},
+};
+
 struct SyntheticBlockImpl : Block::Impl {
     using Block::Impl::updateInterfaceConfigFormat;
+    using Block::Impl::moduleHandle;
+    using Block::Impl::moduleReadout;
 
     std::shared_ptr<BlockProbe> probe;
     std::shared_ptr<SyntheticBlockConfig> staged;
@@ -251,6 +268,7 @@ struct SyntheticBlockImpl : Block::Impl {
                                              "Synthetic metric.",
                                              {{"type", "label"}},
                                              [] { return std::any(std::string("ready")); });
+            case DuplicateInterface::Readout:
             case DuplicateInterface::None:
                 break;
         }
@@ -269,6 +287,14 @@ struct SyntheticBlockImpl : Block::Impl {
 
         if (probe->declareConfig) {
             JST_CHECK(defineInterfaceConfig("value", "Value", "Synthetic config.", {{"type", "text"}}));
+        }
+
+        if (probe->declareLiveOptions) {
+            JST_CHECK(defineInterfaceConfig("choice",
+                                            "Choice",
+                                            "Synthetic live options.",
+                                            probe->liveOptionsOnText ? Parser::Map{{"type", "text"}} : kLiveOptionsFormat,
+                                            [probe = probe] { return probe->liveOptions; }));
         }
 
         if (probe->declareMetric) {
@@ -292,7 +318,15 @@ struct SyntheticBlockImpl : Block::Impl {
             config->moduleType = probe->childModuleType;
             config->value = staged->value;
 
-            const auto result = moduleCreate(child, config, {});
+            const auto targetIt = probe->childTargets.find(child);
+            const auto result = (targetIt != probe->childTargets.end())
+                                    ? moduleCreate(child,
+                                                   config,
+                                                   {},
+                                                   targetIt->second.device,
+                                                   targetIt->second.runtime,
+                                                   targetIt->second.provider)
+                                    : moduleCreate(child, config, {});
             if (result == Result::SUCCESS || result == Result::INCOMPLETE) {
                 childConfigs[child] = std::move(config);
             }
@@ -387,6 +421,7 @@ struct ModuleProbe {
     DuplicateInterface duplicate = DuplicateInterface::None;
     bool declareInput = false;
     bool declareOutput = false;
+    bool declareReadouts = false;
     bool produceOutput = false;
     bool commitReconfigure = true;
     bool commitBeforeReconfigureFailure = false;
@@ -483,12 +518,22 @@ struct SyntheticModuleImpl : Module::Impl,
             return defineInterfaceOutput("port");
         }
 
+        if (probe->duplicate == DuplicateInterface::Readout) {
+            JST_CHECK(defineReadout("count", [] { return std::any(U64{1}); }));
+            return defineReadout("count", [] { return std::any(U64{2}); });
+        }
+
         if (probe->declareInput) {
             JST_CHECK(defineInterfaceInput("in"));
         }
 
         if (probe->declareOutput) {
             JST_CHECK(defineInterfaceOutput("out"));
+        }
+
+        if (probe->declareReadouts) {
+            JST_CHECK(defineReadout("count", [this] { return std::any(static_cast<U64>(staged->value.size())); }));
+            JST_CHECK(defineReadout("value", [this] { return std::any(staged->value); }));
         }
 
         return Result::SUCCESS;
@@ -599,6 +644,9 @@ struct LifecycleChildModule : Module::Impl,
         }
         if (probe->produceChildOutput) {
             JST_CHECK(defineInterfaceOutput("out"));
+        }
+        if (probe->childReadout) {
+            JST_CHECK(defineReadout("value", [this] { return std::any(staged->value); }));
         }
         return Result::SUCCESS;
     }
@@ -2057,6 +2105,71 @@ TEST_CASE("Module interface declarations reject duplicate keys", "[core][lifecyc
         REQUIRE(bundle.module->create("lifecycle-module", Parser::Map{}, {}) == Result::ERROR);
         REQUIRE(bundle.module->interface()->outputs() == std::vector<std::string>{"port"});
     }
+
+    SECTION("readout") {
+        bundle.probe->duplicate = DuplicateInterface::Readout;
+        REQUIRE(bundle.module->create("lifecycle-module", Parser::Map{}, {}) == Result::ERROR);
+        REQUIRE(bundle.module->interface()->readouts() == std::vector<std::string>{"count"});
+    }
+}
+
+TEST_CASE("Module readouts return declared values by key", "[core][lifecycle][readout]") {
+    auto bundle = MakeModule();
+    bundle.probe->declareReadouts = true;
+
+    U64 count = 0;
+    REQUIRE(bundle.module->readout("count", count) == Result::ERROR);
+
+    REQUIRE(bundle.module->create("lifecycle-module", ConfigWithValue("active"), {}) == Result::SUCCESS);
+    REQUIRE(bundle.module->interface()->readouts() == std::vector<std::string>{"count", "value"});
+
+    REQUIRE(bundle.module->readout("count", count) == Result::SUCCESS);
+    REQUIRE(count == 6);
+
+    std::string value;
+    REQUIRE(bundle.module->readout("value", value) == Result::SUCCESS);
+    REQUIRE(value == "active");
+
+    std::any raw;
+    REQUIRE(bundle.module->readout("value", raw) == Result::SUCCESS);
+    REQUIRE(std::any_cast<std::string>(raw) == "active");
+
+    F32 wrongType = 0.0f;
+    REQUIRE(bundle.module->readout("count", wrongType) == Result::ERROR);
+    REQUIRE(wrongType == 0.0f);
+
+    REQUIRE(bundle.module->readout("missing", raw) == Result::ERROR);
+
+    REQUIRE(bundle.module->destroy() == Result::SUCCESS);
+    REQUIRE(bundle.module->readout("value", value) == Result::ERROR);
+}
+
+TEST_CASE("Blocks read child readouts by module name", "[core][lifecycle][block][readout]") {
+    auto bundle = MakeBlock();
+    ScopedChildRegistration registration(bundle.probe);
+    SchedulerHarness scheduler;
+    bundle.probe->children = {"source"};
+    bundle.probe->childReadout = true;
+
+    REQUIRE(registration.result == Result::SUCCESS);
+    REQUIRE(scheduler.createResult == Result::SUCCESS);
+    REQUIRE_FALSE(bundle.impl->moduleReadout<std::string>("source", "value").has_value());
+
+    REQUIRE(bundle.block->create("lifecycle-block",
+                                 DeviceType::CPU,
+                                 RuntimeType::NATIVE,
+                                 kLifecycleProvider,
+                                 {},
+                                 {},
+                                 MakeBlockContext(scheduler.scheduler)) == Result::SUCCESS);
+
+    REQUIRE(bundle.impl->moduleReadout<std::string>("source", "value") == kInitialValue);
+    REQUIRE_FALSE(bundle.impl->moduleReadout<U64>("source", "value").has_value());
+    REQUIRE_FALSE(bundle.impl->moduleReadout<std::string>("source", "missing").has_value());
+    REQUIRE_FALSE(bundle.impl->moduleReadout<std::string>("absent", "value").has_value());
+
+    REQUIRE(bundle.block->destroy() == Result::SUCCESS);
+    REQUIRE_FALSE(bundle.impl->moduleReadout<std::string>("source", "value").has_value());
 }
 
 TEST_CASE("Block interfaces retain declaration metadata and metric callbacks",
@@ -2106,6 +2219,59 @@ TEST_CASE("Block interfaces retain declaration metadata and metric callbacks",
     REQUIRE(interface->metrics()[0].second.help == "Synthetic metric.");
     REQUIRE(static_cast<bool>(interface->metrics()[0].second.metric));
     REQUIRE(std::any_cast<std::string>(interface->metrics()[0].second.metric()) == "ready");
+}
+
+TEST_CASE("Block dropdown configs read live options from their provider",
+          "[core][lifecycle][block][interface]") {
+    auto bundle = MakeBlock();
+    bundle.probe->declareLiveOptions = true;
+
+    REQUIRE(bundle.block->create("lifecycle-block",
+                                 DeviceType::CPU,
+                                 RuntimeType::NATIVE,
+                                 kLifecycleProvider,
+                                 {},
+                                 {},
+                                 MakeBlockContext()) == Result::SUCCESS);
+
+    const auto interface = bundle.block->interface();
+    REQUIRE(interface != nullptr);
+    REQUIRE(interface->configs().size() == 1);
+    REQUIRE(interface->configs()[0].second.format == kLiveOptionsFormat);
+    REQUIRE(interface->options().size() == 1);
+    REQUIRE(interface->options()[0].first == "choice");
+    REQUIRE(interface->options()[0].second().empty());
+    const Parser::Map declared{{"type", std::string("dropdown")}, {"options", Parser::Sequence{
+        Parser::Map{{"label", std::string("Auto")}, {"value", std::string("auto")}}}}};
+    REQUIRE(bundle.impl->updateInterfaceConfigFormat("choice", declared) == Result::SUCCESS);
+    REQUIRE(interface->configs()[0].second.format == declared);
+    const Parser::Map malformed{{"type", std::string("dropdown")}, {"options", Parser::Sequence{
+        Parser::Map{{"label", std::string("Auto")}}}}};
+    REQUIRE(bundle.impl->updateInterfaceConfigFormat("choice", malformed) == Result::ERROR);
+    REQUIRE(interface->configs()[0].second.format == declared);
+    REQUIRE(bundle.impl->updateInterfaceConfigFormat("choice", kLiveOptionsFormat) == Result::SUCCESS);
+    REQUIRE(interface->configs()[0].second.format == kLiveOptionsFormat);
+    REQUIRE(interface->options().size() == 1);
+
+    bundle.probe->liveOptions = {Parser::Map{{"label", std::string("Auto")}, {"value", std::string("auto")}}};
+    const auto options = interface->options()[0].second();
+    REQUIRE(options.size() == 1);
+    REQUIRE(Parser::Get<std::string>(std::any_cast<Parser::Map>(options[0]), "value") == "auto");
+}
+
+TEST_CASE("Block live options are rejected outside dropdown configs",
+          "[core][lifecycle][block][interface]") {
+    auto bundle = MakeBlock();
+    bundle.probe->declareLiveOptions = true;
+    bundle.probe->liveOptionsOnText = true;
+
+    REQUIRE(bundle.block->create("lifecycle-block",
+                                 DeviceType::CPU,
+                                 RuntimeType::NATIVE,
+                                 kLifecycleProvider,
+                                 {},
+                                 {},
+                                 MakeBlockContext()) == Result::ERROR);
 }
 
 TEST_CASE("Block cleans child modules in reverse creation order", "[core][lifecycle][cleanup]") {
@@ -2919,5 +3085,106 @@ TEST_CASE("Module reconfiguration separates validation from commit", "[core][lif
         });
         REQUIRE(bundle.staged->value == "after");
         REQUIRE(bundle.module->reconfigure(ConfigWithValue("before")) == Result::RECREATE);
+    }
+}
+
+TEST_CASE("Block children honor explicit target overrides","[core][lifecycle][block]") {
+    SECTION("GPU-labeled parent creates and schedules an explicitly selected CPU child") {
+        auto bundle = MakeBlock();
+        bundle.probe->children = {"cpu_helper"};
+        bundle.probe->childTargets["cpu_helper"] = {
+            DeviceType::CPU,
+            RuntimeType::NATIVE,
+            kLifecycleProvider,
+        };
+        ScopedChildRegistration registration(bundle.probe);
+        REQUIRE(registration.result == Result::SUCCESS);
+
+        SchedulerHarness scheduler;
+        const auto context = MakeBlockContext(scheduler.scheduler);
+        REQUIRE(bundle.block->create("mixed_block",
+                                     DeviceType::CUDA,
+                                     RuntimeType::NATIVE,
+                                     "samurai",
+                                     ConfigWithValue("mixed"),
+                                     {},
+                                     context) == Result::SUCCESS);
+
+        REQUIRE(bundle.block->state() == Block::State::Created);
+        REQUIRE(bundle.block->device() == DeviceType::CUDA);
+        REQUIRE(bundle.block->runtime() == RuntimeType::NATIVE);
+        REQUIRE(bundle.block->provider() == "samurai");
+
+        const auto child = bundle.impl->moduleHandle("cpu_helper");
+        REQUIRE(child != nullptr);
+        REQUIRE(child->device() == DeviceType::CPU);
+        REQUIRE(child->runtime() == RuntimeType::NATIVE);
+        REQUIRE(child->provider() == kLifecycleProvider);
+
+        std::unordered_set<std::string> failedModules;
+        REQUIRE(scheduler.scheduler->start() == Result::SUCCESS);
+        REQUIRE(scheduler.scheduler->compute(failedModules) == Result::SUCCESS);
+        REQUIRE(failedModules.empty());
+        REQUIRE(scheduler.scheduler->stop() == Result::SUCCESS);
+        REQUIRE(bundle.block->destroy() == Result::SUCCESS);
+    }
+
+    SECTION("partial child override inherits the unset fields from the block") {
+        auto bundle = MakeBlock();
+        bundle.probe->children = {"cpu_helper"};
+        bundle.probe->childTargets["cpu_helper"] = {
+            DeviceType::CPU,
+            RuntimeType::NONE,
+            kLifecycleProvider,
+        };
+        ScopedChildRegistration registration(bundle.probe);
+        REQUIRE(registration.result == Result::SUCCESS);
+
+        SchedulerHarness scheduler;
+        const auto context = MakeBlockContext(scheduler.scheduler);
+        REQUIRE(bundle.block->create("partial_block",
+                                     DeviceType::CUDA,
+                                     RuntimeType::NATIVE,
+                                     "samurai",
+                                     ConfigWithValue("partial"),
+                                     {},
+                                     context) == Result::SUCCESS);
+
+        const auto child = bundle.impl->moduleHandle("cpu_helper");
+        REQUIRE(child != nullptr);
+        REQUIRE(child->device() == DeviceType::CPU);
+        REQUIRE(child->runtime() == RuntimeType::NATIVE);
+        REQUIRE(child->provider() == kLifecycleProvider);
+        REQUIRE(bundle.block->destroy() == Result::SUCCESS);
+    }
+
+    SECTION("failed explicit child lookup cleans up previously created children") {
+        auto bundle = MakeBlock();
+        bundle.probe->children = {"cpu_helper", "missing_gpu_child"};
+        bundle.probe->childTargets["cpu_helper"] = {
+            DeviceType::CPU,
+            RuntimeType::NATIVE,
+            kLifecycleProvider,
+        };
+        bundle.probe->childTargets["missing_gpu_child"] = {
+            DeviceType::CUDA,
+            RuntimeType::NATIVE,
+            "__missing_provider__",
+        };
+        ScopedChildRegistration registration(bundle.probe);
+        REQUIRE(registration.result == Result::SUCCESS);
+
+        SchedulerHarness scheduler;
+        const auto context = MakeBlockContext(scheduler.scheduler);
+        REQUIRE(bundle.block->create("mixed_block_fail",
+                                     DeviceType::CUDA,
+                                     RuntimeType::NATIVE,
+                                     "samurai",
+                                     ConfigWithValue("mixed"),
+                                     {},
+                                     context) == Result::ERROR);
+        REQUIRE(bundle.block->state() == Block::State::Errored);
+        REQUIRE(bundle.block->modules().empty());
+        REQUIRE(bundle.impl->moduleHandle("cpu_helper") == nullptr);
     }
 }

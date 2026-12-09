@@ -2,7 +2,6 @@
 #include <jetstream/detail/block_impl.hh>
 
 #include <jetstream/domains/io/tcp_receiver/module.hh>
-#include "module_impl.hh"
 
 namespace Jetstream::Blocks {
 
@@ -15,7 +14,6 @@ struct TcpReceiverImpl : public Block::Impl,
  protected:
     std::shared_ptr<Modules::TcpReceiver> moduleConfig =
         std::make_shared<Modules::TcpReceiver>();
-    Modules::TcpReceiverImpl* moduleImpl = nullptr;
 };
 
 Result TcpReceiverImpl::configure() {
@@ -84,10 +82,11 @@ Result TcpReceiverImpl::define() {
                                     "How full the internal buffer is. Near 100% means the chain is falling behind.",
                                     {{"type", "progressbar"}, {"warning_above", 0.5f}, {"error_above", 0.75f}},
         [this]() -> std::any {
-            if (!moduleImpl) {
+            const auto fill = moduleReadout<F32>("tcp_receiver", "bufferFill");
+            if (!fill) {
                 return std::pair<std::string, F32>{"0.0%", 0.0f};
             }
-            const F32 bufferFill = moduleImpl->getBufferFill();
+            const F32 bufferFill = *fill;
             return std::pair<std::string, F32>{jst::fmt::format("{:.1f}%", bufferFill * 100.0f),
                                                bufferFill};
         }));
@@ -97,7 +96,7 @@ Result TcpReceiverImpl::define() {
                                     "Share of samples overwritten before the chain read them since the stream started.",
                                     {{"type", "progressbar"}, {"warning_above", 0.0f}, {"error_above", 0.01f}},
         [this]() -> std::any {
-            const F64 loss = moduleImpl ? moduleImpl->getBufferLoss() : 0.0;
+            const F64 loss = moduleReadout<F64>("tcp_receiver", "bufferLoss").value_or(0.0);
             const auto label = loss > 0.0 && loss < 0.0001
                 ? std::string("<0.01%") : jst::fmt::format("{:.2f}%", loss * 100.0);
             return std::pair<std::string, F32>{label, static_cast<F32>(loss)};
@@ -108,11 +107,11 @@ Result TcpReceiverImpl::define() {
                                     "Rate the chain reads.",
                                     {{"type", "label"}},
         [this]() -> std::any {
-            if (!moduleImpl) {
+            const auto throughput = moduleReadout<F32>("tcp_receiver", "throughput");
+            if (!throughput) {
                 return std::string("N/A");
             }
-            return jst::fmt::format("{:.1f} MB/s",
-                                    moduleImpl->getThroughput());
+            return jst::fmt::format("{:.1f} MB/s", *throughput);
         }));
 
     return Result::SUCCESS;
@@ -121,8 +120,6 @@ Result TcpReceiverImpl::define() {
 Result TcpReceiverImpl::create() {
     JST_CHECK(moduleCreate("tcp_receiver", moduleConfig, {}));
     JST_CHECK(moduleExposeOutput("signal", {"tcp_receiver", "signal"}));
-
-    moduleImpl = moduleHandle("tcp_receiver")->getImpl<Modules::TcpReceiverImpl>();
 
     return Result::SUCCESS;
 }

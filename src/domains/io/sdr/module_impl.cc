@@ -145,6 +145,18 @@ Result SdrImpl::validate() {
 
 Result SdrImpl::define() {
     JST_CHECK(defineInterfaceOutput("signal"));
+
+    JST_CHECK(defineReadout("bufferFill", [this]() -> std::any { return bufferFill.get(); }));
+    JST_CHECK(defineReadout("bufferLoss", [this]() -> std::any {
+        const auto stats = stream.statistics();
+        return stats.pushedSamples > 0
+            ? static_cast<F64>(stats.overwrittenSamples) / static_cast<F64>(stats.pushedSamples)
+            : 0.0;
+    }));
+    JST_CHECK(defineReadout("deviceGaps", [this]() -> std::any { return radioLoss.get().gaps; }));
+    JST_CHECK(defineReadout("deviceLostSamples", [this]() -> std::any { return radioLoss.get().lostSamples; }));
+    JST_CHECK(defineReadout("throughput", [this]() -> std::any { return throughput.get(); }));
+
     return Result::SUCCESS;
 }
 
@@ -515,26 +527,6 @@ Result SdrImpl::receiveLoop() {
         }
     }
     return Result::SUCCESS;
-}
-
-F32 SdrImpl::getBufferFill() const {
-    return bufferFill.get();
-}
-
-SdrImpl::LossSnapshot SdrImpl::getLoss() const {
-    const auto stats = stream.statistics();
-    const RadioLoss loss = radioLoss.get();
-    return {
-        .bufferLoss = stats.pushedSamples > 0
-            ? static_cast<F64>(stats.overwrittenSamples) / static_cast<F64>(stats.pushedSamples)
-            : 0.0,
-        .deviceGaps = loss.gaps,
-        .deviceLostSamples = loss.lostSamples,
-    };
-}
-
-std::pair<F32, F32> SdrImpl::getThroughput() const {
-    return throughput.get();
 }
 
 std::vector<std::string> SdrImpl::listAntennas() const {

@@ -2059,7 +2059,10 @@ TEST_CASE_METHOD(ScriptedDrivers,
             TestScript().nextRead = Radio::Device::Capture{
                 .status = Radio::Device::Status::Discontinuity, .lost = 64};
         }
-        REQUIRE(WaitFor([&] { return sdr->getLoss().deviceGaps == 1; }));
+        REQUIRE(WaitFor([&] {
+            U64 gaps = 0;
+            return module->readout("deviceGaps", gaps) == Result::SUCCESS && gaps == 1;
+        }));
         radioLost = 68;
         radioGaps = 1;
     }
@@ -2688,7 +2691,10 @@ TEST_CASE_METHOD(ScriptedDrivers,
         }
     };
     checkFrame();
-    REQUIRE(WaitFor([&] { return sdr->getThroughput().second == 48.0f; }));
+    REQUIRE(WaitFor([&] {
+        std::pair<F32, F32> throughput;
+        return module->readout("throughput", throughput) == Result::SUCCESS && throughput.second == 48.0f;
+    }));
     REQUIRE(WaitFor([&] { return queue.size() == 4; }));
     REQUIRE(module->reconfigure({{"frequency", F32{250.0e6}}}) == Result::SUCCESS);
     REQUIRE(queue.size() == 0);

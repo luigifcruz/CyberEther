@@ -14,7 +14,6 @@ struct SdrSweepImpl : public Block::Impl, public DynamicConfig<Blocks::SdrSweep>
 
  protected:
     std::shared_ptr<Modules::SdrSweep> moduleConfig = std::make_shared<Modules::SdrSweep>();
-    Modules::SdrSweepImpl* moduleImpl = nullptr;
 
  private:
     const Modules::SdrSweepImpl* createdModule(const Blocks::SdrSweep& config);
@@ -133,7 +132,7 @@ Result SdrSweepImpl::define() {
                                     "software slot, not the radio's hardware FIFO.",
                                     {{"type", "progressbar"}, {"warning_above", 0.5f}, {"error_above", 0.75f}},
         [this]() -> std::any {
-            const F32 fill = moduleImpl ? moduleImpl->getMetrics().bufferFill : 0.0f;
+            const F32 fill = moduleReadout<F32>("sdr_sweep", "bufferFill").value_or(0.0f);
             return std::pair<std::string, F32>{jst::fmt::format("{:.0f}%", fill * 100.0f), fill};
         }));
 
@@ -144,7 +143,7 @@ Result SdrSweepImpl::define() {
                                     "Settling skips and failed hops are not software-buffer loss.",
                                     {{"type", "progressbar"}, {"warning_above", 0.0f}, {"error_above", 0.01f}},
         [this]() -> std::any {
-            const F64 loss = moduleImpl ? moduleImpl->getMetrics().bufferLoss : 0.0;
+            const F64 loss = moduleReadout<F64>("sdr_sweep", "bufferLoss").value_or(0.0);
             const auto label = loss > 0.0 && loss < 0.001
                 ? std::string("<0.1%") : jst::fmt::format("{:.1f}%", loss * 100.0);
             return std::pair<std::string, F32>{label, static_cast<F32>(loss)};
@@ -158,10 +157,9 @@ Result SdrSweepImpl::define() {
                                     "capture and processing time.",
                                     {{"type", "label"}},
         [this]() -> std::any {
-            const auto metrics = moduleImpl ? moduleImpl->getMetrics()
-                                             : Modules::SdrSweepImpl::MetricSnapshot{};
-            return jst::fmt::format("{:.2f} GHz/s ({:.1f} Hz)", metrics.sweepSpeed,
-                                    metrics.sweepRate);
+            const auto [speed, rate] = moduleReadout<std::pair<F32, F32>>("sdr_sweep", "sweepSpeed")
+                                           .value_or(std::pair<F32, F32>{0.0f, 0.0f});
+            return jst::fmt::format("{:.2f} GHz/s ({:.1f} Hz)", speed, rate);
         }));
 
     return Result::SUCCESS;
@@ -173,7 +171,6 @@ Result SdrSweepImpl::create() {
     JST_CHECK(result);
     JST_CHECK(moduleExposeOutput("signal", {"sdr_sweep", "signal"}));
 
-    moduleImpl = moduleHandle("sdr_sweep")->getImpl<Modules::SdrSweepImpl>();
     JST_CHECK(updateInterfaceConfigFormat("antenna", antennaFormat(*this)));
 
     return reconfigure();

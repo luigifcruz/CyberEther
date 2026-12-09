@@ -96,6 +96,7 @@ class JETSTREAM_API Block {
     const State& state() const;
     const std::string& diagnostic() const;
     bool frozen() const;
+    const Parser::Map& notices() const;
 
     // I/O
 

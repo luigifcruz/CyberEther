@@ -29,6 +29,7 @@ struct JETSTREAM_API Block::Interface {
     };
 
     typedef std::vector<std::pair<std::string, Entry>> EntryList;
+    typedef std::vector<std::pair<std::string, std::function<Parser::Sequence()>>> OptionList;
     typedef std::vector<std::pair<std::string, Action>> ActionList;
 
     static Result ValidateFormat(const Parser::Map& format, bool metric = false);
@@ -41,6 +42,7 @@ struct JETSTREAM_API Block::Interface {
     const EntryList& inputs() const;
     const EntryList& outputs() const;
     const EntryList& metrics() const;
+    const OptionList& options() const;
     const ActionList& actions() const;
 
  private:

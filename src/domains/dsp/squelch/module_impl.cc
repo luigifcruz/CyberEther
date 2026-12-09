@@ -19,6 +19,9 @@ Result SquelchImpl::define() {
     JST_CHECK(defineInterfaceInput("signal"));
     JST_CHECK(defineInterfaceOutput("signal"));
 
+    JST_CHECK(defineReadout("passing", [this]() -> std::any { return passingState.get(); }));
+    JST_CHECK(defineReadout("amplitude", [this]() -> std::any { return amplitudeState.get(); }));
+
     return Result::SUCCESS;
 }
 
@@ -51,14 +54,6 @@ Result SquelchImpl::reconfigure() {
     }
 
     return Result::SUCCESS;
-}
-
-bool SquelchImpl::getPassing() const {
-    return passingState.get();
-}
-
-F32 SquelchImpl::getAmplitude() const {
-    return amplitudeState.get();
 }
 
 }  // namespace Jetstream::Modules

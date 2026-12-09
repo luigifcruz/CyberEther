@@ -1,0 +1,685 @@
+#include <catch2/catch_test_macros.hpp>
+
+#include <array>
+#include <cmath>
+#include <optional>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "jetstream/testing.hh"
+#include "jetstream/registry.hh"
+#include "jetstream/domains/dsp/ldpc_decoder/module.hh"
+
+using namespace Jetstream;
+
+namespace {
+
+constexpr U64 kLongCodewordBits = 64800;
+constexpr U64 kLongInfoBytes = 5400;
+constexpr U64 kShortCodewordBits = 16200;
+constexpr U64 kShortInfoBytes = 405;
+constexpr U64 kBatches = 2;
+constexpr U64 kLongFlippedBits = 150;
+constexpr U64 kShortFlippedBits = 80;
+constexpr U64 kRecoverableFlippedBits = 40;
+constexpr F32 kZeroBitLlr = 4.0f;
+constexpr F32 kFlippedBitLlr = -2.5f;
+constexpr U64 kGroupBits = 360;
+constexpr U64 kInfoBits = 3240;
+constexpr U64 kFirstParityBits = 1080;
+constexpr U64 kSecondParityBits = 11880;
+constexpr U64 kParityBits = kFirstParityBits + kSecondParityBits;
+constexpr U64 kFirstParityStep = 3;
+constexpr U64 kSecondParityStep = 33;
+constexpr U64 kInfoGroups = 9;
+constexpr U64 kBchCheckBits = 168;
+constexpr U64 kBasicSignalingBits = 200;
+constexpr U64 kBasicOuterBytes = 46;
+constexpr F32 kSignalingAmplitude = 2.0f;
+constexpr U64 kSignalingFlipSpacing = 100;
+constexpr U64 kSignalingIterations = 400;
+
+const std::vector<std::vector<U32>> kShortCodeAddresses = {
+    {8, 372, 841, 4522, 5253, 7430, 8542, 9822, 10550, 11896, 11988},
+    {80, 255, 667, 1511, 3549, 5239, 5422, 5497, 7157, 7854, 11267},
+    {257, 406, 792, 2916, 3072, 3214, 3638, 4090, 8175, 8892, 9003},
+    {80, 150, 346, 1883, 6838, 7818, 9482, 10366, 10514, 11468, 12341},
+    {32, 100, 978, 3493, 6751, 7787, 8496, 10170, 10318, 10451, 12561},
+    {504, 803, 856, 2048, 6775, 7631, 8110, 8221, 8371, 9443, 10990},
+    {152, 283, 696, 1164, 4514, 4649, 7260, 7370, 11925, 11986, 12092},
+    {127, 1034, 1044, 1842, 3184, 3397, 5931, 7577, 11898, 12339, 12689},
+    {107, 513, 979, 3934, 4374, 4658, 7286, 7809, 8830, 10804, 10893},
+    {2045, 2499, 7197, 8887, 9420, 9922, 10132, 10540, 10816, 11876},
+    {2932, 6241, 7136, 7835, 8541, 9403, 9817, 11679, 12377, 12810},
+    {2211, 2288, 3937, 4310, 5952, 6597, 9692, 10445, 11064, 11272},
+};
+
+struct SignalingMode {
+    std::string profile;
+    U64 mode;
+    U64 modulationBits;
+    std::array<U32, 9> shorteningOrder;
+    std::array<U32, 36> parityOrder;
+    U64 repetitionNumerator;
+    U64 repetitionDenominator;
+    I64 repetitionOffset;
+    U64 puncturingNumerator;
+    U64 puncturingDenominator;
+    U64 puncturingOffset;
+};
+
+constexpr std::array<U32, 9> kBasicShortening = {4, 1, 5, 2, 8, 6, 0, 7, 3};
+constexpr std::array<U32, 36> kBasicParity = {
+    20, 23, 25, 32, 38, 41, 18, 9, 10, 11, 31, 24, 14, 15, 26, 40, 33, 19,
+    28, 34, 16, 39, 27, 30, 21, 44, 43, 35, 42, 36, 12, 13, 29, 22, 37, 17,
+};
+
+std::vector<SignalingMode> BasicModes() {
+    const std::array<std::pair<U64, U64>, 7> modulationAndPuncturing = {{
+        {2, 9360}, {2, 11460}, {2, 12360}, {4, 12292}, {6, 12350}, {8, 12432}, {8, 12776},
+    }};
+
+    std::vector<SignalingMode> modes;
+    for (U64 index = 0; index < modulationAndPuncturing.size(); ++index) {
+        const I64 repetition = (index == 0) ? 3672 : 0;
+        modes.push_back({"atsc3_l1_basic", index + 1, modulationAndPuncturing[index].first, kBasicShortening,
+                         kBasicParity, 0, 1, repetition, 0, 1, modulationAndPuncturing[index].second});
+    }
+
+    return modes;
+}
+
+std::vector<SignalingMode> DetailModes() {
+    return {
+        {"atsc3_l1_detail", 1, 2, {7, 8, 5, 4, 1, 2, 6, 3, 0},
+         {16, 22, 27, 30, 37, 44, 20, 23, 25, 32, 38, 41, 9, 10, 17, 18, 21, 33,
+          35, 14, 28, 12, 15, 19, 11, 24, 29, 34, 36, 13, 40, 43, 31, 26, 39, 42},
+         61, 16, -508, 7, 2, 0},
+        {"atsc3_l1_detail", 2, 2, {6, 1, 7, 8, 0, 2, 4, 3, 5},
+         {9, 31, 23, 10, 11, 25, 43, 29, 36, 16, 27, 34, 26, 18, 37, 15, 13, 17,
+          35, 21, 20, 24, 44, 12, 22, 40, 19, 32, 38, 41, 30, 33, 14, 28, 39, 42},
+         0, 1, 0, 2, 1, 6036},
+    };
+}
+
+std::vector<U8> EncodeShortCode(const std::vector<U8>& info) {
+    std::vector<U8> parity(kParityBits, 0);
+    const auto accumulate = [&parity](const U64 row, const U64 offset, const U8 bit) {
+        if (bit == 0) {
+            return;
+        }
+        for (const U64 address : kShortCodeAddresses[row]) {
+            const U64 target = (address < kFirstParityBits)
+                ? (address + offset * kFirstParityStep) % kFirstParityBits
+                : kFirstParityBits + (address - kFirstParityBits + offset * kSecondParityStep) % kSecondParityBits;
+            parity[target] ^= 1;
+        }
+    };
+
+    for (U64 index = 0; index < kInfoBits; ++index) {
+        accumulate(index / kGroupBits, index % kGroupBits, info[index]);
+    }
+    for (U64 index = 1; index < kFirstParityBits; ++index) {
+        parity[index] ^= parity[index - 1];
+    }
+
+    std::vector<U8> codeword(info);
+    codeword.resize(kInfoBits + kParityBits, 0);
+    for (U64 group = 0; group < kGroupBits; ++group) {
+        for (U64 step = 0; step < kFirstParityStep; ++step) {
+            codeword[kInfoBits + kGroupBits * step + group] = parity[kFirstParityStep * group + step];
+        }
+    }
+    for (U64 index = 0; index < kFirstParityBits; ++index) {
+        accumulate(kInfoGroups + index / kGroupBits, index % kGroupBits, codeword[kInfoBits + index]);
+    }
+    for (U64 group = 0; group < kGroupBits; ++group) {
+        for (U64 step = 0; step < kSecondParityStep; ++step) {
+            codeword[kInfoBits + kFirstParityBits + kGroupBits * step + group] =
+                parity[kFirstParityBits + kSecondParityStep * group + step];
+        }
+    }
+
+    return codeword;
+}
+
+std::vector<F32> TransmitSignaling(const SignalingMode& mode, const std::vector<U8>& outer, const U32 seed) {
+    const U64 outerBits = outer.size();
+    const U64 shortened = kInfoBits - outerBits;
+    const U64 paddedGroups = shortened / kGroupBits;
+
+    std::vector<bool> padded(kInfoBits, false);
+    for (U64 index = 0; index < paddedGroups; ++index) {
+        std::fill_n(padded.begin() + mode.shorteningOrder[index] * kGroupBits, kGroupBits, true);
+    }
+    std::fill_n(padded.begin() + mode.shorteningOrder[paddedGroups] * kGroupBits, shortened % kGroupBits, true);
+
+    std::vector<U8> info(kInfoBits, 0);
+    U64 cursor = 0;
+    for (U64 index = 0; index < kInfoBits; ++index) {
+        if (!padded[index]) {
+            info[index] = outer[cursor++];
+        }
+    }
+    const std::vector<U8> codeword = EncodeShortCode(info);
+
+    std::vector<U8> permutedParity;
+    for (const U32 group : mode.parityOrder) {
+        permutedParity.insert(permutedParity.end(), codeword.begin() + group * kGroupBits,
+                              codeword.begin() + (group + 1) * kGroupBits);
+    }
+
+    const U64 repeated = static_cast<U64>(2 * static_cast<I64>((mode.repetitionNumerator * outerBits) /
+                                                               mode.repetitionDenominator) + mode.repetitionOffset);
+    const U64 puncturedTemporary = (mode.puncturingNumerator * shortened) / mode.puncturingDenominator +
+                                   mode.puncturingOffset;
+    const U64 encodedTemporary = outerBits + kParityBits - puncturedTemporary;
+    const U64 encoded = (encodedTemporary + mode.modulationBits - 1) / mode.modulationBits * mode.modulationBits;
+    const U64 punctured = puncturedTemporary - (encoded - encodedTemporary);
+
+    std::vector<U8> stream(outer);
+    for (U64 index = 0; index < repeated; ++index) {
+        stream.push_back(permutedParity[index % kParityBits]);
+    }
+    stream.insert(stream.end(), permutedParity.begin(),
+                  permutedParity.begin() + static_cast<std::ptrdiff_t>(kParityBits - punctured));
+
+    const U64 rows = stream.size() / mode.modulationBits;
+    std::vector<F32> llrs(stream.size());
+    for (U64 row = 0; row < rows; ++row) {
+        for (U64 lane = 0; lane < mode.modulationBits; ++lane) {
+            const U64 column = (mode.modulationBits == 2) ? lane : (row + lane) % mode.modulationBits;
+            llrs[row * mode.modulationBits + lane] =
+                stream[column * rows + row] ? -kSignalingAmplitude : kSignalingAmplitude;
+        }
+    }
+
+    std::mt19937 generator(seed);
+    std::uniform_int_distribution<U64> position(0, llrs.size() - 1);
+    for (U64 flip = 0; flip < llrs.size() / kSignalingFlipSpacing; ++flip) {
+        llrs[position(generator)] *= -0.5f;
+    }
+
+    return llrs;
+}
+
+std::vector<U8> RandomBits(const U64 count, const U32 seed) {
+    std::mt19937 generator(seed);
+    std::vector<U8> bits(count);
+    for (U8& bit : bits) {
+        bit = static_cast<U8>(generator() & 1u);
+    }
+
+    return bits;
+}
+
+void RequirePackedBits(const Tensor& bits, const std::vector<U8>& expected) {
+    for (U64 index = 0; index < bits.size() * 8; ++index) {
+        const U8 bit = (bits.data<U8>()[index / 8] >> (7 - index % 8)) & 1u;
+        REQUIRE(bit == ((index < expected.size()) ? expected[index] : 0));
+    }
+}
+
+void FillNoisyZeroCodeword(F32* row,
+                           const U64 codewordBits,
+                           const U64 flippedBits,
+                           const U32 seed) {
+    for (U64 index = 0; index < codewordBits; ++index) {
+        row[index] = kZeroBitLlr;
+    }
+
+    std::mt19937 generator(seed);
+    std::uniform_int_distribution<U64> position(0, codewordBits - 1);
+    for (U64 flip = 0; flip < flippedBits; ++flip) {
+        row[position(generator)] = kFlippedBitLlr;
+    }
+}
+
+void FillRandomSigns(F32* row,
+                     const U64 codewordBits,
+                     const U32 seed) {
+    std::mt19937 generator(seed);
+    for (U64 index = 0; index < codewordBits; ++index) {
+        row[index] = (generator() & 1u) ? -1.0f : 1.0f;
+    }
+}
+
+void RequireZeroBytes(const Tensor& bits,
+                      const U64 row,
+                      const U64 infoBytes) {
+    for (U64 index = 0; index < infoBytes; ++index) {
+        REQUIRE(bits.data<U8>()[row * infoBytes + index] == 0);
+    }
+}
+
+void RequireLdpcValidationError(const Registry::ModuleRegistration& impl,
+                                const Modules::LdpcDecoder& config,
+                                const Tensor& llrs) {
+    TensorMap inputs;
+    inputs["llrs"].requested("test", "llrs");
+    inputs["llrs"].tensor = llrs;
+
+    std::shared_ptr<Module> module;
+    REQUIRE(Registry::BuildModule("ldpc_decoder", impl.device, impl.runtime,
+                                  impl.provider, module) == Result::SUCCESS);
+    REQUIRE(module->create("test", config, inputs) == Result::ERROR);
+    REQUIRE(module->state() == Module::State::ERRORED);
+    REQUIRE(module->outputs().empty());
+}
+
+}  // namespace
+
+TEST_CASE("LdpcDecoder - 64K 10/15 corrects flipped bits", "[modules][ldpc_decoder][64k]") {
+    auto implementations = Registry::ListAvailableModules("ldpc_decoder");
+    REQUIRE(!implementations.empty());
+
+    Tensor llrs;
+    REQUIRE(llrs.create(DeviceType::CPU, DataType::F32, {kBatches, kLongCodewordBits}) == Result::SUCCESS);
+    for (U64 row = 0; row < kBatches; ++row) {
+        FillNoisyZeroCodeword(llrs.data<F32>() + row * kLongCodewordBits, kLongCodewordBits, kLongFlippedBits, 7 + row);
+    }
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            TestContext ctx("ldpc_decoder", impl.device, impl.runtime, impl.provider);
+
+            Modules::LdpcDecoder config;
+            config.profile = "atsc3_64k_10_15";
+            config.maxIterations = 15;
+            ctx.setConfig(config);
+            ctx.setInput("llrs", llrs);
+
+            REQUIRE(ctx.run() == Result::SUCCESS);
+
+            const Tensor& bits = ctx.output("bits");
+            const Tensor& failedChecks = ctx.output("failedChecks");
+            REQUIRE(bits.shape() == Shape{kBatches, kLongInfoBytes});
+            REQUIRE(failedChecks.shape() == Shape{kBatches});
+            for (U64 row = 0; row < kBatches; ++row) {
+                REQUIRE(failedChecks.at<U32>(row) == 0);
+                RequireZeroBytes(bits, row, kLongInfoBytes);
+            }
+        }
+    }
+}
+
+TEST_CASE("LdpcDecoder - 16K 3/15 corrects flipped bits", "[modules][ldpc_decoder][16k]") {
+    auto implementations = Registry::ListAvailableModules("ldpc_decoder");
+    REQUIRE(!implementations.empty());
+
+    Tensor llrs;
+    REQUIRE(llrs.create(DeviceType::CPU, DataType::F32, {kBatches, kShortCodewordBits}) == Result::SUCCESS);
+    for (U64 row = 0; row < kBatches; ++row) {
+        FillNoisyZeroCodeword(llrs.data<F32>() + row * kShortCodewordBits, kShortCodewordBits, kShortFlippedBits, 17 + row);
+    }
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            TestContext ctx("ldpc_decoder", impl.device, impl.runtime, impl.provider);
+
+            Modules::LdpcDecoder config;
+            config.profile = "atsc3_16k_3_15";
+            config.maxIterations = 15;
+            ctx.setConfig(config);
+            ctx.setInput("llrs", llrs);
+
+            REQUIRE(ctx.run() == Result::SUCCESS);
+
+            const Tensor& bits = ctx.output("bits");
+            const Tensor& failedChecks = ctx.output("failedChecks");
+            REQUIRE(bits.shape() == Shape{kBatches, kShortInfoBytes});
+            for (U64 row = 0; row < kBatches; ++row) {
+                REQUIRE(failedChecks.at<U32>(row) == 0);
+                RequireZeroBytes(bits, row, kShortInfoBytes);
+            }
+        }
+    }
+}
+
+TEST_CASE("LdpcDecoder - Undecodable rows report failed checks", "[modules][ldpc_decoder][failed]") {
+    auto implementations = Registry::ListAvailableModules("ldpc_decoder");
+    REQUIRE(!implementations.empty());
+
+    Tensor llrs;
+    REQUIRE(llrs.create(DeviceType::CPU, DataType::F32, {kBatches, kShortCodewordBits}) == Result::SUCCESS);
+    FillNoisyZeroCodeword(llrs.data<F32>(), kShortCodewordBits, kRecoverableFlippedBits, 3);
+    FillRandomSigns(llrs.data<F32>() + kShortCodewordBits, kShortCodewordBits, 11);
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            TestContext ctx("ldpc_decoder", impl.device, impl.runtime, impl.provider);
+
+            Modules::LdpcDecoder config;
+            config.profile = "atsc3_16k_3_15";
+            config.maxIterations = 5;
+            ctx.setConfig(config);
+            ctx.setInput("llrs", llrs);
+
+            REQUIRE(ctx.run() == Result::SUCCESS);
+
+            const Tensor& failedChecks = ctx.output("failedChecks");
+            REQUIRE(failedChecks.at<U32>(0) == 0);
+            REQUIRE(failedChecks.at<U32>(1) > 0);
+            RequireZeroBytes(ctx.output("bits"), 0, kShortInfoBytes);
+        }
+    }
+}
+
+TEST_CASE("LdpcDecoder - Offset input views decode the viewed row", "[modules][ldpc_decoder][offset]") {
+    auto implementations = Registry::ListAvailableModules("ldpc_decoder");
+    REQUIRE(!implementations.empty());
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            TestContext ctx("ldpc_decoder", impl.device, impl.runtime, impl.provider);
+
+            Modules::LdpcDecoder config;
+            config.profile = "atsc3_16k_3_15";
+            config.maxIterations = 10;
+            ctx.setConfig(config);
+
+            Tensor storage;
+            REQUIRE(storage.create(DeviceType::CPU, DataType::F32, {kBatches, kShortCodewordBits}) == Result::SUCCESS);
+            FillRandomSigns(storage.data<F32>(), kShortCodewordBits, 5);
+            FillNoisyZeroCodeword(storage.data<F32>() + kShortCodewordBits, kShortCodewordBits, kRecoverableFlippedBits, 9);
+
+            Tensor llrs = storage.clone();
+            REQUIRE(llrs.slice({Token(1), Token()}) == Result::SUCCESS);
+            REQUIRE(llrs.offset() != 0);
+            ctx.setInput("llrs", llrs);
+
+            REQUIRE(ctx.run() == Result::SUCCESS);
+
+            REQUIRE(ctx.output("bits").shape() == Shape{kShortInfoBytes});
+            REQUIRE(ctx.output("failedChecks").at<U32>(0) == 0);
+            RequireZeroBytes(ctx.output("bits"), 0, kShortInfoBytes);
+        }
+    }
+}
+
+TEST_CASE("LdpcDecoder - Validation rejects invalid settings and shapes",
+          "[modules][ldpc_decoder][validation]") {
+    auto implementations = Registry::ListAvailableModules("ldpc_decoder");
+    REQUIRE(!implementations.empty());
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            Tensor llrs;
+            REQUIRE(llrs.create(DeviceType::CPU, DataType::F32, {kShortCodewordBits}) == Result::SUCCESS);
+
+            Modules::LdpcDecoder shortProfile;
+            shortProfile.profile = "atsc3_16k_3_15";
+
+            Modules::LdpcDecoder unknownProfile = shortProfile;
+            unknownProfile.profile = "dvbs2_64k_1_2";
+            RequireLdpcValidationError(impl, unknownProfile, llrs);
+
+            Modules::LdpcDecoder zeroIterations = shortProfile;
+            zeroIterations.maxIterations = 0;
+            RequireLdpcValidationError(impl, zeroIterations, llrs);
+
+            Modules::LdpcDecoder tooManyIterations = shortProfile;
+            tooManyIterations.maxIterations = 501;
+            RequireLdpcValidationError(impl, tooManyIterations, llrs);
+
+            Modules::LdpcDecoder zeroScale = shortProfile;
+            zeroScale.scaleFactor = 0.0f;
+            RequireLdpcValidationError(impl, zeroScale, llrs);
+
+            Modules::LdpcDecoder largeScale = shortProfile;
+            largeScale.scaleFactor = 1.5f;
+            RequireLdpcValidationError(impl, largeScale, llrs);
+
+            Modules::LdpcDecoder nanScale = shortProfile;
+            nanScale.scaleFactor = std::nanf("");
+            RequireLdpcValidationError(impl, nanScale, llrs);
+
+            Modules::LdpcDecoder longProfile;
+            RequireLdpcValidationError(impl, longProfile, llrs);
+
+            Tensor wrongType;
+            REQUIRE(wrongType.create(DeviceType::CPU, DataType::CF32, {kShortCodewordBits}) == Result::SUCCESS);
+            RequireLdpcValidationError(impl, shortProfile, wrongType);
+
+            Modules::LdpcDecoder basic;
+            basic.profile = "atsc3_l1_basic";
+            RequireLdpcValidationError(impl, basic, llrs);
+
+            Tensor basicLlrs;
+            REQUIRE(basicLlrs.create(DeviceType::CPU, DataType::F32, {7640}) == Result::SUCCESS);
+            Modules::LdpcDecoder basicModeZero = basic;
+            basicModeZero.signalingMode = 0;
+            RequireLdpcValidationError(impl, basicModeZero, basicLlrs);
+
+            Modules::LdpcDecoder basicModeEight = basic;
+            basicModeEight.signalingMode = 8;
+            RequireLdpcValidationError(impl, basicModeEight, basicLlrs);
+
+            Modules::LdpcDecoder detailModeThree;
+            detailModeThree.profile = "atsc3_l1_detail";
+            detailModeThree.signalingMode = 3;
+            RequireLdpcValidationError(impl, detailModeThree, llrs);
+        }
+    }
+}
+
+TEST_CASE("LdpcDecoder - L1-Basic modes recover the outer bits", "[modules][ldpc_decoder][signaling]") {
+    auto implementations = Registry::ListAvailableModules("ldpc_decoder");
+    REQUIRE(!implementations.empty());
+
+    for (const auto& mode : BasicModes()) {
+        const std::vector<U8> outer = RandomBits(kBasicSignalingBits + kBchCheckBits, 100 + mode.mode);
+        const std::vector<F32> stream = TransmitSignaling(mode, outer, 200 + mode.mode);
+
+        Tensor llrs;
+        REQUIRE(llrs.create(DeviceType::CPU, DataType::F32, {stream.size()}) == Result::SUCCESS);
+        std::copy(stream.begin(), stream.end(), llrs.data<F32>());
+
+        for (const auto& impl : implementations) {
+            DYNAMIC_SECTION("Mode: " << mode.mode
+                            << " Device: " << impl.device
+                            << " Runtime: " << impl.runtime
+                            << " Provider: " << impl.provider) {
+                TestContext ctx("ldpc_decoder", impl.device, impl.runtime, impl.provider);
+
+                Modules::LdpcDecoder config;
+                config.profile = mode.profile;
+                config.signalingMode = mode.mode;
+                config.maxIterations = kSignalingIterations;
+                ctx.setConfig(config);
+                ctx.setInput("llrs", llrs);
+
+                REQUIRE(ctx.run() == Result::SUCCESS);
+
+                const Tensor& bits = ctx.output("bits");
+                REQUIRE(bits.shape() == Shape{kBasicOuterBytes});
+                REQUIRE(ctx.output("failedChecks").at<U32>(0) == 0);
+                RequirePackedBits(bits, outer);
+            }
+        }
+    }
+}
+
+TEST_CASE("LdpcDecoder - L1-Detail modes follow the signaling size attribute",
+          "[modules][ldpc_decoder][signaling]") {
+    auto implementations = Registry::ListAvailableModules("ldpc_decoder");
+    REQUIRE(!implementations.empty());
+
+    constexpr std::array<U64, 3> kDetailSizes = {200, 1192, 2352};
+    for (const auto& mode : DetailModes()) {
+        for (const U64 signalingBits : kDetailSizes) {
+            const std::vector<U8> outer = RandomBits(signalingBits + kBchCheckBits, 300 + signalingBits);
+            const std::vector<F32> stream = TransmitSignaling(mode, outer, 400 + signalingBits);
+            const U64 capacity = stream.size() + 64;
+
+            Tensor llrs;
+            REQUIRE(llrs.create(DeviceType::CPU, DataType::F32, {capacity}) == Result::SUCCESS);
+            std::fill_n(llrs.data<F32>(), capacity, 0.0f);
+            std::copy(stream.begin(), stream.end(), llrs.data<F32>());
+            REQUIRE(llrs.setAttribute("signalingBits", signalingBits) == Result::SUCCESS);
+
+            for (const auto& impl : implementations) {
+                DYNAMIC_SECTION("Mode: " << mode.mode
+                                << " Bits: " << signalingBits
+                                << " Device: " << impl.device
+                                << " Runtime: " << impl.runtime
+                                << " Provider: " << impl.provider) {
+                    TestContext ctx("ldpc_decoder", impl.device, impl.runtime, impl.provider);
+
+                    Modules::LdpcDecoder config;
+                    config.profile = mode.profile;
+                    config.signalingMode = mode.mode;
+                    config.maxIterations = kSignalingIterations;
+                    ctx.setConfig(config);
+                    ctx.setInput("llrs", llrs);
+
+                    REQUIRE(ctx.run() == Result::SUCCESS);
+
+                    const U64 maximumBits = (mode.mode == 1) ? 2352 : 3072;
+                    const Tensor& bits = ctx.output("bits");
+                    REQUIRE(bits.shape() == Shape{(maximumBits + kBchCheckBits) / 8});
+                    REQUIRE(ctx.output("failedChecks").at<U32>(0) == 0);
+                    RequirePackedBits(bits, outer);
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("LdpcDecoder - L1-Detail without a valid size reports every check failed",
+          "[modules][ldpc_decoder][signaling]") {
+    auto implementations = Registry::ListAvailableModules("ldpc_decoder");
+    REQUIRE(!implementations.empty());
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            for (const std::optional<U64> signalingBits : {std::optional<U64>{}, std::optional<U64>{U64{0}},
+                                                           std::optional<U64>{U64{2400}}}) {
+                Tensor llrs;
+                REQUIRE(llrs.create(DeviceType::CPU, DataType::F32, {kShortCodewordBits}) == Result::SUCCESS);
+                FillRandomSigns(llrs.data<F32>(), kShortCodewordBits, 21);
+                if (signalingBits) {
+                    REQUIRE(llrs.setAttribute("signalingBits", *signalingBits) == Result::SUCCESS);
+                }
+
+                TestContext ctx("ldpc_decoder", impl.device, impl.runtime, impl.provider);
+                Modules::LdpcDecoder config;
+                config.profile = "atsc3_l1_detail";
+                ctx.setConfig(config);
+                ctx.setInput("llrs", llrs);
+
+                REQUIRE(ctx.run() == Result::SUCCESS);
+                REQUIRE(ctx.output("failedChecks").at<U32>(0) == kParityBits);
+                RequirePackedBits(ctx.output("bits"), {});
+            }
+        }
+    }
+}
+
+TEST_CASE("LdpcDecoder - 64K profiles decode noisy codewords and match first-column degrees",
+          "[modules][ldpc_decoder][64k]") {
+    auto implementations = Registry::ListAvailableModules("ldpc_decoder");
+    REQUIRE(!implementations.empty());
+
+    struct ProfileExpectation {
+        const char* profile;
+        U64 infoBytes;
+        U32 firstColumnDegree;
+    };
+    constexpr std::array<ProfileExpectation, 9> kProfiles = {{
+        {"atsc3_64k_2_15", 1080, 19},
+        {"atsc3_64k_3_15", 1620, 15},
+        {"atsc3_64k_4_15", 2160, 13},
+        {"atsc3_64k_5_15", 2700, 11},
+        {"atsc3_64k_6_15", 3240, 27},
+        {"atsc3_64k_7_15", 3780, 9},
+        {"atsc3_64k_8_15", 4320, 19},
+        {"atsc3_64k_9_15", 4860, 19},
+        {"atsc3_64k_11_15", 5940, 15},
+    }};
+    constexpr F32 kStrongOneBitLlr = -100.0f;
+    constexpr F32 kMinimalScaleFactor = 1e-4f;
+
+    Tensor noisy;
+    REQUIRE(noisy.create(DeviceType::CPU, DataType::F32, {kLongCodewordBits}) == Result::SUCCESS);
+    FillNoisyZeroCodeword(noisy.data<F32>(), kLongCodewordBits, kLongFlippedBits, 31);
+
+    Tensor singleError;
+    REQUIRE(singleError.create(DeviceType::CPU, DataType::F32, {kLongCodewordBits}) == Result::SUCCESS);
+    std::fill_n(singleError.data<F32>(), kLongCodewordBits, kZeroBitLlr);
+    singleError.at<F32>(0) = kStrongOneBitLlr;
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            for (const auto& expected : kProfiles) {
+                INFO(expected.profile);
+
+                TestContext decodeContext("ldpc_decoder", impl.device, impl.runtime, impl.provider);
+                Modules::LdpcDecoder decodeConfig;
+                decodeConfig.profile = expected.profile;
+                decodeConfig.maxIterations = 15;
+                decodeContext.setConfig(decodeConfig);
+                decodeContext.setInput("llrs", noisy);
+
+                REQUIRE(decodeContext.run() == Result::SUCCESS);
+                REQUIRE(decodeContext.output("bits").shape() == Shape{expected.infoBytes});
+                REQUIRE(decodeContext.output("failedChecks").at<U32>(0) == 0);
+                RequireZeroBytes(decodeContext.output("bits"), 0, expected.infoBytes);
+
+                TestContext degreeContext("ldpc_decoder", impl.device, impl.runtime, impl.provider);
+                Modules::LdpcDecoder degreeConfig;
+                degreeConfig.profile = expected.profile;
+                degreeConfig.maxIterations = 1;
+                degreeConfig.scaleFactor = kMinimalScaleFactor;
+                degreeContext.setConfig(degreeConfig);
+                degreeContext.setInput("llrs", singleError);
+
+                REQUIRE(degreeContext.run() == Result::SUCCESS);
+                REQUIRE(degreeContext.output("failedChecks").at<U32>(0) == expected.firstColumnDegree);
+            }
+        }
+    }
+}
+
+TEST_CASE("LdpcDecoder - 64K 7/15 checks above 32 edges keep the previous message sign",
+          "[modules][ldpc_decoder][64k]") {
+    auto implementations = Registry::ListAvailableModules("ldpc_decoder");
+    REQUIRE(!implementations.empty());
+
+    Tensor llrs;
+    REQUIRE(llrs.create(DeviceType::CPU, DataType::F32, {kLongCodewordBits}) == Result::SUCCESS);
+    std::fill_n(llrs.data<F32>(), kLongCodewordBits, kZeroBitLlr);
+    llrs.at<F32>(11673) = -28.0f;
+    llrs.at<F32>(31320) = -8.0f;
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            TestContext ctx("ldpc_decoder", impl.device, impl.runtime, impl.provider);
+            Modules::LdpcDecoder config;
+            config.profile = "atsc3_64k_7_15";
+            config.maxIterations = 2;
+            ctx.setConfig(config);
+            ctx.setInput("llrs", llrs);
+
+            REQUIRE(ctx.run() == Result::SUCCESS);
+            REQUIRE(ctx.output("failedChecks").at<U32>(0) == 0);
+        }
+    }
+}

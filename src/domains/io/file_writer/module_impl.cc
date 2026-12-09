@@ -38,6 +38,13 @@ Result FileWriterImpl::validate() {
 Result FileWriterImpl::define() {
     JST_CHECK(defineInterfaceInput("buffer"));
 
+    JST_CHECK(defineReadout("active", [this]() -> std::any { return active.get(); }));
+    JST_CHECK(defineReadout("bytesWritten", [this]() -> std::any { return bytesWritten.get(); }));
+    JST_CHECK(defineReadout("dataBytes", [this]() -> std::any { return dataBytes.get(); }));
+    JST_CHECK(defineReadout("throughput", [this]() -> std::any { return throughputMBs.get(); }));
+    JST_CHECK(defineReadout("sampleRate", [this]() -> std::any { return sampleRate.get(); }));
+    JST_CHECK(defineReadout("sampleSize", [this]() -> std::any { return sampleSize.get(); }));
+
     return Result::SUCCESS;
 }
 
@@ -205,30 +212,6 @@ void FileWriterImpl::publishSignalShape() {
     }
     sampleRate.publish(rate);
     sampleSize.publish(frameBytes);
-}
-
-U64 FileWriterImpl::getBytesWritten() const {
-    return bytesWritten.get();
-}
-
-F32 FileWriterImpl::getThroughput() const {
-    return throughputMBs.get();
-}
-
-U64 FileWriterImpl::getDataBytes() const {
-    return dataBytes.get();
-}
-
-bool FileWriterImpl::isActive() const {
-    return active.get();
-}
-
-F32 FileWriterImpl::getSampleRate() const {
-    return sampleRate.get();
-}
-
-U64 FileWriterImpl::getSampleSize() const {
-    return sampleSize.get();
 }
 
 void FileWriterImpl::updateThroughput(const U64 deltaBytes) {

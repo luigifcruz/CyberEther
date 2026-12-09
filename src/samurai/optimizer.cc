@@ -26,7 +26,7 @@ bool IsPureOp(const OpCode op) {
         case OpCode::Le: case OpCode::Gt: case OpCode::Ge:
         case OpCode::Select: case OpCode::Cast: case OpCode::Bitcast:
         case OpCode::Abs: case OpCode::Sqrt: case OpCode::Rint: case OpCode::Sin: case OpCode::Cos:
-        case OpCode::Tanh: case OpCode::Pow: case OpCode::Floor: case OpCode::Hypot:
+        case OpCode::Tanh: case OpCode::Log2: case OpCode::Exp2: case OpCode::Pow: case OpCode::Floor: case OpCode::Hypot:
         case OpCode::Min: case OpCode::Max: case OpCode::IsFinite:
         case OpCode::FrexpFrac: case OpCode::FrexpExp:
         case OpCode::Prmt: case OpCode::Dp4a:

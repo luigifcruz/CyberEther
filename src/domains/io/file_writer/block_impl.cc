@@ -81,17 +81,21 @@ Result FileWriterImpl::define() {
                                     {{"type", "recording-state"}, {"visibility", "internal"}},
         [this]() -> std::any {
             Parser::Map state;
-            const auto module = moduleHandle("file_writer");
-            const auto* moduleImpl = module ? module->getImpl<Modules::FileWriterImpl>() : nullptr;
-            if (!moduleImpl) {
+            const auto active = moduleReadout<bool>("file_writer", "active");
+            const auto bytesWritten = moduleReadout<U64>("file_writer", "bytesWritten");
+            const auto dataBytes = moduleReadout<U64>("file_writer", "dataBytes");
+            const auto throughput = moduleReadout<F32>("file_writer", "throughput");
+            const auto sampleRate = moduleReadout<F32>("file_writer", "sampleRate");
+            const auto sampleSize = moduleReadout<U64>("file_writer", "sampleSize");
+            if (!active || !bytesWritten || !dataBytes || !throughput || !sampleRate || !sampleSize) {
                 return state;
             }
-            state["active"] = moduleImpl->isActive();
-            state["bytesWritten"] = moduleImpl->getBytesWritten();
-            state["dataBytes"] = moduleImpl->getDataBytes();
-            state["throughput"] = moduleImpl->getThroughput();
-            state["sampleRate"] = moduleImpl->getSampleRate();
-            state["sampleSize"] = moduleImpl->getSampleSize();
+            state["active"] = *active;
+            state["bytesWritten"] = *bytesWritten;
+            state["dataBytes"] = *dataBytes;
+            state["throughput"] = *throughput;
+            state["sampleRate"] = *sampleRate;
+            state["sampleSize"] = *sampleSize;
             return state;
         }));
 
@@ -100,12 +104,11 @@ Result FileWriterImpl::define() {
                                     "Current size of the output file on disk.",
                                     {{"type", "label"}, {"visibility", "internal"}},
         [this]() -> std::any {
-            const auto module = moduleHandle("file_writer");
-            const auto* moduleImpl = module ? module->getImpl<Modules::FileWriterImpl>() : nullptr;
-            if (!moduleImpl) {
+            const auto bytesWritten = moduleReadout<U64>("file_writer", "bytesWritten");
+            if (!bytesWritten) {
                 return std::string("0 B");
             }
-            return FormatBytes(moduleImpl->getBytesWritten());
+            return FormatBytes(*bytesWritten);
         }));
 
     JST_CHECK(defineInterfaceMetric("throughput",
@@ -113,12 +116,11 @@ Result FileWriterImpl::define() {
                                     "Smoothed recent write rate.",
                                     {{"type", "label"}, {"visibility", "internal"}},
         [this]() -> std::any {
-            const auto module = moduleHandle("file_writer");
-            const auto* moduleImpl = module ? module->getImpl<Modules::FileWriterImpl>() : nullptr;
-            if (!moduleImpl) {
+            const auto throughput = moduleReadout<F32>("file_writer", "throughput");
+            if (!throughput) {
                 return std::string("N/A");
             }
-            return jst::fmt::format("{:.1f} MB/s", moduleImpl->getThroughput());
+            return jst::fmt::format("{:.1f} MB/s", *throughput);
         }));
 
     return Result::SUCCESS;
