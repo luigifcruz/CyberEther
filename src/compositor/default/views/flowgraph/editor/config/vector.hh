@@ -15,7 +15,7 @@ struct FlowgraphConfigVectorField {
     using Config = FlowgraphConfigFieldConfig;
 
     Result update(Config config);
-    Sakura::Component& component();
+    std::vector<Sakura::Component*> cells();
 
  private:
     struct Pending {
@@ -47,7 +47,6 @@ struct FlowgraphConfigVectorField {
     std::vector<std::string> optionValues;
     std::string builtType;
     FlowgraphFieldTooltip help;
-    Sakura::NodeFieldGrid grid;
     std::vector<std::unique_ptr<Sakura::NodeField>> frames;
     std::vector<std::unique_ptr<Sakura::NodeFloatInput>> floatInputs;
     std::vector<std::unique_ptr<Sakura::NodeUIntInput>> uintInputs;

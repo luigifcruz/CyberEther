@@ -14,6 +14,7 @@ struct FoldImpl : public Module::Impl, public DynamicConfig<Fold> {
     Result validate() override;
     Result define() override;
     Result create() override;
+    Result reconfigure() override;
 
  protected:
     Tensor input;
@@ -21,12 +22,14 @@ struct FoldImpl : public Module::Impl, public DynamicConfig<Fold> {
 
     Index validatedResolvedAxis = 0;
     std::optional<Index> validatedChannelAxis;
+    U64 validatedOffset = 0;
     std::vector<U64> validatedChannelOffsets;
     U64 validatedDecimationFactor = 0;
     U64 validatedOutputSizeBytes = 0;
 
     Index resolvedAxis = 0;
     std::optional<Index> channelAxis;
+    U64 offset = 0;
     std::vector<U64> channelOffsets;
     U64 decimationFactor = 0;
 };

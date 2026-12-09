@@ -107,6 +107,13 @@ Result SdrImpl::define() {
                                     "Select a radio to receive samples. Choose None to disconnect.",
                                     deviceFormat(config)));
 
+    JST_CHECK(defineInterfaceConfig("frequency",
+                                    "Frequency",
+                                    "Tuner frequency.",
+                                    {{"type", "tuner"}, {"step_config",
+                                        std::isfinite(config.frequencyStep) && config.frequencyStep > 0.0
+                                            ? std::string("frequencyStep") : std::string{}}}));
+
     JST_CHECK(defineInterfaceConfig("showAllDrivers",
                                     "Show All Drivers",
                                     "Also list radios through installed drivers such as SoapySDR "
@@ -146,14 +153,6 @@ Result SdrImpl::define() {
                                         "start at the single-channel Antenna. Changes restart the receiver.",
                                         antennasFormat(config)));
     }
-
-    JST_CHECK(defineInterfaceConfig("frequency",
-                                    "Frequency",
-                                    "Tuner frequency.",
-                                    {{"type", "float"}, {"unit", "MHz"}, {"scale", 1.0e6f},
-                                     {"precision", 3}, {"step_config",
-                                        std::isfinite(config.frequencyStep) && config.frequencyStep > 0.0
-                                            ? std::string("frequencyStep") : std::string{}}}));
 
     JST_CHECK(defineInterfaceConfig("sampleRate",
                                     "Sample Rate",
@@ -203,23 +202,23 @@ Result SdrImpl::define() {
         JST_CHECK(defineInterfaceConfig("biasTee",
                                         "Bias-T",
                                         "Enable antenna power through the antenna cable.",
-                                        {{"type", "bool"}}));
+                                        {{"type", "bool"}, {"advanced", true}}));
     }
 
     JST_CHECK(defineInterfaceConfig("numberOfBatches",
                                     "Batches",
                                     "Number of batches in output buffer.",
-                                    {{"type", "uint"}, {"unit", "batches"}}));
+                                    {{"type", "uint"}, {"unit", "batches"}, {"advanced", true}}));
 
     JST_CHECK(defineInterfaceConfig("numberOfTimeSamples",
                                     "Samples",
                                     "Samples per batch and the FFT size downstream.",
-                                    {{"type", "uint"}, {"unit", "samples"}}));
+                                    {{"type", "uint"}, {"unit", "samples"}, {"advanced", true}}));
 
     JST_CHECK(defineInterfaceConfig("bufferMultiplier",
                                     "Buffer Multiplier",
                                     "Internal buffer size multiplier.",
-                                    {{"type", "uint"}, {"unit", "x"}}));
+                                    {{"type", "uint"}, {"unit", "x"}, {"advanced", true}}));
 
     JST_CHECK(defineInterfaceMetric("bufferFill",
                                     "Buffer Fill",
@@ -280,6 +279,7 @@ Result SdrImpl::create() {
     const auto selection = Radio::Device::Selection::Parse(deviceString);
     if (selection && selection->driver == "soapy") {
         JST_CHECK(updateInterfaceConfigFormat("channels", channelsFormat(*this)));
+        JST_CHECK(updateInterfaceConfigFormat("deviceString", deviceFormat(*this)));
     }
     if (antennasDefined) {
         sizeAntennas();
@@ -325,13 +325,29 @@ Parser::Map SdrImpl::deviceFormat(const Blocks::Sdr& config) {
          Radio::Device::Label(Radio::Device::List(false, config.showAllDrivers))) {
         const auto value = device.selector();
         selectionListed = selectionListed || value == config.deviceString;
-        deviceOptions.emplace_back(Parser::Map{{"label", label}, {"value", value}});
+        deviceOptions.emplace_back(Parser::Map{{"label", label},
+                                               {"value", value},
+                                               {"name", device.name},
+                                               {"driverLabel", device.driverLabel},
+                                               {"serial", device.serial},
+                                               {"channels", Radio::Device::ReceiveChannels(value)}});
     }
     if (!selectionListed) {
-        deviceOptions.emplace_back(Parser::Map{{"label", "Configured device"},
-                                               {"value", config.deviceString}});
+        Parser::Map option{{"label", "Configured device"}, {"value", config.deviceString}};
+        if (const auto device = Radio::Device::Find(config.deviceString)) {
+            option["name"] = device->name;
+            option["driverLabel"] = device->driverLabel;
+            option["serial"] = device->serial;
+            option["channels"] = Radio::Device::ReceiveChannels(config.deviceString);
+        } else {
+            const auto selection = Radio::Device::Selection::Parse(config.deviceString);
+            option["driverLabel"] = selection ? Radio::Device::DriverLabel(selection->driver) : std::string{};
+            option["serial"] = selection ? selection->serial : std::string{};
+            option["missing"] = true;
+        }
+        deviceOptions.emplace_back(std::move(option));
     }
-    return {{"type", "dropdown"}, {"options", std::move(deviceOptions)}};
+    return {{"type", "device"}, {"options", std::move(deviceOptions)}};
 }
 
 Parser::Map SdrImpl::channelsFormat(const Blocks::Sdr& config) {
@@ -441,7 +457,7 @@ Parser::Map SdrImpl::bandwidthFormat(const Blocks::Sdr& config) {
         options.emplace_back(Parser::Map{{"label", FrequencyLabel(width)},
                                          {"value", std::move(value)}});
     }
-    return {{"type", "dropdown"}, {"options", std::move(options)}};
+    return {{"type", "dropdown"}, {"options", std::move(options)}, {"advanced", true}};
 }
 
 Parser::Map SdrImpl::sampleFormatFormat(const Blocks::Sdr& config) {
@@ -465,7 +481,7 @@ Parser::Map SdrImpl::sampleFormatFormat(const Blocks::Sdr& config) {
         }
         options.emplace_back(Parser::Map{{"label", std::move(label)}, {"value", std::move(value)}});
     }
-    return {{"type", "dropdown"}, {"options", std::move(options)}};
+    return {{"type", "dropdown"}, {"options", std::move(options)}, {"advanced", true}};
 }
 
 Parser::Map SdrImpl::sampleRateFormat(const Blocks::Sdr& config) {

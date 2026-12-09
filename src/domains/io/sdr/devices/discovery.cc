@@ -91,31 +91,31 @@ int WebUsbRevision() {
 std::vector<Device::Driver> BuiltinDrivers() {
     std::vector<Device::Driver> drivers;
 #ifdef JETSTREAM_LOADER_RTLSDR_AVAILABLE
-    drivers.push_back({"rtlsdr", &RtlSdr::Enumerate, &RtlSdr::Stream, &RtlSdr::Sweep});
+    drivers.push_back({"rtlsdr", "RTL-SDR", &RtlSdr::Enumerate, &RtlSdr::Stream, &RtlSdr::Sweep});
 #endif
 #ifdef JETSTREAM_LOADER_AIRSPY_AVAILABLE
-    drivers.push_back({"airspy", &Airspy::Enumerate, &Airspy::Stream, &Airspy::Sweep});
+    drivers.push_back({"airspy", "Airspy", &Airspy::Enumerate, &Airspy::Stream, &Airspy::Sweep});
 #endif
 #ifdef JETSTREAM_LOADER_AIRSPYHF_AVAILABLE
-    drivers.push_back({"airspyhf", &AirspyHf::Enumerate, &AirspyHf::Stream, &AirspyHf::Sweep});
+    drivers.push_back({"airspyhf", "Airspy HF+", &AirspyHf::Enumerate, &AirspyHf::Stream, &AirspyHf::Sweep});
 #endif
 #ifdef JETSTREAM_LOADER_HACKRF_AVAILABLE
-    drivers.push_back({"hackrf", &HackRf::Enumerate, &HackRf::Stream, &HackRf::Sweep});
+    drivers.push_back({"hackrf", "HackRF", &HackRf::Enumerate, &HackRf::Stream, &HackRf::Sweep});
 #endif
 #ifdef JETSTREAM_LOADER_LIMESUITE_AVAILABLE
-    drivers.push_back({"limesdr", &LimeSdr::Enumerate, &LimeSdr::Stream, &LimeSdr::Sweep});
+    drivers.push_back({"limesdr", "LimeSDR", &LimeSdr::Enumerate, &LimeSdr::Stream, &LimeSdr::Sweep});
 #endif
 #ifdef JETSTREAM_LOADER_BLADERF_AVAILABLE
-    drivers.push_back({"bladerf", &BladeRf::Enumerate, &BladeRf::Stream, &BladeRf::Sweep});
+    drivers.push_back({"bladerf", "bladeRF", &BladeRf::Enumerate, &BladeRf::Stream, &BladeRf::Sweep});
 #endif
 #ifdef JETSTREAM_LOADER_PLUTOSDR_AVAILABLE
-    drivers.push_back({"plutosdr", &PlutoSdr::Enumerate, &PlutoSdr::Stream, &PlutoSdr::Sweep});
+    drivers.push_back({"plutosdr", "PlutoSDR", &PlutoSdr::Enumerate, &PlutoSdr::Stream, &PlutoSdr::Sweep});
 #endif
 #ifdef JETSTREAM_LOADER_BIRRIASDR_AVAILABLE
-    drivers.push_back({"birriasdr", &BirriaSdr::Enumerate, &BirriaSdr::Stream, &BirriaSdr::Sweep});
+    drivers.push_back({"birriasdr", "BirriaSDR", &BirriaSdr::Enumerate, &BirriaSdr::Stream, &BirriaSdr::Sweep});
 #endif
 #if !defined(JST_OS_BROWSER) && !defined(JST_OS_IOS) && !defined(JST_OS_ANDROID)
-    drivers.push_back({"soapy", &SoapySdr::Enumerate, &SoapySdr::Stream, &SoapySdr::Sweep});
+    drivers.push_back({"soapy", "SoapySDR", &SoapySdr::Enumerate, &SoapySdr::Stream, &SoapySdr::Sweep});
 #endif
     return drivers;
 }
@@ -126,6 +126,10 @@ std::vector<Device::Info> Enumerate(const std::vector<Device::Driver>& drivers) 
         try {
             for (auto& info : driver.enumerate()) {
                 info.driver = driver.name;
+                info.driverLabel = driver.label.empty() ? driver.name : driver.label;
+                if (info.name.empty()) {
+                    info.name = info.label.empty() ? driver.name : info.label;
+                }
                 devices.push_back(std::move(info));
             }
         } catch (const std::exception& e) {
@@ -334,6 +338,28 @@ Device::Labels Device::Label(const std::vector<Info>& devices) {
     return labeled;
 }
 
+std::optional<Device::Info> Device::Find(const std::string& selector) {
+    const auto selection = Selection::Parse(selector);
+    if (!selection) {
+        return std::nullopt;
+    }
+    for (const auto& info : List(false, true)) {
+        if (selection->matches(info)) {
+            return info;
+        }
+    }
+    return std::nullopt;
+}
+
+std::string Device::DriverLabel(const std::string& driver) {
+    for (const auto& entry : Drivers()) {
+        if (entry.name == driver) {
+            return entry.label.empty() ? entry.name : entry.label;
+        }
+    }
+    return driver;
+}
+
 std::optional<Device::Capabilities> Device::Cached(const std::string& selector) {
     auto& cache = Cache();
     std::lock_guard lock(cache.mutex);
@@ -358,10 +384,8 @@ bool Device::SupportsBiasTee(const std::string& selector) {
     if (const auto capabilities = Cached(selector)) {
         return capabilities->biasTee;
     }
-    for (const auto& info : List(false, true)) {
-        if (info.selector() == selector) {
-            return info.biasTee;
-        }
+    if (const auto info = Find(selector)) {
+        return info->biasTee;
     }
     return true;
 }
@@ -370,14 +394,8 @@ U64 Device::ReceiveChannels(const std::string& selector) {
     if (const auto capabilities = Cached(selector)) {
         return capabilities->receiveChannels;
     }
-    const auto selection = Selection::Parse(selector);
-    if (!selection) {
-        return 1;
-    }
-    for (const auto& info : List(false, true)) {
-        if (selection->matches(info)) {
-            return info.receiveChannels;
-        }
+    if (const auto info = Find(selector)) {
+        return info->receiveChannels;
     }
     return 1;
 }

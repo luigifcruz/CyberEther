@@ -82,8 +82,7 @@ struct Window : public Block::Config {
         "## See Also\n"
         "\n"
         "- **Multiply** applies the window to the signal.\n"
-        "- **Invert** turns it into a window that also centers the FFT.\n"
-        "- **Spectrum Engine** windows and transforms in one block."
+        "- **Invert** turns it into a window that also centers the FFT."
     );
 };
 

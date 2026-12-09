@@ -13,9 +13,12 @@ struct FileReader : public Module::Config {
     U64 batchSize = 8192;
     bool loop = true;
     bool playing = true;
+    F32 startPosition = 0.0f;
+    F32 endPosition = 1.0f;
 
     JST_MODULE_TYPE(file_reader);
-    JST_MODULE_PARAMS(filepath, fileFormat, dataType, batchSize, loop, playing);
+    JST_MODULE_PARAMS(filepath, fileFormat, dataType, batchSize, loop, playing,
+                      startPosition, endPosition);
 };
 
 }  // namespace Jetstream::Modules

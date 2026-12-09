@@ -105,6 +105,7 @@ Inside `Block::Impl`, use these helpers to build modules and declare the node in
 | `moduleBindConfigEdit(module, moduleKey, blockKey)` | Allows an interactive child module to propose edits to a block config field (see [Module-Originated Configuration Edits](/docs/module-contract#module-originated-configuration-edits)). |
 | `notice<T>(key, default)` | Reads a value a child module reported with `notifyBlock`, in `configure()` or `create()` (see [Module Notifications](/docs/module-contract#module-notifications)). |
 | `defineInterfaceConfig()` / `defineInterfaceMetric()` | Declares editable controls and live readouts (see [Block Metrics](/docs/metadata#block-metrics)). |
+| `defineInterfaceAction()` | Declares a one-time command that runs a handler without changing the config (see [Actions](#actions)). |
 | `updateInterfaceConfigFormat(key, format)` | Refines a control's format once runtime state exists (for example, dropdown options reported by a hardware module). Declare a placeholder format in `define()`, then update it from a shared helper called in `create()` and `reconfigure()`. |
 | `environment()`, `view()`, `scheduler()`, `render()` | Accesses the flowgraph environment, metrics view, scheduler, and render window. |
 
@@ -144,6 +145,19 @@ JST_CHECK(defineInterfaceConfig("mode", "Mode", "Select a processing mode.", {
 Any config control except editor fields (`markdown`, `python`, `python-console`, `samurai`) also accepts an optional boolean `advanced` flag to group less common parameters under the block's **Advanced** section.
 
 A `dropdown` can also take its options at runtime. Pass an options provider as the last argument of `defineInterfaceConfig`, a function that returns the current `options` sequence of label/value maps. Such a dropdown may leave `options` out of its format. The view calls the provider every time it snapshots the block and replaces any declared `options` with whatever it returns, even an empty sequence, so a declared list is only what readers see where the provider is not called. The provider must not throw, must be safe to call from several threads at once, and must return valid label/value maps, since its result is not validated again. Keep it cheap: cache the list and rebuild it only when its source changes, since snapshots run on every frame. A live dropdown cannot be changed into another control with `updateInterfaceConfigFormat`.
+
+### Actions
+
+An action is a command that runs once without being stored in the config. It is not saved with the flowgraph and does not enter the undo history. Declare it in `define()` with a handler that receives a `Parser::Map` of arguments.
+
+```cpp
+JST_CHECK(defineInterfaceAction("reset", "Reset", "Clear the accumulated state.", {{"type", "hidden"}},
+    [this](const Parser::Map&) -> Result {
+        return moduleImpl->reset();
+    }));
+```
+
+Calling `Flowgraph::blockInvoke(block, action, args)` runs the handler while holding the flowgraph mutation lock, so the block cannot be rebuilt under it. Actions only run on created blocks that are not frozen, and a handler must not edit the flowgraph itself. The handler should hand the request to its module (for example through an atomic) and return right away, letting the module apply it on its next cycle. It must not wait for that cycle, since compute may need the same lock before it runs. The only action type today is `hidden`, which has no control of its own in the node.
 
 ### Validation, Decoding, and Serialization Rules
 

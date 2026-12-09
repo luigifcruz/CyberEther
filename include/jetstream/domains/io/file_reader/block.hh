@@ -12,10 +12,13 @@ struct FileReader : public Block::Config {
     U64 batchSize = 8192;
     bool loop = true;
     bool playing = true;
+    F32 startPosition = 0.0f;
+    F32 endPosition = 1.0f;
 
     JST_BLOCK_TYPE(file_reader);
     JST_BLOCK_DOMAIN("IO");
-    JST_BLOCK_PARAMS(filepath, fileFormat, dataType, batchSize, loop, playing);
+    JST_BLOCK_PARAMS(filepath, fileFormat, dataType, batchSize, loop, playing,
+                     startPosition, endPosition);
     JST_BLOCK_DESCRIPTION(
         "File Reader",
         "Reads signal samples from a file.",
@@ -46,6 +49,9 @@ struct FileReader : public Block::Config {
         "\n"
         "| Setting | Default | Range | Effect |\n"
         "|---|---|---|---|\n"
+        "| **Playback** | Playing, Loop on, 0 to 100% | Play, pause, loop, seek, and "
+        "start/end bounds | Controls transport, scrubs position, and trims the active "
+        "playback window. Streams only support play and pause. |\n"
         "| **File Path** | Empty | An existing file or stream | File to read, or a "
         "stream such as `/dev/stdin` or `/dev/zero`. For SigMF, pick the .sigmf-meta or"
         " .sigmf-data file. A WAV file cannot be a stream. |\n"
@@ -58,19 +64,6 @@ struct FileReader : public Block::Config {
         "the file was written. Shown only when the file is read as Raw I/Q. |\n"
         "| **Samples** | 8,192 samples | 1 or more | Samples per output buffer, and the"
         " FFT size downstream. |\n"
-        "| **Loop** | On | On, Off | Restarts from the beginning at the end of the "
-        "file. Off repeats the last buffer from then on. Streams ignore it. |\n"
-        "| **Playing** | On | On, Off | Reads a new buffer every cycle. Off repeats the"
-        " current buffer and stops reading a stream. |\n"
-        "\n"
-        "## Readouts\n"
-        "\n"
-        "| Readout | Shows |\n"
-        "|---|---|\n"
-        "| **Position** | Share of the file read in the current pass, from 0 to 100%. "
-        "Data read so far from a stream, in B, KiB, MiB, or GiB. |\n"
-        "| **Throughput** | Smoothed read rate in MB/s. Keeps its last value while "
-        "paused. |\n"
         "\n"
         "## Recipes\n"
         "\n"
@@ -103,17 +96,17 @@ struct FileReader : public Block::Config {
         "of a File Writer. |\n"
         "| A .wav file starts each pass with a burst of noise | File Format is Raw I/Q,"
         " so the header is read as samples | Set File Format to WAV. |\n"
-        "| Views keep showing the same buffer | Playing is off, the file ended with "
-        "Loop off, or a stream ended or has no new data | Turn on Playing or Loop, or "
-        "feed the stream more data. |\n"
+        "| Views keep showing the same buffer | Playback is paused, the file ended with "
+        "loop off in Playback, or a stream ended or has no new data | Resume or enable "
+        "loop in Playback, or feed the stream more data. |\n"
         "\n"
         "## Under the Hood\n"
         "\n"
-        "Each cycle reads the next buffer from the file during the compute step, so a "
-        "slow disk slows the whole chain. A short read at the end of the file leaves "
-        "the rest of the buffer holding older samples. Streams are read without "
-        "blocking while a separate thread waits for new data, and their last buffer is "
-        "padded with zeros.\n"
+        "Each cycle reads the next buffer during the compute step, so a slow disk "
+        "slows the chain. Untrimmed end-of-file short reads keep older samples, while "
+        "trimmed and seek short reads pad with zeros. Streams read without blocking "
+        "while a separate thread waits for new data, padding their last buffer with "
+        "zeros.\n"
         "\n"
         "## See Also\n"
         "\n"

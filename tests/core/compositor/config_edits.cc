@@ -180,6 +180,59 @@ TEST_CASE("Config edit failures are acknowledged when command completion is disp
     REQUIRE(result == Result::ERROR);
 }
 
+TEST_CASE("Block action invocations enqueue on the async command path without undo history",
+          "[core][compositor][config][pending]") {
+    DefaultCompositorState state;
+    DefaultCompositorCallbacks callbacks;
+    std::function<Result()> command;
+    std::function<void(Result)> dispatch;
+    bool flowgraphEditCalled = false;
+    bool silentFlag = false;
+    callbacks.enqueueFlowgraphEdit = [&](FlowgraphEdit) {
+        flowgraphEditCalled = true;
+    };
+    callbacks.enqueueCommandWithCompletion = [&](std::function<Result()> fn,
+                                                 const bool silent,
+                                                 std::function<void(Result)> onComplete) {
+        command = std::move(fn);
+        silentFlag = silent;
+        dispatch = std::move(onComplete);
+    };
+    FlowgraphActions actions(state, callbacks);
+    bool completed = false;
+    Result result = Result::SUCCESS;
+    const MailInvokeBlockAction message{
+        .flowgraph = "graph",
+        .blockId = "missing",
+        .action = "seek",
+        .args = {{"position", 0.5f}},
+        .onComplete = [&](const Result value) {
+            completed = true;
+            result = value;
+        },
+    };
+    SECTION("block is unavailable") {
+        state.flowgraph.items["graph"] = std::make_shared<Flowgraph>();
+        REQUIRE(actions.handle(message) == Result::SUCCESS);
+        REQUIRE_FALSE(flowgraphEditCalled);
+        REQUIRE(silentFlag);
+        REQUIRE(command);
+        REQUIRE(dispatch);
+        REQUIRE_FALSE(completed);
+        const auto outcome = command();
+        REQUIRE(outcome == Result::ERROR);
+        REQUIRE_FALSE(completed);
+        dispatch(outcome);
+    }
+    SECTION("flowgraph is unavailable") {
+        REQUIRE(actions.handle(message) == Result::SUCCESS);
+        REQUIRE_FALSE(flowgraphEditCalled);
+        REQUIRE_FALSE(command);
+    }
+    REQUIRE(completed);
+    REQUIRE(result == Result::ERROR);
+}
+
 TEST_CASE("Inline and detached config copies share one draft until the committed value settles elsewhere",
           "[core][compositor][config][draft]") {
     DefaultCompositorState state;

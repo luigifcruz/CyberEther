@@ -68,12 +68,13 @@ TEST_CASE("Parser maps own initializer strings and preserve nested dropdown data
 TEST_CASE("Interface descriptors validate every control and internal metric",
           "[core][serialization][interface]") {
     for (const auto* type : {"bool", "int", "uint", "float", "range", "text", "multiline", "vector",
-                             "vector-inline", "filepicker", "filesave", "markdown", "python",
-                             "python-console", "samurai"}) {
+                             "vector-inline", "filepicker", "filesave", "markdown", "playback",
+                             "python", "python-console", "samurai"}) {
         CAPTURE(type);
         REQUIRE(Block::Interface::ValidateFormat({{"type", type}}) == Result::SUCCESS);
     }
     REQUIRE(Block::Interface::ValidateFormat({{"type", "tensor-config"}, {"index", 2}, {"source", "outputs"}}) == Result::SUCCESS);
+    REQUIRE(Block::Interface::ValidateActionFormat({{"type", "hidden"}}) == Result::SUCCESS);
     REQUIRE(Block::Interface::ValidateFormat({{"type", "tensor-config"}, {"index", 0}, {"source", "outputs"}, {"showDevice", false}}) == Result::SUCCESS);
     for (const auto* type : {"label", "progressbar", "table"}) {
         REQUIRE(Block::Interface::ValidateFormat({{"type", type}}, true) == Result::SUCCESS);
@@ -155,6 +156,13 @@ TEST_CASE("Malformed interface descriptors fail without throwing",
     };
     for (const auto& format : metrics) {
         REQUIRE(Block::Interface::ValidateFormat(format, true) == Result::ERROR);
+    }
+    const std::vector<Parser::Map> actions{
+        {}, {{"type", ""}}, {{"type", "button"}}, {{"type", "bool"}}, {{"type", 42}},
+        {{"type", "hidden"}, {"bound", std::numeric_limits<F64>::quiet_NaN()}},
+    };
+    for (const auto& format : actions) {
+        REQUIRE(Block::Interface::ValidateActionFormat(format) == Result::ERROR);
     }
 }
 

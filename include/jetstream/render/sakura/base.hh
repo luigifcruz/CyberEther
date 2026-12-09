@@ -84,9 +84,12 @@
 #include <jetstream/render/sakura/components/toast_layer.hh>
 #include <jetstream/render/sakura/components/voice.hh>
 
+#include <jetstream/render/sakura/components/node/audio_output.hh>
 #include <jetstream/render/sakura/components/node/bool_input.hh>
+#include <jetstream/render/sakura/components/node/channel_picker.hh>
 #include <jetstream/render/sakura/components/node/combo.hh>
 #include <jetstream/render/sakura/components/node/content_stack.hh>
+#include <jetstream/render/sakura/components/node/device_picker.hh>
 #include <jetstream/render/sakura/components/node/editor.hh>
 #include <jetstream/render/sakura/components/node/field.hh>
 #include <jetstream/render/sakura/components/node/field_grid.hh>
@@ -95,12 +98,18 @@
 #include <jetstream/render/sakura/components/node/input_row.hh>
 #include <jetstream/render/sakura/components/node/int_input.hh>
 #include <jetstream/render/sakura/components/node/label.hh>
+#include <jetstream/render/sakura/components/node/level_meter.hh>
 #include <jetstream/render/sakura/components/node/path_input.hh>
+#include <jetstream/render/sakura/components/node/playback.hh>
+#include <jetstream/render/sakura/components/node/recorder.hh>
+#include <jetstream/render/sakura/components/node/squelch.hh>
 #include <jetstream/render/sakura/components/node/progress_bar.hh>
 #include <jetstream/render/sakura/components/node/range_input.hh>
+#include <jetstream/render/sakura/components/node/stream_scope.hh>
 #include <jetstream/render/sakura/components/node/surface.hh>
 #include <jetstream/render/sakura/components/node/table.hh>
 #include <jetstream/render/sakura/components/node/text_input.hh>
+#include <jetstream/render/sakura/components/node/tuner.hh>
 #include <jetstream/render/sakura/components/node/uint_input.hh>
 
 #endif  // JETSTREAM_RENDER_SAKURA_BASE_HH

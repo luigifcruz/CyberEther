@@ -69,6 +69,7 @@ struct PhaseCorrectionImplSamurai : public PhaseCorrectionImpl,
 
     Result validate() final;
     Result create() final;
+    Result reconfigure() final;
     Result computeInitialize() override;
     Result computeSubmit(const Handle& handle) override;
     Result computeDeinitialize() override;
@@ -80,6 +81,8 @@ struct PhaseCorrectionImplSamurai : public PhaseCorrectionImpl,
     U64 batchStart = 0;
     Tensor increments;
     Samurai::SpecMap specs;
+
+    Result uploadIncrements();
 };
 
 template<DeviceType D>
@@ -129,20 +132,10 @@ Result PhaseCorrectionImplSamurai<D>::create() {
         }
     }
 
-    Tensor incrementsCpu;
-    JST_CHECK(incrementsCpu.create(DeviceType::CPU, DataType::F64, {channelCount}));
-    auto* incrementsData = incrementsCpu.data<F64>();
-    for (U64 channel = 0; channel < channelCount; ++channel) {
-        const F64 increment = channelPhaseIncrements.empty()
-            ? phaseIncrement
-            : channelPhaseIncrements[channel];
-        incrementsData[channel] = std::remainder(increment, 2.0 * JST_PI);
-    }
-
     Buffer::Config tableConfig{};
     tableConfig.residency = Residency::Shared;
     JST_CHECK(increments.create(input.device(), DataType::F64, {channelCount}, tableConfig));
-    JST_CHECK(increments.copyFrom(incrementsCpu));
+    JST_CHECK(uploadIncrements());
     batchStart = 0;
 
     specs = {
@@ -156,6 +149,27 @@ Result PhaseCorrectionImplSamurai<D>::create() {
         {"SHAPE", std::vector<U64>(output.shape().begin(), output.shape().end())},
         {"STRIDE_IN", std::vector<U64>(input.stride().begin(), input.stride().end())},
     };
+
+    return Result::SUCCESS;
+}
+
+template<DeviceType D>
+Result PhaseCorrectionImplSamurai<D>::reconfigure() {
+    JST_CHECK(PhaseCorrectionImpl::reconfigure());
+
+    return uploadIncrements();
+}
+
+template<DeviceType D>
+Result PhaseCorrectionImplSamurai<D>::uploadIncrements() {
+    Tensor incrementsCpu;
+    JST_CHECK(incrementsCpu.create(DeviceType::CPU, DataType::F64, {channelCount}));
+    auto* incrementsData = incrementsCpu.data<F64>();
+    for (U64 channel = 0; channel < channelCount; ++channel) {
+        const F64 increment = channelPhaseIncrements[channel];
+        incrementsData[channel] = std::remainder(increment, 2.0 * JST_PI);
+    }
+    JST_CHECK(increments.copyFrom(incrementsCpu));
 
     return Result::SUCCESS;
 }

@@ -40,7 +40,6 @@ class JETSTREAM_API FileWriterFormat {
     virtual Result track(const Tensor& input, U64 sampleIndex);
     virtual Result finish(std::ofstream& file, U64 dataBytes);
 
- protected:
     static std::optional<F64> NumericAttribute(const Tensor& tensor, const std::string& key);
 };
 

@@ -44,6 +44,8 @@ struct JETSTREAM_API Device {
         std::string driver;
         std::string serial;
         std::string label;
+        std::string name;
+        std::string driverLabel;
         bool biasTee = true;
         U64 receiveChannels = 1;
         bool secondary = false;
@@ -122,6 +124,7 @@ struct JETSTREAM_API Device {
 
     struct Driver {
         std::string name;
+        std::string label;
         std::function<std::vector<Info>()> enumerate;
         std::function<Result(const Info& info, std::unique_ptr<Stream>& stream)> stream;
         std::function<Result(const Info& info, std::unique_ptr<Sweep>& sweep)> sweep;
@@ -136,6 +139,8 @@ struct JETSTREAM_API Device {
     static std::vector<Info> List(bool refresh = false, bool includeSecondary = false);
     static void ClearCache();
     static Labels Label(const std::vector<Info>& devices);
+    static std::optional<Info> Find(const std::string& selector);
+    static std::string DriverLabel(const std::string& driver);
     static std::optional<Capabilities> Cached(const std::string& selector);
     static bool SupportsBiasTee(const std::string& selector);
     static bool SupportsBandwidth(const std::string& selector);

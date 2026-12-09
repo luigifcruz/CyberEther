@@ -59,6 +59,7 @@ std::vector<Device::Info> PlutoSdr::Enumerate() {
         devices.push_back({
             .serial = board.serial,
             .label = jst::fmt::format("PlutoSDR ({})", board.serial),
+            .name = "PlutoSDR",
             .biasTee = false,
         });
     }

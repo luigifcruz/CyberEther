@@ -24,36 +24,26 @@ Result SquelchImpl::define() {
     JST_CHECK(defineInterfaceInput("signal", "Input", "Signal to be gated by squelch."));
     JST_CHECK(defineInterfaceOutput("signal", "Output", "Input signal passed through while squelch is open."));
 
-    JST_CHECK(defineInterfaceMetric("state",
-                                    "Squelch",
-                                    "Whether the squelch is currently open or closed.",
-                                    {{"type", "label"}},
-        [this]() -> std::any {
-            const auto passing = moduleReadout<bool>("squelch", "passing");
-            if (!passing) {
-                return std::string("Closed");
-            }
-
-            return std::string(*passing ? "Open" : "Closed");
-        }));
-
-    JST_CHECK(defineInterfaceMetric("amplitude",
-                                    "Signal Level",
-                                    "How strong the incoming signal is right now.",
-                                    {{"type", "label"}},
-        [this]() -> std::any {
-            const auto amplitude = moduleReadout<F32>("squelch", "amplitude");
-            if (!amplitude) {
-                return std::string("0.000");
-            }
-
-            return jst::fmt::format("{:.2f}", *amplitude);
-        }));
-
     JST_CHECK(defineInterfaceConfig("threshold",
-                                    "Threshold",
+                                    "Squelch",
                                     "Minimum signal level needed to open the squelch.",
-                                    {{"type", "float"}, {"precision", 3}}));
+                                    {{"type", "squelch"}}));
+
+    JST_CHECK(defineInterfaceMetric("squelchState",
+                                    "Squelch State",
+                                    "Whether the squelch is open and how strong the incoming signal is.",
+                                    {{"type", "squelch-state"}, {"visibility", "internal"}},
+        [this]() -> std::any {
+            Parser::Map state;
+            const auto passing = moduleReadout<bool>("squelch", "passing");
+            const auto amplitude = moduleReadout<F32>("squelch", "amplitude");
+            if (!passing || !amplitude) {
+                return state;
+            }
+            state["open"] = *passing;
+            state["level"] = *amplitude;
+            return state;
+        }));
 
     return Result::SUCCESS;
 }

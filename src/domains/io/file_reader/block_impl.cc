@@ -6,23 +6,6 @@
 
 namespace Jetstream::Blocks {
 
-namespace {
-
-std::string FormatBytes(const U64 bytes) {
-    if (bytes < 1024) {
-        return std::to_string(bytes) + " B";
-    }
-    if (bytes < 1024 * 1024) {
-        return std::to_string(bytes / 1024) + " KiB";
-    }
-    if (bytes < 1024 * 1024 * 1024) {
-        return std::to_string(bytes / (1024 * 1024)) + " MiB";
-    }
-    return std::to_string(bytes / (1024 * 1024 * 1024)) + " GiB";
-}
-
-}  // namespace
-
 struct FileReaderImpl : public Block::Impl, public DynamicConfig<Blocks::FileReader> {
     Result configure() override;
     Result define() override;
@@ -39,6 +22,8 @@ Result FileReaderImpl::configure() {
     moduleConfig->batchSize = batchSize;
     moduleConfig->loop = loop;
     moduleConfig->playing = playing;
+    moduleConfig->startPosition = startPosition;
+    moduleConfig->endPosition = endPosition;
 
     return Result::SUCCESS;
 }
@@ -48,6 +33,32 @@ Result FileReaderImpl::define() {
     JST_CHECK(defineInterfaceOutput("signal",
                                     "Output",
                                     "The output buffer containing samples read from the file."));
+
+    JST_CHECK(defineInterfaceConfig("playback",
+                                    "Playback",
+                                    "Play, pause, loop, scrub the position, and set playback bounds.",
+                                    {{"type", "playback"}}));
+
+    JST_CHECK(defineInterfaceAction("seek",
+                                    "Seek",
+                                    "Move playback to a normalized position within the active bounds.",
+                                    {{"type", "hidden"}},
+        [this](const Parser::Map& args) -> Result {
+            const auto module = moduleHandle("file_reader");
+            auto* impl = module ? module->getImpl<Modules::FileReaderImpl>() : nullptr;
+            if (!impl) {
+                JST_ERROR("[BLOCK_FILE_READER] Playback is not ready.");
+                return Result::ERROR;
+            }
+            if (!args.contains("position")) {
+                JST_ERROR("[BLOCK_FILE_READER] Seek action requires a numeric 'position' argument.");
+                return Result::ERROR;
+            }
+            F32 target = 0.0f;
+            JST_CHECK(Parser::Deserialize(args, "position", target));
+
+            return impl->seek(target);
+        }));
 
     JST_CHECK(defineInterfaceConfig("filepath",
                                     "File Path",
@@ -81,41 +92,43 @@ Result FileReaderImpl::define() {
                                     "Samples read per cycle and the FFT size downstream.",
                                     {{"type", "uint"}, {"unit", "samples"}}));
 
-    JST_CHECK(defineInterfaceConfig("loop",
-                                    "Loop",
-                                    "Whether to loop back to the start when reaching the end of the file.",
-                                    {{"type", "bool"}}));
-
-    JST_CHECK(defineInterfaceConfig("playing",
-                                    "Playing",
-                                    "Start or stop reading from the file.",
-                                    {{"type", "bool"}}));
-
-    JST_CHECK(defineInterfaceMetric("progress",
-                                    "Position",
-                                    "Current file position, or the data read so far from a stream.",
-                                    {{"type", "progressbar"}},
+    JST_CHECK(defineInterfaceMetric("playbackState",
+                                    "Playback State",
+                                    "Current playback progress, size, and timing state.",
+                                    {{"type", "playback-state"}, {"visibility", "internal"}},
         [this]() -> std::any {
+            Parser::Map state;
+            const auto loaded = moduleReadout<bool>("file_reader", "loaded");
             const auto streaming = moduleReadout<bool>("file_reader", "streaming");
-            const auto position = moduleReadout<U64>("file_reader", "currentPosition");
-            const auto size = moduleReadout<U64>("file_reader", "fileSize");
-            if (!streaming || !position || !size) {
-                return std::pair<std::string, F32>{"0.0%", 0.0f};
+            const auto seekApplied = moduleReadout<U64>("file_reader", "seekApplied");
+            const auto fileSize = moduleReadout<U64>("file_reader", "fileSize");
+            const auto currentPosition = moduleReadout<U64>("file_reader", "currentPosition");
+            const auto sampleRate = moduleReadout<F32>("file_reader", "sampleRate");
+            const auto sampleSize = moduleReadout<U64>("file_reader", "sampleSize");
+            const auto throughput = moduleReadout<F32>("file_reader", "throughput");
+            if (!loaded || !streaming || !seekApplied || !fileSize || !currentPosition || !sampleRate ||
+                !sampleSize || !throughput) {
+                return state;
             }
-            if (*streaming) {
-                return std::pair<std::string, F32>{FormatBytes(*position), 0.0f};
-            }
-            if (*size == 0) {
-                return std::pair<std::string, F32>{"0.0%", 0.0f};
-            }
-            const F32 progress = static_cast<F32>(*position) / static_cast<F32>(*size);
-            return std::pair<std::string, F32>{jst::fmt::format("{:.0f}%", progress * 100.0f), progress};
+            const F32 progress = (!*streaming && *fileSize > 0)
+                                     ? static_cast<F32>(*currentPosition) / static_cast<F32>(*fileSize)
+                                     : 0.0f;
+            state["loaded"] = *loaded;
+            state["streaming"] = *streaming;
+            state["seekApplied"] = *seekApplied;
+            state["progress"] = progress;
+            state["fileSize"] = *fileSize;
+            state["currentPosition"] = *currentPosition;
+            state["sampleRate"] = *sampleRate;
+            state["sampleSize"] = *sampleSize;
+            state["throughput"] = *throughput;
+            return state;
         }));
 
     JST_CHECK(defineInterfaceMetric("throughput",
                                     "Throughput",
                                     "Smoothed recent read rate.",
-                                    {{"type", "label"}},
+                                    {{"type", "label"}, {"visibility", "internal"}},
         [this]() -> std::any {
             const auto throughput = moduleReadout<F32>("file_reader", "throughput");
             if (!throughput) {

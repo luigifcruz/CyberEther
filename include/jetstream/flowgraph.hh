@@ -102,6 +102,9 @@ class JETSTREAM_API Flowgraph {
                          const ProviderType& provider);
     Result blockConfig(const std::string name,
                        Parser::Map& config) const;
+    Result blockInvoke(const std::string name,
+                       const std::string& action,
+                       const Parser::Map& args);
 
     Result importFromFile(const std::string& path);
     Result importFromBlob(const std::vector<char>& blob);

@@ -22,6 +22,8 @@ namespace Jetstream::Modules {
 
 namespace {
 
+constexpr F32 kPeakDecaySeconds = 0.05f;
+
 bool DeriveBufferSizes(const U64 inputFrameCount,
                        const U32 channelCount,
                        const U32 inputSampleRate,
@@ -79,6 +81,7 @@ struct AudioImpl::Impl {
     ma_resampler resamplerCtx;
     bool resamplerInitialized = false;
     Tools::CircularBuffer<F32>* circularBuffer = nullptr;
+    Meter* meter = nullptr;
 
     using RemoteAudio = Instance::Remote::Audio;
     static constexpr U64 RemoteChunkFrames = 256;
@@ -189,16 +192,33 @@ std::vector<std::pair<ma_device_id, std::string>> AudioImpl::Impl::GetAvailableD
 void AudioImpl::Impl::callback(ma_device* pDevice, void* pOutput, const void*,
                                ma_uint32 frameCount) {
     auto* impl = reinterpret_cast<Impl*>(pDevice->pUserData);
-    const U64 sampleCount = static_cast<U64>(frameCount) *
-                            pDevice->playback.channels;
+    const U32 channels = pDevice->playback.channels;
+    const U64 sampleCount = static_cast<U64>(frameCount) * channels;
 
+    Levels levels;
+    levels.channels = std::min<U32>(channels, 2);
     if (impl->circularBuffer->size() >= sampleCount) {
         (void)impl->circularBuffer->pop(
             reinterpret_cast<F32*>(pOutput), sampleCount);
+        const auto* samples = reinterpret_cast<const F32*>(pOutput);
+        const F32 gain = impl->remoteGain.load();
+        const F32 decay = std::exp(-static_cast<F32>(frameCount) /
+                                   (static_cast<F32>(pDevice->sampleRate) * kPeakDecaySeconds));
+        for (U32 c = 0; c < levels.channels; ++c) {
+            F32 energy = 0.0f;
+            F32 peak = 0.0f;
+            for (U64 f = 0; f < frameCount; ++f) {
+                const F32 sample = samples[f * channels + c];
+                peak = std::max(peak, std::abs(sample));
+                energy += sample * sample;
+            }
+            levels.level[c] = frameCount > 0 ? std::sqrt(energy / static_cast<F32>(frameCount)) * gain : 0.0f;
+            levels.peak[c] = std::max(peak * gain, impl->meter->peak[c].get() * decay);
+        }
     }
+    impl->meter->publish(levels);
 
-    impl->forwardRemote(reinterpret_cast<const F32*>(pOutput), frameCount,
-                        pDevice->playback.channels);
+    impl->forwardRemote(reinterpret_cast<const F32*>(pOutput), frameCount, channels);
 }
 
 Result AudioImpl::Impl::createRemote(const U32 channels, const U32 sampleRate) {
@@ -462,6 +482,7 @@ Result AudioImpl::create() {
     pimpl->deviceConfig.dataCallback = Impl::callback;
     pimpl->deviceConfig.pUserData = pimpl.get();
     pimpl->circularBuffer = &circularBuffer;
+    pimpl->meter = &meter;
 
     ma_result deviceResult = ma_device_init(nullptr, &pimpl->deviceConfig, &pimpl->deviceCtx);
 
@@ -539,6 +560,7 @@ Result AudioImpl::destroy() {
         }
         pimpl.reset();
     }
+    meter.publish(Levels{});
 
     return Result::SUCCESS;
 }
@@ -566,6 +588,28 @@ Result AudioImpl::reconfigure() {
 
 const std::string& AudioImpl::getDeviceName() const {
     return resolvedDeviceName;
+}
+
+void AudioImpl::Meter::publish(const Levels& levels) {
+    channels.publish(levels.channels);
+    for (U64 c = 0; c < 2; ++c) {
+        level[c].publish(levels.level[c]);
+        peak[c].publish(levels.peak[c]);
+    }
+}
+
+AudioImpl::Levels AudioImpl::Meter::get() const {
+    Levels levels;
+    levels.channels = channels.get();
+    for (U64 c = 0; c < 2; ++c) {
+        levels.level[c] = level[c].get();
+        levels.peak[c] = peak[c].get();
+    }
+    return levels;
+}
+
+AudioImpl::Levels AudioImpl::getLevels() const {
+    return meter.get();
 }
 
 Result AudioImpl::resample() {

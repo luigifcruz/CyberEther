@@ -26,13 +26,14 @@ void FlowgraphDetachedSurface::update(Config config) {
         fields.push_back(std::make_unique<FlowgraphConfigFieldInstance>());
     }
     std::vector<Sakura::NodeFieldGrid::Item> items;
-    items.reserve(fields.size());
     for (U64 i = 0; i < fields.size(); ++i) {
         fields[i]->update(this->config.configFields[i]);
-        items.push_back({
-            .child = &fields[i]->component(),
-            .fullWidth = !fields[i]->isSimple(),
-        });
+        for (auto* cell : fields[i]->cells()) {
+            items.push_back({
+                .child = cell,
+                .fullWidth = !fields[i]->isSimple(),
+            });
+        }
     }
     fieldGrid.update({
         .id = this->config.id + "FieldGrid",

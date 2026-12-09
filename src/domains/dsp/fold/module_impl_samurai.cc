@@ -4,6 +4,7 @@
 #include <jetstream/runtime_context_samurai.hh>
 #include <jetstream/scheduler_context.hh>
 
+#include <algorithm>
 #include <limits>
 #include <vector>
 
@@ -103,6 +104,7 @@ struct FoldImplSamurai : public FoldImpl,
 
     Result validate() final;
     Result create() final;
+    Result reconfigure() final;
     Result computeInitialize() override;
     Result computeSubmit(const Handle& handle) override;
     Result computeDeinitialize() override;
@@ -111,6 +113,8 @@ struct FoldImplSamurai : public FoldImpl,
     bool kernelCreated = false;
     Tensor channelOffsetsTensor;
     Samurai::SpecMap specs;
+
+    Result uploadOffsets();
 };
 
 template<DeviceType D>
@@ -160,21 +164,11 @@ Result FoldImplSamurai<D>::create() {
     }
 
     const bool hasChannelOffsets = !channelOffsets.empty();
-    Tensor hostOffsets;
-    if (hasChannelOffsets) {
-        JST_CHECK(hostOffsets.create(DeviceType::CPU, DataType::U64, {channelOffsets.size()}));
-        for (U64 i = 0; i < channelOffsets.size(); ++i) {
-            hostOffsets.at<U64>(i) = channelOffsets[i] % axisSize;
-        }
-    } else {
-        JST_CHECK(hostOffsets.create(DeviceType::CPU, DataType::U64, {1}));
-        hostOffsets.at<U64>(0) = 0;
-    }
     Buffer::Config offsetsConfig{};
     offsetsConfig.residency = Residency::Shared;
     JST_CHECK(channelOffsetsTensor.create(input.device(), DataType::U64,
-                                          hostOffsets.shape(), offsetsConfig));
-    JST_CHECK(channelOffsetsTensor.copyFrom(hostOffsets));
+                                          {std::max<U64>(channelOffsets.size(), 1)}, offsetsConfig));
+    JST_CHECK(uploadOffsets());
 
     specs = {
         {"OUT_N", output.size()},
@@ -192,6 +186,30 @@ Result FoldImplSamurai<D>::create() {
         {"IN_STRIDES", std::move(inStrides)},
         {"OUT_STRIDES", std::move(outStrides)},
     };
+
+    return Result::SUCCESS;
+}
+
+template<DeviceType D>
+Result FoldImplSamurai<D>::reconfigure() {
+    JST_CHECK(FoldImpl::reconfigure());
+
+    return uploadOffsets();
+}
+
+template<DeviceType D>
+Result FoldImplSamurai<D>::uploadOffsets() {
+    const U64 axisSize = input.shape(resolvedAxis);
+    Tensor hostOffsets;
+    JST_CHECK(hostOffsets.create(DeviceType::CPU, DataType::U64, channelOffsetsTensor.shape()));
+    if (channelOffsets.empty()) {
+        hostOffsets.at<U64>(0) = 0;
+    } else {
+        for (U64 i = 0; i < channelOffsets.size(); ++i) {
+            hostOffsets.at<U64>(i) = channelOffsets[i] % axisSize;
+        }
+    }
+    JST_CHECK(channelOffsetsTensor.copyFrom(hostOffsets));
 
     return Result::SUCCESS;
 }

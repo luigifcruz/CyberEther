@@ -1,8 +1,11 @@
 #include "module_impl.hh"
 
 #include <algorithm>
+#include <cmath>
 
 #include "jetstream/platform.hh"
+#include <jetstream/memory/attributes.hh>
+#include <jetstream/memory/axis.hh>
 
 namespace Jetstream::Modules {
 
@@ -35,8 +38,12 @@ Result FileWriterImpl::validate() {
 Result FileWriterImpl::define() {
     JST_CHECK(defineInterfaceInput("buffer"));
 
+    JST_CHECK(defineReadout("active", [this]() -> std::any { return active.get(); }));
     JST_CHECK(defineReadout("bytesWritten", [this]() -> std::any { return bytesWritten.get(); }));
+    JST_CHECK(defineReadout("dataBytes", [this]() -> std::any { return dataBytes.get(); }));
     JST_CHECK(defineReadout("throughput", [this]() -> std::any { return throughputMBs.get(); }));
+    JST_CHECK(defineReadout("sampleRate", [this]() -> std::any { return sampleRate.get(); }));
+    JST_CHECK(defineReadout("sampleSize", [this]() -> std::any { return sampleSize.get(); }));
 
     return Result::SUCCESS;
 }
@@ -44,6 +51,9 @@ Result FileWriterImpl::define() {
 Result FileWriterImpl::create() {
     bytesWritten.publish(0);
     throughputMBs.publish(0.0f);
+    dataBytes.publish(0);
+    active.publish(false);
+    publishSignalShape();
     filePath.clear();
     format = FileWriterFormat::Create(fileFormat);
     bytesSinceLastMeasurement = 0;
@@ -112,6 +122,10 @@ Result FileWriterImpl::openRecording() {
         return result;
     }
 
+    dataBytes.publish(0);
+    publishSignalShape();
+    active.publish(true);
+
     JST_INFO("[MODULE_FILE_WRITER] Opened '{}' for writing.", dataPath);
 
     return Result::SUCCESS;
@@ -172,8 +186,32 @@ void FileWriterImpl::closeRecording() {
         }
     }
 
+    active.publish(false);
     throughputMBs.publish(0.0f);
     bytesSinceLastMeasurement = 0;
+}
+
+void FileWriterImpl::publishSignalShape() {
+    F32 rate = 0.0f;
+    U64 frameBytes = 0;
+    if (inputs().contains("buffer")) {
+        const auto& input = inputs().at("buffer").tensor;
+        if (input.validShape() && input.size() > 0) {
+            U64 instants = input.size();
+            SignalAxes axes;
+            if (input.hasAttribute(std::string(SampleAxisAttribute)) &&
+                ResolveSignalAxes(input, axes) == Result::SUCCESS && axes.sample) {
+                instants = input.shape(*axes.sample) * (axes.batch ? input.shape(*axes.batch) : 1);
+            }
+            frameBytes = instants > 0 ? input.sizeBytes() / instants : 0;
+            const auto value = FileWriterFormat::NumericAttribute(input, "sampleRate");
+            if (value && std::isfinite(*value) && *value > 0.0) {
+                rate = static_cast<F32>(*value);
+            }
+        }
+    }
+    sampleRate.publish(rate);
+    sampleSize.publish(frameBytes);
 }
 
 void FileWriterImpl::updateThroughput(const U64 deltaBytes) {

@@ -1,5 +1,7 @@
 #include "module_impl.hh"
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 
 #include "jetstream/memory/axis.hh"
@@ -51,6 +53,22 @@ Result FileReaderImpl::validate() {
         return Result::ERROR;
     }
 
+    if (!std::isfinite(config.startPosition) || config.startPosition < 0.0f || config.startPosition > 1.0f) {
+        JST_ERROR("[MODULE_FILE_READER] Start position ({}) must be between 0 and 1.", config.startPosition);
+        return Result::ERROR;
+    }
+
+    if (!std::isfinite(config.endPosition) || config.endPosition < 0.0f || config.endPosition > 1.0f) {
+        JST_ERROR("[MODULE_FILE_READER] End position ({}) must be between 0 and 1.", config.endPosition);
+        return Result::ERROR;
+    }
+
+    if (config.startPosition >= config.endPosition) {
+        JST_ERROR("[MODULE_FILE_READER] Start position ({}) must be less than end position ({}).",
+                  config.startPosition, config.endPosition);
+        return Result::ERROR;
+    }
+
     const DataType sizingType = format->describesSamples() ? DataType::CF64 : dataType;
     U64 outputSizeBytes = 0;
     if (!detail::CheckedMultiply(config.batchSize,
@@ -63,15 +81,20 @@ Result FileReaderImpl::validate() {
 
     validatedDataType = dataType;
     validatedOutputSizeBytes = outputSizeBytes;
+
     return Result::SUCCESS;
 }
 
 Result FileReaderImpl::define() {
     JST_CHECK(defineInterfaceOutput("signal"));
 
+    JST_CHECK(defineReadout("loaded", [this]() -> std::any { return loaded.load(); }));
     JST_CHECK(defineReadout("streaming", [this]() -> std::any { return streaming.load(); }));
+    JST_CHECK(defineReadout("seekApplied", [this]() -> std::any { return seekApplied.get(); }));
     JST_CHECK(defineReadout("currentPosition", [this]() -> std::any { return currentPosition.get(); }));
     JST_CHECK(defineReadout("fileSize", [this]() -> std::any { return fileSize.get(); }));
+    JST_CHECK(defineReadout("sampleRate", [this]() -> std::any { return sampleRate.get(); }));
+    JST_CHECK(defineReadout("sampleSize", [this]() -> std::any { return sampleSize.get(); }));
     JST_CHECK(defineReadout("throughput", [this]() -> std::any { return throughputMBs.get(); }));
 
     return Result::SUCCESS;
@@ -79,17 +102,24 @@ Result FileReaderImpl::define() {
 
 Result FileReaderImpl::create() {
     livePlaying = playing;
+    loaded = false;
+    pendingSeekPosition.store(-1.0f, std::memory_order_relaxed);
+    seekPreviewPending = false;
+    seekAlignedEnd = false;
+    displayedStartByte = 0;
+    displayedEndByte = 0;
+    hasDisplayedFrame = false;
     recording = {};
     recording.dataPath = Platform::PathFromUtf8(filepath);
     recording.dataType = validatedDataType;
     publishedFrequency.reset();
 
     const auto format = FileReaderFormat::Create(fileFormat, filepath);
-    Result loaded = Result::SUCCESS;
+    Result formatLoaded = Result::SUCCESS;
     if (!filepath.empty()) {
         auto header = recording;
-        loaded = format->load(filepath, header);
-        if (loaded == Result::SUCCESS) {
+        formatLoaded = format->load(filepath, header);
+        if (formatLoaded == Result::SUCCESS) {
             recording = std::move(header);
         }
     }
@@ -102,6 +132,8 @@ Result FileReaderImpl::create() {
     outputs()["signal"].produced(name(), "signal", buffer);
     fileSize.publish(0);
     currentPosition.publish(0);
+    sampleRate.publish(0.0f);
+    sampleSize.publish(buffer.elementSize());
     throughputMBs.publish(0.0f);
     bytesSinceLastMeasurement = 0;
     lastMeasurementTime = std::chrono::steady_clock::now();
@@ -111,11 +143,12 @@ Result FileReaderImpl::create() {
         return Result::INCOMPLETE;
     }
 
-    if (loaded != Result::SUCCESS) {
+    if (formatLoaded != Result::SUCCESS) {
         return Result::INCOMPLETE;
     }
 
     if (recording.sampleRate) {
+        sampleRate.publish(static_cast<F32>(*recording.sampleRate));
         JST_CHECK(buffer.setAttribute("sampleRate", static_cast<F32>(*recording.sampleRate)));
     }
     JST_CHECK(publishCapture(0));
@@ -162,7 +195,10 @@ Result FileReaderImpl::create() {
         JST_ERROR("[MODULE_FILE_READER] Failed to open '{}' for reading.", dataPath);
         return Result::INCOMPLETE;
     }
-    dataFile.seekg(static_cast<std::streamoff>(recording.headerBytes), std::ios::beg);
+    const U64 initialOffset = playbackByteBounds(fileSize.get()).first;
+    JST_CHECK(seekToOffset(initialOffset));
+    JST_CHECK(publishCapture(initialOffset / buffer.elementSize()));
+    loaded = true;
 
     JST_INFO("[MODULE_FILE_READER] Opened '{}' ({} bytes).", dataPath, fileSize.get());
 
@@ -180,6 +216,7 @@ Result FileReaderImpl::createStream() {
     streamFilled = 0;
     streamTotal = 0;
     streaming = true;
+    loaded = true;
     starved = false;
     ended = false;
     errored = false;
@@ -276,6 +313,13 @@ Result FileReaderImpl::destroy() {
     }
     stream.close();
     streaming = false;
+    loaded = false;
+    pendingSeekPosition.store(-1.0f, std::memory_order_relaxed);
+    seekPreviewPending = false;
+    seekAlignedEnd = false;
+    displayedStartByte = 0;
+    displayedEndByte = 0;
+    hasDisplayedFrame = false;
 
     if (dataFile.is_open()) {
         dataFile.close();
@@ -294,13 +338,149 @@ Result FileReaderImpl::reconfigure() {
         config.fileFormat == fileFormat &&
         config.dataType == dataType &&
         config.batchSize == batchSize) {
+        const bool boundsChanged = config.startPosition != startPosition ||
+                                   config.endPosition != endPosition;
+
         loop = config.loop;
         playing = config.playing;
         livePlaying = playing;
+        startPosition = config.startPosition;
+        endPosition = config.endPosition;
+
+        if (!streaming && dataFile.is_open() && boundsChanged) {
+            const U64 totalSize = fileSize.get();
+            const auto [startByte, endByte] = playbackByteBounds(totalSize);
+            const U64 currentOffset = currentPosition.get();
+            const bool cursorOutside = currentOffset < startByte || currentOffset > endByte;
+            if (cursorOutside) {
+                const U64 clampedOffset = std::clamp(currentOffset, startByte, endByte);
+                JST_CHECK(seekToOffset(clampedOffset));
+            }
+            const bool displayedOutside = hasDisplayedFrame &&
+                                          (displayedStartByte < startByte || displayedEndByte > endByte);
+            if (cursorOutside || currentOffset >= endByte || displayedOutside) {
+                seekPreviewPending = true;
+            }
+        }
+
         return Result::SUCCESS;
     }
 
     return Result::RECREATE;
+}
+
+Result FileReaderImpl::seek(const F32 normalized) {
+    if (!std::isfinite(normalized) || normalized < 0.0f || normalized > 1.0f) {
+        JST_ERROR("[MODULE_FILE_READER] Seek position ({}) must be between 0 and 1.", normalized);
+        return Result::ERROR;
+    }
+
+    if (streaming) {
+        JST_ERROR("[MODULE_FILE_READER] Seeking is not supported for streams.");
+        return Result::ERROR;
+    }
+
+    if (!loaded) {
+        JST_ERROR("[MODULE_FILE_READER] Cannot seek before a file is loaded.");
+        return Result::ERROR;
+    }
+
+    pendingSeekPosition.store(normalized, std::memory_order_release);
+
+    return Result::SUCCESS;
+}
+
+std::pair<U64, U64> FileReaderImpl::playbackByteBounds(const U64 totalSize) const {
+    const U64 sampleSize = buffer.elementSize();
+    if (totalSize == 0 || sampleSize == 0) {
+        return {0, 0};
+    }
+
+    const U64 totalSamples = totalSize / sampleSize;
+    if (totalSamples == 0) {
+        return {0, totalSize};
+    }
+
+    const F32 clampedStart = std::clamp(startPosition, 0.0f, 1.0f);
+    const F32 clampedEnd = std::clamp(endPosition, 0.0f, 1.0f);
+
+    U64 startSample = clampedStart <= 0.0f
+                          ? 0
+                          : static_cast<U64>(std::floor(static_cast<F64>(clampedStart) *
+                                                        static_cast<F64>(totalSamples)));
+    U64 endSample = clampedEnd >= 1.0f
+                        ? totalSamples
+                        : static_cast<U64>(std::ceil(static_cast<F64>(clampedEnd) *
+                                                     static_cast<F64>(totalSamples)));
+
+    startSample = std::min(startSample, totalSamples - 1);
+    endSample = std::clamp(endSample, startSample + 1, totalSamples);
+
+    const U64 startByte = startSample * sampleSize;
+    const U64 endByte = endSample == totalSamples ? totalSize : endSample * sampleSize;
+    return {startByte, endByte};
+}
+
+U64 FileReaderImpl::positionToByteOffset(const F32 normalized, const U64 totalSize) const {
+    const auto [startByte, endByte] = playbackByteBounds(totalSize);
+    const U64 sampleSize = buffer.elementSize();
+    if (totalSize == 0 || sampleSize == 0) {
+        return 0;
+    }
+
+    const U64 totalSamples = totalSize / sampleSize;
+    const F32 clamped = std::clamp(normalized, 0.0f, 1.0f);
+    const U64 targetSample = static_cast<U64>(std::floor(static_cast<F64>(clamped) *
+                                                         static_cast<F64>(totalSamples)));
+    const U64 targetByte = targetSample * sampleSize;
+    return std::clamp(targetByte, startByte, endByte);
+}
+
+Result FileReaderImpl::seekToOffset(const U64 offset, const bool publish) {
+    if (dataFile.is_open()) {
+        dataFile.clear();
+        dataFile.seekg(static_cast<std::streamoff>(recording.headerBytes + offset), std::ios::beg);
+        if (dataFile.fail()) {
+            JST_ERROR("[MODULE_FILE_READER] Failed to seek to byte offset {}.", offset);
+            return Result::ERROR;
+        }
+    }
+    if (publish) {
+        currentPosition.publish(offset);
+    }
+
+    return Result::SUCCESS;
+}
+
+Result FileReaderImpl::previewInWindow(const U64 startByte,
+                                       const U64 endByte,
+                                       const U64 cursorOffset) {
+    const U64 elementBytes = buffer.elementSize();
+    const U64 alignedEndByte = elementBytes > 0 ? (endByte / elementBytes) * elementBytes : endByte;
+    const U64 previewOffset = (cursorOffset >= alignedEndByte && elementBytes > 0 &&
+                               alignedEndByte >= startByte + elementBytes)
+                                  ? (alignedEndByte - elementBytes)
+                                  : std::min(cursorOffset, alignedEndByte);
+    const U64 remainingBytes = alignedEndByte > previewOffset ? (alignedEndByte - previewOffset) : 0;
+    if (remainingBytes > 0) {
+        const U64 actualBytesToRead = std::min(buffer.sizeBytes(), remainingBytes);
+        JST_CHECK(publishCapture(elementBytes > 0 ? previewOffset / elementBytes : 0));
+        JST_CHECK(seekToOffset(previewOffset, false));
+        dataFile.read(reinterpret_cast<char*>(buffer.data()),
+                      static_cast<std::streamsize>(actualBytesToRead));
+        const U64 actualBytesRead = static_cast<U64>(dataFile.gcount());
+        if (actualBytesRead < buffer.sizeBytes()) {
+            std::memset(static_cast<U8*>(buffer.data()) + actualBytesRead,
+                        0,
+                        buffer.sizeBytes() - actualBytesRead);
+        }
+        displayedStartByte = previewOffset;
+        displayedEndByte = previewOffset + actualBytesRead;
+        hasDisplayedFrame = actualBytesRead > 0;
+        JST_CHECK(seekToOffset(cursorOffset, false));
+    }
+
+    return Result::SUCCESS;
 }
 
 Result FileReaderImpl::publishCapture(const U64 sampleIndex) {

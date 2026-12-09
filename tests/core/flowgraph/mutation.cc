@@ -106,6 +106,41 @@ using namespace Jetstream;
 using namespace TestFlowgraph;
 
 TEST_CASE_METHOD(FlowgraphFixture,
+                 "Flowgraph block actions run their handler without touching the config",
+                 "[core][flowgraph][mutation][action]") {
+    syntheticActionCalls().clear();
+    REQUIRE(flowgraph->blockCreate("source", kSyntheticSourceType, {}, {}) == Result::SUCCESS);
+    Parser::Map before;
+    REQUIRE(flowgraph->blockConfig("source", before) == Result::SUCCESS);
+    const auto keys = GraphKeys(*flowgraph);
+
+    REQUIRE(flowgraph->blockInvoke("source", "record", {{"position", 0.5f}}) == Result::SUCCESS);
+    REQUIRE(syntheticActionCalls().size() == 1);
+    CHECK(Parser::Get<F32>(syntheticActionCalls().front(), "position") == 0.5f);
+    Parser::Map after;
+    REQUIRE(flowgraph->blockConfig("source", after) == Result::SUCCESS);
+    CHECK(after == before);
+    CHECK(GraphKeys(*flowgraph) == keys);
+
+    CHECK(flowgraph->blockInvoke("source", "record", {{"fail", true}}) == Result::ERROR);
+    CHECK(flowgraph->blockInvoke("source", "missing", {}) == Result::ERROR);
+    CHECK(flowgraph->blockInvoke("absent", "record", {}) == Result::ERROR);
+    CHECK(syntheticActionCalls().size() == 1);
+
+    REQUIRE(flowgraph->blockReconfigure("source", {{"value", 2.0f}}) == Result::SUCCESS);
+    REQUIRE(flowgraph->blockInvoke("source", "record", {}) == Result::SUCCESS);
+    CHECK(syntheticActionCalls().size() == 2);
+    RequireState(*flowgraph, "source", Block::State::Created);
+
+    REQUIRE(flowgraph->blockFreeze("source", true) == Result::SUCCESS);
+    CHECK(flowgraph->blockInvoke("source", "record", {}) == Result::ERROR);
+    REQUIRE(flowgraph->blockFreeze("source", false) == Result::SUCCESS);
+    REQUIRE(flowgraph->blockInvoke("source", "record", {}) == Result::SUCCESS);
+    CHECK(syntheticActionCalls().size() == 3);
+    syntheticActionCalls().clear();
+}
+
+TEST_CASE_METHOD(FlowgraphFixture,
                   "Flowgraph block names are validated before mutation",
                   "[core][flowgraph][mutation][name]") {
     REQUIRE(flowgraph->blockCreate("", kSyntheticSourceType, {}, {}) == Result::ERROR);

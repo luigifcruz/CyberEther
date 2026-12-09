@@ -49,6 +49,11 @@ Result FileWriterImpl::define() {
                                     "The input buffer containing samples "
                                     "to write to the file."));
 
+    JST_CHECK(defineInterfaceConfig("recording",
+                                    "Recording",
+                                    "Start or stop recording to the file.",
+                                    {{"type", "recording"}}));
+
     JST_CHECK(defineInterfaceConfig("filepath",
                                     "File Path",
                                     "Path to the output file. SigMF writes a .sigmf-data and a "
@@ -70,15 +75,34 @@ Result FileWriterImpl::define() {
                                     "already exists.",
                                     {{"type", "bool"}}));
 
-    JST_CHECK(defineInterfaceConfig("recording",
-                                    "Recording",
-                                    "Start or stop recording to the file.",
-                                    {{"type", "bool"}}));
+    JST_CHECK(defineInterfaceMetric("recordingState",
+                                    "Recording State",
+                                    "Current recording activity, size, rate, and timing state.",
+                                    {{"type", "recording-state"}, {"visibility", "internal"}},
+        [this]() -> std::any {
+            Parser::Map state;
+            const auto active = moduleReadout<bool>("file_writer", "active");
+            const auto bytesWritten = moduleReadout<U64>("file_writer", "bytesWritten");
+            const auto dataBytes = moduleReadout<U64>("file_writer", "dataBytes");
+            const auto throughput = moduleReadout<F32>("file_writer", "throughput");
+            const auto sampleRate = moduleReadout<F32>("file_writer", "sampleRate");
+            const auto sampleSize = moduleReadout<U64>("file_writer", "sampleSize");
+            if (!active || !bytesWritten || !dataBytes || !throughput || !sampleRate || !sampleSize) {
+                return state;
+            }
+            state["active"] = *active;
+            state["bytesWritten"] = *bytesWritten;
+            state["dataBytes"] = *dataBytes;
+            state["throughput"] = *throughput;
+            state["sampleRate"] = *sampleRate;
+            state["sampleSize"] = *sampleSize;
+            return state;
+        }));
 
     JST_CHECK(defineInterfaceMetric("fileSize",
                                     "File Size",
                                     "Current size of the output file on disk.",
-                                    {{"type", "label"}},
+                                    {{"type", "label"}, {"visibility", "internal"}},
         [this]() -> std::any {
             const auto bytesWritten = moduleReadout<U64>("file_writer", "bytesWritten");
             if (!bytesWritten) {
@@ -90,7 +114,7 @@ Result FileWriterImpl::define() {
     JST_CHECK(defineInterfaceMetric("throughput",
                                     "Throughput",
                                     "Smoothed recent write rate.",
-                                    {{"type", "label"}},
+                                    {{"type", "label"}, {"visibility", "internal"}},
         [this]() -> std::any {
             const auto throughput = moduleReadout<F32>("file_writer", "throughput");
             if (!throughput) {

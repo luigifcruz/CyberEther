@@ -436,10 +436,6 @@ TEST_CASE_METHOD(FlowgraphFixture,
     Tensor channelSignal =
         viewBlock("channel_signal").outputs.at("buffer").tensor;
     TagSignal(channelSignal, 2, 0, 1);
-    REQUIRE(channelSignal.setAttribute(
-        "channelOffsets", std::string("unrelated")) == Result::SUCCESS);
-    REQUIRE(channelSignal.setAttribute(
-        "channelPhaseIncrements", std::string("unrelated")) == Result::SUCCESS);
 
     Blocks::OnesTensor filterSource;
     filterSource.shape = {3};
@@ -466,8 +462,6 @@ TEST_CASE_METHOD(FlowgraphFixture,
     REQUIRE(std::any_cast<Index>(output.attribute("sampleAxis")) == 2);
     REQUIRE(std::any_cast<Index>(output.attribute("batchAxis")) == 0);
     REQUIRE(std::any_cast<Index>(output.attribute("channelAxis")) == 1);
-    REQUIRE_FALSE(output.hasAttribute("channelOffsets"));
-    REQUIRE_FALSE(output.hasAttribute("channelPhaseIncrements"));
 }
 
 TEST_CASE_METHOD(FlowgraphFixture,

@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <limits>
 #include <utility>
 
@@ -71,7 +73,25 @@ Result FileReaderImplNativeCpu::hasPendingCompute() {
 }
 
 Result FileReaderImplNativeCpu::computeSubmit() {
+    bool explicitSeek = false;
+    const F32 requestedSeek = pendingSeekPosition.exchange(-1.0f, std::memory_order_acq_rel);
+    if (!streaming && dataFile.is_open() && requestedSeek >= 0.0f) {
+        const U64 targetOffset = positionToByteOffset(requestedSeek, fileSize.get());
+        JST_CHECK(seekToOffset(targetOffset));
+        seekApplied.publish(seekApplied.get() + 1);
+        explicitSeek = true;
+        seekAlignedEnd = true;
+        seekPreviewPending = true;
+    }
+
     if (!livePlaying) {
+        if (!streaming && dataFile.is_open() && seekPreviewPending.exchange(false)) {
+            const U64 totalSize = fileSize.get();
+            const auto [startByte, endByte] = playbackByteBounds(totalSize);
+            const U64 cursorOffset = std::clamp(currentPosition.get(), startByte, endByte);
+            JST_CHECK(previewInWindow(startByte, endByte, cursorOffset));
+        }
+
         return (streaming && streamFilled != 0) ? Result::YIELD : Result::SUCCESS;
     }
 
@@ -85,25 +105,53 @@ Result FileReaderImplNativeCpu::computeSubmit() {
 
     const U64 bytesToRead = buffer.sizeBytes();
     const U64 totalSize = fileSize.get();
+    const auto [startByte, endByte] = playbackByteBounds(totalSize);
+    const bool trimmed = startByte > 0 || endByte < totalSize;
+    const U64 sampleSize = buffer.elementSize();
+    const U64 effectiveEndByte = (trimmed || explicitSeek || seekAlignedEnd) && sampleSize > 0
+                                     ? (endByte / sampleSize) * sampleSize
+                                     : endByte;
     U64 currentOffset = currentPosition.get();
-    U64 remainingBytes = totalSize - currentOffset;
 
+    if (currentOffset < startByte || currentOffset > effectiveEndByte) {
+        currentOffset = startByte;
+        JST_CHECK(seekToOffset(currentOffset));
+    }
+
+    U64 remainingBytes = effectiveEndByte - currentOffset;
     if (remainingBytes == 0) {
         if (loop) {
-            dataFile.seekg(static_cast<std::streamoff>(recording.headerBytes), std::ios::beg);
-            currentOffset = 0;
-            currentPosition.publish(currentOffset);
-            remainingBytes = totalSize;
+            seekPreviewPending = false;
+            currentOffset = startByte;
+            JST_CHECK(seekToOffset(currentOffset));
+            remainingBytes = effectiveEndByte - startByte;
+            if (remainingBytes == 0) {
+                return Result::SUCCESS;
+            }
         } else {
+            if (seekPreviewPending.exchange(false)) {
+                JST_CHECK(previewInWindow(startByte, effectiveEndByte, currentOffset));
+            }
             return Result::SUCCESS;
         }
     }
 
-    const U64 actualBytesToRead = std::min(bytesToRead, remainingBytes);
-    JST_CHECK(publishCapture(currentOffset / buffer.elementSize()));
+    seekPreviewPending = false;
 
-    dataFile.read(reinterpret_cast<char*>(buffer.data()), actualBytesToRead);
+    const U64 actualBytesToRead = std::min(bytesToRead, remainingBytes);
+    JST_CHECK(publishCapture(currentOffset / sampleSize));
+
+    dataFile.read(reinterpret_cast<char*>(buffer.data()),
+                  static_cast<std::streamsize>(actualBytesToRead));
     const U64 actualBytesRead = static_cast<U64>(dataFile.gcount());
+    if ((trimmed || explicitSeek) && actualBytesRead < bytesToRead) {
+        std::memset(static_cast<U8*>(buffer.data()) + actualBytesRead,
+                    0,
+                    bytesToRead - actualBytesRead);
+    }
+    displayedStartByte = currentOffset;
+    displayedEndByte = currentOffset + actualBytesRead;
+    hasDisplayedFrame = actualBytesRead > 0;
     currentOffset += actualBytesRead;
     currentPosition.publish(currentOffset);
 

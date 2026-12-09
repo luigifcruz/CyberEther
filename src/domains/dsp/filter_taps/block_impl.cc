@@ -26,7 +26,8 @@ Result FilterTapsImpl::validate() {
         return Result::ERROR;
     }
 
-    if (heads != config.heads) {
+    if (heads != config.heads || sampleRate != config.sampleRate || bandwidth != config.bandwidth ||
+        center != config.center || taps != config.taps) {
         return Result::RECREATE;
     }
 

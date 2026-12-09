@@ -266,3 +266,75 @@ TEST_CASE_METHOD(FlowgraphFixture,
             Block::State::Errored);
     REQUIRE(viewBlock("reader_invalid").outputs.empty());
 }
+
+TEST_CASE_METHOD(FlowgraphFixture,
+                 "FileReader block exposes playback config and seeks with bounds in place",
+                 "[modules][io][file_reader][block][playback]") {
+    const auto path = TestFilePath("playback");
+    Cleanup(path);
+    WriteRawFile(path, std::vector<F32>{0.0f, 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f});
+
+    Parser::Map config;
+    config["filepath"] = Platform::PathToUtf8(path);
+    config["dataType"] = std::string("F32");
+    config["batchSize"] = std::string("2");
+    config["playing"] = false;
+    config["loop"] = true;
+
+    REQUIRE(flowgraph->blockCreate("reader", "file_reader", config, {}) == Result::SUCCESS);
+    const auto data = viewBlock("reader");
+    REQUIRE(data.state == Block::State::Created);
+
+    bool hasPlaybackConfig = false;
+    for (const auto& entry : data.interfaceConfigs) {
+        if (entry.name == "playback") {
+            REQUIRE(entry.format == Parser::Map{{"type", std::string("playback")}});
+            hasPlaybackConfig = true;
+        }
+    }
+    REQUIRE(hasPlaybackConfig);
+
+    bool hasPlaybackStateMetric = false;
+    for (const auto& metric : data.metrics) {
+        if (metric.name == "playbackState") {
+            REQUIRE(metric.format == Parser::Map{
+                {"type", std::string("playback-state")},
+                {"visibility", std::string("internal")},
+            });
+            hasPlaybackStateMetric = true;
+            const auto& state = std::any_cast<const Parser::Map&>(metric.value);
+            REQUIRE(Parser::Get<bool>(state, "loaded", false));
+            REQUIRE_FALSE(Parser::Get<bool>(state, "streaming", true));
+            REQUIRE(Parser::Get<U64>(state, "fileSize", 0) == 8 * sizeof(F32));
+        }
+    }
+    REQUIRE(hasPlaybackStateMetric);
+
+    REQUIRE(flowgraph->blockInvoke("reader", "seek", {{"position", 0.5f}}) == Result::SUCCESS);
+    REQUIRE(flowgraph->compute() == Result::SUCCESS);
+    Tensor out = viewBlock("reader").outputs.at("signal").tensor;
+    REQUIRE(out.at<F32>(0) == 4.0f);
+    REQUIRE(out.at<F32>(1) == 5.0f);
+
+    REQUIRE(flowgraph->blockInvoke("reader", "seek", {{"position", 1.5f}}) == Result::ERROR);
+    REQUIRE(flowgraph->blockInvoke("reader", "seek", {}) == Result::ERROR);
+
+    Parser::Map boundsPatch;
+    boundsPatch["startPosition"] = 0.25f;
+    boundsPatch["endPosition"] = 0.5f;
+    boundsPatch["playing"] = true;
+    REQUIRE(flowgraph->blockReconfigure("reader", boundsPatch) == Result::SUCCESS);
+    REQUIRE(flowgraph->compute() == Result::SUCCESS);
+    out = viewBlock("reader").outputs.at("signal").tensor;
+    REQUIRE(out.at<F32>(0) == 2.0f);
+    REQUIRE(out.at<F32>(1) == 3.0f);
+
+    REQUIRE(flowgraph->blockInvoke("reader", "seek", {{"position", 0.25f}}) == Result::SUCCESS);
+    REQUIRE(flowgraph->compute() == Result::SUCCESS);
+    out = viewBlock("reader").outputs.at("signal").tensor;
+    REQUIRE(out.at<F32>(0) == 2.0f);
+    REQUIRE(out.at<F32>(1) == 3.0f);
+
+    REQUIRE(flowgraph->blockDestroy("reader", false) == Result::SUCCESS);
+    Cleanup(path);
+}

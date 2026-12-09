@@ -26,6 +26,7 @@ struct FileWriterImpl : public Module::Impl, public DynamicConfig<FileWriter> {
     void updateThroughput(const U64 deltaBytes);
     Result openRecording();
     void closeRecording();
+    void publishSignalShape();
 
     std::unique_ptr<FileWriterFormat> format;
 
@@ -35,6 +36,10 @@ struct FileWriterImpl : public Module::Impl, public DynamicConfig<FileWriter> {
     std::chrono::steady_clock::time_point lastMeasurementTime{};
     Tools::Snapshot<U64> bytesWritten{0};
     Tools::Snapshot<F32> throughputMBs{0.0f};
+    Tools::Snapshot<U64> dataBytes{0};
+    Tools::Snapshot<bool> active{false};
+    Tools::Snapshot<F32> sampleRate{0.0f};
+    Tools::Snapshot<U64> sampleSize{0};
 };
 
 }  // namespace Jetstream::Modules

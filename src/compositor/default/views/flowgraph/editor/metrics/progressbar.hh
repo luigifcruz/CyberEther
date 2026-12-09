@@ -17,9 +17,10 @@ struct FlowgraphMetricProgressBar {
     void update(Config config);
     Sakura::Component& component();
 
+    static std::string LevelColorKey(const Parser::Map& format, F32 level);
+
  private:
     void parseValue();
-    std::string levelColorKey(const F32 level) const;
 
     Config config;
     std::string overlay;
