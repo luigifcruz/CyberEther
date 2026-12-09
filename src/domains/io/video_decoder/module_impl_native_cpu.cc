@@ -44,6 +44,9 @@ struct VideoDecoderImplNativeCpu : public VideoDecoderImpl,
     void stage(F64 until);
     void publish();
     void publishReadouts();
+    Extent2D<U64> displaySize() const;
+    bool sizePending(const Extent2D<U64>& size) const;
+    Result notifySize();
 };
 
 Result VideoDecoderImplNativeCpu::validate() {
@@ -155,6 +158,40 @@ void VideoDecoderImplNativeCpu::publishReadouts() {
     droppedFrames.publish(skippedFrames);
 }
 
+Extent2D<U64> VideoDecoderImplNativeCpu::displaySize() const {
+    const auto [sourceWidth, sourceHeight] = session->displaySize();
+    if (sourceWidth == 0 || sourceHeight == 0) {
+        return {0, 0};
+    }
+
+    const F64 pixels = static_cast<F64>(sourceWidth) * static_cast<F64>(sourceHeight);
+    const F64 scale = std::min({1.0,
+                                static_cast<F64>(kMaximumSize) / static_cast<F64>(std::max(sourceWidth, sourceHeight)),
+                                std::sqrt(static_cast<F64>(kMaximumPixels) / pixels)});
+    return {
+        std::max<U64>(1, static_cast<U64>(std::floor(static_cast<F64>(sourceWidth) * scale))),
+        std::max<U64>(1, static_cast<U64>(std::floor(static_cast<F64>(sourceHeight) * scale))),
+    };
+}
+
+bool VideoDecoderImplNativeCpu::sizePending(const Extent2D<U64>& size) const {
+    const Extent2D<U64> unset = {0, 0};
+    const bool current = size == Extent2D<U64>{width, height};
+    return size != unset && size != notifiedSize && (!current || notifiedSize != unset);
+}
+
+Result VideoDecoderImplNativeCpu::notifySize() {
+    const Extent2D<U64> size = displaySize();
+    if (!sizePending(size)) {
+        return Result::SUCCESS;
+    }
+
+    JST_CHECK(notifyBlock("size", size));
+    notifiedSize = size;
+
+    return Result::SUCCESS;
+}
+
 bool VideoDecoderImplNativeCpu::bufferAcceptsInput() {
     if (!session) {
         return false;
@@ -166,6 +203,9 @@ bool VideoDecoderImplNativeCpu::bufferAcceptsInput() {
 Result VideoDecoderImplNativeCpu::hasPendingCompute() {
     if (!session) {
         return Result::TIMEOUT;
+    }
+    if (sizePending(displaySize())) {
+        return Result::SUCCESS;
     }
 
     const auto now = Clock::now();
@@ -203,6 +243,8 @@ Result VideoDecoderImplNativeCpu::hasPendingCompute() {
 }
 
 Result VideoDecoderImplNativeCpu::computeSubmit() {
+    JST_CHECK(notifySize());
+
     if (bufferHasInput()) {
         std::optional<U64> byteCount;
         JST_CHECK(ReadAttribute(stream, "byteCount", byteCount));

@@ -28,6 +28,7 @@ constexpr std::array<const char*, 12> kCodeRates = {"2/15", "3/15", "4/15", "5/1
 constexpr std::array<const char*, 6> kFecTypes = {"BCH 16K", "BCH 64K", "CRC 16K", "CRC 64K", "16K", "64K"};
 constexpr std::array<const char*, 3> kInterleavers = {"None", "CTI", "HTI"};
 constexpr U64 kMaximumCodedFecType = 5;
+constexpr U64 kStableFrames = 3;
 constexpr U64 kFrameLengthBits = 23;
 constexpr U64 kRfFrequencyBits = 19;
 constexpr U64 kTimeSecondsBits = 32;
@@ -82,6 +83,7 @@ std::string Label(const Table& table, const U64 index) {
 
 struct PlpEntry {
     U64 id = 0;
+    bool lls = false;
     U64 layer = 0;
     U64 type = 0;
     U64 start = 0;
@@ -110,6 +112,12 @@ struct Atsc3SignalingImplNativeCpu : public Atsc3SignalingImpl,
     Result parseBasic(bool passed);
     Result parseDetail(bool passed);
     void clearPlp();
+    Result notifyLayout();
+
+    std::optional<Parser::Map> pendingLayout;
+    Parser::Map layoutCandidate;
+    U64 layoutFrames = 0;
+    Parser::Map layoutNotified;
 };
 
 Result Atsc3SignalingImplNativeCpu::validate() {
@@ -173,6 +181,13 @@ Result Atsc3SignalingImplNativeCpu::parseBasic(const bool passed) {
     fields.boundaryFirst = reader.read(1) != 0;
     fields.boundaryLast = reader.read(1) != 0;
     layout.publish(fields);
+    pendingLayout = Parser::Map{
+        {"subframeFftSize", fields.fftSize},
+        {"subframeGuardInterval", fields.guardInterval},
+        {"pilotPattern", fields.pilotPattern},
+        {"preambleSymbols", fields.preambleSymbols},
+        {"payloadSymbols", fields.payloadSymbols},
+    };
 
     state->timeInfo.store(timeInfo, std::memory_order_relaxed);
     state->subframeCount.store(fields.subframes, std::memory_order_relaxed);
@@ -271,7 +286,7 @@ Result Atsc3SignalingImplNativeCpu::parseDetail(const bool passed) {
         for (U64 index = 0; index < plpCount && reader.good(); ++index) {
             PlpEntry entry;
             entry.id = reader.read(6);
-            reader.skip(1);
+            entry.lls = reader.read(1) != 0;
             entry.layer = reader.read(2);
             entry.start = reader.read(24);
             entry.size = reader.read(24);
@@ -331,21 +346,33 @@ Result Atsc3SignalingImplNativeCpu::parseDetail(const bool passed) {
     frequencyInterleaver.publish(interleaved);
     boundaryNullCells.publish(nullCells);
 
-    const std::vector<std::string> columns = {"PLP", "Modulation", "Code Rate", "FEC"};
+    const std::vector<std::string> columns = {"PLP", "Modulation", "Code Rate", "FEC", "Service List"};
     std::vector<std::vector<std::string>> rows;
     for (const auto& entry : plps) {
         rows.push_back({jst::fmt::format("{}", entry.id),
                         Label(kModulations, entry.modulation),
                         Label(kCodeRates, entry.codeRate),
-                        Label(kFecTypes, entry.fecType)});
+                        Label(kFecTypes, entry.fecType),
+                        entry.lls ? "Yes" : "No"});
     }
     Parser::Map table;
     (void)Parser::Serialize(table, "columns", columns);
     (void)Parser::Serialize(table, "rows", rows);
     plpTable.publish(std::move(table));
 
-    const auto selected = std::find_if(plps.begin(), plps.end(), [this](const PlpEntry& entry) {
-        return entry.id == plp && entry.layer == 0;
+    U64 target = fixedPlp.value_or(0);
+    if (!fixedPlp) {
+        const auto lls = std::find_if(plps.begin(), plps.end(), [](const PlpEntry& entry) {
+            return entry.lls && entry.layer == 0;
+        });
+        if (lls != plps.end()) {
+            target = lls->id;
+        }
+    }
+    selectedPlp.publish(target);
+
+    const auto selected = std::find_if(plps.begin(), plps.end(), [target](const PlpEntry& entry) {
+        return entry.id == target && entry.layer == 0;
     });
     if (selected == plps.end()) {
         return Result::SUCCESS;
@@ -364,6 +391,33 @@ Result Atsc3SignalingImplNativeCpu::parseDetail(const bool passed) {
     plpCodeRate.publish(Label(kCodeRates, selected->codeRate));
     plpFecType.publish(Label(kFecTypes, selected->fecType));
     plpInterleaving.publish(Label(kInterleavers, selected->timeInterleaving));
+    pendingLayout = Parser::Map{
+        {"plpModulation", Label(kModulations, selected->modulation)},
+        {"plpCodeRate", Label(kCodeRates, selected->codeRate)},
+        {"plpFecType", Label(kFecTypes, selected->fecType)},
+        {"plpInterleaving", Label(kInterleavers, selected->timeInterleaving)},
+    };
+
+    return Result::SUCCESS;
+}
+
+Result Atsc3SignalingImplNativeCpu::notifyLayout() {
+    if (!pendingLayout) {
+        layoutCandidate.clear();
+        layoutFrames = 0;
+        return Result::SUCCESS;
+    }
+
+    layoutFrames = (*pendingLayout == layoutCandidate) ? layoutFrames + 1 : 1;
+    layoutCandidate = *pendingLayout;
+    if (layoutFrames < kStableFrames || layoutCandidate == layoutNotified) {
+        return Result::SUCCESS;
+    }
+
+    for (const auto& [key, value] : layoutCandidate) {
+        JST_CHECK(notifyBlock(key, value));
+    }
+    layoutNotified = layoutCandidate;
 
     return Result::SUCCESS;
 }
@@ -401,7 +455,9 @@ bool Atsc3SignalingImplNativeCpu::passesCrc() const {
 Result Atsc3SignalingImplNativeCpu::computeSubmit() {
     const bool passed = valid.data<U8>()[0] != 0 && passesCrc();
 
-    return basic ? parseBasic(passed) : parseDetail(passed);
+    pendingLayout.reset();
+    JST_CHECK(basic ? parseBasic(passed) : parseDetail(passed));
+    return notifyLayout();
 }
 
 JST_REGISTER_MODULE(Atsc3SignalingImplNativeCpu, DeviceType::CPU, RuntimeType::NATIVE, "generic");

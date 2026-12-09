@@ -4,11 +4,22 @@
 #include <jetstream/domains/dsp/atsc3_transport/module.hh>
 #include <jetstream/domains/io/video_decoder/module.hh>
 
+#include <algorithm>
+#include <mutex>
+#include <optional>
+
 namespace Jetstream::Blocks {
 
 namespace {
 
 constexpr U64 kBufferMs = 750;
+constexpr U64 kDefaultWidth = 1280;
+constexpr U64 kDefaultHeight = 720;
+constexpr U64 kRouteProtocol = 1;
+
+Parser::Sequence AutoOption() {
+    return {Parser::Map{{"label", std::string("Auto")}, {"value", std::string("auto")}}};
+}
 
 }  // namespace
 
@@ -21,13 +32,64 @@ struct Atsc3ChannelImpl : public Block::Impl, public DynamicConfig<Blocks::Atsc3
  protected:
     std::shared_ptr<Modules::Atsc3Transport> atsc3TransportConfig = std::make_shared<Modules::Atsc3Transport>();
     std::shared_ptr<Modules::VideoDecoder> videoDecoderConfig = std::make_shared<Modules::VideoDecoder>();
+
+ private:
+    Parser::Sequence serviceOptions();
+
+    std::mutex optionsMutex;
+    std::optional<U64> cachedVersion;
+    Parser::Sequence cachedOptions = AutoOption();
 };
+
+Parser::Sequence Atsc3ChannelImpl::serviceOptions() {
+    if (!inputs().contains("packets")) {
+        return AutoOption();
+    }
+    const std::any value = inputs().at("packets").tensor.attribute("serviceList");
+    if (value.type() != typeid(Parser::Map)) {
+        return AutoOption();
+    }
+    const auto& list = std::any_cast<const Parser::Map&>(value);
+    const U64 version = Parser::Get<U64>(list, "version");
+
+    std::lock_guard lock(optionsMutex);
+    if (cachedVersion == version) {
+        return cachedOptions;
+    }
+
+    std::vector<std::pair<std::string, std::string>> entries;
+    for (const auto& entry : Parser::Get<Parser::Sequence>(list, "services")) {
+        if (entry.type() != typeid(Parser::Map)) {
+            continue;
+        }
+        const auto& service = std::any_cast<const Parser::Map&>(entry);
+        if (Parser::Get<U64>(service, "protocol") != kRouteProtocol ||
+            Parser::Get<U64>(service, "destinationAddress") == 0) {
+            continue;
+        }
+        const auto major = Parser::Get<U64>(service, "majorChannel");
+        const auto name = Parser::Get<std::string>(service, "name");
+        const auto value = (major > 0)
+            ? jst::fmt::format("{}.{}", major, Parser::Get<U64>(service, "minorChannel"))
+            : jst::fmt::format("{}", Parser::Get<U64>(service, "serviceId"));
+        entries.emplace_back(name.empty() ? value : jst::fmt::format("{} {}", value, name), value);
+    }
+    std::sort(entries.begin(), entries.end());
+
+    cachedVersion = version;
+    cachedOptions = AutoOption();
+    for (const auto& [label, option] : entries) {
+        cachedOptions.push_back(Parser::Map{{"label", label}, {"value", option}});
+    }
+    return cachedOptions;
+}
 
 Result Atsc3ChannelImpl::configure() {
     atsc3TransportConfig->service = service;
 
-    videoDecoderConfig->width = width;
-    videoDecoderConfig->height = height;
+    const auto size = notice<Extent2D<U64>>("size", {kDefaultWidth, kDefaultHeight});
+    videoDecoderConfig->width = size.x;
+    videoDecoderConfig->height = size.y;
     videoDecoderConfig->inputFormat = "mp4";
     videoDecoderConfig->bufferMs = kBufferMs;
 
@@ -40,18 +102,9 @@ Result Atsc3ChannelImpl::define() {
 
     JST_CHECK(defineInterfaceConfig("service",
                                     "Service",
-                                    "Service to play: auto, or a channel or service ID from the Services table of the ATSC 3.0 Receiver.",
-                                    {{"type", "text"}}));
-
-    JST_CHECK(defineInterfaceConfig("width",
-                                    "Width",
-                                    "Width of the output frame.",
-                                    {{"type", "uint"}, {"unit", "px"}}));
-
-    JST_CHECK(defineInterfaceConfig("height",
-                                    "Height",
-                                    "Height of the output frame.",
-                                    {{"type", "uint"}, {"unit", "px"}}));
+                                    "Service to play: auto, or a service listed by the ATSC 3.0 Receiver.",
+                                    {{"type", "dropdown"}},
+                                    [this]() { return serviceOptions(); }));
 
     JST_CHECK(defineInterfaceMetric("service",
                                     "Service",

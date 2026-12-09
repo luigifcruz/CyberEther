@@ -7,6 +7,8 @@
 
 #include <jetstream/domains/dsp/atsc3_signaling/module.hh>
 #include <jetstream/detail/module_impl.hh>
+#include <optional>
+
 #include <jetstream/parser.hh>
 #include <jetstream/tools/snapshot.hh>
 
@@ -67,9 +69,11 @@ struct Atsc3SignalingImpl : public Module::Impl, public DynamicConfig<Atsc3Signa
 
     bool validatedBasic = false;
     U64 validatedBasicCells = 0;
+    std::optional<U64> validatedPlp;
 
     bool basic = false;
     U64 basicCells = 0;
+    std::optional<U64> fixedPlp;
 
     std::shared_ptr<Atsc3SignalingState> state;
     Tools::Snapshot<bool> signalingValid{false};
@@ -77,6 +81,7 @@ struct Atsc3SignalingImpl : public Module::Impl, public DynamicConfig<Atsc3Signa
     Tools::Snapshot<bool> frequencyInterleaver{false};
     Tools::Snapshot<U64> boundaryNullCells{0};
     Tools::Snapshot<Parser::Map> plpTable{Parser::Map{}};
+    Tools::Snapshot<U64> selectedPlp{0};
     Tools::Snapshot<std::string> plpModulation{std::string()};
     Tools::Snapshot<std::string> plpCodeRate{std::string()};
     Tools::Snapshot<std::string> plpFecType{std::string()};

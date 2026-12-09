@@ -15,7 +15,12 @@
 #include <jetstream/domains/dsp/ofdm_sync/module.hh>
 #include <jetstream/domains/dsp/pilot_equalizer/module.hh>
 #include <jetstream/domains/dsp/soft_demapper/module.hh>
+#include <jetstream/memory/attributes.hh>
 
+#include <charconv>
+#include <map>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -54,6 +59,12 @@ struct Atsc3ReceiverImpl : public Block::Impl, public DynamicConfig<Blocks::Atsc
 
  protected:
     std::string unsupportedMode();
+    Parser::Sequence plpOptions(const std::string& selected);
+
+    std::mutex optionsMutex;
+    std::optional<std::string> cachedSelected;
+    Parser::Map cachedTable;
+    Parser::Sequence cachedOptions;
 
     std::shared_ptr<Modules::Atsc3FrameSync> atsc3FrameSyncConfig = std::make_shared<Modules::Atsc3FrameSync>();
     std::shared_ptr<Modules::OfdmSync> ofdmSyncConfig = std::make_shared<Modules::OfdmSync>();
@@ -85,7 +96,6 @@ struct Atsc3ReceiverImpl : public Block::Impl, public DynamicConfig<Blocks::Atsc
 };
 
 Result Atsc3ReceiverImpl::configure() {
-    atsc3FrameSyncConfig->sampleRate = sampleRate;
     atsc3FrameSyncConfig->fftSize = kFftSize;
     atsc3FrameSyncConfig->guardInterval = kGuardInterval;
     atsc3FrameSyncConfig->preambleSymbols = kPreambleSymbols;
@@ -195,7 +205,8 @@ std::string Atsc3ReceiverImpl::unsupportedMode() {
     const auto boundaryNullCells = moduleReadout<U64>("atsc3_signaling_detail", "boundaryNullCells").value_or(0);
     check(!interleaved, "frequency interleaving");
     check(boundaryNullCells == 0, jst::fmt::format("{} boundary null cells", boundaryNullCells));
-    check(!detailValid || !fecType.empty(), jst::fmt::format("no PLP {}", plp));
+    const auto selectedPlp = moduleReadout<U64>("atsc3_signaling_detail", "plp").value_or(0);
+    check(!detailValid || !fecType.empty(), jst::fmt::format("no PLP {}", selectedPlp));
     if (!fecType.empty()) {
         check(modulation == kModulation, modulation);
         check(codeRate == kCodeRate, codeRate);
@@ -206,20 +217,53 @@ std::string Atsc3ReceiverImpl::unsupportedMode() {
     return jst::fmt::format("{}", jst::fmt::join(issues, ", "));
 }
 
+Parser::Sequence Atsc3ReceiverImpl::plpOptions(const std::string& selected) {
+    const auto table = moduleReadout<Parser::Map>("atsc3_signaling_detail", "plpTable").value_or(Parser::Map{});
+
+    std::lock_guard lock(optionsMutex);
+    if (cachedSelected == selected && Parser::Equal(std::any(table), std::any(cachedTable))) {
+        return cachedOptions;
+    }
+
+    std::map<U64, std::string> entries;
+    U64 selectedId = 0;
+    const char* selectedEnd = selected.data() + selected.size();
+    const auto [selectedPtr, selectedEc] = std::from_chars(selected.data(), selectedEnd, selectedId);
+    if (selectedEc == std::errc{} && selectedPtr == selectedEnd) {
+        entries[selectedId] = jst::fmt::format("PLP {}", selectedId);
+    }
+    if (table.contains("rows")) {
+        for (const auto& row : Parser::Get<std::vector<std::vector<std::string>>>(table, "rows")) {
+            U64 id = 0;
+            if (row.size() < 3 || std::from_chars(row[0].data(), row[0].data() + row[0].size(), id).ec != std::errc{}) {
+                continue;
+            }
+            const bool serviceList = row.size() > 4 && row[4] == "Yes";
+            entries[id] = jst::fmt::format("PLP {} ({} {}{})", id, row[1], row[2], serviceList ? ", service list" : "");
+        }
+    }
+
+    cachedSelected = selected;
+    cachedTable = table;
+    cachedOptions = {Parser::Map{{"label", std::string("Auto")}, {"value", std::string("auto")}}};
+    for (const auto& [id, label] : entries) {
+        cachedOptions.push_back(Parser::Map{{"label", label}, {"value", jst::fmt::format("{}", id)}});
+    }
+    return cachedOptions;
+}
+
 Result Atsc3ReceiverImpl::define() {
     JST_CHECK(defineInterfaceInput("signal", "Signal", "Complex baseband of one ATSC 3.0 channel."));
     JST_CHECK(defineInterfaceOutput("packets", "Packets", "IPv4 datagrams of the selected pipe, each after its length."));
     JST_CHECK(defineInterfaceOutput("constellation", "Constellation", "Equalized cells of the selected pipe."));
 
-    JST_CHECK(defineInterfaceConfig("sampleRate",
-                                    "Sample Rate",
-                                    "Rate of the input signal.",
-                                    {{"type", "float"}, {"unit", "MHz"}, {"scale", 1.0e6f}, {"precision", 3}}));
-
+    const std::string selectedPlp = candidate()->plp;
     JST_CHECK(defineInterfaceConfig("plp",
                                     "PLP",
-                                    "Physical layer pipe to decode.",
-                                    {{"type", "uint"}}));
+                                    "Physical layer pipe to decode: auto for the pipe that carries the service list, "
+                                    "or a pipe the frame carries.",
+                                    {{"type", "dropdown"}},
+                                    [this, selectedPlp]() { return plpOptions(selectedPlp); }));
 
     JST_CHECK(defineInterfaceMetric("locked",
                                     "Lock",
@@ -257,6 +301,14 @@ Result Atsc3ReceiverImpl::define() {
 }
 
 Result Atsc3ReceiverImpl::create() {
+    std::optional<F32> sampleRate;
+    JST_CHECK(ReadAttribute(inputs().at("signal").tensor, "sampleRate", sampleRate));
+    if (!sampleRate) {
+        JST_ERROR("[BLOCK_ATSC3_RECEIVER] Input 'signal' has no sample rate. Set it with a Signal Attributes block.");
+        return Result::ERROR;
+    }
+    atsc3FrameSyncConfig->sampleRate = *sampleRate;
+
     JST_CHECK(moduleCreate("atsc3_frame_sync", atsc3FrameSyncConfig, {
         {"signal", inputs().at("signal")},
     }, DeviceType::CPU, RuntimeType::NATIVE, "generic"));

@@ -10,7 +10,7 @@ namespace Jetstream::Modules {
 struct Atsc3Signaling : public Module::Config {
     std::string mode = "basic";
     U64 signalingMode = 1;
-    U64 plp = 0;
+    std::string plp = "auto";
 
     JST_MODULE_TYPE(atsc3_signaling);
     JST_MODULE_PARAMS(mode, signalingMode, plp);

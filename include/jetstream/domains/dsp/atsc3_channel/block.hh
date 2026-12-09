@@ -9,13 +9,11 @@ namespace Jetstream::Blocks {
 
 struct Atsc3Channel : public Block::Config {
     std::string service = "auto";
-    U64 width = 1280;
-    U64 height = 720;
 
     JST_BLOCK_TYPE(atsc3_channel);
     JST_BLOCK_DOMAIN("DSP");
     JST_BLOCK_NODE_SIZE(M);
-    JST_BLOCK_PARAMS(service, width, height);
+    JST_BLOCK_PARAMS(service);
     JST_BLOCK_DESCRIPTION(
         "ATSC 3.0 Channel",
         "Plays one service of an ATSC pipe.",
@@ -29,8 +27,8 @@ struct Atsc3Channel : public Block::Config {
         "attribute that the receiver adds.\n"
         "- **FFmpeg comes from the system.** Install FFmpeg 6 or newer, or set "
         "`CYBERETHER_FFMPEG_DIRECTORY` to the folder of its libraries.\n"
-        "- **Pictures keep their shape.** Each one is scaled to fit **Width** by "
-        "**Height**, with black bars.\n"
+        "- **Pictures come out at their display size.** The block rebuilds once a new "
+        "size holds for three pictures, up to 4K.\n"
         "- **Playback starts after a short buffer.** It holds 750 ms of media first, "
         "and again after the stream runs dry.\n"
         "\n"
@@ -40,19 +38,18 @@ struct Atsc3Channel : public Block::Config {
         "|---|---|---|\n"
         "| **Packets** (in) | U8 | IPv4 datagrams from an ATSC 3.0 Receiver, each after"
         " its length, with the `serviceList` attribute. |\n"
-        "| **Frame** (out) | F32 | **Height** by **Width** by 3, red, green and blue "
-        "from 0 to 1. |\n"
+        "| **Frame** (out) | F32 | The picture's display height by width by 3, red, "
+        "green and blue from 0 to 1, scaled down past 4K. Starts at 720 by 1,280 until a "
+        "size holds. |\n"
         "\n"
         "## Settings\n"
         "\n"
         "| Setting | Default | Range | Effect |\n"
         "|---|---|---|---|\n"
-        "| **Service** | auto | auto, a channel, or a service ID | Picks the service: "
-        "`auto` for the first visible TV service that is not encrypted, a channel such "
-        "as `4.1`, or a service ID from the Services table of the receiver. Only "
-        "services carried over ROUTE can be picked. |\n"
-        "| **Width** | 1,280 px | 1 to 8,192 px | Width of the output frame. |\n"
-        "| **Height** | 720 px | 1 to 8,192 px | Height of the output frame. |\n"
+        "| **Service** | auto | auto, or a listed service | Picks a service the receiver "
+        "lists, or `auto` for the first visible TV service that is not encrypted. Only "
+        "services carried over ROUTE are listed. |\n"
+
         "\n"
         "## Readouts\n"
         "\n"
@@ -69,11 +66,11 @@ struct Atsc3Channel : public Block::Config {
         "\n"
         "| Goal | Settings | Input | Output |\n"
         "|---|---|---|---|\n"
-        "| Watch the first service | Defaults | Packets of one pipe | 1,280 by 720 "
-        "pictures |\n"
+        "| Watch the first service | Defaults | Packets of one pipe | Pictures at the "
+        "service's size |\n"
         "| Watch a channel | Service `4.1` | Same packets | Pictures of channel 4.1 |\n"
-        "| Fill a small view | Width 640, Height 360 | Same packets | 640 by 360 "
-        "pictures |\n"
+        "| Watch a 1080p service | Service of a 1080p service | Same packets | 1,920 by "
+        "1,080 pictures |\n"
         "\n"
         "## Troubleshooting\n"
         "\n"

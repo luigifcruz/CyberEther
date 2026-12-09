@@ -10,6 +10,7 @@
 #include "flowgraph_fixture.hh"
 #include "jetstream/domains/core/cast/block.hh"
 #include "jetstream/domains/core/ones_tensor/block.hh"
+#include "jetstream/domains/core/signal_attributes/block.hh"
 #include "jetstream/domains/dsp/atsc3_channel/block.hh"
 #include "jetstream/domains/dsp/atsc3_receiver/block.hh"
 #include "jetstream/domains/io/file_reader/block.hh"
@@ -121,8 +122,14 @@ TEST_CASE_METHOD(FlowgraphFixture,
             readerConfig.loop = true;
             REQUIRE(flowgraph->blockCreate("reader", readerConfig, {}) == Result::SUCCESS);
 
+            TensorMap tagInputs;
+            tagInputs["buffer"].requested("reader", "signal");
+            Blocks::SignalAttributes tagConfig;
+            tagConfig.sampleRate = 6.912e6f;
+            REQUIRE(flowgraph->blockCreate("tag", tagConfig, tagInputs) == Result::SUCCESS);
+
             TensorMap receiverInputs;
-            receiverInputs["signal"].requested("reader", "signal");
+            receiverInputs["signal"].requested("tag", "buffer");
             const auto receiverTarget = ReceiverTarget();
             REQUIRE(flowgraph->blockCreate("receiver", Blocks::Atsc3Receiver{}, receiverInputs,
                                            receiverTarget.device, receiverTarget.runtime,
@@ -138,26 +145,21 @@ TEST_CASE_METHOD(FlowgraphFixture,
             }
             REQUIRE(viewBlock("channel").state == Block::State::Created);
 
-            for (U64 buffer = 0; buffer < kRecordingBuffers && MetricLabel(*flowgraph, "status") != "Playing"; ++buffer) {
+            const auto native = [this]() {
+                return viewBlock("channel").outputs.at("frame").tensor.shape() == Shape{1080, 1920, 3};
+            };
+            for (U64 buffer = 0;
+                 buffer < kRecordingBuffers && !(native() && MetricLabel(*flowgraph, "status") == "Playing");
+                 ++buffer) {
                 REQUIRE(flowgraph->compute() == Result::SUCCESS);
             }
 
             INFO("Status " << MetricLabel(*flowgraph, "status"));
             REQUIRE(MetricLabel(*flowgraph, "service") == "4.1 KRON-TV");
-            REQUIRE(MetricLabel(*flowgraph, "video").starts_with("hevc 1920x1080"));
+            REQUIRE(MetricLabel(*flowgraph, "video").starts_with("HEVC 1920x1080"));
             REQUIRE(MetricLabel(*flowgraph, "status") == "Playing");
-
-            Parser::Map resized;
-            resized["width"] = std::string("640");
-            resized["height"] = std::string("360");
-            REQUIRE(flowgraph->blockReconfigure("channel", resized) == Result::SUCCESS);
-            REQUIRE(viewBlock("channel").state == Block::State::Created);
-            REQUIRE(viewBlock("channel").outputs.at("frame").tensor.shape() == Shape{360, 640, 3});
-
-            for (U64 buffer = 0; buffer < kRecordingBuffers && MetricLabel(*flowgraph, "status") != "Playing"; ++buffer) {
-                REQUIRE(flowgraph->compute() == Result::SUCCESS);
-            }
-            REQUIRE(MetricLabel(*flowgraph, "status") == "Playing");
+            REQUIRE(native());
+            REQUIRE(flowgraph->notifyRecreates() == 2);
         }
     }
 }

@@ -9,6 +9,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <jetstream/platform.hh>
@@ -62,6 +63,7 @@ class FfmpegSession {
 
     U64 pictureCount() const;
     std::string videoDescription() const;
+    std::pair<U64, U64> displaySize() const;
     std::string audioDescription() const;
     std::string error() const;
 
@@ -74,7 +76,7 @@ class FfmpegSession {
     void decode();
     bool openDecoder(FfmpegAbi::FormatContext* format, int mediaType, int related, Decoder& decoder);
     void receive(Decoder& decoder, FfmpegAbi::Frame* frame, Converter& converter);
-    void convertPicture(Decoder& decoder, const FfmpegAbi::Frame& frame, Converter& converter);
+    void convertPicture(Decoder& decoder, FfmpegAbi::Frame& frame, Converter& converter);
     void convertAudio(Decoder& decoder, const FfmpegAbi::Frame& frame, Converter& converter);
     bool waitForRoom(const std::function<bool()>& hasRoom);
     void describe(std::string& target, std::string text);
@@ -100,6 +102,9 @@ class FfmpegSession {
     std::atomic<F64> audioTimeSnapshot{0.0};
     std::atomic<U64> audioSamplesSnapshot{0};
     std::atomic<F64> lastSnapshot{0.0};
+    std::atomic<U64> stableSize{0};
+    U64 candidateSize = 0;
+    U64 candidatePictures = 0;
     U64 decodedPictures = 0;
     std::string video = "None";
     std::string sound = "None";

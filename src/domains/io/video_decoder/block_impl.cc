@@ -5,6 +5,13 @@
 
 namespace Jetstream::Blocks {
 
+namespace {
+
+constexpr U64 kDefaultWidth = 640;
+constexpr U64 kDefaultHeight = 360;
+
+}  // namespace
+
 struct VideoDecoderImpl : public Block::Impl, public DynamicConfig<Blocks::VideoDecoder> {
  public:
     Result configure() override;
@@ -16,8 +23,9 @@ struct VideoDecoderImpl : public Block::Impl, public DynamicConfig<Blocks::Video
 };
 
 Result VideoDecoderImpl::configure() {
-    videoDecoderConfig->width = width;
-    videoDecoderConfig->height = height;
+    const auto size = notice<Extent2D<U64>>("size", {kDefaultWidth, kDefaultHeight});
+    videoDecoderConfig->width = size.x;
+    videoDecoderConfig->height = size.y;
     videoDecoderConfig->inputFormat = inputFormat;
     videoDecoderConfig->audioSampleRate = audioSampleRate;
     videoDecoderConfig->bufferMs = bufferMs;
@@ -27,18 +35,8 @@ Result VideoDecoderImpl::configure() {
 
 Result VideoDecoderImpl::define() {
     JST_CHECK(defineInterfaceInput("stream", "Stream", "Compressed bytes, such as MPEG-TS or fragmented MP4."));
-    JST_CHECK(defineInterfaceOutput("frame", "Frame", "The current picture, letterboxed to the frame size."));
+    JST_CHECK(defineInterfaceOutput("frame", "Frame", "The current picture at the stream's size."));
     JST_CHECK(defineInterfaceOutput("audio", "Audio", "Stereo audio due since the last buffer."));
-
-    JST_CHECK(defineInterfaceConfig("width",
-                                    "Width",
-                                    "Width of the output frame.",
-                                    {{"type", "uint"}, {"unit", "px"}}));
-
-    JST_CHECK(defineInterfaceConfig("height",
-                                    "Height",
-                                    "Height of the output frame.",
-                                    {{"type", "uint"}, {"unit", "px"}}));
 
     JST_CHECK(defineInterfaceConfig("inputFormat",
                                     "Input Format",
