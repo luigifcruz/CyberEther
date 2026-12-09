@@ -106,9 +106,9 @@ Result HackRfStream::connect(const Device::Info& info) {
         JST_ERROR("[SDR_HACKRF] Failed to initialize libhackrf.");
         return Result::ERROR;
     }
-    if (hackrf_open_by_serial(info.serial.c_str(), &handle) != HACKRF_SUCCESS) {
+    if (const int status = hackrf_open_by_serial(info.serial.c_str(), &handle); status != HACKRF_SUCCESS || !handle) {
         handle = nullptr;
-        JST_ERROR("[SDR_HACKRF] Failed to open device '{}'.", info.label);
+        JST_ERROR("[SDR_HACKRF] Failed to open device '{}' ({}).", info.label, hackrf_error_name(static_cast<hackrf_error>(status)));
         return Result::ERROR;
     }
     deviceInfo = info;

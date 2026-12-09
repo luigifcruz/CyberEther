@@ -202,7 +202,8 @@ Result SoapySdrStream::connect(const Device::Info& info) {
         }
     }
     if (matches.empty()) {
-        JST_ERROR("[SDR_SOAPY] Device with serial '{}' is no longer available.", info.serial);
+        JST_ERROR("[SDR_SOAPY] Device with serial '{}' was not found. It may be unplugged, "
+                  "in use by another program, or missing USB access.", info.serial);
         return Result::INCOMPLETE;
     }
     if (matches.size() != 1) {
@@ -268,7 +269,11 @@ Result SoapySdrStream::queryCapabilities() {
     defaultSettlingTime = SettlingTime;
 
     const std::size_t channels = api.getNumChannels(device, Abi::RX);
-    caps.receiveChannels = api.lastStatus() == 0 && channels > 0 ? channels : 1;
+    if (api.lastStatus() != 0) {
+        JST_ERROR("[SDR_SOAPY] Failed to query the receive channels: {}", failure());
+        return Result::ERROR;
+    }
+    caps.receiveChannels = channels > 0 ? channels : 1;
 
     channelAntennaLists.assign(caps.receiveChannels, {});
     openedAntennas.assign(caps.receiveChannels, {});
@@ -282,28 +287,38 @@ Result SoapySdrStream::queryCapabilities() {
 
         std::size_t antennaCount = 0;
         char** names = api.listAntennas(device, Abi::RX, channel, &antennaCount);
-        if (api.lastStatus() == 0) {
-            for (std::size_t i = 0; i < antennaCount; ++i) {
-                if (!names[i]) {
-                    continue;
-                }
-                channelAntennaLists[channel].emplace_back(names[i]);
+        if (api.lastStatus() != 0) {
+            JST_ERROR("[SDR_SOAPY] Failed to query the RX{} antennas: {}", channel + 1, failure());
+            api.stringsClear(&names, antennaCount);
+            return Result::ERROR;
+        }
+        for (std::size_t i = 0; i < antennaCount; ++i) {
+            if (!names[i]) {
+                continue;
             }
+            channelAntennaLists[channel].emplace_back(names[i]);
         }
         api.stringsClear(&names, antennaCount);
     }
     caps.antennas = channelAntennaLists.front();
 
-    caps.automaticGain = api.hasGainMode(device, Abi::RX, 0) && api.lastStatus() == 0;
+    caps.automaticGain = api.hasGainMode(device, Abi::RX, 0);
+    if (api.lastStatus() != 0) {
+        JST_ERROR("[SDR_SOAPY] Failed to query the gain modes: {}", failure());
+        return Result::ERROR;
+    }
 
     std::size_t settingCount = 0;
     auto* settings = api.getSettingInfo(device, &settingCount);
-    if (api.lastStatus() == 0) {
-        for (std::size_t i = 0; i < settingCount; ++i) {
-            const std::string key = settings[i].key ? settings[i].key : "";
-            if (key == "biastee" || (key == "biastee_rx" && biasTeeKey.empty())) {
-                biasTeeKey = key;
-            }
+    if (api.lastStatus() != 0) {
+        JST_ERROR("[SDR_SOAPY] Failed to query device settings: {}", failure());
+        api.argInfoListClear(settings, settingCount);
+        return Result::ERROR;
+    }
+    for (std::size_t i = 0; i < settingCount; ++i) {
+        const std::string key = settings[i].key ? settings[i].key : "";
+        if (key == "biastee" || (key == "biastee_rx" && biasTeeKey.empty())) {
+            biasTeeKey = key;
         }
     }
     api.argInfoListClear(settings, settingCount);

@@ -377,7 +377,7 @@ Device::Capture BladeRfSweep::read(std::span<CF32> samples,
     }
     if (!synchronized && resynchronize(guard()) != Result::SUCCESS) {
         return finish({.status = Status::Failure,
-                       .error = "failed to read the hardware timestamp"});
+                       .error = "failed to resynchronize the stream"});
     }
 
     raw.resize(samples.size() * 2);

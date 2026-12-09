@@ -98,7 +98,8 @@ Result BirriaSdrStream::connect(const Device::Info& info) {
         }
     }
     if (!index) {
-        JST_ERROR("[SDR_BIRRIASDR] Device '{}' is no longer available.", info.serial);
+        JST_ERROR("[SDR_BIRRIASDR] Device '{}' was not found. It may be unplugged, "
+                  "in use by another program, or missing USB access.", info.serial);
         return Result::INCOMPLETE;
     }
     if (const int status = birriasdr_open(&handle, *index); status != BIRRIASDR_OK) {

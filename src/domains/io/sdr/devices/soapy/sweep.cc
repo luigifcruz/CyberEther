@@ -122,7 +122,8 @@ Result SoapySdrSweep::connect(const Device::Info& info) {
         }
     }
     if (matches.empty()) {
-        JST_ERROR("[SDR_SOAPY] Device with serial '{}' is no longer available.", info.serial);
+        JST_ERROR("[SDR_SOAPY] Device with serial '{}' was not found. It may be unplugged, "
+                  "in use by another program, or missing USB access.", info.serial);
         return Result::INCOMPLETE;
     }
     if (matches.size() != 1) {
@@ -177,12 +178,15 @@ Result SoapySdrSweep::queryCapabilities() {
 
     std::size_t settingCount = 0;
     auto* settings = api.getSettingInfo(device, &settingCount);
-    if (api.lastStatus() == 0) {
-        for (std::size_t i = 0; i < settingCount; ++i) {
-            const std::string key = settings[i].key ? settings[i].key : "";
-            if (key == "biastee" || (key == "biastee_rx" && biasTeeKey.empty())) {
-                biasTeeKey = key;
-            }
+    if (api.lastStatus() != 0) {
+        JST_ERROR("[SDR_SOAPY] Failed to query device settings: {}", failure());
+        api.argInfoListClear(settings, settingCount);
+        return Result::ERROR;
+    }
+    for (std::size_t i = 0; i < settingCount; ++i) {
+        const std::string key = settings[i].key ? settings[i].key : "";
+        if (key == "biastee" || (key == "biastee_rx" && biasTeeKey.empty())) {
+            biasTeeKey = key;
         }
     }
     api.argInfoListClear(settings, settingCount);
@@ -196,9 +200,17 @@ Result SoapySdrSweep::queryCapabilities() {
     caps.frequencyRanges = std::move(frequencies);
     caps.bandwidthRanges = std::move(bandwidths);
     caps.sampleRateRanges = {{std::numeric_limits<F64>::min(), std::numeric_limits<F64>::max()}};
-    caps.automaticGain = api.hasGainMode(device, Abi::RX, 0) && api.lastStatus() == 0;
+    caps.automaticGain = api.hasGainMode(device, Abi::RX, 0);
+    if (api.lastStatus() != 0) {
+        JST_ERROR("[SDR_SOAPY] Failed to query the gain modes: {}", failure());
+        return Result::ERROR;
+    }
     const std::size_t channels = api.getNumChannels(device, Abi::RX);
-    caps.receiveChannels = api.lastStatus() == 0 && channels > 0 ? channels : 1;
+    if (api.lastStatus() != 0) {
+        JST_ERROR("[SDR_SOAPY] Failed to query the receive channels: {}", failure());
+        return Result::ERROR;
+    }
+    caps.receiveChannels = channels > 0 ? channels : 1;
     caps.biasTee = biasTee;
     caps.sweepSampleRate = SoapyCatalog::SweepRate(reportedRates, SweepSampleRate);
     caps.usableBandwidth = 0.8;
@@ -210,11 +222,14 @@ Result SoapySdrSweep::queryCapabilities() {
 
     std::size_t antennaCount = 0;
     char** names = api.listAntennas(device, Abi::RX, 0, &antennaCount);
-    if (api.lastStatus() == 0) {
-        for (std::size_t i = 0; i < antennaCount; ++i) {
-            if (names[i]) {
-                caps.antennas.emplace_back(names[i]);
-            }
+    if (api.lastStatus() != 0) {
+        JST_ERROR("[SDR_SOAPY] Failed to query the RX1 antennas: {}", failure());
+        api.stringsClear(&names, antennaCount);
+        return Result::ERROR;
+    }
+    for (std::size_t i = 0; i < antennaCount; ++i) {
+        if (names[i]) {
+            caps.antennas.emplace_back(names[i]);
         }
     }
     api.stringsClear(&names, antennaCount);

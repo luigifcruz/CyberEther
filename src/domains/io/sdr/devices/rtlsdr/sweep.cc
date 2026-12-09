@@ -21,6 +21,7 @@ namespace Jetstream::Radio {
 
 namespace {
 
+constexpr int UsbErrorBusy = -6;
 constexpr F64 SettlingTime = 5.0e-3;
 constexpr U32 InFlightTransfers = 2;
 constexpr U32 TransferBytes = 16384;
@@ -108,12 +109,21 @@ RtlSdrSweep::~RtlSdrSweep() {
 Result RtlSdrSweep::connect(const Device::Info& info) {
     const auto index = rtlsdr_get_index_by_serial(info.serial.c_str());
     if (index < 0) {
-        JST_ERROR("[SDR_RTLSDR] Device with serial '{}' is no longer available.", info.serial);
+        JST_ERROR("[SDR_RTLSDR] Device with serial '{}' was not found. It may be unplugged, "
+                  "in use by another program, or missing USB access.", info.serial);
         return Result::INCOMPLETE;
     }
-    if (const int status = rtlsdr_open(&handle, static_cast<U32>(index)); status < 0) {
+    if (const int status = rtlsdr_open(&handle, static_cast<U32>(index)); status < 0 || !handle) {
         handle = nullptr;
-        JST_ERROR("[SDR_RTLSDR] Failed to open device '{}' ({}).", info.label, status);
+        if (status == UsbErrorBusy) {
+            JST_ERROR("[SDR_RTLSDR] Failed to open device '{}' ({}). It may be in use by another graph "
+                      "or program.", info.label, status);
+        } else if (status == 0) {
+            JST_ERROR("[SDR_RTLSDR] Failed to open device '{}'. It may be in use by another graph, "
+                      "another program, or a kernel driver.", info.label);
+        } else {
+            JST_ERROR("[SDR_RTLSDR] Failed to open device '{}' ({}).", info.label, status);
+        }
         return Result::ERROR;
     }
 
@@ -122,14 +132,18 @@ Result RtlSdrSweep::connect(const Device::Info& info) {
     char manufacturer[256] = {};
     char product[256] = {};
     char serial[256] = {};
-    rtlsdr_get_usb_strings(handle, manufacturer, product, serial);
+    if (const int status = rtlsdr_get_usb_strings(handle, manufacturer, product, serial); status < 0) {
+        JST_ERROR("[SDR_RTLSDR] Failed to read the USB descriptors of '{}' ({}).", info.label, status);
+        return Result::ERROR;
+    }
     const bool upconverter = std::string(manufacturer) == "RTLSDRBlog" &&
                              std::string(product).starts_with("Blog V4");
 
     auto& caps = deviceCapabilities;
     caps.frequencyRanges = TunerRanges(tuner, upconverter);
     if (caps.frequencyRanges.empty()) {
-        JST_ERROR("[SDR_RTLSDR] Unsupported tuner on '{}'.", info.label);
+        JST_ERROR("[SDR_RTLSDR] Failed to identify the tuner on '{}'. The tuner may be unsupported, "
+                  "or the device stopped responding.", info.label);
         return Result::ERROR;
     }
     caps.sampleRateRanges = {{225001.0, 300000.0}, {900001.0, 3200000.0}};

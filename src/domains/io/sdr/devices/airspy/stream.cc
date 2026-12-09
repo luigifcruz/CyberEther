@@ -98,9 +98,9 @@ Result AirspyStream::connect(const Device::Info& info) {
         JST_ERROR("[SDR_AIRSPY] Invalid serial number '{}'.", info.serial);
         return Result::ERROR;
     }
-    if (airspy_open_sn(&handle, serial) != AIRSPY_SUCCESS) {
+    if (const int status = airspy_open_sn(&handle, serial); status != AIRSPY_SUCCESS || !handle) {
         handle = nullptr;
-        JST_ERROR("[SDR_AIRSPY] Failed to open device '{}'.", info.label);
+        JST_ERROR("[SDR_AIRSPY] Failed to open device '{}' ({}).", info.label, airspy_error_name(static_cast<airspy_error>(status)));
         return Result::ERROR;
     }
     deviceInfo = info;

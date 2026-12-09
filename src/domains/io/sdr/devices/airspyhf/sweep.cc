@@ -65,9 +65,9 @@ Result AirspyHfSweep::connect(const Device::Info& info) {
         JST_ERROR("[SDR_AIRSPYHF] Invalid serial number '{}'.", info.serial);
         return Result::ERROR;
     }
-    if (airspyhf_open_sn(&handle, serial) != AIRSPYHF_SUCCESS) {
+    if (const int status = airspyhf_open_sn(&handle, serial); status != AIRSPYHF_SUCCESS || !handle) {
         handle = nullptr;
-        JST_ERROR("[SDR_AIRSPYHF] Failed to open device '{}'.", info.label);
+        JST_ERROR("[SDR_AIRSPYHF] Failed to open device '{}' ({}).", info.label, status);
         return Result::ERROR;
     }
     deviceInfo = info;

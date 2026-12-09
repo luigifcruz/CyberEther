@@ -26,6 +26,11 @@ std::vector<Device::Info> BladeRf::Enumerate() {
     const int count = bladerf_get_device_list(&list);
     for (int i = 0; i < count; ++i) {
         const std::string serial = list[i].serial;
+        if (serial == "ANY") {
+            JST_WARN("[SDR_BLADERF] Found a bladeRF that could not be opened. It may be in use by another "
+                     "program or missing USB access.");
+            continue;
+        }
         const bool second = std::string(list[i].product).find("2.0") != std::string::npos;
         devices.push_back({
             .serial = serial,

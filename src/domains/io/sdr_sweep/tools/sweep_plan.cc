@@ -167,10 +167,16 @@ Result PlanRetune(const Request& request, const Capabilities& caps, SweepPlan& p
                                        SweepPlan::MaxSegmentLength, {});
     if (!segment || *segment < SweepPlan::MinSegmentLength) {
         if (!quiet) {
-            JST_ERROR("[MODULE_SDR_SWEEP] A resolution of {:.3g} Hz at {:.3f} MS/s needs {:.3g}-point captures, "
-                      "outside {} to {}.", request.resolution, sampleRate / 1e6,
-                      sampleRate / request.resolution, SweepPlan::MinSegmentLength,
-                      SweepPlan::MaxSegmentLength);
+            const F64 span = request.endFrequency - request.startFrequency;
+            const F64 widestBins = span / (sampleRate / static_cast<F64>(SweepPlan::MaxSegmentLength));
+            if (std::ceil(widestBins - 1e-9) < static_cast<F64>(SweepPlan::MinOutputBins)) {
+                JST_ERROR("[MODULE_SDR_SWEEP] The span ({:.3g} Hz) is too narrow for {} output bins at "
+                          "{:.3f} MS/s. Widen the span or lower the capture rate.", span,
+                          SweepPlan::MinOutputBins, sampleRate / 1e6);
+            } else {
+                JST_ERROR("[MODULE_SDR_SWEEP] Failed to plan a sweep with {:.3g} Hz resolution at "
+                          "{:.3f} MS/s.", request.resolution, sampleRate / 1e6);
+            }
         }
         return Result::ERROR;
     }
@@ -265,7 +271,7 @@ Result PlanFirmware(const Request& request, const Capabilities& caps, SweepPlan&
     SweepLayout layout;
     const auto segment = FirmwareCaptureLength(request, sweep, layout);
     if (!segment) {
-        JST_ERROR("[MODULE_SDR_SWEEP] No firmware sweep covers {:.3f} to {:.3f} MHz at this resolution.",
+        JST_ERROR("[MODULE_SDR_SWEEP] Failed to plan a firmware sweep from {:.3f} to {:.3f} MHz.",
                   request.startFrequency / 1e6, request.endFrequency / 1e6);
         return Result::ERROR;
     }

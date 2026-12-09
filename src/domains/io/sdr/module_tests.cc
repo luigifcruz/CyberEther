@@ -2590,7 +2590,7 @@ TEST_CASE_METHOD(ScriptedFlowgraph,
     REQUIRE(flowgraph->blockRecreate("radio", saved) == Result::SUCCESS);
     block = viewBlock("radio");
     REQUIRE(block.state == Block::State::Incomplete);
-    REQUIRE(block.diagnostic.find("not connected") != std::string::npos);
+    REQUIRE(block.diagnostic.find("was not found") != std::string::npos);
     REQUIRE(options().back() == Parser::Map{{"label", "Configured device"}, {"value", Selector}});
     REQUIRE(Parser::Get<std::string>(block.config, "deviceString") == Selector);
 
