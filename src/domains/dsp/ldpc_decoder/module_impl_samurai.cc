@@ -17,7 +17,6 @@ namespace {
 constexpr U64 kThreadsPerBlock = 256;
 constexpr U64 kMaxIndex = std::numeric_limits<U32>::max();
 constexpr U64 kChunkCodewords = 32;
-constexpr U64 kSignBits = 32;
 constexpr U64 kSyndromeGroups = 128;
 
 constexpr const char* kLoadKernelName = "ldpc_decoder_load_kernel";
@@ -111,7 +110,8 @@ constexpr const char* kCheckKernelSource = R"samurai(
                 (set! parity (^ parity 1u32)))
               (when (< message 0i32)
                 (set! totalSign (- 0.0f totalSign))
-                (set! signs (| signs (<< 1u32 (- edge first)))))
+                (when (< (- edge first) 32u32)
+                  (set! signs (| signs (<< 1u32 (- edge first))))))
               (set! secondSmallest (min secondSmallest (max smallest magnitude)))
               (when (< magnitude smallest)
                 (set! smallest magnitude)
@@ -120,10 +120,19 @@ constexpr const char* kCheckKernelSource = R"samurai(
               (scaledSecond (* scaleFactor (cast F32 secondSmallest))))
           (for (edge first last)
             (let ((magnitude scaledSmallest)
-                  (sign totalSign))
+                  (sign totalSign)
+                  (local (- edge first))
+                  (negative false))
               (when (== edge smallestEdge)
                 (set! magnitude scaledSecond))
-              (when (!= (& signs (<< 1u32 (- edge first))) 0u32)
+              (if (< local 32u32)
+                (set! negative (!= (& signs (<< 1u32 local)) 0u32))
+                (let ((previous 0i32))
+                  (when (== firstIteration 0u32)
+                    (set! previous (cast I32 (load checkMessages (+ (* edge batchCount) block)))))
+                  (let ((value (cast I32 (load posterior (+ (* (load checkVariables edge) batchCount) block)))))
+                    (set! negative (< (- value previous) 0i32)))))
+              (when negative
                 (set! sign (- 0.0f totalSign)))
               (let ((quantized (rint (min 127.0f (max -127.0f (* sign magnitude))))))
                 (store checkMessages (+ (* edge batchCount) block) (cast I8 (cast I32 quantized))))))
@@ -559,15 +568,6 @@ Result LdpcDecoderImplSamurai<D>::create() {
     JST_CHECK(CreateSharedTable(checkVariablesTensor, checkVariablesCpu, device()));
     JST_CHECK(CreateSharedTable(variableOffsetsTensor, variableOffsetsCpu, device()));
     JST_CHECK(CreateSharedTable(variableEdgesTensor, variableEdgesCpu, device()));
-
-    const U32* offsets = checkOffsetsCpu.data<U32>();
-    for (U64 check = 0; check < checkCount; ++check) {
-        if (offsets[check + 1] - offsets[check] > kSignBits) {
-            JST_ERROR("[MODULE_LDPC_DECODER_SAMURAI] Check {} has degree {}, above the supported {}.", check,
-                      offsets[check + 1] - offsets[check], kSignBits);
-            return Result::ERROR;
-        }
-    }
 
     chunkCodewords = std::min(batchCount, kChunkCodewords);
     JST_CHECK(channelTensor.create(device(), DataType::I16, {codewordBits, chunkCodewords}));

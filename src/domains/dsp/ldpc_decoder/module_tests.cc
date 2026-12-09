@@ -588,3 +588,98 @@ TEST_CASE("LdpcDecoder - L1-Detail without a valid size reports every check fail
         }
     }
 }
+
+TEST_CASE("LdpcDecoder - 64K profiles decode noisy codewords and match first-column degrees",
+          "[modules][ldpc_decoder][64k]") {
+    auto implementations = Registry::ListAvailableModules("ldpc_decoder");
+    REQUIRE(!implementations.empty());
+
+    struct ProfileExpectation {
+        const char* profile;
+        U64 infoBytes;
+        U32 firstColumnDegree;
+    };
+    constexpr std::array<ProfileExpectation, 9> kProfiles = {{
+        {"atsc3_64k_2_15", 1080, 19},
+        {"atsc3_64k_3_15", 1620, 15},
+        {"atsc3_64k_4_15", 2160, 13},
+        {"atsc3_64k_5_15", 2700, 11},
+        {"atsc3_64k_6_15", 3240, 27},
+        {"atsc3_64k_7_15", 3780, 9},
+        {"atsc3_64k_8_15", 4320, 19},
+        {"atsc3_64k_9_15", 4860, 19},
+        {"atsc3_64k_11_15", 5940, 15},
+    }};
+    constexpr F32 kStrongOneBitLlr = -100.0f;
+    constexpr F32 kMinimalScaleFactor = 1e-4f;
+
+    Tensor noisy;
+    REQUIRE(noisy.create(DeviceType::CPU, DataType::F32, {kLongCodewordBits}) == Result::SUCCESS);
+    FillNoisyZeroCodeword(noisy.data<F32>(), kLongCodewordBits, kLongFlippedBits, 31);
+
+    Tensor singleError;
+    REQUIRE(singleError.create(DeviceType::CPU, DataType::F32, {kLongCodewordBits}) == Result::SUCCESS);
+    std::fill_n(singleError.data<F32>(), kLongCodewordBits, kZeroBitLlr);
+    singleError.at<F32>(0) = kStrongOneBitLlr;
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            for (const auto& expected : kProfiles) {
+                INFO(expected.profile);
+
+                TestContext decodeContext("ldpc_decoder", impl.device, impl.runtime, impl.provider);
+                Modules::LdpcDecoder decodeConfig;
+                decodeConfig.profile = expected.profile;
+                decodeConfig.maxIterations = 15;
+                decodeContext.setConfig(decodeConfig);
+                decodeContext.setInput("llrs", noisy);
+
+                REQUIRE(decodeContext.run() == Result::SUCCESS);
+                REQUIRE(decodeContext.output("bits").shape() == Shape{expected.infoBytes});
+                REQUIRE(decodeContext.output("failedChecks").at<U32>(0) == 0);
+                RequireZeroBytes(decodeContext.output("bits"), 0, expected.infoBytes);
+
+                TestContext degreeContext("ldpc_decoder", impl.device, impl.runtime, impl.provider);
+                Modules::LdpcDecoder degreeConfig;
+                degreeConfig.profile = expected.profile;
+                degreeConfig.maxIterations = 1;
+                degreeConfig.scaleFactor = kMinimalScaleFactor;
+                degreeContext.setConfig(degreeConfig);
+                degreeContext.setInput("llrs", singleError);
+
+                REQUIRE(degreeContext.run() == Result::SUCCESS);
+                REQUIRE(degreeContext.output("failedChecks").at<U32>(0) == expected.firstColumnDegree);
+            }
+        }
+    }
+}
+
+TEST_CASE("LdpcDecoder - 64K 7/15 checks above 32 edges keep the previous message sign",
+          "[modules][ldpc_decoder][64k]") {
+    auto implementations = Registry::ListAvailableModules("ldpc_decoder");
+    REQUIRE(!implementations.empty());
+
+    Tensor llrs;
+    REQUIRE(llrs.create(DeviceType::CPU, DataType::F32, {kLongCodewordBits}) == Result::SUCCESS);
+    std::fill_n(llrs.data<F32>(), kLongCodewordBits, kZeroBitLlr);
+    llrs.at<F32>(11673) = -28.0f;
+    llrs.at<F32>(31320) = -8.0f;
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            TestContext ctx("ldpc_decoder", impl.device, impl.runtime, impl.provider);
+            Modules::LdpcDecoder config;
+            config.profile = "atsc3_64k_7_15";
+            config.maxIterations = 2;
+            ctx.setConfig(config);
+            ctx.setInput("llrs", llrs);
+
+            REQUIRE(ctx.run() == Result::SUCCESS);
+            REQUIRE(ctx.output("failedChecks").at<U32>(0) == 0);
+        }
+    }
+}

@@ -738,3 +738,73 @@ TEST_CASE("Deinterleaver - DAB time mode validates rows and devices", "[modules]
         }
     }
 }
+
+TEST_CASE("Deinterleaver - ATSC 3 64K bit modes match the reference permutations",
+          "[modules][deinterleaver][atsc3][bits]") {
+    auto implementations = Registry::ListAvailableModules("deinterleaver");
+    REQUIRE(!implementations.empty());
+
+    struct BitModeExpectation {
+        const char* mode;
+        U64 parityStart;
+        U64 first;
+        U64 parity;
+        U64 last;
+        U64 checksum;
+    };
+    constexpr std::array<BitModeExpectation, 12> kModes = {{
+        {"atsc3_bit_64k_10_15_qpsk", 43200, 0, 43200, 64799, 706379981},
+        {"atsc3_bit_64k_10_15_16qam", 43200, 38881, 40322, 57598, 503942805},
+        {"atsc3_bit_64k_10_15_64qam", 43200, 62644, 38883, 58319, 403628739},
+        {"atsc3_bit_64k_2_15_256qam", 8640, 63360, 5762, 8637, 951416385},
+        {"atsc3_bit_64k_3_15_256qam", 12960, 2, 31685, 40312, 551523382},
+        {"atsc3_bit_64k_4_15_256qam", 17280, 2882, 23046, 46073, 470106065},
+        {"atsc3_bit_64k_5_15_256qam", 21600, 8646, 14400, 17279, 329410666},
+        {"atsc3_bit_64k_6_15_256qam", 25920, 2881, 60486, 64799, 329924768},
+        {"atsc3_bit_64k_7_15_256qam", 30240, 2, 11520, 17277, 757095420},
+        {"atsc3_bit_64k_8_15_256qam", 34560, 46080, 4, 48958, 391142287},
+        {"atsc3_bit_64k_9_15_256qam", 38880, 14401, 28804, 64799, 774061992},
+        {"atsc3_bit_64k_11_15_256qam", 47520, 40327, 28804, 54718, 497148136},
+    }};
+
+    Tensor input;
+    REQUIRE(input.create(DeviceType::CPU, DataType::F32, {kBitCodewordBits}) == Result::SUCCESS);
+    for (U64 index = 0; index < kBitCodewordBits; ++index) {
+        input.at<F32>(index) = static_cast<F32>(index);
+    }
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            for (const auto& expected : kModes) {
+                INFO(expected.mode);
+                TestContext ctx("deinterleaver", impl.device, impl.runtime, impl.provider);
+
+                Modules::Deinterleaver config;
+                config.mode = expected.mode;
+                ctx.setConfig(config);
+                ctx.setInput("buffer", input);
+
+                REQUIRE(ctx.run() == Result::SUCCESS);
+
+                const Tensor& output = ctx.output("buffer");
+                REQUIRE(output.shape() == Shape{kBitCodewordBits});
+                REQUIRE(output.at<F32>(0) == static_cast<F32>(expected.first));
+                REQUIRE(output.at<F32>(expected.parityStart) == static_cast<F32>(expected.parity));
+                REQUIRE(output.at<F32>(kBitCodewordBits - 1) == static_cast<F32>(expected.last));
+
+                std::vector<bool> seen(kBitCodewordBits, false);
+                U64 checksum = 0;
+                for (U64 index = 0; index < kBitCodewordBits; ++index) {
+                    const U64 address = static_cast<U64>(output.at<F32>(index));
+                    REQUIRE(address < kBitCodewordBits);
+                    REQUIRE(!seen[address]);
+                    seen[address] = true;
+                    checksum = (checksum * kChecksumBase + address) % kChecksumModulus;
+                }
+                REQUIRE(checksum == expected.checksum);
+            }
+        }
+    }
+}

@@ -24,7 +24,7 @@ struct Atsc3Receiver : public Block::Config {
         "signaling to locate the pipe, then decodes the pipe into packets.\n"
         "\n"
         "- **It decodes one common US layout.** That is a 32K FFT, GI 1024, SP12_2, 49 "
-        "symbols, and 256-QAM 10/15 pipes with CTI.\n"
+        "symbols, and 64K pipes with CTI.\n"
         "- **Lock flags any other layout.** When the signaling reports something else, "
         "**Lock** lists what differs.\n"
         "- **The rate comes from the input.** Raw files need a Signal Attributes block "

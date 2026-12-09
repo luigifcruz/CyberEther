@@ -37,7 +37,16 @@ Result LdpcDecoderImpl::define() {
                                     "Parity-check matrix and codeword length.",
                                     {{"type", "dropdown"}, {"options", Parser::Sequence{
                                         Parser::Map{{"label", "ATSC 3 16K 3/15"}, {"value", "atsc3_16k_3_15"}},
+                                        Parser::Map{{"label", "ATSC 3 64K 2/15"}, {"value", "atsc3_64k_2_15"}},
+                                        Parser::Map{{"label", "ATSC 3 64K 3/15"}, {"value", "atsc3_64k_3_15"}},
+                                        Parser::Map{{"label", "ATSC 3 64K 4/15"}, {"value", "atsc3_64k_4_15"}},
+                                        Parser::Map{{"label", "ATSC 3 64K 5/15"}, {"value", "atsc3_64k_5_15"}},
+                                        Parser::Map{{"label", "ATSC 3 64K 6/15"}, {"value", "atsc3_64k_6_15"}},
+                                        Parser::Map{{"label", "ATSC 3 64K 7/15"}, {"value", "atsc3_64k_7_15"}},
+                                        Parser::Map{{"label", "ATSC 3 64K 8/15"}, {"value", "atsc3_64k_8_15"}},
+                                        Parser::Map{{"label", "ATSC 3 64K 9/15"}, {"value", "atsc3_64k_9_15"}},
                                         Parser::Map{{"label", "ATSC 3 64K 10/15"}, {"value", "atsc3_64k_10_15"}},
+                                        Parser::Map{{"label", "ATSC 3 64K 11/15"}, {"value", "atsc3_64k_11_15"}},
                                         Parser::Map{{"label", "ATSC 3 L1-Basic"}, {"value", "atsc3_l1_basic"}},
                                         Parser::Map{{"label", "ATSC 3 L1-Detail"}, {"value", "atsc3_l1_detail"}},
                                     }}}));

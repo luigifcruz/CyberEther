@@ -353,7 +353,6 @@ Result SoftDemapperImplSamurai<D>::create() {
     JST_CHECK(meanReliabilityTensor.create(device(), DataType::F32, {batchCount}));
     JST_CHECK(noiseTensor.create(device(), DataType::F32, {batchCount}));
 
-    const bool nuc256 = constellation == "256nuc";
     statisticsSpecs = {
         {"POINT_COUNT", constellationCpu.size()},
         {"HAS_RELIABILITY", hasReliability},

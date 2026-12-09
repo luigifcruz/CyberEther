@@ -44,7 +44,7 @@ struct Deinterleaver : public Block::Config {
         "\n"
         "| Setting | Default | Range | Effect |\n"
         "|---|---|---|---|\n"
-        "| **Mode** | DAB Mode I Freq | ATSC 1 Byte, ATSC 3 Bits 64K 10/15 256-QAM, ATSC 3 "
+        "| **Mode** | DAB Mode I Freq | ATSC 1 Byte, ATSC 3 Bits 64K, ATSC 3 "
         "Frequency 32K, ATSC 3 Time, DAB Mode I Freq, DAB Time, Passthrough | "
         "Selects the interleaver to undo. On CUDA and Vulkan, ATSC 1 Byte and DAB Time "
         "are not available. |\n"

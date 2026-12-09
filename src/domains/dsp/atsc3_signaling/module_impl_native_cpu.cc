@@ -92,6 +92,7 @@ struct PlpEntry {
     U64 modulation = 0;
     U64 codeRate = 0;
     U64 timeInterleaving = 0;
+    bool extendedInterleaving = false;
     U64 fecBlockStart = 0;
     U64 interleaverDepth = 0;
     U64 interleaverStartRow = 0;
@@ -318,7 +319,7 @@ Result Atsc3SignalingImplNativeCpu::parseDetail(const bool passed) {
                 }
                 if ((entry.timeInterleaving == 1 || entry.timeInterleaving == 2) &&
                     entry.fecType <= kMaximumCodedFecType && entry.modulation == 0) {
-                    reader.skip(1);
+                    entry.extendedInterleaving = reader.read(1) != 0;
                 }
                 if (entry.timeInterleaving == 1) {
                     entry.interleaverDepth = reader.read(3);
@@ -390,12 +391,16 @@ Result Atsc3SignalingImplNativeCpu::parseDetail(const bool passed) {
     plpModulation.publish(Label(kModulations, selected->modulation));
     plpCodeRate.publish(Label(kCodeRates, selected->codeRate));
     plpFecType.publish(Label(kFecTypes, selected->fecType));
-    plpInterleaving.publish(Label(kInterleavers, selected->timeInterleaving));
+    std::string interleaving = Label(kInterleavers, selected->timeInterleaving);
+    if (selected->extendedInterleaving) {
+        interleaving = jst::fmt::format("Extended {}", interleaving);
+    }
+    plpInterleaving.publish(interleaving);
     pendingLayout = Parser::Map{
         {"plpModulation", Label(kModulations, selected->modulation)},
         {"plpCodeRate", Label(kCodeRates, selected->codeRate)},
         {"plpFecType", Label(kFecTypes, selected->fecType)},
-        {"plpInterleaving", Label(kInterleavers, selected->timeInterleaving)},
+        {"plpInterleaving", interleaving},
     };
 
     return Result::SUCCESS;

@@ -17,6 +17,7 @@
 #include <jetstream/domains/dsp/soft_demapper/module.hh>
 #include <jetstream/memory/attributes.hh>
 
+#include <array>
 #include <charconv>
 #include <map>
 #include <mutex>
@@ -40,14 +41,47 @@ constexpr const char* kConstellationCells = "[0:4096]";
 constexpr U64 kSignalingMode = 1;
 constexpr U64 kSignalingIterations = 80;
 constexpr U64 kPayloadIterations = 50;
+constexpr U64 kFecCodewordBits = 64800;
 constexpr const char* kSignalingConstellation = "atsc3_qpsk";
-constexpr const char* kPayloadConstellation = "256nuc";
-constexpr const char* kPayloadProfile = "atsc3_64k_10_15";
-constexpr const char* kBitInterleaver = "atsc3_bit_64k_10_15_256qam";
-constexpr const char* kModulation = "256-QAM";
-constexpr const char* kCodeRate = "10/15";
+constexpr const char* kDefaultModulation = "256-QAM";
+constexpr const char* kDefaultCodeRate = "10/15";
 constexpr const char* kFecType = "BCH 64K";
 constexpr const char* kInterleaving = "CTI";
+
+struct PayloadMode {
+    const char* modulation;
+    const char* codeRate;
+    const char* constellation;
+    const char* ldpcProfile;
+    const char* bitInterleaver;
+    U64 bitsPerCell;
+};
+
+constexpr std::array<PayloadMode, 13> kPayloadModes = {{
+    {"QPSK", "10/15", "atsc3_qpsk", "atsc3_64k_10_15", "atsc3_bit_64k_10_15_qpsk", 2},
+    {"16-QAM", "10/15", "16nuc_10_15", "atsc3_64k_10_15", "atsc3_bit_64k_10_15_16qam", 4},
+    {"64-QAM", "10/15", "64nuc_10_15", "atsc3_64k_10_15", "atsc3_bit_64k_10_15_64qam", 6},
+    {"256-QAM", "2/15", "256nuc_2_15", "atsc3_64k_2_15", "atsc3_bit_64k_2_15_256qam", 8},
+    {"256-QAM", "3/15", "256nuc_3_15", "atsc3_64k_3_15", "atsc3_bit_64k_3_15_256qam", 8},
+    {"256-QAM", "4/15", "256nuc_4_15", "atsc3_64k_4_15", "atsc3_bit_64k_4_15_256qam", 8},
+    {"256-QAM", "5/15", "256nuc_5_15", "atsc3_64k_5_15", "atsc3_bit_64k_5_15_256qam", 8},
+    {"256-QAM", "6/15", "256nuc_6_15", "atsc3_64k_6_15", "atsc3_bit_64k_6_15_256qam", 8},
+    {"256-QAM", "7/15", "256nuc_7_15", "atsc3_64k_7_15", "atsc3_bit_64k_7_15_256qam", 8},
+    {"256-QAM", "8/15", "256nuc_8_15", "atsc3_64k_8_15", "atsc3_bit_64k_8_15_256qam", 8},
+    {"256-QAM", "9/15", "256nuc_9_15", "atsc3_64k_9_15", "atsc3_bit_64k_9_15_256qam", 8},
+    {"256-QAM", "10/15", "256nuc", "atsc3_64k_10_15", "atsc3_bit_64k_10_15_256qam", 8},
+    {"256-QAM", "11/15", "256nuc_11_15", "atsc3_64k_11_15", "atsc3_bit_64k_11_15_256qam", 8},
+}};
+
+const PayloadMode* FindPayloadMode(const std::string& modulation, const std::string& codeRate) {
+    for (const auto& entry : kPayloadModes) {
+        if (modulation == entry.modulation && codeRate == entry.codeRate) {
+            return &entry;
+        }
+    }
+
+    return nullptr;
+}
 
 }  // namespace
 
@@ -139,13 +173,21 @@ Result Atsc3ReceiverImpl::configure() {
     detailConfig->mode = "detail";
     detailConfig->plp = plp;
 
+    const std::string modulation = notice<std::string>("plpModulation", kDefaultModulation);
+    const std::string codeRate = notice<std::string>("plpCodeRate", kDefaultCodeRate);
+    const PayloadMode* payloadMode = FindPayloadMode(modulation, codeRate);
+    if (payloadMode == nullptr) {
+        payloadMode = FindPayloadMode(kDefaultModulation, kDefaultCodeRate);
+    }
+
     timeConfig->mode = "atsc3_time";
+    timeConfig->blockLength = kFecCodewordBits / payloadMode->bitsPerCell;
 
-    payloadDemapperConfig->constellation = kPayloadConstellation;
+    payloadDemapperConfig->constellation = payloadMode->constellation;
 
-    bitConfig->mode = kBitInterleaver;
+    bitConfig->mode = payloadMode->bitInterleaver;
 
-    payloadLdpcConfig->profile = kPayloadProfile;
+    payloadLdpcConfig->profile = payloadMode->ldpcProfile;
     payloadLdpcConfig->maxIterations = kPayloadIterations;
 
     payloadBchConfig->profile = "atsc3_64k";
@@ -208,8 +250,7 @@ std::string Atsc3ReceiverImpl::unsupportedMode() {
     const auto selectedPlp = moduleReadout<U64>("atsc3_signaling_detail", "plp").value_or(0);
     check(!detailValid || !fecType.empty(), jst::fmt::format("no PLP {}", selectedPlp));
     if (!fecType.empty()) {
-        check(modulation == kModulation, modulation);
-        check(codeRate == kCodeRate, codeRate);
+        check(FindPayloadMode(modulation, codeRate) != nullptr, jst::fmt::format("{} {}", modulation, codeRate));
         check(fecType == kFecType, fecType);
         check(interleaving == kInterleaving, jst::fmt::format("{} interleaving", interleaving));
     }

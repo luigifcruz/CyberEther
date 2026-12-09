@@ -25,6 +25,7 @@ struct SoftDemapperImpl : public Module::Impl, public DynamicConfig<SoftDemapper
     U64 cellsPerBlock = 0;
     U64 bitsPerSymbol = 0;
     bool groupedBits = false;
+    bool nuc256 = false;
 };
 
 }  // namespace Jetstream::Modules

@@ -115,7 +115,10 @@ std::vector<U8> MakeBasic(const U64 preambleSymbols) {
     return bytes;
 }
 
-std::vector<U8> MakeDetail(U64& signalingBits, const U64 llsPlp = 0) {
+std::vector<U8> MakeDetail(U64& signalingBits,
+                           const U64 llsPlp = 0,
+                           const U64 modulation = 3,
+                           const bool extended = false) {
     BitWriter writer;
     writer.write(0, 4);
     writer.write(0, 3);
@@ -130,11 +133,14 @@ std::vector<U8> MakeDetail(U64& signalingBits, const U64 llsPlp = 0) {
     writer.write(kFirstPlpSize, 24);
     writer.write(0, 2);
     writer.write(1, 4);
-    writer.write(3, 4);
+    writer.write(modulation, 4);
     writer.write(8, 4);
     writer.write(1, 2);
     writer.write(kFirstPlpBlockStart, 22);
     writer.write(0, 1);
+    if (modulation == 0) {
+        writer.write(extended ? 1 : 0, 1);
+    }
     writer.write(kFirstPlpDepth, 3);
     writer.write(kFirstPlpStartRow, 11);
 
@@ -357,6 +363,32 @@ TEST_CASE("Atsc3Signaling - L1-Detail publishes the selected PLP", "[modules][at
             REQUIRE(AttributeU64(detail, "plpSize") == 0);
             REQUIRE(Readout<std::string>(run.module, "plpModulation").empty());
         }
+    }
+}
+
+TEST_CASE("Atsc3Signaling - L1-Detail labels extended time interleaving", "[modules][atsc3_signaling][detail]") {
+    for (const bool extended : {false, true}) {
+        INFO("Extended " << extended);
+        U64 signalingBits = 0;
+        Tensor signaling = MakeBytes(MakeDetail(signalingBits, 0, 0, extended));
+        REQUIRE(signaling.setAttribute("signalingBits", signalingBits) == Result::SUCCESS);
+        REQUIRE(signaling.setAttribute("timeInfo", U64{0}) == Result::SUCCESS);
+        REQUIRE(signaling.setAttribute("subframeCount", U64{1}) == Result::SUCCESS);
+        REQUIRE(signaling.setAttribute("firstSubframeMimo", false) == Result::SUCCESS);
+        REQUIRE(signaling.setAttribute("firstSubframeBoundary", true) == Result::SUCCESS);
+        Tensor valid = MakeBytes({1});
+
+        Modules::Atsc3Signaling config;
+        config.mode = "detail";
+        config.plp = "0";
+        const SignalingRun run = RunSignaling(config, MakeInputs(signaling, valid, nullptr));
+        const Tensor& detail = run.module->outputs().at("detail").tensor;
+
+        REQUIRE(Readout<bool>(run.module, "valid"));
+        REQUIRE(AttributeU64(detail, "plpInterleaverDepth") == kFirstPlpDepth);
+        REQUIRE(AttributeU64(detail, "plpInterleaverStartRow") == kFirstPlpStartRow);
+        REQUIRE(Readout<std::string>(run.module, "plpModulation") == "QPSK");
+        REQUIRE(Readout<std::string>(run.module, "plpInterleaving") == (extended ? "Extended CTI" : "CTI"));
     }
 }
 
