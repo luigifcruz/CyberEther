@@ -43,16 +43,13 @@ std::vector<FlowgraphNode::DeviceOption> FlowgraphCatalogPresenter::buildDeviceO
         const bool hasMultipleRuntimes = std::any_of(targets.begin(), targets.end(), [&](const auto& other) {
             return other.device == target.device && other.runtime != target.runtime;
         });
-        const bool hasMultipleProviders = std::any_of(targets.begin(), targets.end(), [&](const auto& other) {
-            return other.device == target.device && other.provider != target.provider;
-        });
 
         std::string label = GetDevicePrettyName(target.device);
         if (hasMultipleRuntimes) {
             label += " / ";
             label += GetRuntimePrettyName(target.runtime);
         }
-        if (hasMultipleProviders && !target.provider.empty()) {
+        if (!target.provider.empty()) {
             label += " (" + FormatProviderLabel(target.provider) + ")";
         }
 

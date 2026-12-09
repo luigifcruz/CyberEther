@@ -37,7 +37,6 @@ jobs:
       run:
         shell: bash
     env:
-      PATH: /opt/python/cp312-cp312/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
       ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -51,6 +50,7 @@ jobs:
             libXcursor-devel libXi-devel libXinerama-devel libXrandr-devel \
             vulkan-loader-devel systemd-devel pkgconf-pkg-config
           dnf clean all
+          echo '/opt/python/cp312-cp312/bin' >> "$GITHUB_PATH"
 
       - name: Install Python dependencies
         run: |

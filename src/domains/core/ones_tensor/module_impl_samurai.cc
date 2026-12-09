@@ -116,5 +116,8 @@ JST_REGISTER_MODULE(OnesTensorImplSamurai<DeviceType::CUDA>, DeviceType::CUDA, R
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
 JST_REGISTER_MODULE(OnesTensorImplSamurai<DeviceType::Vulkan>, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
+#ifdef JETSTREAM_BACKEND_METAL_AVAILABLE
+JST_REGISTER_MODULE(OnesTensorImplSamurai<DeviceType::Metal>, DeviceType::Metal, RuntimeType::NATIVE, "samurai");
+#endif
 
 }  // namespace Jetstream::Modules

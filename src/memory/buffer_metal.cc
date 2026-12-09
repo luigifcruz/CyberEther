@@ -100,8 +100,64 @@ class MetalBackend final : public Backend {
         return Result::ERROR;
     }
 
-    Result copyFrom(const Backend& source, void*) override {
+    Result copyFrom(const Backend& source, void* context) override {
         JST_TRACE("[MEMORY:BUFFER:METAL] Copying buffer.");
+
+        if (source.size() == 0) {
+            return Result::SUCCESS;
+        }
+
+        const auto* sourceBuffer = static_cast<const MTL::Buffer*>(source.rawHandle());
+        if (!sourceBuffer || !buffer) {
+            JST_ERROR("[MEMORY:BUFFER:METAL] Invalid source or destination Metal buffer for copy.");
+            return Result::ERROR;
+        }
+
+        const void* srcContents = const_cast<MTL::Buffer*>(sourceBuffer)->contents();
+        void* dstContents = buffer->contents();
+        if (sourceBuffer == buffer || (srcContents != nullptr && srcContents == dstContents)) {
+            return Result::SUCCESS;
+        }
+
+        const U64 copySize = source.size();
+        if (copySize > sourceBuffer->length() || copySize > buffer->length()) {
+            JST_ERROR("[MEMORY:BUFFER:METAL] Copy size {} exceeds Metal buffer storage.", copySize);
+            return Result::ERROR;
+        }
+
+#ifndef JST_OS_IOS
+        constexpr U64 kBlitAlignment = 4;
+        if ((copySize % kBlitAlignment) != 0) {
+            if (context != nullptr) {
+                JST_ERROR("[MEMORY:BUFFER:METAL] Async Metal blit copy requires a 4-byte aligned size on macOS (got {} bytes).",
+                          copySize);
+                return Result::ERROR;
+            }
+            if (!srcContents || !dstContents) {
+                JST_ERROR("[MEMORY:BUFFER:METAL] Unaligned copy of {} bytes requires host-accessible Metal buffers.",
+                          copySize);
+                return Result::ERROR;
+            }
+            std::memmove(dstContents, srcContents, copySize);
+            return Result::SUCCESS;
+        }
+#endif
+
+        const auto pool = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
+
+        if (context != nullptr) {
+            auto* commandBuffer = static_cast<MTL::CommandBuffer*>(context);
+            auto* blitEncoder = commandBuffer->blitCommandEncoder();
+            if (!blitEncoder) {
+                JST_ERROR("[MEMORY:BUFFER:METAL] Failed to create blit encoder for copy.");
+                return Result::ERROR;
+            }
+
+            blitEncoder->copyFromBuffer(sourceBuffer, 0, buffer, 0, copySize);
+            blitEncoder->endEncoding();
+
+            return Result::SUCCESS;
+        }
 
         auto* metalDevice = FetchDevice();
         if (!metalDevice) {
@@ -110,7 +166,7 @@ class MetalBackend final : public Backend {
 
         // TODO: Cache the command queue for reuse.
 
-        auto* commandQueue = metalDevice->newCommandQueue();
+        auto commandQueue = NS::TransferPtr(metalDevice->newCommandQueue());
         if (!commandQueue) {
             JST_ERROR("[MEMORY:BUFFER:METAL] Failed to create command queue for copy.");
             return Result::ERROR;
@@ -119,28 +175,27 @@ class MetalBackend final : public Backend {
         auto* commandBuffer = commandQueue->commandBuffer();
         if (!commandBuffer) {
             JST_ERROR("[MEMORY:BUFFER:METAL] Failed to create command buffer for copy.");
-            commandQueue->release();
             return Result::ERROR;
         }
 
         auto* blitEncoder = commandBuffer->blitCommandEncoder();
         if (!blitEncoder) {
             JST_ERROR("[MEMORY:BUFFER:METAL] Failed to create blit encoder for copy.");
-            commandBuffer->release();
-            commandQueue->release();
             return Result::ERROR;
         }
 
-        const auto* sourceBuffer = static_cast<const MTL::Buffer*>(source.rawHandle());
-        blitEncoder->copyFromBuffer(sourceBuffer, 0, buffer, 0, source.size());
+        blitEncoder->copyFromBuffer(sourceBuffer, 0, buffer, 0, copySize);
         blitEncoder->endEncoding();
 
         commandBuffer->commit();
         commandBuffer->waitUntilCompleted();
 
-        blitEncoder->release();
-        commandBuffer->release();
-        commandQueue->release();
+        if (commandBuffer->status() != MTL::CommandBufferStatusCompleted) {
+            const NS::Error* error = commandBuffer->error();
+            JST_ERROR("[MEMORY:BUFFER:METAL] Buffer copy failed: {}",
+                      error ? error->localizedDescription()->utf8String() : "unknown error");
+            return Result::ERROR;
+        }
 
         return Result::SUCCESS;
     }

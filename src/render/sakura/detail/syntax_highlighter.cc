@@ -7,6 +7,8 @@
 #include <cctype>
 #include <memory>
 #include <mutex>
+#include <span>
+#include <unordered_set>
 #include <utility>
 
 extern "C" const TSLanguage* tree_sitter_python(void);
@@ -162,7 +164,459 @@ constexpr LanguageTag kLanguageTags[] = {
     {"hpp", Language::Cpp}, {"hh", Language::Cpp}, {"hxx", Language::Cpp}, {"c", Language::Cpp},
     {"h", Language::Cpp},
     {"json", Language::Json}, {"jsonc", Language::Json},
+    {"samurai", Language::Samurai},
 };
+
+constexpr std::string_view kSamuraiKeywords[] = {
+    "let", "set!", "when", "when-const", "if", "for", "unroll",
+    "shared", "local", "barrier",
+};
+
+constexpr std::string_view kSamuraiOperators[] = {
+    "+", "-", "*", "/", "%", "+=",
+    "==", "!=", "<", "<=", ">", ">=",
+    "&", "|", "^", "<<", ">>",
+    "and", "or", "not",
+};
+
+constexpr std::string_view kSamuraiTypes[] = {
+    "Void", "Bool",
+    "I8", "I16", "I32", "I64",
+    "U8", "U16", "U32", "U64",
+    "F32", "F64",
+    "CI8", "CI16", "CI32", "CI64",
+    "CU8", "CU16", "CU32", "CU64",
+    "CF32", "CF64",
+    "U32x2", "U32x4", "F32x2", "F32x4", "CF32x2",
+    "Buf", "MutBuf", "Ptr", "MutPtr", "Array", "Complex", "Type", "Tuple",
+};
+
+constexpr std::string_view kSamuraiConstants[] = {
+    "true", "false",
+    "gid.x", "gid.y", "gid.z",
+    "lid.x", "lid.y", "lid.z",
+    "wid.x", "wid.y", "wid.z",
+    "wdim.x", "wdim.y", "wdim.z",
+};
+
+constexpr std::string_view kSamuraiIntrinsics[] = {
+    "load", "load-streaming", "store", "at", "atomic-add",
+    "cast", "bitcast", "select", "tuple", "cf32", "cf32x2",
+    "sin", "cos", "tanh", "sqrt", "rint", "abs", "norm2",
+    "frexp", "min", "max", "isfinite", "popcount",
+    "ballot", "shfl", "prmt", "dp4a",
+};
+
+constexpr std::string_view kSamuraiFields[] = {
+    "re", "im", "x", "y", "z", "w",
+};
+
+constexpr std::string_view kSamuraiIntSuffixes[] = {
+    "u8", "u32", "u64", "i32",
+};
+
+bool ContainsWord(std::span<const std::string_view> words, std::string_view word) {
+    for (const auto candidate : words) {
+        if (candidate == word) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool IsSamuraiNumber(std::string_view text) {
+    if (text.empty()) {
+        return false;
+    }
+    U64 index = 0;
+    if (text[0] == '-' || text[0] == '+') {
+        if (text.size() == 1) {
+            return false;
+        }
+        index = 1;
+    }
+    if (!std::isdigit(static_cast<unsigned char>(text[index]))) {
+        return false;
+    }
+    std::string_view body = text.substr(index);
+    const bool isHex = body.starts_with("0x") || body.starts_with("0X");
+    bool hasIntSuffix = false;
+    for (const auto suffix : kSamuraiIntSuffixes) {
+        if (body.size() > suffix.size() && body.ends_with(suffix)) {
+            body.remove_suffix(suffix.size());
+            hasIntSuffix = true;
+            break;
+        }
+    }
+    if (isHex) {
+        body.remove_prefix(2);
+        if (body.empty()) {
+            return false;
+        }
+        for (const char character : body) {
+            if (!std::isxdigit(static_cast<unsigned char>(character))) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (!hasIntSuffix && body.size() > 1 && body.ends_with('f')) {
+        body.remove_suffix(1);
+    }
+    bool sawDot = false;
+    bool sawExponent = false;
+    bool sawDigit = false;
+    for (U64 offset = 0; offset < body.size(); ++offset) {
+        const char character = body[offset];
+        if (std::isdigit(static_cast<unsigned char>(character))) {
+            sawDigit = true;
+            continue;
+        }
+        if (character == '.' && !sawDot && !sawExponent && !hasIntSuffix) {
+            sawDot = true;
+            continue;
+        }
+        if ((character == 'e' || character == 'E') && !sawExponent && sawDigit && !hasIntSuffix) {
+            sawExponent = true;
+            sawDigit = false;
+            if (offset + 1 < body.size() && (body[offset + 1] == '+' || body[offset + 1] == '-')) {
+                ++offset;
+            }
+            continue;
+        }
+        return false;
+    }
+    return sawDigit;
+}
+
+struct SamuraiToken {
+    U64 row = 0;
+    U64 start = 0;
+    U64 end = 0;
+    std::string_view text;
+    bool afterOpenParen = false;
+    bool isDeclarationName = false;
+    bool isHeaderKeyword = false;
+    bool inExpression = false;
+    bool allowIntrinsics = false;
+    bool inType = false;
+    bool inValue = false;
+};
+
+void FillStyleRange(std::vector<StyleId>& lineStyles, U64 start, U64 end, StyleId style) {
+    const U64 clampedEnd = std::min<U64>(end, lineStyles.size());
+    for (U64 column = start; column < clampedEnd; ++column) {
+        lineStyles[column] = style;
+    }
+}
+
+void HighlightSamurai(const std::vector<std::string>& lines, std::vector<std::vector<StyleId>>& styles) {
+    enum class ListContext : U8 {
+        Expression,
+        ComptimeExpr,
+        TopUnknown,
+        TopFn,
+        TopKernel,
+        KernelClausePending,
+        SpecList,
+        SpecPair,
+        BindingList,
+        BindingPair,
+        BindingName,
+        TypeExpr,
+        ArrayType,
+        LetForm,
+        LetBindings,
+        LetBindingPair,
+        TypedForm,
+        ArrayDecl,
+        TargetForm,
+        ComptimeTargetForm,
+        LoopForm,
+        LoopHeader,
+    };
+
+    struct ListFrame {
+        ListContext context = ListContext::Expression;
+        U64 elementIndex = 0;
+        U8 kernelHeaderStage = 0;
+        std::string_view specName;
+    };
+
+    std::vector<SamuraiToken> tokens;
+    std::unordered_set<std::string_view> declaredFunctions;
+    std::unordered_set<std::string_view> declaredTypeSpecs;
+    std::vector<ListFrame> stack;
+    bool afterOpenParen = false;
+
+    for (U64 row = 0; row < lines.size(); ++row) {
+        const std::string& line = lines[row];
+        U64 column = 0;
+        while (column < line.size()) {
+            const char character = line[column];
+            if (std::isspace(static_cast<unsigned char>(character))) {
+                ++column;
+                continue;
+            }
+            if (character == ';') {
+                FillStyleRange(styles[row], column, line.size(), Style::Comment);
+                break;
+            }
+            if (character == '(') {
+                ListContext childContext = ListContext::Expression;
+                if (stack.empty()) {
+                    childContext = ListContext::TopUnknown;
+                } else {
+                    ListFrame& parent = stack.back();
+                    const U64 childIndex = parent.elementIndex++;
+                    switch (parent.context) {
+                        case ListContext::TopFn:
+                            if (childIndex == 2) {
+                                childContext = ListContext::BindingList;
+                            } else if (childIndex == 3) {
+                                childContext = ListContext::TypeExpr;
+                            } else {
+                                childContext = ListContext::Expression;
+                            }
+                            break;
+                        case ListContext::TopKernel:
+                            childContext = (childIndex >= 2 && parent.kernelHeaderStage < 3)
+                                               ? ListContext::KernelClausePending
+                                               : ListContext::Expression;
+                            break;
+                        case ListContext::KernelClausePending:
+                            parent.context = ListContext::Expression;
+                            if (stack.size() >= 2 && stack[stack.size() - 2].context == ListContext::TopKernel) {
+                                stack[stack.size() - 2].kernelHeaderStage = 3;
+                            }
+                            childContext = ListContext::Expression;
+                            break;
+                        case ListContext::SpecList:
+                            childContext = ListContext::SpecPair;
+                            break;
+                        case ListContext::SpecPair:
+                            childContext = childIndex == 0 ? ListContext::BindingName : ListContext::TypeExpr;
+                            break;
+                        case ListContext::BindingList:
+                            childContext = ListContext::BindingPair;
+                            break;
+                        case ListContext::BindingPair:
+                            childContext = childIndex == 0 ? ListContext::BindingName : ListContext::TypeExpr;
+                            break;
+                        case ListContext::BindingName:
+                            childContext = ListContext::BindingName;
+                            break;
+                        case ListContext::TypeExpr:
+                            childContext = ListContext::TypeExpr;
+                            break;
+                        case ListContext::ArrayType:
+                            childContext = childIndex == 1 ? ListContext::TypeExpr : ListContext::ComptimeExpr;
+                            break;
+                        case ListContext::ComptimeExpr:
+                        case ListContext::ComptimeTargetForm:
+                            childContext = ListContext::ComptimeExpr;
+                            break;
+                        case ListContext::LetForm:
+                            childContext = childIndex == 1 ? ListContext::LetBindings : ListContext::Expression;
+                            break;
+                        case ListContext::LetBindings:
+                            childContext = ListContext::LetBindingPair;
+                            break;
+                        case ListContext::LetBindingPair:
+                            childContext = childIndex == 0 ? ListContext::BindingName : ListContext::Expression;
+                            break;
+                        case ListContext::TypedForm:
+                            childContext = childIndex == 1 ? ListContext::TypeExpr : ListContext::Expression;
+                            break;
+                        case ListContext::ArrayDecl:
+                            childContext = childIndex == 2 ? ListContext::ArrayType : ListContext::Expression;
+                            break;
+                        case ListContext::LoopForm:
+                            childContext = childIndex == 1 ? ListContext::LoopHeader : ListContext::Expression;
+                            break;
+                        case ListContext::LoopHeader:
+                            childContext = childIndex == 0 ? ListContext::BindingName : ListContext::Expression;
+                            break;
+                        default:
+                            childContext = ListContext::Expression;
+                            break;
+                    }
+                }
+                stack.push_back({childContext, 0, 0, {}});
+                afterOpenParen = true;
+                ++column;
+                continue;
+            }
+            if (character == ')') {
+                if (!stack.empty()) {
+                    const ListFrame closing = stack.back();
+                    stack.pop_back();
+                    if (closing.context == ListContext::KernelClausePending &&
+                        !stack.empty() && stack.back().context == ListContext::TopKernel) {
+                        stack.back().kernelHeaderStage = 3;
+                    }
+                }
+                afterOpenParen = false;
+                ++column;
+                continue;
+            }
+            const U64 start = column;
+            while (column < line.size() &&
+                   !std::isspace(static_cast<unsigned char>(line[column])) &&
+                   line[column] != '(' && line[column] != ')' && line[column] != ';') {
+                ++column;
+            }
+            const std::string_view text(line.data() + start, column - start);
+            bool isDeclarationName = false;
+            bool isHeaderKeyword = false;
+            bool inExpression = false;
+            bool allowIntrinsics = false;
+            bool inType = false;
+            bool inValue = false;
+
+            if (!stack.empty()) {
+                ListFrame& frame = stack.back();
+                const U64 elementIndex = frame.elementIndex++;
+
+                if (frame.context == ListContext::TopUnknown && elementIndex == 0 && afterOpenParen) {
+                    if (text == "fn") {
+                        frame.context = ListContext::TopFn;
+                        isHeaderKeyword = true;
+                    } else if (text == "kernel") {
+                        frame.context = ListContext::TopKernel;
+                        isHeaderKeyword = true;
+                    } else {
+                        frame.context = ListContext::Expression;
+                    }
+                } else if (frame.context == ListContext::TopFn && elementIndex == 1) {
+                    isDeclarationName = true;
+                    declaredFunctions.insert(text);
+                } else if (frame.context == ListContext::TopKernel) {
+                    if (elementIndex == 1) {
+                        isDeclarationName = true;
+                    } else if (elementIndex >= 2) {
+                        frame.kernelHeaderStage = 3;
+                    }
+                } else if (frame.context == ListContext::SpecPair) {
+                    if (elementIndex == 0) {
+                        frame.specName = text;
+                    } else if (elementIndex == 1 && text == "Type" && !frame.specName.empty()) {
+                        declaredTypeSpecs.insert(frame.specName);
+                    }
+                } else if (frame.context == ListContext::KernelClausePending && elementIndex == 0 && afterOpenParen) {
+                    ListFrame& kernelFrame = stack[stack.size() - 2];
+                    if (kernelFrame.kernelHeaderStage == 0 && (text == "workgroup" || text == "block")) {
+                        kernelFrame.kernelHeaderStage = 1;
+                        frame.context = ListContext::ComptimeExpr;
+                        isHeaderKeyword = true;
+                    } else if (kernelFrame.kernelHeaderStage <= 1 && text == "spec") {
+                        kernelFrame.kernelHeaderStage = 2;
+                        frame.context = ListContext::SpecList;
+                        isHeaderKeyword = true;
+                    } else if (kernelFrame.kernelHeaderStage <= 2 && (text == "params" || text == "args")) {
+                        kernelFrame.kernelHeaderStage = 3;
+                        frame.context = ListContext::BindingList;
+                        isHeaderKeyword = true;
+                    } else {
+                        kernelFrame.kernelHeaderStage = 3;
+                        frame.context = ListContext::Expression;
+                    }
+                }
+
+                if (frame.context == ListContext::Expression && elementIndex == 0 && afterOpenParen) {
+                    if (text == "let") {
+                        frame.context = ListContext::LetForm;
+                    } else if (text == "cast" || text == "bitcast") {
+                        frame.context = ListContext::TypedForm;
+                    } else if (text == "shared" || text == "local") {
+                        frame.context = ListContext::ArrayDecl;
+                    } else if (text == "for" || text == "unroll") {
+                        frame.context = ListContext::LoopForm;
+                    } else if (text == "at" || text == "load" || text == "load-streaming" ||
+                               text == "store" || text == "atomic-add" ||
+                               text == "set!" || text == "+=") {
+                        frame.context = ListContext::TargetForm;
+                    }
+                } else if (frame.context == ListContext::ComptimeExpr && elementIndex == 0 && afterOpenParen &&
+                           text == "at") {
+                    frame.context = ListContext::ComptimeTargetForm;
+                }
+
+                const bool isExpressionContext =
+                    frame.context == ListContext::Expression ||
+                    frame.context == ListContext::LetForm ||
+                    frame.context == ListContext::TypedForm ||
+                    (frame.context == ListContext::ArrayDecl && elementIndex != 1) ||
+                    (frame.context == ListContext::TargetForm && elementIndex != 1) ||
+                    frame.context == ListContext::LoopForm;
+                inExpression = isExpressionContext ||
+                               (frame.context == ListContext::TopFn && elementIndex >= 4) ||
+                               (frame.context == ListContext::LoopHeader && elementIndex > 0) ||
+                               (frame.context == ListContext::LetBindingPair && elementIndex > 0);
+                allowIntrinsics = inExpression ||
+                                  frame.context == ListContext::ComptimeExpr ||
+                                  (frame.context == ListContext::ComptimeTargetForm && elementIndex != 1) ||
+                                  (frame.context == ListContext::ArrayType && elementIndex >= 2);
+                inType = frame.context == ListContext::TypeExpr ||
+                         (frame.context == ListContext::SpecPair && elementIndex >= 1) ||
+                         (frame.context == ListContext::BindingPair && elementIndex >= 1) ||
+                         (frame.context == ListContext::TopFn && elementIndex == 3) ||
+                         (frame.context == ListContext::TypedForm && elementIndex == 1) ||
+                         (frame.context == ListContext::ArrayType && elementIndex <= 1);
+                inValue = allowIntrinsics ||
+                          (frame.context == ListContext::TopFn && elementIndex >= 4) ||
+                          (frame.context == ListContext::TopKernel && elementIndex >= 2);
+            } else {
+                inValue = true;
+            }
+
+            tokens.push_back({row, start, column, text, afterOpenParen,
+                              isDeclarationName, isHeaderKeyword, inExpression,
+                              allowIntrinsics, inType, inValue});
+            afterOpenParen = false;
+        }
+    }
+
+    for (const auto& token : tokens) {
+        StyleId style = Style::Default;
+        if (token.isDeclarationName) {
+            style = Style::Function;
+        } else if (token.isHeaderKeyword) {
+            style = Style::Keyword;
+        } else if (token.inExpression && token.afterOpenParen && ContainsWord(kSamuraiKeywords, token.text)) {
+            style = Style::Keyword;
+        } else if (token.allowIntrinsics && token.afterOpenParen && ContainsWord(kSamuraiOperators, token.text)) {
+            style = Style::Operator;
+        } else if (token.inExpression && token.afterOpenParen && declaredFunctions.contains(token.text)) {
+            style = Style::Function;
+        } else if (token.inType &&
+                   (ContainsWord(kSamuraiTypes, token.text) || declaredTypeSpecs.contains(token.text))) {
+            style = Style::Type;
+        } else if (token.inValue && ContainsWord(kSamuraiConstants, token.text)) {
+            style = Style::Constant;
+        } else if (token.allowIntrinsics && token.afterOpenParen && ContainsWord(kSamuraiIntrinsics, token.text)) {
+            style = Style::Function;
+        } else if (token.inValue && IsSamuraiNumber(token.text)) {
+            style = Style::Number;
+        }
+
+        if (style != Style::Default) {
+            FillStyleRange(styles[token.row], token.start, token.end, style);
+            continue;
+        }
+
+        if (token.inExpression) {
+            const auto dot = token.text.find('.');
+            if (dot != std::string_view::npos && dot > 0 && dot + 1 < token.text.size() &&
+                !std::isdigit(static_cast<unsigned char>(token.text[0])) && token.text[0] != '-') {
+                const std::string_view field = token.text.substr(dot + 1);
+                if (ContainsWord(kSamuraiFields, field)) {
+                    FillStyleRange(styles[token.row], token.start + dot + 1, token.end, Style::Property);
+                }
+            }
+        }
+    }
+}
 
 struct SyntaxGrammar {
     std::string_view name;
@@ -178,6 +632,7 @@ const SyntaxGrammar& GrammarFor(Language language) {
         {"bash", tree_sitter_bash, kBashHighlightQuery},
         {"cpp", tree_sitter_cpp, kCppHighlightQuery},
         {"json", tree_sitter_json, kJsonHighlightQuery},
+        {"samurai", nullptr, {}},
     };
     return grammars[static_cast<U64>(language)];
 }
@@ -314,6 +769,14 @@ std::vector<std::vector<StyleId>> SyntaxHighlighter::highlight(const std::vector
                                                                Language language) {
     cacheValid = false;
     auto styles = BlankStyles(lines);
+    if (language == Language::Samurai) {
+        if (tree) {
+            ts_tree_delete(tree);
+            tree = nullptr;
+        }
+        HighlightSamurai(lines, styles);
+        return styles;
+    }
     if (!ensureTreeSitter(language)) {
         return styles;
     }
@@ -342,6 +805,9 @@ bool SyntaxHighlighter::rootNode(const std::vector<std::string>& lines, U64 revi
 
 bool SyntaxHighlighter::ensureTreeSitter(Language language) {
     const auto& grammar = GrammarFor(language);
+    if (!grammar.grammar) {
+        return false;
+    }
     if (!parser) {
         parser = ts_parser_new();
     }

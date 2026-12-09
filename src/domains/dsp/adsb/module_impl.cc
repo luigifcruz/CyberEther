@@ -1,19 +1,32 @@
 #include "module_impl.hh"
 
-#include <any>
-#include <chrono>
-#include <cmath>
+#include <algorithm>
+#include <array>
 #include <optional>
 
 #include "jetstream/memory/attributes.hh"
 #include "jetstream/memory/axis.hh"
-#include "jetstream/render/base.hh"
 
 namespace Jetstream::Modules {
+
+namespace {
+
+constexpr std::array<const char*, 4> kSlots = {"A", "B", "C", "D"};
+constexpr U64 kMapPublishIntervalMilliseconds = 250;
+
+}  // namespace
 
 Result AdsbImpl::validate() {
     validatedSampleAxis = 0;
     validatedBatchAxis.reset();
+    validatedMapKey.clear();
+
+    const auto& config = *candidate();
+    if (std::ranges::find(kSlots, config.slot) == kSlots.end()) {
+        JST_ERROR("[MODULE_ADSB] Slot must be A, B, C or D ({}).", config.slot);
+        return Result::ERROR;
+    }
+    validatedMapKey = jst::fmt::format("geo/{}/{}", config.slot, name());
 
     if (!inputs().contains("signal")) {
         return Result::SUCCESS;
@@ -57,7 +70,6 @@ Result AdsbImpl::validate() {
 }
 
 Result AdsbImpl::define() {
-    JST_CHECK(defineTaint(Module::Taint::SURFACE));
     JST_CHECK(defineInterfaceInput("signal"));
 
     JST_CHECK(defineReadout("aircraftTable", [this]() -> std::any { return aircraftTable.get(); }));
@@ -69,6 +81,7 @@ Result AdsbImpl::create() {
     input = inputs().at("signal").tensor;
     sampleAxis = validatedSampleAxis;
     batchAxis = validatedBatchAxis;
+    mapKey = validatedMapKey;
 
     std::optional<F32> frequency;
     std::optional<F32> sampleRate;
@@ -81,158 +94,108 @@ Result AdsbImpl::create() {
         JST_INFO("[MODULE_ADSB] Input sample rate: {:.2f} MHz", *sampleRate / 1e6f);
     }
 
-    {
-        std::lock_guard<std::mutex> lock(aircraftMutex);
-        aircraftMap.clear();
-        aircraftTableDirty = true;
-    }
+    aircraftMap.clear();
+    aircraftTableDirty = true;
+    mapTargetsDirty = false;
+    lastMapPublish.reset();
     updateAircraftTable();
+
     return Result::SUCCESS;
 }
 
 void AdsbImpl::updateAircraftTable() {
-    Parser::Map nextAircraftTable;
-    {
-        std::lock_guard<std::mutex> lock(aircraftMutex);
-        if (!aircraftTableDirty) return;
-
-        std::vector<std::string> columns{"ICAO", "Callsign", "Alt (ft)", "Speed (kt)", "Hdg", "Lat", "Lon"};
-        std::vector<std::vector<std::string>> rows;
-        for (const auto& [icao, ac] : aircraftMap) {
-            rows.push_back({jst::fmt::format("{:06X}", icao),
-                ac.hasCallsign ? ac.callsign : "-",
-                ac.hasAltitude ? jst::fmt::format("{}", ac.altitude) : "-",
-                ac.hasVelocity ? jst::fmt::format("{:.0f}", ac.speed) : "-",
-                ac.hasVelocity ? jst::fmt::format("{:.0f}", ac.heading) : "-",
-                ac.hasPosition ? jst::fmt::format("{:.4f}", ac.latitude) : "-",
-                ac.hasPosition ? jst::fmt::format("{:.4f}", ac.longitude) : "-"});
-        }
-        (void)Parser::Serialize(nextAircraftTable, "columns", columns);
-        (void)Parser::Serialize(nextAircraftTable, "rows", rows);
-        aircraftTableDirty = false;
+    if (!aircraftTableDirty) {
+        return;
     }
+
+    std::vector<std::string> columns{"ICAO", "Callsign", "Alt (ft)", "Speed (kt)", "Hdg", "Lat", "Lon"};
+    std::vector<std::vector<std::string>> rows;
+    for (const auto& [icao, ac] : aircraftMap) {
+        rows.push_back({jst::fmt::format("{:06X}", icao),
+            ac.hasCallsign ? ac.callsign : "-",
+            ac.hasAltitude ? jst::fmt::format("{}", ac.altitude) : "-",
+            ac.hasVelocity ? jst::fmt::format("{:.0f}", ac.speed) : "-",
+            ac.hasVelocity ? jst::fmt::format("{:.0f}", ac.heading) : "-",
+            ac.hasPosition ? jst::fmt::format("{:.4f}", ac.latitude) : "-",
+            ac.hasPosition ? jst::fmt::format("{:.4f}", ac.longitude) : "-"});
+    }
+
+    Parser::Map nextAircraftTable;
+    (void)Parser::Serialize(nextAircraftTable, "columns", columns);
+    (void)Parser::Serialize(nextAircraftTable, "rows", rows);
+    aircraftTableDirty = false;
     aircraftTable.publish(std::move(nextAircraftTable));
 }
 
-Result AdsbImpl::destroy() {
-    return destroyPresent();
-}
-
-Result AdsbImpl::createPresent() {
-    auto& window = render();
-    if (!window) return Result::SUCCESS;
-
-    mapState = std::make_shared<AdsbMapState>();
-    geoMapComponent = std::make_unique<Render::Components::GeoMap>(
-        Render::Components::GeoMap::Config{});
-    // This is the entire domain-specific contribution to the base map. Layer
-    // implementations and their shaders live alongside this module.
-    JST_CHECK(AddAdsbMapLayers(*geoMapComponent, mapState));
-    if (savedMapView) JST_CHECK(geoMapComponent->updateUniforms(*savedMapView));
-    const SurfaceEvent initialView{SurfaceEventType::Resize, viewSize, viewScale};
-    JST_CHECK(geoMapComponent->processInteraction({&initialView, 1}, {}));
-    JST_CHECK(geoMapComponent->create(window.get()));
-
-    {
-        Render::Texture::Config cfg;
-        cfg.size = viewSize;
-        JST_CHECK(window->build(framebufferTexture, cfg));
+Result AdsbImpl::publishMapTargets(const U64 steadyNow, const U64 systemNow) {
+    if (!mapTargetsDirty || !environment()) {
+        return Result::SUCCESS;
     }
-    {
-        Render::Surface::Config cfg;
-        cfg.framebuffer = framebufferTexture;
-        cfg.multisampled = false;
-        cfg.retained = true;
-        JST_CHECK(geoMapComponent->surface(cfg));
-        JST_CHECK(window->build(renderSurface, cfg));
-        JST_CHECK(window->bind(renderSurface));
+    if (lastMapPublish && steadyNow >= *lastMapPublish &&
+        steadyNow - *lastMapPublish < kMapPublishIntervalMilliseconds) {
+        return Result::SUCCESS;
     }
-    return surfaceCreateManifest({
-        .id = "default",
-        .size = viewSize,
-        .surface = framebufferTexture,
-    });
-}
 
-Result AdsbImpl::destroyPresent() {
-    auto& window = render();
-    if (!window) return Result::SUCCESS;
-    // The surface must release its programs before layer resources are torn
-    // down. This also handles a partially completed createPresent().
-    if (renderSurface) JST_CHECK(window->unbind(renderSurface));
-    if (geoMapComponent) {
-        savedMapView = geoMapComponent->getUniforms();
-        JST_CHECK(geoMapComponent->destroy(window.get()));
-    }
-    renderSurface.reset();
-    framebufferTexture.reset();
-    geoMapComponent.reset();
-    mapState.reset();
-    return Result::SUCCESS;
-}
-
-Result AdsbImpl::capture() {
-    if (!renderSurface || !geoMapComponent) return Result::SUCCESS;
-
-    // One coherent presentation snapshot: icon positions, tracks and picking
-    // no longer read independently from compute-owned tensors and maps.
-    mapState->aircraft.clear();
-    const auto now = static_cast<U64>(std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count());
-    {
-        std::lock_guard<std::mutex> lock(aircraftMutex);
-        for (const auto& [icao, ac] : aircraftMap) {
-            if (!ac.hasPosition) continue;
-            mapState->aircraft.push_back({
-                .icao = icao,
-                .callsign = ac.hasCallsign ? ac.callsign : "",
-                .latitude = static_cast<F32>(ac.latitude),
-                .longitude = static_cast<F32>(ac.longitude),
-                .heading = ac.heading,
-                .altitude = static_cast<F32>(ac.altitude),
-                .groundSpeed = ac.speed,
-                .hasAltitude = ac.hasAltitude,
-                .hasVelocity = ac.hasVelocity,
-                .positionAgeSeconds = ac.lastPositionTimestamp > 0
-                    ? std::optional<F32>(static_cast<F32>(now >= ac.lastPositionTimestamp
-                        ? now - ac.lastPositionTimestamp : 0) / 1000.0f)
-                    : std::nullopt,
-                .track = ac.track,
-            });
-        }
-    }
+    JST_CHECK(environment()->set(mapKey, MapTargets(aircraftMap, steadyNow, systemNow)));
+    lastMapPublish = steadyNow;
+    mapTargetsDirty = false;
 
     return Result::SUCCESS;
 }
 
-Result AdsbImpl::present() {
-    if (!renderSurface || !geoMapComponent) return Result::SUCCESS;
+const std::string& AdsbImpl::getMapKey() const {
+    return mapKey;
+}
 
-    const auto now = static_cast<U64>(std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count());
-    const auto surfaceEvents = surfaceConsumeSurfaceEvents();
-    std::vector<MouseEvent> mouseEvents;
-    for (const auto& input : surfaceConsumeInputEvents()) {
-        if (const auto mouse = SurfaceMouseEvent(input)) {
-            mouseEvents.push_back(*mouse);
+Parser::Map AdsbImpl::MapTargets(const std::map<U32, AircraftInfo>& aircraft,
+                                 const U64 steadyNow,
+                                 const U64 systemNow) {
+    Parser::Sequence targets;
+    for (const auto& [icao, ac] : aircraft) {
+        if (!ac.hasPosition) {
+            continue;
         }
+
+        Parser::Sequence track;
+        for (const auto& [latitude, longitude] : ac.track) {
+            track.push_back(Parser::Sequence{latitude, longitude});
+        }
+
+        const U64 age = steadyNow >= ac.lastPositionTimestamp ? steadyNow - ac.lastPositionTimestamp : 0;
+        Parser::Map target{
+            {"id", jst::fmt::format("{:06X}", icao)},
+            {"label", ac.hasCallsign ? ac.callsign : std::string()},
+            {"latitude", ac.latitude},
+            {"longitude", ac.longitude},
+            {"updated", systemNow >= age ? systemNow - age : U64{0}},
+            {"track", std::move(track)},
+        };
+        if (ac.hasAltitude) {
+            target["altitude"] = static_cast<F64>(ac.altitude);
+        }
+        if (ac.hasVelocity) {
+            target["heading"] = static_cast<F64>(ac.heading);
+            target["speed"] = static_cast<F64>(ac.speed);
+        }
+        targets.push_back(std::move(target));
     }
-    JST_CHECK(geoMapComponent->processInteraction(surfaceEvents, mouseEvents));
-    if (const auto fitted = mapAutoFit.update(mapState->aircraft,
-                                              geoMapComponent->getContext(), mouseEvents, now)) {
-        JST_CHECK(geoMapComponent->updateUniforms(*fitted));
-    }
-    const auto& view = geoMapComponent->getUniforms();
-    const Extent2D<U64> nextSize = {
-        static_cast<U64>(view.viewportWidth), static_cast<U64>(view.viewportHeight),
+
+    return Parser::Map{
+        {"kind", std::string("targets")},
+        {"style", std::string("adsb")},
+        {"category", std::string("aircraft")},
+        {"targets", std::move(targets)},
     };
-    if (nextSize.x != viewSize.x || nextSize.y != viewSize.y) {
-        viewSize = nextSize;
-        renderSurface->size(viewSize);
-        JST_CHECK(surfaceUpdateManifestSize("default", viewSize));
+}
+
+Result AdsbImpl::destroy() {
+    if (environment() && lastMapPublish) {
+        JST_CHECK(environment()->clear(mapKey));
     }
-    viewScale = view.surfaceScale;
-    return geoMapComponent->present();
+    mapKey.clear();
+    lastMapPublish.reset();
+
+    return Result::SUCCESS;
 }
 
 }  // namespace Jetstream::Modules

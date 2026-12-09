@@ -6,12 +6,19 @@
 namespace Jetstream::Blocks {
 
 struct AdsbImpl : public Block::Impl, public DynamicConfig<Blocks::Adsb> {
+    Result configure() override;
     Result define() override;
     Result create() override;
 
  protected:
     std::shared_ptr<Modules::Adsb> adsbConfig = std::make_shared<Modules::Adsb>();
 };
+
+Result AdsbImpl::configure() {
+    adsbConfig->slot = slot;
+
+    return Result::SUCCESS;
+}
 
 Result AdsbImpl::define() {
     JST_CHECK(defineInterfaceInput("signal",
@@ -27,6 +34,16 @@ Result AdsbImpl::define() {
         [this]() -> std::any {
             return moduleReadout<Parser::Map>("adsb", "aircraftTable").value_or(Parser::Map{});
         }));
+
+    JST_CHECK(defineInterfaceConfig("slot",
+                                    "Map Slot",
+                                    "Map that shows the aircraft. Set a Map block to the same slot.",
+                                    {{"type", "dropdown"}, {"options", Parser::Sequence{
+                                        Parser::Map{{"label", "Slot A"}, {"value", "A"}},
+                                        Parser::Map{{"label", "Slot B"}, {"value", "B"}},
+                                        Parser::Map{{"label", "Slot C"}, {"value", "C"}},
+                                        Parser::Map{{"label", "Slot D"}, {"value", "D"}},
+                                    }}}));
 
     return Result::SUCCESS;
 }

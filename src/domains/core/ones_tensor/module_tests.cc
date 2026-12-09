@@ -113,6 +113,9 @@ TEST_CASE("Ones Tensor Module - Repeated compute rematerializes the same tensor"
             REQUIRE_THAT(firstOutput.at<F32>(0), Catch::Matchers::WithinAbs(1.0f, 1e-6f));
 
             Tensor corruptedOutput = module->outputs().at("buffer").tensor;
+            if (corruptedOutput.device() != DeviceType::CPU) {
+                corruptedOutput = Tensor(DeviceType::CPU, corruptedOutput);
+            }
             corruptedOutput.at<F32>(0) = 0.0f;
             corruptedOutput.at<F32>(3) = 0.0f;
 

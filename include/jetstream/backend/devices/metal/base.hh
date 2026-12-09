@@ -28,6 +28,8 @@ class Metal {
     U64 getTotalProcessorCount() const;
     U64 getThermalState() const;
     PhysicalDeviceType getPhysicalDeviceType() const;
+    MTL::Size getMaxThreadsPerThreadgroup() const;
+    U64 getMaxThreadgroupMemoryLength() const;
 
     constexpr U64 getDeviceId() const {
         return config.deviceId.value_or(0);
@@ -41,6 +43,8 @@ class Metal {
     Config config;
     MTL::Device* device;
     NS::ProcessInfo* info;
+    MTL::Size maxThreadsPerThreadgroup = MTL::Size::Make(0, 0, 0);
+    U64 maxThreadgroupMemoryLength = 0;
     bool _isAvailable = false;
 };
 

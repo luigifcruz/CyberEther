@@ -1,6 +1,5 @@
 deps = [
     'JETSTREAM_LOADER_LIBMODES_AVAILABLE',
-    'JETSTREAM_LOADER_ZLIB_AVAILABLE',
 ]
 
 all_deps_found = true
@@ -12,8 +11,6 @@ if all_deps_found
     src_lst += files([
         'block_impl.cc',
         'module_impl.cc',
-        'map_layers.cc',
-        'radar_layout.cc',
         'module_impl_native_cpu.cc',
         'module_benchmarks.cc',
     ])

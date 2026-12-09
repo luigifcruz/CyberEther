@@ -6,9 +6,20 @@
 
 namespace Jetstream::detail::samurai {
 
+struct TargetCaps {
+    bool nativeDp4a = false;
+    bool nativePrmt = false;
+    bool nativeHypot = false;
+    bool nativeFrexp = false;
+};
+
 class Backend {
  public:
     virtual ~Backend() = default;
+
+    virtual TargetCaps caps(const Samurai::Options&) const {
+        return {};
+    }
 
     virtual Result lower(const KernelIR& ir,
                          const Samurai::Options& options,

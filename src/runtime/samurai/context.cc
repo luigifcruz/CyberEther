@@ -1,9 +1,16 @@
 #include "jetstream/runtime_context_samurai.hh"
 #include "jetstream/logger.hh"
 
-#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+#if defined(JETSTREAM_BACKEND_VULKAN_AVAILABLE) || defined(JETSTREAM_BACKEND_METAL_AVAILABLE)
 #include "jetstream/backend/base.hh"
+#endif
+
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
 #include "jetstream/backend/devices/vulkan/base.hh"
+#endif
+
+#ifdef JETSTREAM_BACKEND_METAL_AVAILABLE
+#include "jetstream/backend/devices/metal/base.hh"
 #endif
 
 #include <cstdint>
@@ -23,10 +30,10 @@ struct KernelMeta {
 
 using KernelMap = std::unordered_map<std::string, KernelMeta>;
 
-Result RegisterKernel(KernelMap& kernels, const std::string& name, Samurai::Artifact& artifact) {
+Result RegisterKernel(KernelMap& kernels, const std::string& name, const Samurai::Artifact& artifact) {
     KernelMeta meta;
     meta.block = {artifact.workgroupSize.x, artifact.workgroupSize.y, artifact.workgroupSize.z};
-    meta.params = std::move(artifact.params);
+    meta.params = artifact.params;
     meta.pushConstantBytes = artifact.pushConstantBytes;
     for (const auto& p : meta.params) {
         if (p.isBuffer) {
@@ -92,11 +99,21 @@ SamuraiRuntimeContext<DeviceType::CUDA>::~SamuraiRuntimeContext() = default;
 Result SamuraiRuntimeContext<DeviceType::CUDA>::createKernel(const std::string& name,
                                                              const std::string& source,
                                                              const Samurai::SpecMap& specs) {
+    Samurai::Artifact artifact;
+
+    return createKernel(name, source, specs, artifact);
+}
+
+Result SamuraiRuntimeContext<DeviceType::CUDA>::createKernel(const std::string& name,
+                                                             const std::string& source,
+                                                             const Samurai::SpecMap& specs,
+                                                             Samurai::Artifact& artifact) {
     JST_CHECK(CheckKernelAbsent(pimpl->kernels, name));
 
-    Samurai::Artifact artifact;
-    JST_CHECK(createKernelFromSamurai(name, source, specs, artifact));
-    JST_CHECK(RegisterKernel(pimpl->kernels, name, artifact));
+    Samurai::Artifact compiled;
+    JST_CHECK(createKernelFromSamurai(name, source, specs, compiled));
+    JST_CHECK(RegisterKernel(pimpl->kernels, name, compiled));
+    artifact = std::move(compiled);
 
     return Result::SUCCESS;
 }
@@ -148,6 +165,10 @@ Extent3D<U64> SamuraiRuntimeContext<DeviceType::CUDA>::maxGridSize() const {
     return {std::numeric_limits<I32>::max(), 65535, 65535};
 }
 
+U64 SamuraiRuntimeContext<DeviceType::CUDA>::copyAlignment() const {
+    return 1;
+}
+
 #endif  // JETSTREAM_BACKEND_CUDA_AVAILABLE
 
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
@@ -163,11 +184,21 @@ SamuraiRuntimeContext<DeviceType::Vulkan>::~SamuraiRuntimeContext() = default;
 Result SamuraiRuntimeContext<DeviceType::Vulkan>::createKernel(const std::string& name,
                                                                const std::string& source,
                                                                const Samurai::SpecMap& specs) {
+    Samurai::Artifact artifact;
+
+    return createKernel(name, source, specs, artifact);
+}
+
+Result SamuraiRuntimeContext<DeviceType::Vulkan>::createKernel(const std::string& name,
+                                                               const std::string& source,
+                                                               const Samurai::SpecMap& specs,
+                                                               Samurai::Artifact& artifact) {
     JST_CHECK(CheckKernelAbsent(pimpl->kernels, name));
 
-    Samurai::Artifact artifact;
-    JST_CHECK(createKernelFromSamurai(name, source, specs, artifact));
-    JST_CHECK(RegisterKernel(pimpl->kernels, name, artifact));
+    Samurai::Artifact compiled;
+    JST_CHECK(createKernelFromSamurai(name, source, specs, compiled));
+    JST_CHECK(RegisterKernel(pimpl->kernels, name, compiled));
+    artifact = std::move(compiled);
 
     return Result::SUCCESS;
 }
@@ -224,6 +255,109 @@ Extent3D<U64> SamuraiRuntimeContext<DeviceType::Vulkan>::maxGridSize() const {
     };
 }
 
+U64 SamuraiRuntimeContext<DeviceType::Vulkan>::copyAlignment() const {
+    return 1;
+}
+
 #endif  // JETSTREAM_BACKEND_VULKAN_AVAILABLE
+
+#ifdef JETSTREAM_BACKEND_METAL_AVAILABLE
+
+struct SamuraiRuntimeContext<DeviceType::Metal>::Impl {
+    KernelMap kernels;
+};
+
+SamuraiRuntimeContext<DeviceType::Metal>::SamuraiRuntimeContext() : pimpl(std::make_unique<Impl>()) {}
+
+SamuraiRuntimeContext<DeviceType::Metal>::~SamuraiRuntimeContext() = default;
+
+Result SamuraiRuntimeContext<DeviceType::Metal>::createKernel(const std::string& name,
+                                                              const std::string& source,
+                                                              const Samurai::SpecMap& specs) {
+    Samurai::Artifact artifact;
+
+    return createKernel(name, source, specs, artifact);
+}
+
+Result SamuraiRuntimeContext<DeviceType::Metal>::createKernel(const std::string& name,
+                                                              const std::string& source,
+                                                              const Samurai::SpecMap& specs,
+                                                              Samurai::Artifact& artifact) {
+    JST_CHECK(CheckKernelAbsent(pimpl->kernels, name));
+
+    Samurai::Artifact compiled;
+    JST_CHECK(createKernelFromSamurai(name, source, specs, compiled));
+    JST_CHECK(RegisterKernel(pimpl->kernels, name, compiled));
+    artifact = std::move(compiled);
+
+    return Result::SUCCESS;
+}
+
+Result SamuraiRuntimeContext<DeviceType::Metal>::scheduleKernel(const std::string& name,
+                                                                const Handle& handle,
+                                                                const Extent3D<U64>& grid,
+                                                                const std::vector<const Tensor*>& buffers,
+                                                                const void* scalars,
+                                                                const U32 scalarBytes) {
+    const KernelMeta* meta = nullptr;
+    JST_CHECK(FindKernel(pimpl->kernels, name, meta));
+    JST_CHECK(CheckArguments(*meta, name, buffers, scalars, scalarBytes));
+
+    std::vector<BufferBinding> bindings;
+    bindings.reserve(meta->bufferParamCount);
+    U32 bufIdx = 0;
+    for (const auto& p : meta->params) {
+        if (!p.isBuffer) {
+            continue;
+        }
+        const Tensor* tensor = buffers[bufIdx++];
+        if (!tensor) {
+            JST_ERROR("[RUNTIME_CONTEXT_SAMURAI] Missing Metal tensor for param '{}'.", p.name);
+            return Result::ERROR;
+        }
+        auto binding = makeBufferBinding(*tensor, !p.isMutable);
+        if (binding.buffer == nullptr && !binding.empty) {
+            JST_ERROR("[RUNTIME_CONTEXT_SAMURAI] Invalid Metal buffer binding for param '{}'.", p.name);
+            return Result::ERROR;
+        }
+        bindings.push_back(binding);
+    }
+
+    return NativeMetalRuntimeContext::scheduleKernel(name, handle, grid, bindings, scalars, meta->pushConstantBytes);
+}
+
+Result SamuraiRuntimeContext<DeviceType::Metal>::destroyKernel(const std::string& name) {
+    const KernelMeta* meta = nullptr;
+    JST_CHECK(FindKernel(pimpl->kernels, name, meta));
+    JST_CHECK(NativeMetalRuntimeContext::destroyKernel(name));
+    pimpl->kernels.erase(name);
+
+    return Result::SUCCESS;
+}
+
+Extent3D<U64> SamuraiRuntimeContext<DeviceType::Metal>::maxGridSize() const {
+    constexpr U64 kMaxGridCoord = std::numeric_limits<U32>::max();
+    const auto& state = Backend::State<DeviceType::Metal>();
+    if (!state->isAvailable()) {
+        return {kMaxGridCoord, kMaxGridCoord, kMaxGridCoord};
+    }
+
+    const MTL::Size maxThreads = state->getMaxThreadsPerThreadgroup();
+    return {
+        (maxThreads.width > 0) ? (kMaxGridCoord / maxThreads.width) : kMaxGridCoord,
+        (maxThreads.height > 0) ? (kMaxGridCoord / maxThreads.height) : kMaxGridCoord,
+        (maxThreads.depth > 0) ? (kMaxGridCoord / maxThreads.depth) : kMaxGridCoord,
+    };
+}
+
+U64 SamuraiRuntimeContext<DeviceType::Metal>::copyAlignment() const {
+#ifndef JST_OS_IOS
+    return 4;
+#else
+    return 1;
+#endif
+}
+
+#endif  // JETSTREAM_BACKEND_METAL_AVAILABLE
 
 }  // namespace Jetstream

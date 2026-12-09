@@ -30,7 +30,7 @@ The full contract is in `docs/module-contract.md`. This page is the shape and th
 | Benchmarks | `module_benchmarks.cc` |
 | Tests | `module_tests.cc` (required for every new module) |
 | Base classes | `include/jetstream/module.hh`, `include/jetstream/detail/module_impl.hh` |
-| Runtime contexts | `include/jetstream/runtime_context_native_{cpu,cuda,vulkan}.hh`, `runtime_context_samurai.hh` |
+| Runtime contexts | `include/jetstream/runtime_context_native_{cpu,cuda,vulkan,metal}.hh`, `runtime_context_samurai.hh` |
 | Samurai language | `include/jetstream/samurai.hh`, `tests/core/samurai/compiler.cc`, the `samurai` skill (the compiler itself) |
 
 ## Shape
@@ -224,6 +224,7 @@ Each backend derives from the shared impl, its runtime context and `Scheduler::C
 | `NativeCpuRuntimeContext` | `computeInitialize()`, `computeSubmit()`, `computeDeinitialize()` |
 | `NativeCudaRuntimeContext` | `computeSubmit(const cudaStream_t& stream)`, kernels via `createKernel`/`scheduleKernel`/`destroyKernel` |
 | `NativeVulkanRuntimeContext` | `computeSubmit(const VkCommandBuffer& commandBuffer)` |
+| `NativeMetalRuntimeContext` | `computeSubmit(MTL::CommandBuffer* const& commandBuffer)` |
 | `SamuraiRuntimeContext<D>` | derives from `Native<D>RuntimeContext`, so the hook is that runtime's typed one, spelled `computeSubmit(const Handle& handle)`. Kernels via `createKernel`/`scheduleKernel`/`destroyKernel` |
 
 ### `module_impl_samurai.cc` (Samurai port)
@@ -233,9 +234,9 @@ A Samurai port is one file that serves every GPU backend. It holds:
 - compile-time values, passed as **specs**;
 - run-time values, passed as **scalars**.
 
-The runtime compiles it to PTX or SPIR-V. **The file knows nothing about the device it runs on.** No CUDA, Vulkan or Metal call ever appears in it.
+The runtime compiles it to PTX, SPIR-V, or MSL. **The file knows nothing about the device it runs on.** No CUDA, Vulkan or Metal call ever appears in it.
 
-The port is a class template over the device. `SamuraiRuntimeContext<D>` derives from that device's native context (`NativeCudaRuntimeContext` for CUDA, `NativeVulkanRuntimeContext` for Vulkan) and names the device's submit handle as `Handle` (`cudaStream_t`, `VkCommandBuffer`). The runtime only ever casts to its own native context, and the port passes the typed handle through without knowing what it is.
+The port is a class template over the device. `SamuraiRuntimeContext<D>` derives from that device's native context (`NativeCudaRuntimeContext` for CUDA, `NativeVulkanRuntimeContext` for Vulkan, `NativeMetalRuntimeContext` for Metal) and names the device's submit handle as `Handle` (`cudaStream_t`, `VkCommandBuffer`, `MTL::CommandBuffer*`). The runtime only ever casts to its own native context, and the port passes the typed handle through without knowing what it is.
 
 ```cpp
 #include <jetstream/module_context.hh>
@@ -369,6 +370,9 @@ JST_REGISTER_MODULE(MultiplyImplSamurai<DeviceType::CUDA>, DeviceType::CUDA, Run
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
 JST_REGISTER_MODULE(MultiplyImplSamurai<DeviceType::Vulkan>, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
+#ifdef JETSTREAM_BACKEND_METAL_AVAILABLE
+JST_REGISTER_MODULE(MultiplyImplSamurai<DeviceType::Metal>, DeviceType::Metal, RuntimeType::NATIVE, "samurai");
+#endif
 
 }  // namespace Jetstream::Modules
 ```
@@ -379,7 +383,7 @@ if cfg_lst.get('JETSTREAM_SAMURAI_AVAILABLE', false)
 endif
 ```
 
-`JETSTREAM_SAMURAI_AVAILABLE` is set by `src/samurai/meson.build` when CUDA or Vulkan is available. The per-device `#ifdef` around each registration line is the one place a port names a device.
+`JETSTREAM_SAMURAI_AVAILABLE` is set by `src/samurai/meson.build` when CUDA, Vulkan, or Metal is available. The per-device `#ifdef` around each registration line is the one place a port names a device.
 
 #### Constant tables
 

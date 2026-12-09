@@ -13,7 +13,7 @@ struct OnesTensorImpl : public Module::Impl, public DynamicConfig<OnesTensor> {
     Result create() override;
 
  protected:
-    Result fillOutput();
+    virtual Result fillOutput();
 
     Tensor output;
     DataType validatedDataType = DataType::None;

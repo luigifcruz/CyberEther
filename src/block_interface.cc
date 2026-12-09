@@ -33,7 +33,7 @@ Result ValidateInterfaceFormat(const Parser::Map& format, const bool metric, con
     static const std::set<std::string> controls{
         "bool", "int", "uint", "float", "range", "dropdown", "text", "multiline",
         "vector", "vector-inline", "filepicker", "filesave", "tensor-config", "markdown", "python",
-        "python-console",
+        "python-console", "samurai",
     };
     if ((!metric && !controls.contains(type)) ||
         (metric && visibility != "internal" && type != "label" && type != "progressbar" && type != "table")) {
@@ -110,6 +110,12 @@ Result ValidateInterfaceFormat(const Parser::Map& format, const bool metric, con
         if (Parser::Get<std::string>(format, "source").empty()) {
             return invalid("a tensor control requires a 'source' config key.");
         }
+        if (format.contains("showDevice")) {
+            bool showDevice = true;
+            if (Parser::Deserialize(format, "showDevice", showDevice) != Result::SUCCESS) {
+                return invalid("'showDevice' must be a boolean.");
+            }
+        }
     }
     std::map<std::string, F32> thresholds;
     for (const auto* key : {"warning_above", "error_above", "warning_below", "error_below"}) {
@@ -144,7 +150,7 @@ Result ValidateInterfaceFormat(const Parser::Map& format, const bool metric, con
         if (Parser::Deserialize(format, "advanced", value) != Result::SUCCESS) {
             return invalid("'advanced' must be a boolean.");
         }
-        if (value && (type == "markdown" || type == "python" || type == "python-console")) {
+        if (value && (type == "markdown" || type == "python" || type == "python-console" || type == "samurai")) {
             return invalid("'advanced' is not supported on editor fields.");
         }
     }
@@ -170,6 +176,7 @@ Result ValidateInterfaceFormat(const Parser::Map& format, const bool metric, con
             return invalid("property '" + key + "' cannot be compared reliably for change detection.");
         }
     }
+
     return Result::SUCCESS;
 }
 

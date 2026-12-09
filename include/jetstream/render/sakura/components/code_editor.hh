@@ -20,6 +20,7 @@ struct CodeEditor : public Component {
         Markdown,
         Yaml,
         Plain,
+        Samurai,
     };
 
     using StatusTone = Sakura::StatusTone;
