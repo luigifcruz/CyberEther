@@ -40,6 +40,10 @@ struct FrameImplAccess : Modules::FrameImpl {
         return &FrameImplAccess::text;
     }
 
+    static auto axisMember() {
+        return &FrameImplAccess::axis;
+    }
+
     static auto boxesMember() {
         return &FrameImplAccess::boxes;
     }
@@ -296,6 +300,45 @@ TEST_CASE("Frame header shows only the zoom while attached and hides the readout
     REQUIRE(runtime.destroy() == Result::SUCCESS);
     REQUIRE(module->destroy() == Result::SUCCESS);
 }
+TEST_CASE("Frame drops its overlay when Overlay is off, also when reused", "[modules][frame][overlay]") {
+    Tensor input(DeviceType::CPU, DataType::F32, {16, 32, 3});
+    TensorMap inputs;
+    inputs["frame"].tensor = input;
+    auto window = std::make_shared<SurfaceTestWindow>();
+    std::shared_ptr<Module> module;
+    REQUIRE(Registry::BuildModule("frame", DeviceType::CPU, RuntimeType::NATIVE,
+                                  "generic", module) == Result::SUCCESS);
+    REQUIRE(module->create("test", Modules::Frame{}, inputs, window) == Result::SUCCESS);
+    auto* presenter = module->getImpl<Scheduler::Context>();
+    REQUIRE(presenter);
+    REQUIRE(presenter->presentInitialize() == Result::SUCCESS);
+    auto* frame = module->getImpl<Modules::FrameImpl>();
+    REQUIRE(frame);
+    REQUIRE(frame->*FrameImplAccess::axisMember());
+    REQUIRE(frame->*FrameImplAccess::textMember());
+    REQUIRE(module->destroy() == Result::SUCCESS);
+
+    Modules::Frame config;
+    config.overlay = false;
+    REQUIRE(module->create("test", config, inputs, window) == Result::SUCCESS);
+    REQUIRE(presenter->presentInitialize() == Result::SUCCESS);
+    Runtime runtime("test", DeviceType::CPU, RuntimeType::NATIVE);
+    REQUIRE(runtime.create({{"test", module}}) == Result::SUCCESS);
+    std::unordered_set<std::string> skipped, stalled, failed;
+    std::fill_n(input.data<F32>(), input.size(), 0.5f);
+    REQUIRE(runtime.compute({}, skipped, stalled, failed) == Result::SUCCESS);
+    module->surface()->pushInputEvent(MouseEvent{.type = MouseEventType::Move, .position = {0.5f, 0.5f}});
+    REQUIRE(PresentFrame(*presenter) == Result::SUCCESS);
+    REQUIRE_FALSE(frame->*FrameImplAccess::axisMember());
+    REQUIRE_FALSE(frame->*FrameImplAccess::textMember());
+
+    Parser::Map edit;
+    edit["overlay"] = true;
+    REQUIRE(module->reconfigure(edit) == Result::RECREATE);
+    REQUIRE(runtime.destroy() == Result::SUCCESS);
+    REQUIRE(module->destroy() == Result::SUCCESS);
+}
+
 #endif
 
 TEST_CASE("Frame module accepts valid F32 frames", "[modules][frame]") {
@@ -767,14 +810,6 @@ TEST_CASE("Frame publishes boxes from the input attribute with the captured fram
     REQUIRE(boxes.size() == 2);
 
     REQUIRE(input.removeAttribute(key) == Result::SUCCESS);
-    compute();
-    REQUIRE(presenter->presentCapture() == Result::SUCCESS);
-    REQUIRE(boxes.empty());
-
-    Parser::Map edit;
-    edit["showBoxes"] = false;
-    REQUIRE(module->reconfigure(edit) == Result::SUCCESS);
-    REQUIRE(input.setAttribute(key, Parser::Sequence{entry}) == Result::SUCCESS);
     compute();
     REQUIRE(presenter->presentCapture() == Result::SUCCESS);
     REQUIRE(boxes.empty());

@@ -22,6 +22,7 @@ struct FlowgraphConfigDropdownField {
     std::vector<std::string> values;
     std::vector<std::string> labels;
     int currentIndex = -1;
+    std::string selected;
     FlowgraphFieldTooltip help;
     Sakura::NodeField frame;
     Sakura::NodeCombo combo;

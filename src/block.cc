@@ -429,6 +429,10 @@ bool Block::frozen() const {
     return impl->_frozen;
 }
 
+const Parser::Map& Block::notices() const {
+    return impl->_notices;
+}
+
 const std::vector<std::shared_ptr<Module::Surface>>& Block::surfaces() const {
     return impl->surfaces();
 }

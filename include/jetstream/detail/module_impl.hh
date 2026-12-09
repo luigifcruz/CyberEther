@@ -86,6 +86,7 @@ struct JETSTREAM_API Module::Impl {
     Result defineInterfaceInput(const std::string& key);
     Result defineInterfaceOutput(const std::string& key);
     Result defineReadout(const std::string& key, std::function<std::any()> source);
+    Result notifyBlock(const std::string& key, const std::any& value);
 
     // Components
 
@@ -144,6 +145,10 @@ struct JETSTREAM_API Module::Impl {
     bool _configChangeInFlight = false;
     Result _configChangeResult = Result::SUCCESS;
     std::shared_ptr<std::atomic<bool>> _configChangesPending;
+
+    mutable std::mutex _notificationMutex;
+    Parser::Map _notifications;
+    std::shared_ptr<std::atomic<bool>> _notificationsPending;
 
     friend class Module;
     friend class Block;

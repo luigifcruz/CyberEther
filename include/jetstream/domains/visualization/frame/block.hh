@@ -14,12 +14,12 @@ struct Frame : public Block::Config {
     std::string interpolation = "nearest";
     std::string xLabel = "X (px)";
     std::string yLabel = "Y (px)";
-    bool showBoxes = true;
+    bool overlay = true;
 
     JST_BLOCK_TYPE(frame);
     JST_BLOCK_DOMAIN("Visualization");
     JST_BLOCK_NODE_SIZE(L);
-    JST_BLOCK_PARAMS(fit, colormap, autoRange, interpolation, xLabel, yLabel, showBoxes);
+    JST_BLOCK_PARAMS(fit, colormap, autoRange, interpolation, xLabel, yLabel, overlay);
     JST_BLOCK_DESCRIPTION(
         "Frame",
         "Displays images and heat maps.",
@@ -58,8 +58,9 @@ struct Frame : public Block::Config {
         "| **Interpolation** | Nearest | Nearest, Bilinear, Bicubic | How values "
         "between pixel centers are drawn. Nearest keeps pixels sharp, and Bicubic is "
         "the smoothest. |\n"
-        "| **Boxes** | On | On, Off | Draws the boxes listed in the input's `boxes` "
-        "attribute, as in Draw Boxes. |\n"
+        "| **Overlay** | On | On, Off | Draws the axes, tick labels and cursor readout "
+        "around the picture. Off hides them and shows the picture on black, with any "
+        "boxes. |\n"
         "\n"
         "## Recipes\n"
         "\n"
@@ -73,6 +74,8 @@ struct Frame : public Block::Config {
         "About the middle 1,080 columns, with the sides cropped |\n"
         "| Smooth close-up | Interpolation Bicubic | 64 rows x 64 columns, zoomed 32x |"
         " Smooth gradients instead of square blocks |\n"
+        "| Clean broadcast picture | Overlay off, Auto Range off | 1,080 rows x 1,920 "
+        "columns x 3 channels from a channel block | The picture on black, without axes or readouts |\n"
         "\n"
         "## Troubleshooting\n"
         "\n"
@@ -100,7 +103,7 @@ struct Frame : public Block::Config {
         "| Pan while zoomed | Drag |\n"
         "| Zoom into a box | Right Drag |\n"
         "| Reset zoom and pan | Right Click |\n"
-        "| Show the position and value of a pixel | Hover |\n"
+        "| Show the position and value of a pixel | Hover. Overlay on only. |\n"
         "\n"
         "## Reference\n"
         "\n"
