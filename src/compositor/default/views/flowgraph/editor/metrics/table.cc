@@ -2,6 +2,12 @@
 
 namespace Jetstream {
 
+namespace {
+
+constexpr U64 kVisibleRows = 12;
+
+}  // namespace
+
 void FlowgraphMetricTable::update(Config config) {
     this->config = std::move(config);
     parseValue();
@@ -18,6 +24,7 @@ void FlowgraphMetricTable::update(Config config) {
         .columns = columns,
         .rows = rows,
         .showHeaders = true,
+        .visibleRows = kVisibleRows,
     });
     error.update({
         .id = this->config.id + "Error",

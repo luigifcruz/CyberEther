@@ -16,6 +16,7 @@ struct NodeTable : public Component {
         std::vector<std::string> columns;
         std::vector<std::vector<std::string>> rows;
         bool showHeaders = true;
+        U64 visibleRows = 0;
 
         bool operator==(const Config&) const = default;
     };

@@ -54,7 +54,7 @@ Signal-processing transforms, filters, demodulators, resamplers, and waveform ge
 
 | Block | Type | Summary |
 |---|---|---|
-| ADS-B Decoder | `adsb` | Decodes ADS-B Mode S frames and maps live aircraft positions. |
+| ADS-B Decoder | `adsb` | Decodes ADS-B Mode S frames and sends aircraft positions to a map. |
 | AGC | `agc` | Normalizes signal amplitude to a target RMS level. |
 | AM Demodulator | `am` | Demodulates an amplitude-modulated signal. |
 | Amplitude | `amplitude` | Computes signal magnitude in decibels. |
@@ -106,6 +106,7 @@ Interactive views and live documentation notes rendered on the GPU directly insi
 | Eye Diagram | `eye_diagram` | Overlays an oversampled signal two symbols at a time to inspect timing and signal quality. |
 | Frame | `frame` | Displays 2D images and heat maps. |
 | Lineplot | `lineplot` | Draws real-time 1D line plots. |
+| Map | `map` | Draws targets, receivers, and circles from the flowgraph environment on a world map. |
 | Note | `note` | Renders formatted Markdown text and live environment stats inside a node. |
 | Spectrum Analyzer | `spectrum_analyzer` | Combines a live spectrum trace and scrolling waterfall for complex samples. |
 | Waterfall | `waterfall` | Plots frequency spectrum history over time as a scrolling waterfall. |
