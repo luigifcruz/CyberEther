@@ -44,7 +44,7 @@ struct Audio : public Block::Config {
         "device. Default follows the system choice. |\n"
         "| **Sample Rate** | 48 kHz | Above 0 | Rate of the input. It is not read from "
         "the input, so it must match the block upstream. |\n"
-        "| **Volume** | 1 | 0 or more, slider up to 4 | Linear gain. Above 1 amplifies,"
+        "| **Volume** | 1 | 0 or more, slider up to 1 | Linear gain. Above 1 amplifies,"
         " and the output clips at full scale. |\n"
         "\n"
         "## Recipes\n"
