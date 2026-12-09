@@ -166,7 +166,7 @@ void BirriaSdrSweep::Recovery(const birriasdr_recovery_event* event, void* conte
     }
     JST_WARN("[SDR_BIRRIASDR] Capture discontinuity ({}).",
              birriasdr_strerror(event->error));
-    sweep->queue.push(sweep->queueGeneration, 0, [](CF32*, U64, U64) {}, 1);
+    sweep->queue.push(sweep->queueGeneration, 0, [](CF32*, U64, U64) {}, CaptureQueue::UnknownLoss);
 }
 
 Result BirriaSdrSweep::open() {

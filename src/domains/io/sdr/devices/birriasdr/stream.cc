@@ -197,7 +197,7 @@ void BirriaSdrStream::Recovery(const birriasdr_recovery_event* event, void* cont
     }
     JST_WARN("[SDR_BIRRIASDR] Capture discontinuity ({}).",
              birriasdr_strerror(event->error));
-    stream->queue.push(stream->queueGeneration, 0, [](CF32*, U64, U64) {}, 1);
+    stream->queue.push(stream->queueGeneration, 0, [](CF32*, U64, U64) {}, CaptureQueue::UnknownLoss);
 }
 
 Result BirriaSdrStream::open() {
