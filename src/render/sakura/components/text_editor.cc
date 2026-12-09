@@ -64,6 +64,8 @@ SyntaxHighlighter::Language SyntaxLanguage(TextEditor::Language language) {
             return SyntaxHighlighter::Language::Markdown;
         case TextEditor::Language::Yaml:
             return SyntaxHighlighter::Language::Yaml;
+        case TextEditor::Language::Samurai:
+            return SyntaxHighlighter::Language::Samurai;
         default:
             return SyntaxHighlighter::Language::Python;
     }

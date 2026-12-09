@@ -79,10 +79,10 @@ TEST_CASE("Picker labels every provider and runtime and prefers native generic t
         REQUIRE(options[1].selected);
         REQUIRE(options[1].provider == "samurai");
 
-        REQUIRE(options[2].label == "CPU / Native");
+        REQUIRE(options[2].label == "CPU / Native (Generic)");
         REQUIRE_FALSE(options[2].selected);
 
-        REQUIRE(options[3].label == "CPU / Python");
+        REQUIRE(options[3].label == "CPU / Python (Generic)");
         REQUIRE_FALSE(options[3].selected);
 
         std::set<std::string> labels;
@@ -134,4 +134,24 @@ TEST_CASE("Picker labels runtime and provider when both vary on one device",
     REQUIRE_FALSE(options[1].selected);
     REQUIRE(options[2].label == "CPU / Python (Generic)");
     REQUIRE(options[2].selected);
+}
+
+TEST_CASE("Picker always labels provider even when a device has only one provider",
+          "[core][compositor][picker]") {
+    const std::string kSingleProviderBlock = "__picker_single_provider_test_block__";
+    ScopedTestRegistration reg(kSingleProviderBlock, {
+        {DeviceType::Metal, RuntimeType::NATIVE, "samurai"},
+        {DeviceType::CPU, RuntimeType::NATIVE, "generic"},
+    });
+
+    FlowgraphCatalogPresenter presenter;
+    const auto options = presenter.buildDeviceOptions(kSingleProviderBlock,
+                                                      DeviceType::Metal,
+                                                      RuntimeType::NATIVE,
+                                                      "samurai");
+    REQUIRE(options.size() == 2);
+    REQUIRE(options[0].label == "Metal (Samurai)");
+    REQUIRE(options[0].selected);
+    REQUIRE(options[1].label == "CPU (Generic)");
+    REQUIRE_FALSE(options[1].selected);
 }

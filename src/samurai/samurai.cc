@@ -10,6 +10,9 @@
 
 #include "samurai/backend.hh"
 #include "samurai/frontend.hh"
+#include "samurai/legalize.hh"
+#include "samurai/msl/backend.hh"
+#include "samurai/optimizer.hh"
 #include "samurai/ptx/backend.hh"
 #include "samurai/spirv/backend.hh"
 
@@ -79,6 +82,8 @@ std::unique_ptr<detail::samurai::Backend> CreateBackend(const Samurai::Target ta
             return std::make_unique<detail::samurai::Ptx::Backend>();
         case Samurai::Target::SPIRV:
             return std::make_unique<detail::samurai::Spirv::Backend>();
+        case Samurai::Target::MSL:
+            return std::make_unique<detail::samurai::Msl::Backend>();
     }
     return nullptr;
 }
@@ -144,6 +149,12 @@ Result Samurai::compile(const std::string& source,
         return Result::ERROR;
     }
 
+    bool legalized = false;
+    JST_CHECK(detail::samurai::LegalizeIR(ir, backend->caps(options), legalized));
+    if (options.optimize && legalized) {
+        JST_CHECK(detail::samurai::OptimizeIR(ir));
+    }
+
     Artifact out;
     out.kernelName = ir.name;
     out.target = options.target;
@@ -162,6 +173,7 @@ Result Samurai::compile(const std::string& source,
         p.isBuffer = true;
         p.isMutable = bp.isMut;
         p.binding = bp.binding;
+        p.elementAlignment = detail::samurai::IRTypeAlign(bp.elemType);
         p.cudaArgIndex = bp.cudaArgIndex;
         out.params.push_back(std::move(p));
     }

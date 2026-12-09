@@ -82,12 +82,6 @@ std::vector<FlowgraphConfigFieldConfig> BuildFlowgraphConfigFields(
                 }
                 break;
             }
-            if (field.status.empty() && !block.diagnostic.empty()) {
-                field.status = "Not running.";
-                field.statusTone = Sakura::StatusTone::Error;
-                field.consoleOutput = {block.diagnostic};
-                field.consoleVisible = true;
-            }
         } else if (type == "playback" || type == "recording" || type == "audio" || type == "squelch") {
             const std::string stateType = type + "-state";
             for (const auto& metric : block.metrics) {
@@ -100,6 +94,13 @@ std::vector<FlowgraphConfigFieldConfig> BuildFlowgraphConfigFields(
                 }
                 break;
             }
+        }
+        if ((type == "python" || type == "python-console" || type == "samurai") &&
+            field.status.empty() && !block.diagnostic.empty()) {
+            field.status = "Not running.";
+            field.statusTone = Sakura::StatusTone::Error;
+            field.consoleOutput = {block.diagnostic};
+            field.consoleVisible = true;
         }
         fields.push_back(std::move(field));
     }
@@ -129,7 +130,7 @@ void ApplyConfigDrafts(std::vector<FlowgraphConfigFieldConfig>& fields,
                        const std::string& blockName) {
     for (auto& field : fields) {
         const auto type = Parser::Get<std::string>(field.format, "type");
-        if (type != "python" && type != "multiline" && type != "markdown") {
+        if (type != "python" && type != "samurai" && type != "multiline" && type != "markdown") {
             continue;
         }
         const auto draft = flowgraphs.configDrafts.find(

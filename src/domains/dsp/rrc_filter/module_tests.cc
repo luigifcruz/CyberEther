@@ -176,12 +176,15 @@ Registry::ModuleRegistration SiblingModule(const std::string& type,
 std::vector<F32> HistoryAfterDownstreamFailure(const Registry::ModuleRegistration& impl,
                                                const bool failDownstream) {
     constexpr U64 samples = 64;
+    Tensor signalCpu;
+    REQUIRE(signalCpu.create(DeviceType::CPU, DataType::F32, {samples}) == Result::SUCCESS);
+    std::fill_n(signalCpu.data<F32>(), samples, 1.0f);
     Tensor signal;
     REQUIRE(signal.create(impl.device, DataType::F32, {samples},
                           {.residency = Residency::Shared}) == Result::SUCCESS);
+    REQUIRE(signal.copyFrom(signalCpu) == Result::SUCCESS);
     REQUIRE(signal.setAttribute("sampleAxis", Index{0}) == Result::SUCCESS);
     REQUIRE(signal.setAttribute("sampleRate", F32{2e6f}) == Result::SUCCESS);
-    std::fill_n(signal.data<F32>(), samples, 1.0f);
 
     TensorMap filterInputs;
     filterInputs["buffer"].requested("source", "buffer");
@@ -224,7 +227,8 @@ std::vector<F32> HistoryAfterDownstreamFailure(const Registry::ModuleRegistratio
     skipped.clear();
     stalled.clear();
     failed.clear();
-    std::fill_n(signal.data<F32>(), samples, 0.0f);
+    std::fill_n(signalCpu.data<F32>(), samples, 0.0f);
+    REQUIRE(signal.copyFrom(signalCpu) == Result::SUCCESS);
     REQUIRE(filterOnly.compute({"filter"}, skipped, stalled, failed) == Result::SUCCESS);
 
     const auto duplicateImpl = SiblingModule("duplicate", impl);

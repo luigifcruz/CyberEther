@@ -259,5 +259,8 @@ JST_REGISTER_MODULE(FoldImplSamurai<DeviceType::CUDA>, DeviceType::CUDA, Runtime
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
 JST_REGISTER_MODULE(FoldImplSamurai<DeviceType::Vulkan>, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
+#ifdef JETSTREAM_BACKEND_METAL_AVAILABLE
+JST_REGISTER_MODULE(FoldImplSamurai<DeviceType::Metal>, DeviceType::Metal, RuntimeType::NATIVE, "samurai");
+#endif
 
 }  // namespace Jetstream::Modules

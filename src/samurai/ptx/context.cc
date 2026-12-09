@@ -12,6 +12,8 @@ namespace {
 
 constexpr U32 kDefaultSmVersion = 80;
 
+}  // namespace
+
 U32 ParseSmVersion(const std::string& arch) {
     if (arch.rfind("sm_", 0) != 0 || arch.size() <= 3) {
         return kDefaultSmVersion;
@@ -25,8 +27,6 @@ U32 ParseSmVersion(const std::string& arch) {
     }
     return version;
 }
-
-}  // namespace
 
 Context::Context(const KernelIR& ir, std::string targetArch)
     : kernelIr(ir),

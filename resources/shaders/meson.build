@@ -3,11 +3,11 @@ fs = import('fs')
 shader_pkg_lst = []
 
 subdir('global')
-subdir('adsb')
 subdir('constellation')
 subdir('frame')
 subdir('signal_view')
 subdir('map')
+subdir('map_targets')
 
 foreach shader_pkg: shader_pkg_lst
     name = shader_pkg.get('name')

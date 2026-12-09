@@ -72,3 +72,30 @@ TEST_CASE_METHOD(FlowgraphFixture,
         REQUIRE(viewBlock("adsb_metadata_bad").outputs.empty());
     }
 }
+
+TEST_CASE_METHOD(FlowgraphFixture,
+                 "ADS-B block delegates slot validation to its module",
+                 "[modules][dsp][adsb][block][validation]") {
+    Parser::Map sourceConfig;
+    sourceConfig["signalDataType"] = std::string("CF32");
+    sourceConfig["bufferSize"] = std::string("8192");
+    sourceConfig["sampleRate"] = std::string("2000000");
+
+    REQUIRE(flowgraph->blockCreate("adsb_slot_src", "signal_generator",
+                                   sourceConfig, {}) == Result::SUCCESS);
+
+    TensorMap inputs;
+    inputs["signal"].requested("adsb_slot_src", "signal");
+
+    Parser::Map goodConfig;
+    goodConfig["slot"] = std::string("D");
+    REQUIRE(flowgraph->blockCreate("adsb_slot_good", "adsb", goodConfig, inputs) ==
+            Result::SUCCESS);
+    REQUIRE(viewBlock("adsb_slot_good").state == Block::State::Created);
+
+    Parser::Map badConfig;
+    badConfig["slot"] = std::string("E");
+    REQUIRE(flowgraph->blockCreate("adsb_slot_bad", "adsb", badConfig, inputs) ==
+            Result::SUCCESS);
+    REQUIRE(viewBlock("adsb_slot_bad").state == Block::State::Errored);
+}

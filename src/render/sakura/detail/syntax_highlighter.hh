@@ -23,9 +23,10 @@ struct SyntaxHighlighter {
         Bash,
         Cpp,
         Json,
+        Samurai,
     };
 
-    static constexpr U64 LanguageCount = 6;
+    static constexpr U64 LanguageCount = 7;
 
     enum Style : StyleId {
         Default = 0,

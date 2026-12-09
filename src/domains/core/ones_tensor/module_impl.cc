@@ -9,9 +9,9 @@ namespace Jetstream::Modules {
 namespace {
 
 template<typename T>
-void FillTensor(Tensor& tensor, const T& value) {
-    T* outputData = tensor.data<T>();
-    std::fill(outputData, outputData + tensor.size(), value);
+void FillCpuTensor(Tensor& tensor, const T& value) {
+    T* data = tensor.data<T>();
+    std::fill(data, data + tensor.size(), value);
 }
 
 }  // namespace
@@ -84,20 +84,22 @@ Result OnesTensorImpl::create() {
 }
 
 Result OnesTensorImpl::fillOutput() {
-    if (output.dtype() == DataType::F32) {
-        FillTensor(output, 1.0f);
-    } else if (output.dtype() == DataType::CF32) {
-        FillTensor(output, CF32(1.0f, 0.0f));
-    } else if (output.dtype() == DataType::F64) {
-        FillTensor(output, 1.0);
-    } else if (output.dtype() == DataType::CF64) {
-        FillTensor(output, CF64(1.0, 0.0));
+    Tensor hostOutput;
+    JST_CHECK(hostOutput.create(DeviceType::CPU, output.dtype(), output.shape()));
+    if (hostOutput.dtype() == DataType::F32) {
+        FillCpuTensor(hostOutput, 1.0f);
+    } else if (hostOutput.dtype() == DataType::CF32) {
+        FillCpuTensor(hostOutput, CF32(1.0f, 0.0f));
+    } else if (hostOutput.dtype() == DataType::F64) {
+        FillCpuTensor(hostOutput, 1.0);
+    } else if (hostOutput.dtype() == DataType::CF64) {
+        FillCpuTensor(hostOutput, CF64(1.0, 0.0));
     } else {
-        JST_ERROR("[MODULE_ONES_TENSOR] Unsupported data type '{}'.", output.dtype());
+        JST_ERROR("[MODULE_ONES_TENSOR] Unsupported data type '{}'.", hostOutput.dtype());
         return Result::ERROR;
     }
 
-    return Result::SUCCESS;
+    return output.copyFrom(hostOutput);
 }
 
 }  // namespace Jetstream::Modules

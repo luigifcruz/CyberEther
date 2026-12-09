@@ -69,12 +69,13 @@ TEST_CASE("Interface descriptors validate every control and internal metric",
           "[core][serialization][interface]") {
     for (const auto* type : {"bool", "int", "uint", "float", "range", "text", "multiline", "vector",
                              "vector-inline", "filepicker", "filesave", "markdown", "playback",
-                             "python", "python-console"}) {
+                             "python", "python-console", "samurai"}) {
         CAPTURE(type);
         REQUIRE(Block::Interface::ValidateFormat({{"type", type}}) == Result::SUCCESS);
     }
     REQUIRE(Block::Interface::ValidateFormat({{"type", "tensor-config"}, {"index", 2}, {"source", "outputs"}}) == Result::SUCCESS);
     REQUIRE(Block::Interface::ValidateActionFormat({{"type", "hidden"}}) == Result::SUCCESS);
+    REQUIRE(Block::Interface::ValidateFormat({{"type", "tensor-config"}, {"index", 0}, {"source", "outputs"}, {"showDevice", false}}) == Result::SUCCESS);
     for (const auto* type : {"label", "progressbar", "table"}) {
         REQUIRE(Block::Interface::ValidateFormat({{"type", type}}, true) == Result::SUCCESS);
         REQUIRE(Block::Interface::ValidateFormat({{"type", type}, {"visibility", "public"}}, true) == Result::SUCCESS);
@@ -120,6 +121,8 @@ TEST_CASE("Malformed interface descriptors fail without throwing",
         {{"type", "vector-inline"}, {"item_label", "Gain"}},
         {{"type", "uint"}, {"advanced", "yes"}},
         {{"type", "markdown"}, {"advanced", true}},
+        {{"type", "samurai"}, {"advanced", true}},
+        {{"type", "tensor-config"}, {"index", 0}, {"source", "outputs"}, {"showDevice", "no"}},
         {{"type", "vector"}, {"value_type", "string"}},
         {{"type", "vector"}, {"value_type", "string"},
          {"options", Parser::Sequence{Parser::Map{{"label", "Missing value"}}}}},

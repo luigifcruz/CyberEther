@@ -9,8 +9,8 @@ FlowgraphNodeHeightSpec FlowgraphConfigFieldInstance::heightSpec() const {
     if (kind == Kind::Markdown && markdown) {
         return markdown->heightSpec();
     }
-    if (kind == Kind::Python && python) {
-        return python->heightSpec();
+    if ((kind == Kind::Python || kind == Kind::Samurai) && code) {
+        return code->heightSpec();
     }
     if (kind == Kind::PythonConsole && pythonConsole) {
         return pythonConsole->heightSpec();
@@ -26,7 +26,7 @@ void FlowgraphConfigFieldInstance::update(FlowgraphConfigFieldConfig config) {
                     std::move(vectorField), std::move(vectorInline), std::move(path), std::move(playback),
                     std::move(recording), std::move(audio), std::move(squelch), std::move(tuner), std::move(device),
                     std::move(channel), std::move(boolField), std::move(range), std::move(tensor), std::move(markdown),
-                    std::move(python), std::move(pythonConsole), std::move(multiline), std::move(text)};
+                    std::move(code), std::move(pythonConsole), std::move(multiline), std::move(text)};
         reset();
         builtId = config.id;
         builtKind = nextKind;
@@ -104,7 +104,8 @@ void FlowgraphConfigFieldInstance::update(FlowgraphConfigFieldConfig config) {
             result = ensure(markdown).update(std::move(config));
             break;
         case Kind::Python:
-            result = ensure(python).update(std::move(config));
+        case Kind::Samurai:
+            result = ensure(code).update(std::move(config));
             break;
         case Kind::PythonConsole:
             result = ensure(pythonConsole).update(std::move(config));
@@ -208,7 +209,8 @@ Sakura::Component& FlowgraphConfigFieldInstance::component() {
         case Kind::Markdown:
             return markdown ? markdown->component() : unknownFrame;
         case Kind::Python:
-            return python ? python->component() : unknownFrame;
+        case Kind::Samurai:
+            return code ? code->component() : unknownFrame;
         case Kind::PythonConsole:
             return pythonConsole ? pythonConsole->component() : unknownFrame;
         case Kind::Multiline:
@@ -245,6 +247,7 @@ FlowgraphConfigFieldInstance::Kind FlowgraphConfigFieldInstance::ParseKind(const
         {"markdown", Kind::Markdown},
         {"python", Kind::Python},
         {"python-console", Kind::PythonConsole},
+        {"samurai", Kind::Samurai},
         {"multiline", Kind::Multiline},
         {"text", Kind::Text},
     };
@@ -271,7 +274,7 @@ void FlowgraphConfigFieldInstance::reset() {
     range.reset();
     tensor.reset();
     markdown.reset();
-    python.reset();
+    code.reset();
     pythonConsole.reset();
     multiline.reset();
     text.reset();

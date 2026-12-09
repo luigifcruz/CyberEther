@@ -2,8 +2,6 @@
 #define JETSTREAM_DOMAINS_DSP_ADSB_MODULE_IMPL_HH
 
 #include <map>
-#include <mutex>
-#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -11,13 +9,7 @@
 
 #include <jetstream/domains/dsp/adsb/module.hh>
 #include <jetstream/detail/module_impl.hh>
-#include <jetstream/surface.hh>
 #include <jetstream/tools/snapshot.hh>
-#include <jetstream/render/base/texture.hh>
-#include <jetstream/render/base/surface.hh>
-#include <jetstream/render/components/geomap.hh>
-
-#include "map_layers.hh"
 
 namespace Jetstream::Modules {
 
@@ -56,34 +48,28 @@ struct AdsbImpl : public Module::Impl, public DynamicConfig<Adsb> {
 
     JETSTREAM_API Parser::Map getAircraftTable() const;
     JETSTREAM_API void updateAircraftTable();
+    JETSTREAM_API Result publishMapTargets(U64 steadyNow, U64 systemNow);
+    JETSTREAM_API const std::string& getMapKey() const;
+
+    JETSTREAM_API static Parser::Map MapTargets(const std::map<U32, AircraftInfo>& aircraft,
+                                                U64 steadyNow, U64 systemNow);
 
  protected:
-    static constexpr U64 maxTrackPoints = AdsbMapState::MaxTrackPoints;
+    static constexpr U64 maxTrackPoints = 128;
 
     Tensor input;
     Index validatedSampleAxis = 0;
     std::optional<Index> validatedBatchAxis;
+    std::string validatedMapKey;
     Index sampleAxis = 0;
     std::optional<Index> batchAxis;
+    std::string mapKey;
     Tools::Snapshot<Parser::Map> aircraftTable{Parser::Map{}};
 
-    mutable std::mutex aircraftMutex;
     std::map<U32, AircraftInfo> aircraftMap;
     bool aircraftTableDirty = true;
-    Extent2D<U64> viewSize = {512, 512};
-    F32 viewScale = 1.0f;
-    std::optional<Render::Components::GeoMap::Uniforms> savedMapView;
-    AdsbMapAutoFit mapAutoFit;
-    std::unique_ptr<Render::Components::GeoMap> geoMapComponent;
-    std::shared_ptr<AdsbMapState> mapState;
-    std::shared_ptr<Render::Texture> framebufferTexture;
-    std::shared_ptr<Render::Surface> renderSurface;
-
-    Result createPresent();
-    Result destroyPresent();
-    Result capture();
-    Result present();
-
+    bool mapTargetsDirty = false;
+    std::optional<U64> lastMapPublish;
 };
 
 }  // namespace Jetstream::Modules

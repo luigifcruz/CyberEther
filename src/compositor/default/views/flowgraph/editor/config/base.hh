@@ -5,6 +5,7 @@
 #include "audio.hh"
 #include "bool.hh"
 #include "channel.hh"
+#include "code.hh"
 #include "console.hh"
 #include "device.hh"
 #include "dropdown.hh"
@@ -14,7 +15,6 @@
 #include "multiline.hh"
 #include "path.hh"
 #include "playback.hh"
-#include "python.hh"
 #include "range.hh"
 #include "recording.hh"
 #include "squelch.hh"
@@ -57,6 +57,7 @@ struct FlowgraphConfigFieldInstance {
         Markdown,
         Python,
         PythonConsole,
+        Samurai,
         Multiline,
         Text,
     };
@@ -104,7 +105,7 @@ struct FlowgraphConfigFieldInstance {
     std::unique_ptr<FlowgraphConfigRangeField> range;
     std::unique_ptr<FlowgraphConfigTensorField> tensor;
     std::unique_ptr<FlowgraphConfigMarkdownField> markdown;
-    std::unique_ptr<FlowgraphConfigPythonField> python;
+    std::unique_ptr<FlowgraphConfigCodeField> code;
     std::unique_ptr<FlowgraphConfigPythonConsoleField> pythonConsole;
     std::unique_ptr<FlowgraphConfigMultilineField> multiline;
     std::unique_ptr<FlowgraphConfigTextField> text;

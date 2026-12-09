@@ -80,6 +80,7 @@ void FlowgraphConfigTensorField::parseFormat() {
     parsedFormat = config.format;
     entryIndex = Parser::Get<U64>(config.format, "index", 0);
     source = Parser::Get<std::string>(config.format, "source");
+    showDevice = Parser::Get<bool>(config.format, "showDevice", true);
 }
 
 Result FlowgraphConfigTensorField::readValues() {
@@ -141,6 +142,27 @@ void FlowgraphConfigTensorField::updateRow() {
     const U64 index = entryIndex;
     const auto spec = index < tensorSpecs.size() ? tensorSpecs[index] : TensorSpec{};
 
+    std::vector<Sakura::NodeInputRow::Combo> combos = {
+        {
+            .options = labelsForOptions(DataTypeOptions()),
+            .value = labelForKey(DataTypeOptions(), spec.dtype),
+            .width = DataTypeWidth,
+            .onChange = [this, index](const std::string& label) {
+                applyDataType(index, label);
+            },
+        },
+    };
+    if (showDevice) {
+        combos.push_back({
+            .options = labelsForOptions(DeviceOptions()),
+            .value = labelForKey(DeviceOptions(), spec.device),
+            .width = DeviceWidth,
+            .onChange = [this, index](const std::string& label) {
+                applyDevice(index, label);
+            },
+        });
+    }
+
     row.update({
         .id = config.id,
         .shape = spec.shape,
@@ -155,24 +177,7 @@ void FlowgraphConfigTensorField::updateRow() {
         .onAxesChange = [this, index](const std::string& value) {
             applySignalAxes(index, value);
         },
-        .combos = {
-            {
-                .options = labelsForOptions(DataTypeOptions()),
-                .value = labelForKey(DataTypeOptions(), spec.dtype),
-                .width = DataTypeWidth,
-                .onChange = [this, index](const std::string& label) {
-                    applyDataType(index, label);
-                },
-            },
-            {
-                .options = labelsForOptions(DeviceOptions()),
-                .value = labelForKey(DeviceOptions(), spec.device),
-                .width = DeviceWidth,
-                .onChange = [this, index](const std::string& label) {
-                    applyDevice(index, label);
-                },
-            },
-        },
+        .combos = std::move(combos),
     });
 }
 

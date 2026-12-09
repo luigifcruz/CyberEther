@@ -20,6 +20,7 @@ struct TextEditor : public Component {
         Markdown,
         Yaml,
         Plain,
+        Samurai,
     };
 
     struct Config {

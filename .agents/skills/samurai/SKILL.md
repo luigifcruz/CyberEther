@@ -2,15 +2,15 @@
 name: samurai
 description: >-
   Change the Samurai kernel compiler itself (src/samurai, include/jetstream/samurai.hh), the
-  S-expression to IR to PTX/SPIR-V pipeline. Covers the stages and their files, adding a language form
-  or intrinsic to both backends, error handling as Result, naming inside detail::samurai, shared SPIR-V
+  S-expression to IR to PTX/SPIR-V/MSL pipeline. Covers the stages and their files, adding a language form
+  or intrinsic to all backends, error handling as Result, naming inside detail::samurai, shared SPIR-V
   constants, helper reuse, the availability flag, and compiler tests. Load when the compiler, not a
   module port, changes; ports use the module skill.
 ---
 
 # Samurai (compiler)
 
-Samurai compiles one small S-expression kernel language to PTX (CUDA) and SPIR-V (Vulkan). Modules hand it source plus specs, and get back an `Artifact` that the runtime context loads. This is low-level code. Comments that explain the lowering are welcome here.
+Samurai compiles one small S-expression kernel language to PTX (CUDA), SPIR-V (Vulkan), and MSL (Metal). Modules hand it source plus specs, and get back an `Artifact` that the runtime context loads. This is low-level code. Comments that explain the lowering are welcome here.
 
 ## Where it lives
 
@@ -20,14 +20,16 @@ Samurai compiles one small S-expression kernel language to PTX (CUDA) and SPIR-V
 | Reader | `src/samurai/sexpr.{hh,cc}` | `ParseSExprs(source, expressions)` |
 | Frontend (forms to IR, specs applied) | `src/samurai/frontend.{hh,cc}`, `ir.hh`, `types.hh` | `CompileToIR(source, specs, optimize, ir)` |
 | Optimizer | `src/samurai/optimizer.{hh,cc}` | `OptimizeIR(ir)` |
-| Backend interface | `src/samurai/backend.hh` | `Backend::lower(ir, options, artifact)` |
+| Legalizer | `src/samurai/legalize.{hh,cc}` | `LegalizeIR(ir, caps, changed)` |
+| Backend interface | `src/samurai/backend.hh` | `Backend::caps(options)`, `Backend::lower(ir, options, artifact)` |
 | PTX backend | `src/samurai/ptx/`: `backend`, `context`, `analysis`, `lower_arith`, `lower_control`, `lower_memory`, `lower_intrinsics`, `lower_warp` | |
 | SPIR-V backend | `src/samurai/spirv/backend.{hh,cc}`, named constants in `src/samurai/spirv/constants.hh` | |
+| MSL backend | `src/samurai/msl/backend.{hh,cc}` | |
 | Runtime loading | `src/runtime/samurai/context.cc` | `SamuraiRuntimeContext<D>` (see the `runtime` skill) |
-| meson | `src/samurai/meson.build` sets `JETSTREAM_SAMURAI_AVAILABLE` when CUDA or Vulkan is available | |
+| meson | `src/samurai/meson.build` sets `JETSTREAM_SAMURAI_AVAILABLE` when CUDA, Vulkan, or Metal is available | |
 | Tests | `tests/core/samurai/compiler.cc` | |
 
-Everything private is in `namespace Jetstream::detail::samurai`, with `::Ptx` and `::Spirv` for the backends. The lowercase `samurai` namespace stays as it is.
+Everything private is in `namespace Jetstream::detail::samurai`, with `::Ptx`, `::Spirv`, and `::Msl` for the backends. The lowercase `samurai` namespace stays as it is.
 
 ## Shape
 
@@ -42,9 +44,20 @@ A backend is one `final` class per target behind the shared interface:
 
 namespace Jetstream::detail::samurai {
 
+struct TargetCaps {
+    bool nativeDp4a = false;
+    bool nativePrmt = false;
+    bool nativeHypot = false;
+    bool nativeFrexp = false;
+};
+
 class Backend {
  public:
     virtual ~Backend() = default;
+
+    virtual TargetCaps caps(const Samurai::Options&) const {
+        return {};
+    }
 
     virtual Result lower(const KernelIR& ir,
                          const Samurai::Options& options,
@@ -61,6 +74,7 @@ namespace Jetstream::detail::samurai::Ptx {
 
 class Backend final : public samurai::Backend {
  public:
+    TargetCaps caps(const Samurai::Options& options) const override;
     Result lower(const KernelIR& ir,
                  const Samurai::Options& options,
                  Samurai::Artifact& artifact) override;
@@ -84,8 +98,8 @@ Result OptimizeIR(KernelIR& ir);
 
 | Thing | Form | Example |
 |---|---|---|
-| Backend classes | Name inside its namespace, never repeated | `Ptx::Backend`, `Ptx::Context`, `Spirv::Backend`, `Spirv::Emitter` |
-| Stage functions | PascalCase verbs | `ParseSExprs`, `CompileToIR`, `OptimizeIR` |
+| Backend classes | Name inside its namespace, never repeated | `Ptx::Backend`, `Ptx::Context`, `Spirv::Backend`, `Spirv::Emitter`, `Msl::Backend` |
+| Stage functions | PascalCase verbs | `ParseSExprs`, `CompileToIR`, `OptimizeIR`, `LegalizeIR` |
 | PTX lowering files | `lower_<category>.cc` | `lower_warp.cc` |
 | Include guards | `JETSTREAM_SAMURAI_<PATH>_HH`, no `SRC_` | `JETSTREAM_SAMURAI_PTX_CONTEXT_HH` |
 | Log tag | `[SAMURAI]` | `JST_ERROR("[SAMURAI] Unclosed '(' at {}.", location);` |
@@ -94,26 +108,28 @@ Result OptimizeIR(KernelIR& ir);
 ## Rules
 
 - **Errors are `Result`, never exceptions.** A malformed kernel logs one `[SAMURAI]` line with the source location and returns `Result::ERROR` up through `Samurai::Compile`. `throw std::runtime_error` is not used anywhere.
-- **Every language feature works on both targets.** A new form or intrinsic lands in:
+- **Every language feature is accounted for on all targets.** A new form or intrinsic lands in:
   1. the frontend;
   2. the IR;
   3. the optimizer, when it folds;
-  4. PTX lowering, in the matching `lower_*.cc`;
-  5. SPIR-V lowering;
-  6. a test that compiles it for both targets.
+  4. the legalizer (`src/samurai/legalize.{hh,cc}`), when a target lacks it natively;
+  5. PTX lowering, in the matching `lower_*.cc` (when native on PTX);
+  6. SPIR-V lowering (when native on SPIR-V);
+  7. MSL lowering (when native on MSL);
+  8. a test covering all targets (compiling cleanly where supported, or asserting `Result::ERROR` where a target rejects it).
 
-  A feature that only one backend supports is rejected in the frontend with a clear error. It does not fail later in lowering.
+  An unsupported language form is rejected in the frontend with a clear `[SAMURAI]` error; target-specific IR or instruction limitations (such as 64-bit `atomic-add` on MSL) are rejected with a clear `[SAMURAI]` error during lowering, while runtime-unsupported features and device limits (such as pointer-memory kernels or workgroup limits on Metal) are checked when loading or scheduling in the runtime context.
 - **Format with fmt.** Use `jst::fmt::format`, never `snprintf`. Streams are fine where the sibling file already builds text with them (`Ptx::Context`).
 - **No device API in the compiler.** It produces text or words. Loading, linking and launching belong to `SamuraiRuntimeContext<D>`.
 - **One home for SPIR-V constants.** `src/samurai/spirv/constants.hh` holds the opcodes and magic numbers. Both the SPIR-V backend and the runtime code that reads SPIR-V include it.
-- **Reuse the memory helpers.** `types.hh` calls `DataTypeSize`, `IsDataTypeComplex` and `NameToDataType` from `jetstream/memory/types.hh`. It never re-implements them.
+- **Reuse the memory helpers.** `types.hh` calls `IsDataTypeComplex` and `NameToDataType` from `jetstream/memory/types.hh` (and `ir.hh` provides `IRTypeSize`/`IRTypeAlign`). Never re-implement them.
 - **Availability.** Everything Samurai, from the compiler to the context and the ports, compiles only under `JETSTREAM_SAMURAI_AVAILABLE`.
 - **Cache keys** include the source, every spec and every option that changes the output.
 - **Line length and comments** are not reviewed here.
 
 ## Tests
 
-Tests live in `tests/core/samurai/compiler.cc`, tagged `[core][samurai][<topic>]`. Kernels used by tests are `k`-named raw strings (`kScaleKernel`). Compile every new form for PTX and SPIR-V. When a device is available, run it and compare against a CPU reference. When it is not, skip at run time (see the `testing` skill).
+Tests live in `tests/core/samurai/compiler.cc`, tagged `[core][samurai][<topic>]`. Kernels used by tests are `k`-named raw strings (`kScaleKernel`). Cover every new form for PTX, SPIR-V, and MSL. When a device is available and the runtime supports the kernel, run it and compare against a CPU reference (or assert `Result::ERROR` where a runtime rejects it). When a device is not available, skip at run time (see the `testing` skill).
 
 ## Mistakes already made
 
@@ -131,8 +147,8 @@ Tests live in `tests/core/samurai/compiler.cc`, tagged `[core][samurai][<topic>]
 ## Checklist
 
 - [ ] Every stage returns `Result`, with no `throw`.
-- [ ] The new form works on PTX and SPIR-V, or is rejected in the frontend.
+- [ ] The new form works on PTX, SPIR-V, and MSL, or is rejected with a clear `[SAMURAI]` error.
 - [ ] No namespace repeated in class names, and guards have no `SRC_`.
 - [ ] No raw SPIR-V numbers, no `snprintf`, no re-implemented type helpers.
 - [ ] Built only under `JETSTREAM_SAMURAI_AVAILABLE`.
-- [ ] Compiler tests for both targets, tagged `[core][samurai]`.
+- [ ] Compiler tests for all targets, tagged `[core][samurai]`.

@@ -1,11 +1,11 @@
-#ifndef JETSTREAM_COMPOSITOR_IMPL_DEFAULT_VIEWS_FLOWGRAPH_CONFIG_PYTHON_HH
-#define JETSTREAM_COMPOSITOR_IMPL_DEFAULT_VIEWS_FLOWGRAPH_CONFIG_PYTHON_HH
+#ifndef JETSTREAM_COMPOSITOR_IMPL_DEFAULT_VIEWS_FLOWGRAPH_CONFIG_CODE_HH
+#define JETSTREAM_COMPOSITOR_IMPL_DEFAULT_VIEWS_FLOWGRAPH_CONFIG_CODE_HH
 
 #include "types.hh"
 
 namespace Jetstream {
 
-struct FlowgraphConfigPythonField {
+struct FlowgraphConfigCodeField {
     using Config = FlowgraphConfigFieldConfig;
 
     FlowgraphNodeHeightSpec heightSpec() const;
@@ -21,4 +21,4 @@ struct FlowgraphConfigPythonField {
 
 }  // namespace Jetstream
 
-#endif  // JETSTREAM_COMPOSITOR_IMPL_DEFAULT_VIEWS_FLOWGRAPH_CONFIG_PYTHON_HH
+#endif  // JETSTREAM_COMPOSITOR_IMPL_DEFAULT_VIEWS_FLOWGRAPH_CONFIG_CODE_HH

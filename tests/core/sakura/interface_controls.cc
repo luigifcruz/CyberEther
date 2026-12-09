@@ -5,8 +5,10 @@
 #include "compositor/default/views/flowgraph/editor/config/base.hh"
 #include "typist.hh"
 
+#include <algorithm>
 #include <any>
 #include <limits>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -673,4 +675,191 @@ TEST_CASE("Playback config presenter attaches telemetry and field emits patches"
     REQUIRE(actions.size() == 1);
     CHECK(actions.back().first == "seek");
     CHECK(std::any_cast<F32>(actions.back().second.at("position")) == 0.0f);
+}
+
+TEST_CASE("Samurai config field carries block diagnostics, switches languages cleanly, and preserves fill height",
+          "[core][sakura][interface][samurai]") {
+    Flowgraph::View::BlockData block;
+    block.config = {{"code", std::string("(kernel main (workgroup 64 1 1))")}};
+    block.interfaceConfigs = {
+        {.name = "code", .format = {{"type", "samurai"}}},
+    };
+    Runtime::Context::Diagnostic pythonDiagnostic;
+    pythonDiagnostic.status = "ready";
+    pythonDiagnostic.healthy = true;
+    pythonDiagnostic.console = {"python output"};
+    block.metrics.push_back({.name = "python", .format = {{"type", "python-diagnostic"}, {"visibility", "internal"}},
+                             .value = pythonDiagnostic});
+    block.diagnostic = "Compile failed.";
+    const auto fields = BuildFlowgraphConfigFields("node", block);
+    REQUIRE(fields.size() == 1);
+    CHECK(fields[0].status == "Not running.");
+    CHECK(fields[0].statusTone == Sakura::StatusTone::Error);
+    CHECK(fields[0].consoleOutput == std::vector<std::string>{"Compile failed."});
+    CHECK(fields[0].consoleVisible);
+
+    SakuraTest::MonoFontWindow window;
+    auto ctx = SakuraTest::MakeContext();
+    ctx.render = &window;
+    ctx.palette = SakuraTest::DistinctPalette();
+
+    FlowgraphConfigFieldInstance field;
+    const auto updateField = [&](const std::string& type, const std::string& code) {
+        field.update({
+            .id = "shared-code-field",
+            .name = "code",
+            .format = {{"type", type}},
+            .values = {{"code", code}},
+        });
+        CHECK(field.heightSpec().policy == FlowgraphNodeHeightPolicy::FillRemaining);
+        SakuraTest::Host host(field.component());
+        host.place(ctx, {0.0f, 0.0f, 400.0f, 160.0f});
+    };
+
+    const auto hasColoredToken = [&](const std::string& token, const std::string& colorKey) {
+        for (const auto* label : SakuraTest::Find<Sakura::Label>(field.component())) {
+            for (const auto& instance : label->config().instances) {
+                if (instance.visible && instance.str == token && instance.color == ctx.color(colorKey)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+
+    updateField("python", "def f(): pass");
+    const auto pythonEditors = SakuraTest::Find<Sakura::CodeEditor>(field.component());
+    REQUIRE(pythonEditors.size() == 1);
+    const auto pythonAlive = Sakura::Access::alive(*pythonEditors.front());
+    CHECK(hasColoredToken("def", "editor_keyword"));
+
+    updateField("samurai", "(kernel main (workgroup 64 1 1))");
+    CHECK(pythonAlive.expired());
+    const auto samuraiEditors = SakuraTest::Find<Sakura::CodeEditor>(field.component());
+    REQUIRE(samuraiEditors.size() == 1);
+    const auto samuraiAlive = Sakura::Access::alive(*samuraiEditors.front());
+    CHECK(hasColoredToken("kernel", "editor_keyword"));
+    CHECK(hasColoredToken("main", "editor_function"));
+
+    updateField("python", "def g(): pass");
+    CHECK(samuraiAlive.expired());
+    const auto pythonEditorsAgain = SakuraTest::Find<Sakura::CodeEditor>(field.component());
+    REQUIRE(pythonEditorsAgain.size() == 1);
+    CHECK(hasColoredToken("def", "editor_keyword"));
+
+    SakuraTest::Typist typist;
+    typist.ctx.render = &window;
+    typist.ctx.palette = SakuraTest::DistinctPalette();
+    std::optional<std::string> lastDraft;
+    std::vector<Parser::Map> applied;
+    FlowgraphConfigFieldInstance editable;
+    editable.update({
+        .id = "samurai-edit-field",
+        .name = "code",
+        .format = {{"type", "samurai"}},
+        .values = {{"code", std::string("(kernel main (workgroup 64 1 1))")}},
+        .onApply = [&](Parser::Map patch, bool, std::function<void(Result)>) { applied.push_back(std::move(patch)); },
+        .onDraft = [&](std::optional<std::string> text, const std::string&) { lastDraft = std::move(text); },
+    });
+    SakuraTest::Host editHost(editable.component());
+    typist.root = &editHost;
+    typist.place = [&] { editHost.place(typist.ctx, {0.0f, 0.0f, 400.0f, 160.0f}); };
+    typist.frame();
+    const auto textEditors = SakuraTest::Find<Sakura::TextEditor>(editable.component());
+    REQUIRE(textEditors.size() == 1);
+    const auto editorFrame = SakuraTest::Peek::Frame(*textEditors.front());
+    REQUIRE(editHost.click(editorFrame.x + 12.0f, editorFrame.y + 12.0f));
+    typist.frame();
+    typist.press(KeyCode::A, KeyModifiers{.control = true});
+    typist.type("(kernel updated (workgroup 32 1 1))");
+    REQUIRE(lastDraft == "(kernel updated (workgroup 32 1 1))");
+    CHECK(applied.empty());
+    typist.press(KeyCode::Enter, KeyModifiers{.control = true});
+    REQUIRE(applied.size() == 1);
+    CHECK(Parser::Get<std::string>(applied.back(), "code") == "(kernel updated (workgroup 32 1 1))");
+}
+
+TEST_CASE("Tensor edits preserve the device when the picker is hidden",
+          "[core][sakura][interface][tensor]") {
+    SakuraTest::Typist typist;
+
+    Parser::Map values;
+    Parser::Map specMap;
+    specMap["shape"] = std::string("[16]");
+    specMap["axes"] = std::string("[S]");
+    specMap["dtype"] = std::string("F32");
+    specMap["device"] = std::string("cuda");
+    values["outputTensorSpecs"] = Parser::Sequence{specMap};
+
+    std::vector<Parser::Map> edits;
+    const auto makeConfig = [&](std::optional<bool> showDevice) {
+        Parser::Map format = {{"type", "tensor-config"},
+                              {"index", U64{0}},
+                              {"source", std::string("outputTensorSpecs")}};
+        if (showDevice.has_value()) {
+            format["showDevice"] = *showDevice;
+        }
+        return FlowgraphConfigFieldConfig{
+            .id = "output-tensor",
+            .name = "outputTensor0",
+            .format = std::move(format),
+            .values = values,
+            .onApply = [&](Parser::Map patch, bool, std::function<void(Result)>) { edits.push_back(std::move(patch)); },
+        };
+    };
+
+    FlowgraphConfigFieldInstance defaultField;
+    defaultField.update(makeConfig(std::nullopt));
+    SakuraTest::Host defaultHost(defaultField.component());
+    defaultHost.place(typist.ctx, {0.0f, 0.0f, 400.0f, 80.0f});
+
+    const auto defaultCombos = SakuraTest::Find<Sakura::NodeCombo>(defaultField.component());
+    REQUIRE(defaultCombos.size() == 2);
+    const auto& defaultDtypeOptions = defaultCombos[0]->config().options;
+    const auto& defaultDeviceOptions = defaultCombos[1]->config().options;
+    CHECK(std::find(defaultDtypeOptions.begin(), defaultDtypeOptions.end(), "F32") != defaultDtypeOptions.end());
+    CHECK(std::find(defaultDeviceOptions.begin(), defaultDeviceOptions.end(), "CPU") != defaultDeviceOptions.end());
+    CHECK(std::find(defaultDeviceOptions.begin(), defaultDeviceOptions.end(), "CUDA") != defaultDeviceOptions.end());
+
+    FlowgraphConfigFieldInstance explicitField;
+    explicitField.update(makeConfig(true));
+    SakuraTest::Host explicitHost(explicitField.component());
+    explicitHost.place(typist.ctx, {0.0f, 0.0f, 400.0f, 80.0f});
+
+    const auto explicitCombos = SakuraTest::Find<Sakura::NodeCombo>(explicitField.component());
+    REQUIRE(explicitCombos.size() == 2);
+    const auto& explicitDeviceOptions = explicitCombos[1]->config().options;
+    CHECK(std::find(explicitDeviceOptions.begin(), explicitDeviceOptions.end(), "CPU") != explicitDeviceOptions.end());
+    CHECK(std::find(explicitDeviceOptions.begin(), explicitDeviceOptions.end(), "CUDA") != explicitDeviceOptions.end());
+
+    FlowgraphConfigFieldInstance hiddenField;
+    hiddenField.update(makeConfig(false));
+    SakuraTest::Host host(hiddenField.component());
+    typist.root = &host;
+    typist.place = [&] { host.place(typist.ctx, {0.0f, 0.0f, 400.0f, 80.0f}); };
+    typist.frame();
+
+    const auto combos = SakuraTest::Find<Sakura::NodeCombo>(hiddenField.component());
+    REQUIRE(combos.size() == 1);
+    const auto& options = combos.front()->config().options;
+    CHECK(std::find(options.begin(), options.end(), "F32") != options.end());
+    CHECK(std::find(options.begin(), options.end(), "CF32") != options.end());
+    CHECK(std::find(options.begin(), options.end(), "CUDA") == options.end());
+
+    const auto inputs = SakuraTest::Find<Sakura::NodeTextInput>(hiddenField.component());
+    REQUIRE(inputs.size() >= 1);
+    const auto shapeFrame = SakuraTest::Peek::Frame(*inputs.front());
+    REQUIRE(host.click(shapeFrame.x + 10.0f, shapeFrame.y + 10.0f));
+    typist.frame();
+    typist.press(KeyCode::A, KeyModifiers{.control = true});
+    typist.type("[32]");
+    typist.press(KeyCode::Enter);
+
+    REQUIRE(edits.size() == 1);
+    Parser::Sequence updatedSpecs;
+    REQUIRE(Parser::Deserialize(edits.back(), "outputTensorSpecs", updatedSpecs) == Result::SUCCESS);
+    REQUIRE(updatedSpecs.size() == 1);
+    const auto& updatedMap = std::any_cast<const Parser::Map&>(updatedSpecs[0]);
+    CHECK(Parser::Get<std::string>(updatedMap, "shape") == "[32]");
+    CHECK(Parser::Get<std::string>(updatedMap, "device") == "cuda");
 }

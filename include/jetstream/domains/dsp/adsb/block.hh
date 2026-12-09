@@ -1,32 +1,34 @@
 #ifndef JETSTREAM_DOMAINS_DSP_ADSB_BLOCK_HH
 #define JETSTREAM_DOMAINS_DSP_ADSB_BLOCK_HH
 
+#include <string>
+
 #include "jetstream/block.hh"
 
 namespace Jetstream::Blocks {
 
 struct Adsb : public Block::Config {
+    std::string slot = "A";
+
     JST_BLOCK_TYPE(adsb);
     JST_BLOCK_DOMAIN("DSP");
     JST_BLOCK_NODE_SIZE(XL);
-    JST_BLOCK_PARAMS();
+    JST_BLOCK_PARAMS(slot);
     JST_BLOCK_DESCRIPTION(
         "ADS-B Decoder",
-        "Decodes ADS-B Mode S frames and maps aircraft positions.",
+        "Decodes ADS-B Mode S frames and sends aircraft positions to a map.",
         "# ADS-B Decoder\n"
         "\n"
-        "Decodes aircraft transponder messages from raw radio samples and plots each "
-        "aircraft on a world map with its recent track. It usually follows an SDR block"
-        " tuned to 1,090 MHz at a 2 MHz sample rate.\n"
+        "Decodes aircraft transponder messages from raw radio samples and sends each "
+        "located aircraft to a Map block. It usually follows an SDR block tuned to "
+        "1,090 MHz at a 2 MHz sample rate.\n"
         "\n"
         "- **The input must be 2 MS/s.** Set the source to 1,090 MHz with a Sample Rate"
         " of 2 MHz.\n"
-        "- **Map labels use short units.** Labels give hundreds of feet and tens of "
-        "knots, so 080 24 is 8,000 ft at 240 kt.\n"
-        "- **Old positions fade out.** A target turns amber and shows STALE 15 seconds "
-        "after its last position, and leaves after 120 seconds.\n"
-        "- **Controls work in a detached window.** Click the expand icon on the view to"
-        " open it.\n"
+        "- **A Map block draws the aircraft.** Add a Map with Slot set to this block's "
+        "Map Slot.\n"
+        "- **The map updates four times a second.** Positions and tracks are sent at "
+        "most every 250 ms.\n"
         "\n"
         "## Ports\n"
         "\n"
@@ -36,6 +38,13 @@ struct Adsb : public Block::Config {
         "implied for one-dimensional input, and at least 240 samples. A `batchAxis` is "
         "read in order as one stream, and no other axis is allowed. A `sampleRate`, "
         "when set, must be 2 MHz. |\n"
+        "\n"
+        "## Settings\n"
+        "\n"
+        "| Setting | Default | Range | Effect |\n"
+        "|---|---|---|---|\n"
+        "| **Map Slot** | Slot A | Slot A, Slot B, Slot C, Slot D | Map that shows the "
+        "aircraft. Every Map set to this slot draws them. |\n"
         "\n"
         "## Readouts\n"
         "\n"
@@ -68,24 +77,16 @@ struct Adsb : public Block::Config {
         "|---|---|---|\n"
         "| The block reports that the input sample rate must be 2 MHz | The source runs"
         " at another rate, such as 2.4 MHz | Set Sample Rate in the source to 2 MHz. |\n"
-        "| The map and the Aircraft table stay empty | The source is not tuned to 1,090"
-        " MHz, which the block does not check, or the antenna hears no aircraft | Set "
-        "Frequency to 1,090 MHz and place the antenna with a clear view of the sky. |\n"
+        "| The Aircraft table stays empty | The source is not tuned to 1,090 MHz, which"
+        " the block does not check, or the antenna hears no aircraft | Set Frequency to"
+        " 1,090 MHz and place the antenna with a clear view of the sky. |\n"
         "| An aircraft is in the table but not on the map | No even and odd position "
         "frames arrived within 10 seconds of each other | Wait for more frames, or "
         "improve reception. |\n"
         "| The block reports an unsupported input data type | The input is not CF32 | "
         "Feed it the radio samples directly, or convert them with a Cast block. |\n"
-        "| The block reports that channel inputs are not supported | The input has a "
-        "`channelAxis`, such as the output of a multi-head Filter | Feed it the radio "
-        "output directly. |\n"
-        "\n"
-        "## Controls\n"
-        "\n"
-        "| Action | Input |\n"
-        "|---|---|\n"
-        "| Zoom the map around the cursor | Scroll |\n"
-        "| Pan the map | Drag |\n"
+        "| The table fills but the map stays empty | No Map block uses this block's Map"
+        " Slot | Add a Map, or set its Slot to match. |\n"
         "\n"
         "## Under the Hood\n"
         "\n"
@@ -97,6 +98,7 @@ struct Adsb : public Block::Config {
         "\n"
         "## See Also\n"
         "\n"
+        "- **Map** draws the aircraft this block sends.\n"
         "- The band it decodes comes from **SDR**.\n"
         "- **Spectrum Analyzer** shows the transponder bursts on the band.\n"
         "- **File Reader** replays a recorded capture."

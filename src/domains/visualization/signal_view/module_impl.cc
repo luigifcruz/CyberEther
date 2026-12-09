@@ -377,6 +377,13 @@ Result SignalViewImpl::reconfigure() {
         const bool waterfallAveragingChanged = config.waterfallAveraging != waterfallAveraging;
         const bool rangeChanged =
             config.rangeMin != rangeMin || config.rangeMax != rangeMax;
+
+        if (rangeChanged) {
+            JST_CHECK(resetHistoryState());
+        } else if (lineplotAveragingChanged) {
+            JST_CHECK(resetLineplotHistory());
+        }
+
         updateLayoutFlag |= config.splitRatio != splitRatio;
         splitRatio = config.splitRatio;
         canvas.updateMarkersFlag |= config.markers != markers || config.pins != pins;
@@ -399,14 +406,8 @@ Result SignalViewImpl::reconfigure() {
             densityMap.persistence(config.persistence);
         }
         persistence = config.persistence;
-        if (lineplotAveragingChanged) {
-            JST_CHECK(resetLineplotHistory());
-        }
         if (waterfallAveragingChanged) {
             waterfallAveragingCount = 0;
-        }
-        if (rangeChanged) {
-            JST_CHECK(resetHistoryState());
         }
         return Result::SUCCESS;
     }
@@ -416,26 +417,48 @@ Result SignalViewImpl::reconfigure() {
 
 Result SignalViewImpl::resetLineplotHistory() {
     if (lineplotEnabled) {
-        F32* maxData = static_cast<F32*>(maxHoldPoints.data());
-        for (U64 i = 0; i < numberOfElements; i++) {
-            maxData[(i * 2) + 1] = -1.0f;
-        }
+        Tensor hostMaxHold;
+        JST_CHECK(hostMaxHold.create(DeviceType::CPU, DataType::F32, maxHoldPoints.shape()));
+        detail::InitializeMaxHoldPoints(hostMaxHold.data<F32>(), numberOfElements);
+        JST_CHECK(maxHoldPoints.copyFrom(hostMaxHold));
         maxHoldWarmupBlocks = 0;
         updateHoldPointsFlag = true;
     }
 
     lineplotAveragingInitialized = false;
+
     return Result::SUCCESS;
 }
 
 Result SignalViewImpl::resetHistoryState() {
-    JST_CHECK(resetLineplotHistory());
+    Tensor hostMaxHold;
+    if (lineplotEnabled) {
+        JST_CHECK(hostMaxHold.create(DeviceType::CPU, DataType::F32, maxHoldPoints.shape()));
+        detail::InitializeMaxHoldPoints(hostMaxHold.data<F32>(), numberOfElements);
+    }
+
+    Tensor hostWaterfall;
+    if (waterfallEnabled) {
+        JST_CHECK(hostWaterfall.create(DeviceType::CPU, DataType::F32, waterfallBins.shape()));
+        std::fill(hostWaterfall.data<F32>(),
+                  hostWaterfall.data<F32>() + hostWaterfall.size(),
+                  0.0f);
+    }
+
+    if (lineplotEnabled) {
+        JST_CHECK(maxHoldPoints.copyFrom(hostMaxHold));
+    }
+    if (waterfallEnabled) {
+        JST_CHECK(waterfallBins.copyFrom(hostWaterfall));
+    }
+
+    if (lineplotEnabled) {
+        maxHoldWarmupBlocks = 0;
+        updateHoldPointsFlag = true;
+    }
+    lineplotAveragingInitialized = false;
 
     if (waterfallEnabled) {
-        std::fill(static_cast<F32*>(waterfallBins.data()),
-                  static_cast<F32*>(waterfallBins.data()) +
-                      waterfallBins.size(),
-                  0.0f);
         waterfallHistory = {};
         waterfallHistory.dirtyRows = waterfallHeight;
         waterfallAveragingCount = 0;

@@ -18,6 +18,10 @@ std::shared_ptr<Runtime::Impl> NativeCudaRuntimeFactory();
 std::shared_ptr<Runtime::Impl> NativeVulkanRuntimeFactory();
 #endif
 
+#ifdef JETSTREAM_BACKEND_METAL_AVAILABLE
+std::shared_ptr<Runtime::Impl> NativeMetalRuntimeFactory();
+#endif
+
 Runtime::Runtime(const std::string& name, const DeviceType& device, const RuntimeType& type) {
     switch (device) {
 #ifdef JETSTREAM_BACKEND_CPU_AVAILABLE
@@ -63,6 +67,20 @@ Runtime::Runtime(const std::string& name, const DeviceType& device, const Runtim
             switch (type) {
                 case RuntimeType::NATIVE:
                     impl = NativeVulkanRuntimeFactory();
+                    impl->name = name;
+                    impl->device = device;
+                    impl->backend = type;
+                    return;
+                default:
+                    JST_FATAL("[RUNTIME] Unknown runtime type.");
+                    throw Result::FATAL;
+            }
+#endif
+#ifdef JETSTREAM_BACKEND_METAL_AVAILABLE
+        case DeviceType::Metal:
+            switch (type) {
+                case RuntimeType::NATIVE:
+                    impl = NativeMetalRuntimeFactory();
                     impl->name = name;
                     impl->device = device;
                     impl->backend = type;
