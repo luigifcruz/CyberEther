@@ -270,6 +270,7 @@ Result MigrateFlowgraphVersion100To200(Parser::Map& root) {
         const auto protocolVersion = root.at("protocolVersion");
         root["version"] = protocolVersion;
     }
+    root.erase("protocolVersion");
 
     std::string version;
     JST_CHECK(Parser::Deserialize(root, "version", version));
@@ -299,7 +300,6 @@ Result MigrateFlowgraphVersion100To200(Parser::Map& root) {
     }
 
     root["version"] = std::string("2");
-    root.erase("protocolVersion");
     return Result::SUCCESS;
 }
 
@@ -467,9 +467,31 @@ Result MigrateDuplicateBlocks(Parser::Map& root) {
 
 }  // namespace
 
+Result FlowgraphDocument::decode(const Parser::Map& root) {
+    JST_CHECK(deserialize(root));
+
+    Parser::Map known;
+    JST_CHECK(serialize(known));
+
+    extra.clear();
+    for (const auto& entry : root) {
+        if (!known.contains(entry.key)) {
+            extra[entry.key] = entry.value;
+        }
+    }
+
+    return Result::SUCCESS;
+}
+
 Result FlowgraphDocument::encode(std::string& yaml) const {
     Parser::Map root;
     JST_CHECK(serialize(root));
+
+    for (const auto& entry : extra) {
+        if (!root.contains(entry.key)) {
+            root[entry.key] = entry.value;
+        }
+    }
 
     std::string text;
     JST_CHECK(Parser::YamlEncode(root, text));
@@ -1622,7 +1644,7 @@ Result Flowgraph::importFromBlob(const std::vector<char>& blob) {
     JST_CHECK(MigrateDuplicateBlocks(root));
 
     FlowgraphDocument document;
-    JST_CHECK(document.deserialize(root));
+    JST_CHECK(document.decode(root));
 
     std::lock_guard<std::recursive_mutex> mutationLock(impl->mutationMutex);
 
@@ -1873,6 +1895,9 @@ Result Flowgraph::importFromBlob(const std::vector<char>& blob) {
             impl->metadataValues = *document.meta;
         }
 
+        if (!document.extra.empty()) {
+            impl->extraValues = std::move(document.extra);
+        }
     }
 
     return Result::SUCCESS;
@@ -1935,6 +1960,7 @@ Result Flowgraph::exportToBlob(std::vector<char>& blob) {
     std::string description;
     Parser::Map metadataValues;
     std::unordered_map<std::string, Parser::Map> blockMetadataValues;
+    Parser::Map extraValues;
     {
         std::shared_lock metadataLock(impl->metadataMutex);
         title = impl->title;
@@ -1944,6 +1970,7 @@ Result Flowgraph::exportToBlob(std::vector<char>& blob) {
         description = impl->description;
         metadataValues = impl->metadataValues;
         blockMetadataValues = impl->blockMetadataValues;
+        extraValues = impl->extraValues;
     }
 
     FlowgraphDocument document;
@@ -1964,6 +1991,7 @@ Result Flowgraph::exportToBlob(std::vector<char>& blob) {
         document.description = description;
     }
     document.meta = FlowgraphDocument::CompactMeta(metadataValues);
+    document.extra = std::move(extraValues);
 
     const auto outputLookup = BuildOutputLookup(impl->blockOrder, impl->blocks);
 
