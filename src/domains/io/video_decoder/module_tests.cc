@@ -262,12 +262,13 @@ TEST_CASE("VideoDecoder - Loader lists every FFmpeg release under the directory 
     const auto candidates = FfmpegRuntime::Candidates();
     REQUIRE(candidates.size() == 4);
     for (const auto& candidate : candidates) {
-        REQUIRE(candidate.size() == 5);
+        REQUIRE(candidate.size() == 6);
         for (const auto& path : candidate) {
             REQUIRE(path.starts_with(directory));
         }
         REQUIRE(candidate.front().find("avutil") != std::string::npos);
-        REQUIRE(candidate.back().find("avformat") != std::string::npos);
+        REQUIRE(candidate[4].find("avformat") != std::string::npos);
+        REQUIRE(candidate.back().find("avfilter") != std::string::npos);
     }
 }
 
@@ -374,6 +375,7 @@ TEST_CASE("VideoDecoder - Plays a looped MPEG-TS stream", "[modules][video_decod
             const Tensor& audio = run.module->outputs().at("audio").tensor;
             REQUIRE(frame.shape() == Shape{kFrameHeight, kFrameWidth, 3});
             REQUIRE(audio.shape() == Shape{static_cast<U64>(kSampleRate), static_cast<U64>(kChannelCount)});
+            REQUIRE(std::any_cast<F32>(audio.attribute("sampleRate")) == static_cast<F32>(kSampleRate));
 
             U64 offset = 0;
             bool accepted = true;
@@ -409,8 +411,8 @@ TEST_CASE("VideoDecoder - Plays a looped MPEG-TS stream", "[modules][video_decod
             REQUIRE(sawPicture);
             REQUIRE(sawAudio);
             REQUIRE(run.readout<std::string>("status") == "Playing");
-            REQUIRE(run.readout<std::string>("video").starts_with("mpeg2video 32x16"));
-            REQUIRE(run.readout<std::string>("audio") == "mp2 48000 Hz 2 ch");
+            REQUIRE(run.readout<std::string>("video").starts_with("MPEG2VIDEO 32x16 25.00 FPS"));
+            REQUIRE(run.readout<std::string>("audio") == "MP2 48000 Hz 2 Ch");
             REQUIRE(run.readout<U64>("frames") > 0);
         }
     }

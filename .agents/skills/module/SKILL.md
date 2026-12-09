@@ -456,6 +456,7 @@ JST_CHECK(ReadAttribute(segments, "segmentCount", segmentCount));
 - **Capture the state by value,** never `this`.
 - **Never pass control data** through a class or instance shared between modules, a getter one module calls on another, or an extra tensor whose only job is to carry a few values.
 - Values for the UI are readouts, not control data (see Readout state below).
+- **Upward changes:** `requestConfigChange(edit)` is for persisted, user-facing settings, written through `moduleBindConfigEdit`, such as a view's markers. `notifyBlock(key, value)` is for ephemeral structure detected in the signal; the block reads it as `notice<T>(key, default)`, rebuilds once when it changes, and never saves it. Notify only once the value has held for several frames, from information the stream keeps repeating: a rebuild drops undelivered reports, and the new instances must report the value again.
 
 ## Names
 

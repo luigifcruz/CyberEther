@@ -73,6 +73,9 @@ struct BlockProbe {
     bool declareOutput = false;
     bool declareConfig = false;
     bool declareMetric = false;
+    bool declareLiveOptions = false;
+    bool liveOptionsOnText = false;
+    Parser::Sequence liveOptions;
     bool produceOutput = false;
     bool produceChildOutput = false;
     bool exposeChildOutput = false;
@@ -197,6 +200,10 @@ struct LifecycleChildConfig : Module::Config {
 
 struct LifecycleChildModule;
 
+const Parser::Map kLiveOptionsFormat = {
+    {"type", std::string("dropdown")},
+};
+
 struct SyntheticBlockImpl : Block::Impl {
     using Block::Impl::updateInterfaceConfigFormat;
     using Block::Impl::moduleHandle;
@@ -280,6 +287,14 @@ struct SyntheticBlockImpl : Block::Impl {
 
         if (probe->declareConfig) {
             JST_CHECK(defineInterfaceConfig("value", "Value", "Synthetic config.", {{"type", "text"}}));
+        }
+
+        if (probe->declareLiveOptions) {
+            JST_CHECK(defineInterfaceConfig("choice",
+                                            "Choice",
+                                            "Synthetic live options.",
+                                            probe->liveOptionsOnText ? Parser::Map{{"type", "text"}} : kLiveOptionsFormat,
+                                            [probe = probe] { return probe->liveOptions; }));
         }
 
         if (probe->declareMetric) {
@@ -2204,6 +2219,59 @@ TEST_CASE("Block interfaces retain declaration metadata and metric callbacks",
     REQUIRE(interface->metrics()[0].second.help == "Synthetic metric.");
     REQUIRE(static_cast<bool>(interface->metrics()[0].second.metric));
     REQUIRE(std::any_cast<std::string>(interface->metrics()[0].second.metric()) == "ready");
+}
+
+TEST_CASE("Block dropdown configs read live options from their provider",
+          "[core][lifecycle][block][interface]") {
+    auto bundle = MakeBlock();
+    bundle.probe->declareLiveOptions = true;
+
+    REQUIRE(bundle.block->create("lifecycle-block",
+                                 DeviceType::CPU,
+                                 RuntimeType::NATIVE,
+                                 kLifecycleProvider,
+                                 {},
+                                 {},
+                                 MakeBlockContext()) == Result::SUCCESS);
+
+    const auto interface = bundle.block->interface();
+    REQUIRE(interface != nullptr);
+    REQUIRE(interface->configs().size() == 1);
+    REQUIRE(interface->configs()[0].second.format == kLiveOptionsFormat);
+    REQUIRE(interface->options().size() == 1);
+    REQUIRE(interface->options()[0].first == "choice");
+    REQUIRE(interface->options()[0].second().empty());
+    const Parser::Map declared{{"type", std::string("dropdown")}, {"options", Parser::Sequence{
+        Parser::Map{{"label", std::string("Auto")}, {"value", std::string("auto")}}}}};
+    REQUIRE(bundle.impl->updateInterfaceConfigFormat("choice", declared) == Result::SUCCESS);
+    REQUIRE(interface->configs()[0].second.format == declared);
+    const Parser::Map malformed{{"type", std::string("dropdown")}, {"options", Parser::Sequence{
+        Parser::Map{{"label", std::string("Auto")}}}}};
+    REQUIRE(bundle.impl->updateInterfaceConfigFormat("choice", malformed) == Result::ERROR);
+    REQUIRE(interface->configs()[0].second.format == declared);
+    REQUIRE(bundle.impl->updateInterfaceConfigFormat("choice", kLiveOptionsFormat) == Result::SUCCESS);
+    REQUIRE(interface->configs()[0].second.format == kLiveOptionsFormat);
+    REQUIRE(interface->options().size() == 1);
+
+    bundle.probe->liveOptions = {Parser::Map{{"label", std::string("Auto")}, {"value", std::string("auto")}}};
+    const auto options = interface->options()[0].second();
+    REQUIRE(options.size() == 1);
+    REQUIRE(Parser::Get<std::string>(std::any_cast<Parser::Map>(options[0]), "value") == "auto");
+}
+
+TEST_CASE("Block live options are rejected outside dropdown configs",
+          "[core][lifecycle][block][interface]") {
+    auto bundle = MakeBlock();
+    bundle.probe->declareLiveOptions = true;
+    bundle.probe->liveOptionsOnText = true;
+
+    REQUIRE(bundle.block->create("lifecycle-block",
+                                 DeviceType::CPU,
+                                 RuntimeType::NATIVE,
+                                 kLifecycleProvider,
+                                 {},
+                                 {},
+                                 MakeBlockContext()) == Result::ERROR);
 }
 
 TEST_CASE("Block cleans child modules in reverse creation order", "[core][lifecycle][cleanup]") {

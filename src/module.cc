@@ -72,6 +72,10 @@ Result Module::create(const std::string& name,
         impl->_configChangeInFlight = false;
         impl->_configChangeResult = Result::SUCCESS;
     }
+    {
+        std::lock_guard lock(impl->_notificationMutex);
+        impl->_notifications.clear();
+    }
 
     JST_DEBUG("[MODULE] Creating module '{}'.", impl->_name);
 

@@ -9,6 +9,7 @@
 #include "jetstream/domains/core/cast/block.hh"
 #include "jetstream/domains/core/duplicate/block.hh"
 #include "jetstream/domains/core/ones_tensor/block.hh"
+#include "jetstream/domains/core/signal_attributes/block.hh"
 #include "jetstream/domains/dsp/atsc1_receiver/block.hh"
 #include "jetstream/domains/io/file_reader/block.hh"
 #include "jetstream/registry.hh"
@@ -19,6 +20,9 @@ namespace {
 
 constexpr U64 kRecordingBatch = 262144;
 constexpr U64 kRecordingBuffers = 360;
+constexpr F32 kSampleRate = 10.0e6f;
+constexpr U64 kPacketBytes = 188;
+constexpr U64 kPacketsPerBatch = 340;
 
 std::any MetricValue(const std::vector<Flowgraph::View::MetricEntry>& metrics, const std::string& name) {
     const auto metric = std::find_if(metrics.begin(), metrics.end(),
@@ -42,8 +46,16 @@ TEST_CASE_METHOD(FlowgraphFixture,
             REQUIRE(flowgraph->blockCreate("src", sourceConfig, {}, target.device, target.runtime, target.provider) ==
                 Result::SUCCESS);
 
+            TensorMap tagInputs;
+            tagInputs["buffer"].requested("src", "buffer");
+
+            Blocks::SignalAttributes tagConfig;
+            tagConfig.sampleRate = kSampleRate;
+            REQUIRE(flowgraph->blockCreate("tag", tagConfig, tagInputs,
+                                           target.device, target.runtime, target.provider) == Result::SUCCESS);
+
             TensorMap inputs;
-            inputs["signal"].requested("src", "buffer");
+            inputs["signal"].requested("tag", "buffer");
 
             Blocks::Atsc1Receiver atsc1ReceiverConfig;
             REQUIRE(flowgraph->blockCreate("receiver", atsc1ReceiverConfig, inputs,
@@ -52,7 +64,10 @@ TEST_CASE_METHOD(FlowgraphFixture,
 
             REQUIRE(flowgraph->compute() == Result::SUCCESS);
 
-            REQUIRE(viewBlock("receiver").outputs.at("stream").tensor.shape() == Shape{384 * 188});
+            const auto stream = viewBlock("receiver").outputs.at("stream").tensor;
+            REQUIRE(stream.rank() == 1);
+            REQUIRE(stream.shape(0) % kPacketBytes == 0);
+            REQUIRE(stream.shape(0) / kPacketBytes >= kPacketsPerBatch);
             REQUIRE(viewBlock("receiver").outputs.at("constellation").tensor.shape() == Shape{4096});
 
             std::vector<Flowgraph::View::MetricEntry> metrics;
@@ -76,27 +91,34 @@ TEST_CASE_METHOD(FlowgraphFixture,
 }
 
 TEST_CASE_METHOD(FlowgraphFixture,
-                 "ATSC 1.0 receiver block recovers after an invalid sample rate",
+                 "ATSC 1.0 receiver block takes its sample rate from the input",
                  "[modules][dsp][atsc1_receiver][block][reconfigure]") {
     Blocks::OnesTensor sourceConfig;
     sourceConfig.shape = {kRecordingBatch};
     sourceConfig.dataType = "CF32";
     REQUIRE(flowgraph->blockCreate("src", sourceConfig, {}) == Result::SUCCESS);
 
+    TensorMap tagInputs;
+    tagInputs["buffer"].requested("src", "buffer");
+
+    Blocks::SignalAttributes tagConfig;
+    REQUIRE(flowgraph->blockCreate("tag", tagConfig, tagInputs) == Result::SUCCESS);
+
     TensorMap inputs;
-    inputs["signal"].requested("src", "buffer");
+    inputs["signal"].requested("tag", "buffer");
 
     Blocks::Atsc1Receiver atsc1ReceiverConfig;
     REQUIRE(flowgraph->blockCreate("receiver", atsc1ReceiverConfig, inputs) == Result::SUCCESS);
+    REQUIRE(viewBlock("receiver").state == Block::State::Errored);
 
     Parser::Map invalid;
     invalid["sampleRate"] = std::string("1000000");
-    REQUIRE(flowgraph->blockReconfigure("receiver", invalid) == Result::SUCCESS);
+    REQUIRE(flowgraph->blockReconfigure("tag", invalid) == Result::SUCCESS);
     REQUIRE(viewBlock("receiver").state == Block::State::Errored);
 
     Parser::Map recovery;
     recovery["sampleRate"] = std::string("20000000");
-    REQUIRE(flowgraph->blockReconfigure("receiver", recovery) == Result::SUCCESS);
+    REQUIRE(flowgraph->blockReconfigure("tag", recovery) == Result::SUCCESS);
     REQUIRE(viewBlock("receiver").state == Block::State::Created);
 }
 
@@ -127,8 +149,15 @@ TEST_CASE_METHOD(FlowgraphFixture,
             castConfig.outputType = "CF32";
             REQUIRE(flowgraph->blockCreate("cast", castConfig, castInputs) == Result::SUCCESS);
 
+            TensorMap tagInputs;
+            tagInputs["buffer"].requested("cast", "buffer");
+
+            Blocks::SignalAttributes tagConfig;
+            tagConfig.sampleRate = kSampleRate;
+            REQUIRE(flowgraph->blockCreate("tag", tagConfig, tagInputs) == Result::SUCCESS);
+
             TensorMap duplicateInputs;
-            duplicateInputs["buffer"].requested("cast", "buffer");
+            duplicateInputs["buffer"].requested("tag", "buffer");
 
             Blocks::Duplicate duplicateConfig;
             duplicateConfig.residency = "shared";
