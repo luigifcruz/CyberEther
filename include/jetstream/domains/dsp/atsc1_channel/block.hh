@@ -1,0 +1,110 @@
+#ifndef JETSTREAM_DOMAINS_DSP_ATSC1_CHANNEL_BLOCK_HH
+#define JETSTREAM_DOMAINS_DSP_ATSC1_CHANNEL_BLOCK_HH
+
+#include <string>
+
+#include "jetstream/block.hh"
+
+namespace Jetstream::Blocks {
+
+struct Atsc1Channel : public Block::Config {
+    std::string service = "auto";
+
+    JST_BLOCK_TYPE(atsc1_channel);
+    JST_BLOCK_DOMAIN("DSP");
+    JST_BLOCK_NODE_SIZE(M);
+    JST_BLOCK_PARAMS(service);
+    JST_BLOCK_DESCRIPTION(
+        "ATSC 1.0 Channel",
+        "Plays one program of an ATSC stream.",
+        "# ATSC 1.0 Channel\n"
+        "\n"
+        "Plays one program of an ATSC 1.0 channel with the FFmpeg libraries of the "
+        "system. It takes the stream of an ATSC 1.0 Receiver, so several channels can "
+        "share one receiver.\n"
+        "\n"
+        "- **The program list comes from the input.** It reads the `programList` "
+        "attribute that the receiver adds.\n"
+        "- **FFmpeg comes from the system.** Install FFmpeg 6 or newer, or set "
+        "`CYBERETHER_FFMPEG_DIRECTORY` to the folder of its libraries.\n"
+        "- **Pictures come out at their display size.** The block rebuilds once a new "
+        "size holds for three pictures, up to 4K.\n"
+        "- **Playback starts after a short buffer.** It holds 750 ms of media first, "
+        "and again after the stream runs dry.\n"
+        "\n"
+        "## Ports\n"
+        "\n"
+        "| Port | Type | Shape |\n"
+        "|---|---|---|\n"
+        "| **Stream** (in) | U8 | Transport stream bytes from an ATSC 1.0 Receiver, "
+        "with the `programList` attribute. |\n"
+        "| **Frame** (out) | F32 | The picture's display height by width by 3, red, "
+        "green and blue from 0 to 1, scaled down past 4K. Starts at 720 by 1,280 until a "
+        "size holds. |\n"
+        "| **Audio** (out) | F32 | Stereo audio of 48,000 rows by 2 channels, with "
+        "`sampleCount` set to the rows due this buffer. |\n"
+        "\n"
+        "## Settings\n"
+        "\n"
+        "| Setting | Default | Range | Effect |\n"
+        "|---|---|---|---|\n"
+        "| **Service** | auto | auto, or a listed program | Picks a program the "
+        "receiver lists, by channel such as `10.1` or by number, or `auto`. With `auto`, "
+        "it takes the lowest channel among programs whose map table PID is known, or "
+        "the lowest program number when none has a channel, and keeps it while its PID "
+        "stays known. |\n"
+
+        "\n"
+        "## Readouts\n"
+        "\n"
+        "| Readout | Shows |\n"
+        "|---|---|\n"
+        "| **Service** | The selected channel and name, the program number, or None. |\n"
+        "| **Status** | Waiting for stream, Buffering or Playing, or why the stream "
+        "cannot be opened. |\n"
+        "| **Video** | Codec, size and frame rate of the video, or None. |\n"
+        "| **Audio** | Codec, sample rate and channels of the audio, or None. |\n"
+        "\n"
+        "## Recipes\n"
+        "\n"
+        "All rows take the stream of an ATSC 1.0 Receiver.\n"
+        "\n"
+        "| Goal | Settings | Input | Output |\n"
+        "|---|---|---|---|\n"
+        "| Watch the first channel | Defaults | Packets of 188 bytes | "
+        "Pictures at the stream's size and 48 kHz stereo audio |\n"
+        "| Watch a channel | Service `10.1` | Same stream | Pictures and audio of "
+        "channel 10.1 |\n"
+        "| Watch a 720p channel | Service of a 720p program | Same stream | 1,280 by "
+        "720 pictures |\n"
+        "\n"
+        "## Troubleshooting\n"
+        "\n"
+        "| Symptom | Cause | Fix |\n"
+        "|---|---|---|\n"
+        "| The block reports that FFmpeg was not found | FFmpeg 6 or newer is not "
+        "installed | Install the FFmpeg libraries, or set "
+        "`CYBERETHER_FFMPEG_DIRECTORY`. |\n"
+        "| **Service** shows None | No program list arrived yet, or no program matches "
+        "**Service** | Compare **Service** with the **Programs** table of the receiver."
+        " |\n"
+        "| **Status** stays at Buffering | The receiver delivers too few valid packets "
+        "| Check that the receiver is locked, then improve the signal. |\n"
+        "\n"
+        "## Under the Hood\n"
+        "\n"
+        "Packets of the other programs become null packets, so the decoder only finds "
+        "the selected program's streams. FFmpeg decodes them, and each picture and "
+        "stretch of audio leaves when its timestamp comes due.\n"
+        "\n"
+        "## See Also\n"
+        "\n"
+        "- The stream comes from the **ATSC 1.0 Receiver**.\n"
+        "- **Frame** shows the pictures, and **Audio** plays the sound.\n"
+        "- The program filter is also a block, **MPEG-TS Program**."
+    );
+};
+
+}  // namespace Jetstream::Blocks
+
+#endif  // JETSTREAM_DOMAINS_DSP_ATSC1_CHANNEL_BLOCK_HH

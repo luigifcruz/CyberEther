@@ -54,6 +54,7 @@ class JETSTREAM_API Flowgraph {
     std::string description() const;
     std::string path() const;
     U64 moduleConfigEdits() const;
+    U64 notifyRecreates() const;
 
     Result setTitle(const std::string& title);
     Result setSummary(const std::string& summary);
@@ -127,6 +128,7 @@ class JETSTREAM_API Flowgraph {
     Result blockSetErroredFromModules(const std::unordered_set<std::string>& moduleNames);
     Result retryIncompleteBlocks();
     Result processConfigChanges();
+    Result processModuleNotifications();
 
     std::shared_ptr<Impl> impl;
 };

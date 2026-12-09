@@ -130,6 +130,27 @@ void Module::Impl::invalidateConfigChanges() {
     _configChangeResult = Result::ERROR;
     // Disconnect this module without clearing notifications from other modules.
     _configChangesPending.reset();
+
+    std::lock_guard notificationLock(_notificationMutex);
+    _notifications.clear();
+    _notificationsPending.reset();
+}
+
+Result Module::Impl::notifyBlock(const std::string& key, const std::any& value) {
+    if (!Parser::Equal(value, value)) {
+        JST_ERROR("[MODULE] Notification '{}' from '{}' has a type that cannot be compared.", key, _name);
+        return Result::ERROR;
+    }
+
+    std::lock_guard lock(_notificationMutex);
+    if (!_notificationsPending) {
+        return Result::SUCCESS;
+    }
+    _notifications[key] = value;
+    _notificationsPending->store(true);
+    Scheduler::Context::NotifyPendingCompute();
+
+    return Result::SUCCESS;
 }
 
 Result Module::Impl::defineTaint(const Taint& taint) {

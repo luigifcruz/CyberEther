@@ -138,7 +138,15 @@ void MpegtsProgramImplNativeCpu::selectProgram() {
         return candidate.number == selector.number;
     };
 
-    auto chosen = std::find_if(programs.begin(), programs.end(), matches);
+    auto chosen = programs.end();
+    if (selector.automatic && program) {
+        chosen = std::find_if(programs.begin(), programs.end(), [this](const ListedProgram& candidate) {
+            return candidate.mapPid != 0 && candidate.number == program->number;
+        });
+    }
+    if (chosen == programs.end()) {
+        chosen = std::find_if(programs.begin(), programs.end(), matches);
+    }
     if (chosen == programs.end() && selector.automatic) {
         chosen = std::find_if(programs.begin(), programs.end(),
                               [](const ListedProgram& candidate) { return candidate.mapPid != 0; });
