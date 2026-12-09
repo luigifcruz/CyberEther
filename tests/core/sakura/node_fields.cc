@@ -3008,6 +3008,40 @@ TEST_CASE("Node tuner buttons, well and step underline scale with the pixel rati
     }
 }
 
+TEST_CASE("Node tuners give up the unit before the step buttons as they narrow", kTags) {
+    const Scene scene;
+    Sakura::NodeTuner tuner;
+    tuner.update({.id = "tuner", .value = 88.9e6, .step = 1.0e6});
+    Host host(tuner);
+    const auto place = [&](const F32 width) {
+        host.place(scene.ctx, {0.0f, 0.0f, width, 57.0f});
+        const auto boxes = ChildrenOf<Sakura::Box>(tuner);
+        const auto labels = ChildrenOf<Sakura::Label>(tuner);
+        const auto unit = std::find_if(labels.begin(), labels.end(), [](const Sakura::Label* label) {
+            return label->config().instances.size() == 1 && label->config().instances[0].str == "MHz";
+        });
+        REQUIRE(unit != labels.end());
+        return std::tuple{boxes[1]->config().instances[0].visible, (*unit)->config().instances[0].visible,
+                          boxes[2]->config().instances[0].rect};
+    };
+
+    const auto [wideButtons, wideUnit, wideWell] = place(320.0f);
+    CHECK(wideButtons);
+    CHECK(wideUnit);
+    CHECK(wideWell.x == 40.0f);
+
+    const auto [narrowButtons, narrowUnit, narrowWell] = place(80.0f);
+    CHECK_FALSE(narrowButtons);
+    CHECK_FALSE(narrowUnit);
+    CHECK(narrowWell.x == 6.0f);
+
+    for (F32 width = 320.0f; width >= 80.0f; width -= 5.0f) {
+        CAPTURE(width);
+        const auto [buttons, unit, well] = place(width);
+        CHECK((buttons || !unit));
+    }
+}
+
 TEST_CASE("Node device picker wells and row lists scale with the pixel ratio", kTags) {
     const Scene scene;
     for (const F32 scale : {1.0f, 2.0f}) {
