@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <limits>
+#include <string>
 
 namespace Jetstream {
 
@@ -45,6 +46,27 @@ Reading Read(const FlowgraphMetricConfig& member) {
         reading.text = *text;
     }
     return reading;
+}
+
+bool IsNumber(const std::string& text) {
+    char* end = nullptr;
+    std::strtod(text.c_str(), &end);
+    return !text.empty() && end == text.c_str() + text.size();
+}
+
+std::string WithoutNominal(const std::string& text) {
+    const auto slash = text.find(" / ");
+    if (slash == std::string::npos) {
+        return {};
+    }
+    const std::string actual = text.substr(0, slash);
+    const std::string nominal = text.substr(slash + 3);
+    const auto unit = nominal.find(' ');
+    if (unit == std::string::npos || !IsNumber(actual) || !IsNumber(nominal.substr(0, unit)) ||
+        unit + 1 == nominal.size() || nominal.find(' ', unit + 1) != std::string::npos) {
+        return {};
+    }
+    return actual + nominal.substr(unit);
 }
 
 std::optional<F32> Threshold(const Parser::Map& format, const char* key) {
@@ -97,7 +119,9 @@ void FlowgraphMetricStream::update(Config config) {
             next.loss = {.label = kLossLabel, .text = reading.text, .colorKey = reading.colorKey, .textColorKey = reading.textColorKey, .tooltip = lossHelp.overlay()};
         } else {
             rateHelp.update(member.id, member.help);
-            next.rate = {.label = member.name == "sweepSpeed" ? kSweepLabel : kRateLabel, .text = reading.text, .colorKey = reading.colorKey, .textColorKey = reading.textColorKey, .tooltip = rateHelp.overlay()};
+            next.rate = {.label = member.name == "sweepSpeed" ? kSweepLabel : kRateLabel, .text = reading.text,
+                         .colorKey = reading.colorKey, .textColorKey = reading.textColorKey, .tooltip = rateHelp.overlay(),
+                         .compact = WithoutNominal(reading.text)};
             flowing = std::isfinite(reading.fraction) ? reading.fraction > 0.0f
                                                       : std::strtod(reading.text.c_str(), nullptr) > 0.0;
         }
