@@ -14,6 +14,7 @@ struct FoldImpl : public Module::Impl, public DynamicConfig<Fold> {
     Result validate() override;
     Result define() override;
     Result create() override;
+    Result reconfigure() override;
 
  protected:
     Tensor input;

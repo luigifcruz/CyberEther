@@ -149,4 +149,17 @@ Result FoldImpl::create() {
     return Result::SUCCESS;
 }
 
+Result FoldImpl::reconfigure() {
+    const auto& config = *candidate();
+    if (config.size != size || channelOffsets.empty() ||
+        validatedChannelOffsets.size() != channelOffsets.size()) {
+        return Result::RECREATE;
+    }
+
+    offsets = config.offsets;
+    channelOffsets = validatedChannelOffsets;
+
+    return Result::SUCCESS;
+}
+
 }  // namespace Jetstream::Modules

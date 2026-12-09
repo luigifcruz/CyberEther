@@ -75,4 +75,16 @@ Result PhaseCorrectionImpl::create() {
     return Result::SUCCESS;
 }
 
+Result PhaseCorrectionImpl::reconfigure() {
+    const auto& config = *candidate();
+    if (validatedChannelPhaseIncrements.size() != channelPhaseIncrements.size()) {
+        return Result::RECREATE;
+    }
+
+    phaseIncrements = config.phaseIncrements;
+    channelPhaseIncrements = validatedChannelPhaseIncrements;
+
+    return Result::SUCCESS;
+}
+
 }  // namespace Jetstream::Modules

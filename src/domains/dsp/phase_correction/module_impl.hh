@@ -14,6 +14,7 @@ struct PhaseCorrectionImpl : public Module::Impl,
     Result validate() override;
     Result define() override;
     Result create() override;
+    Result reconfigure() override;
 
  protected:
     std::optional<Index> validatedBatchAxis;

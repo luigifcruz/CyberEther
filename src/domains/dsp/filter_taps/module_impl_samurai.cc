@@ -68,6 +68,7 @@ struct FilterTapsImplSamurai : public FilterTapsImpl,
 
     Result validate() final;
     Result create() final;
+    Result reconfigure() final;
     Result computeInitialize() override;
     Result computeSubmit(const Handle& handle) override;
     Result computeDeinitialize() override;
@@ -76,6 +77,8 @@ struct FilterTapsImplSamurai : public FilterTapsImpl,
     bool kernelCreated = false;
     Tensor offsetsTensor;
     Samurai::SpecMap specs;
+
+    Result uploadOffsets();
 };
 
 template<DeviceType D>
@@ -98,6 +101,28 @@ template<DeviceType D>
 Result FilterTapsImplSamurai<D>::create() {
     JST_CHECK(FilterTapsImpl::create());
 
+    Buffer::Config offsetsConfig{};
+    offsetsConfig.residency = Residency::Shared;
+    JST_CHECK(offsetsTensor.create(device(), DataType::CF32, {center.size()}, offsetsConfig));
+    JST_CHECK(uploadOffsets());
+
+    specs = {
+        {"N", coeffs.size()},
+        {"TAPS", taps},
+    };
+
+    return Result::SUCCESS;
+}
+
+template<DeviceType D>
+Result FilterTapsImplSamurai<D>::reconfigure() {
+    JST_CHECK(FilterTapsImpl::reconfigure());
+
+    return uploadOffsets();
+}
+
+template<DeviceType D>
+Result FilterTapsImplSamurai<D>::uploadOffsets() {
     const U64 heads = center.size();
     Tensor hostOffsets;
     JST_CHECK(hostOffsets.create(DeviceType::CPU, DataType::CF32, {heads}));
@@ -107,16 +132,7 @@ Result FilterTapsImplSamurai<D>::create() {
         const F32 lo = static_cast<F32>(ratio - static_cast<F64>(hi));
         hostOffsets.at<CF32>(c) = {hi, lo};
     }
-
-    Buffer::Config offsetsConfig{};
-    offsetsConfig.residency = Residency::Shared;
-    JST_CHECK(offsetsTensor.create(device(), DataType::CF32, {heads}, offsetsConfig));
     JST_CHECK(offsetsTensor.copyFrom(hostOffsets));
-
-    specs = {
-        {"N", coeffs.size()},
-        {"TAPS", taps},
-    };
 
     return Result::SUCCESS;
 }

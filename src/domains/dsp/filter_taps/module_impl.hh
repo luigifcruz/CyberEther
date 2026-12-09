@@ -12,6 +12,7 @@ struct FilterTapsImpl : public Module::Impl, public DynamicConfig<FilterTaps> {
     Result define() override;
     Result create() override;
     Result destroy() override;
+    Result reconfigure() override;
 
  protected:
     Tensor coeffs;
@@ -19,6 +20,8 @@ struct FilterTapsImpl : public Module::Impl, public DynamicConfig<FilterTaps> {
     F32 validatedSampleRateMetadata = 0.0f;
     F32 validatedBandwidthMetadata = 0.0f;
     std::vector<F32> validatedCenterMetadata;
+
+    void attachMetadata();
 };
 
 }  // namespace Jetstream::Modules

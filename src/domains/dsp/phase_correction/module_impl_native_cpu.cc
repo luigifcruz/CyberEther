@@ -15,6 +15,7 @@ struct PhaseCorrectionImplNativeCpu : public PhaseCorrectionImpl,
                                       public Scheduler::Context {
     Result validate() final;
     Result create() final;
+    Result reconfigure() final;
     Result computeSubmit() override;
 
  private:
@@ -22,9 +23,12 @@ struct PhaseCorrectionImplNativeCpu : public PhaseCorrectionImpl,
     U64 batchInnerSize = 1;
     U64 channelCount = 1;
     U64 channelInnerSize = 1;
+    U64 batchStart = 0;
     std::vector<F64> phases;
     std::vector<F64> wrappedPhaseIncrements;
     std::vector<CF32> corrections;
+
+    void wrapIncrements();
 };
 
 Result PhaseCorrectionImplNativeCpu::validate() {
@@ -66,14 +70,32 @@ Result PhaseCorrectionImplNativeCpu::create() {
     }
 
     phases.assign(channelCount, 0.0);
+    batchStart = 0;
     wrappedPhaseIncrements.resize(channelCount);
+    wrapIncrements();
+    corrections.resize(channelCount * batchCount);
+
+    return Result::SUCCESS;
+}
+
+Result PhaseCorrectionImplNativeCpu::reconfigure() {
+    JST_CHECK(PhaseCorrectionImpl::reconfigure());
+
+    wrapIncrements();
+    for (U64 channel = 0; channel < channelCount; ++channel) {
+        phases[channel] = std::remainder(
+            wrappedPhaseIncrements[channel] * static_cast<F64>(batchStart), 2.0 * JST_PI);
+    }
+
+    return Result::SUCCESS;
+}
+
+void PhaseCorrectionImplNativeCpu::wrapIncrements() {
     for (U64 channel = 0; channel < channelCount; ++channel) {
         const F64 increment = channelPhaseIncrements[channel];
         wrappedPhaseIncrements[channel] =
             std::remainder(increment, 2.0 * JST_PI);
     }
-    corrections.resize(channelCount * batchCount);
-    return Result::SUCCESS;
 }
 
 Result PhaseCorrectionImplNativeCpu::computeSubmit() {
@@ -109,6 +131,8 @@ Result PhaseCorrectionImplNativeCpu::computeSubmit() {
                 wrappedPhaseIncrements[channel] * static_cast<F64>(batchCount),
             2.0 * JST_PI);
     }
+    batchStart += batchCount;
+
     return Result::SUCCESS;
 }
 

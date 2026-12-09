@@ -7,6 +7,7 @@ namespace Jetstream::Blocks {
 
 struct PhaseCorrectionImpl : public Block::Impl,
                              public DynamicConfig<Blocks::PhaseCorrection> {
+    Result validate() override;
     Result configure() override;
     Result define() override;
     Result create() override;
@@ -15,6 +16,14 @@ struct PhaseCorrectionImpl : public Block::Impl,
     std::shared_ptr<Modules::PhaseCorrection> phaseCorrectionConfig =
         std::make_shared<Modules::PhaseCorrection>();
 };
+
+Result PhaseCorrectionImpl::validate() {
+    if (phaseIncrement != candidate()->phaseIncrement) {
+        return Result::RECREATE;
+    }
+
+    return Result::SUCCESS;
+}
 
 Result PhaseCorrectionImpl::configure() {
     phaseCorrectionConfig->phaseIncrements = {phaseIncrement};

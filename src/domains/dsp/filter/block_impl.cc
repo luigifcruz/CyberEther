@@ -47,6 +47,12 @@ struct FilterCandidatePlan {
     bool preview = false;
 };
 
+bool NeedsPhaseCorrection(const FilterCandidatePlan& plan) {
+    return plan.resample && std::any_of(plan.resamplerOffsets.begin(),
+                                        plan.resamplerOffsets.end(),
+                                        [](const U64 offset) { return offset != 0; });
+}
+
 Result CalculateCandidatePlan(const Blocks::Filter& config,
                                U64 signalSize,
                                FilterCandidatePlan& candidatePlan) {
@@ -231,12 +237,15 @@ struct FilterImpl : public Block::Impl,
  private:
     FilterCandidatePlan candidatePlan;
     std::optional<SignalAxes> candidateSignalAxes;
+    U64 candidateSignalSize = 0;
+    std::optional<bool> appliedPhaseCorrection;
 };
 
 Result FilterImpl::validate() {
     const auto& config = *candidate();
     candidatePlan = {};
     candidateSignalAxes.reset();
+    candidateSignalSize = 0;
 
     if (config.heads == 0) {
         JST_ERROR("[BLOCK_FILTER] Heads must be greater than 0.");
@@ -269,6 +278,7 @@ Result FilterImpl::validate() {
             JST_ERROR("[BLOCK_FILTER] Signal input's sample dimension cannot be zero.");
             return Result::ERROR;
         }
+        candidateSignalSize = signalSize;
         candidatePlan.preview = signalSize >= kPreviewMinimumSize;
         for (Index dimension = 0; dimension < signalTensor.rank(); ++dimension) {
             const bool batch = axes.batch && dimension == *axes.batch;
@@ -305,6 +315,10 @@ Result FilterImpl::validate() {
         return Result::RECREATE;
     }
 
+    if (appliedPhaseCorrection && *appliedPhaseCorrection != NeedsPhaseCorrection(candidatePlan)) {
+        return Result::RECREATE;
+    }
+
     return Result::SUCCESS;
 }
 
@@ -332,6 +346,20 @@ Result FilterImpl::configure() {
         filterTapsConfig->center[i] = center[i];
     }
     filterTapsConfig->taps = taps;
+
+    if (candidatePlan.resample) {
+        foldConfig->offsets = candidatePlan.resamplerOffsets;
+        foldConfig->size = candidatePlan.resamplerSize;
+
+        phaseCorrectionConfig->phaseIncrements.resize(candidatePlan.resamplerOffsets.size());
+        for (U64 head = 0; head < candidatePlan.resamplerOffsets.size(); ++head) {
+            phaseCorrectionConfig->phaseIncrements[head] = std::remainder(
+                2.0 * JST_PI * static_cast<F64>(candidatePlan.resamplerOffsets[head]) *
+                    static_cast<F64>(candidateSignalSize) /
+                    static_cast<F64>(candidatePlan.convolutionSize),
+                2.0 * JST_PI);
+        }
+    }
 
     fftPreviewConfig->forward = true;
 
@@ -418,12 +446,9 @@ Result FilterImpl::create() {
 
     const bool resample = candidatePlan.resample;
     const U64 padSize = candidatePlan.padSize;
-    const auto& resamplerOffsets = candidatePlan.resamplerOffsets;
     const U64 resamplerSize = candidatePlan.resamplerSize;
-    const bool applyPhaseCorrection = resample &&
-        std::any_of(resamplerOffsets.begin(),
-                    resamplerOffsets.end(),
-                    [](const U64 offset) { return offset != 0; });
+    const bool applyPhaseCorrection = NeedsPhaseCorrection(candidatePlan);
+    appliedPhaseCorrection = applyPhaseCorrection;
 
     // Promote real inputs before entering the complex convolution pipeline.
 
@@ -532,9 +557,6 @@ Result FilterImpl::create() {
     auto ifftInput = product;
 
     if (resample) {
-        foldConfig->offsets = resamplerOffsets;
-        foldConfig->size = resamplerSize;
-
         JST_CHECK(moduleCreate("fold", foldConfig, {
             {"buffer", product}
         }));
@@ -569,14 +591,6 @@ Result FilterImpl::create() {
 
     auto normalizedOutput = moduleGetOutput({"normalize", "product"});
     if (applyPhaseCorrection) {
-        phaseCorrectionConfig->phaseIncrements.resize(resamplerOffsets.size());
-        for (U64 head = 0; head < resamplerOffsets.size(); ++head) {
-            phaseCorrectionConfig->phaseIncrements[head] = std::remainder(
-                2.0 * JST_PI * static_cast<F64>(resamplerOffsets[head]) *
-                    static_cast<F64>(signalSize) /
-                    static_cast<F64>(candidatePlan.convolutionSize),
-                2.0 * JST_PI);
-        }
         JST_CHECK(moduleCreate("phase_correction", phaseCorrectionConfig, {
             {"signal", normalizedOutput}
         }));
