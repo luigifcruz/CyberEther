@@ -2085,6 +2085,36 @@ TEST_CASE_METHOD(ScriptedDrivers,
 }
 
 TEST_CASE_METHOD(ScriptedDrivers,
+                 "SDR output starts fresh when the buffer overflowed before the first read",
+                 "[modules][sdr][capture][start]") {
+    TestScript().counter = true;
+    TestScript().budget = 0;
+    const auto module = BuildSdrModule();
+    const ModuleCleanup cleanup{module};
+    REQUIRE(module->create("test", ScriptedConfig(), {}) == Result::SUCCESS);
+    auto* sdr = module->getImpl<Modules::SdrImpl>();
+    const auto& stream = sdr->*SdrImplAccess::streamMember();
+    const auto& output = module->outputs().at("signal").tensor;
+
+    // Forty samples into a 32-sample buffer before the graph reads it, as
+    // when the blocks after the radio take long to start.
+    TestScript().budget = 40;
+    REQUIRE(WaitFor([&] { return TestScript().budget == 0; }));
+    REQUIRE(stream.statistics().overwrittenSamples == 8);
+    REQUIRE(RuntimeOf(module)->computeSubmit() == Result::YIELD);
+    REQUIRE(stream.size() == 0);
+
+    TestScript().budget = 8;
+    REQUIRE(WaitFor([&] { return stream.size() == 8; }));
+    REQUIRE(RuntimeOf(module)->computeSubmit() == Result::SUCCESS);
+    for (U64 i = 0; i < output.size(); ++i) {
+        REQUIRE(output.data<CF32>()[i].real() == 40.0f + static_cast<F32>(i));
+    }
+    REQUIRE(std::any_cast<U64>(output.attribute(std::string(BufferLostSamplesAttribute))) == 0);
+    REQUIRE(sdr->getLoss().bufferLoss == 0.0);
+}
+
+TEST_CASE_METHOD(ScriptedDrivers,
                  "SDR recordings report no loss through a resampler or across channels",
                  "[modules][sdr][capture][recording]") {
     TestScript().counter = true;

@@ -72,6 +72,15 @@ struct JETSTREAM_API SdrImpl : public Module::Impl, public DynamicConfig<Sdr> {
     std::optional<U64> publishedRadioGaps;
     std::optional<U64> publishedBufferLostSamples;
 
+    // Samples pushed and overwritten before the graph first read the stream,
+    // left out of the reported buffer loss (see emitFrame()).
+    struct StartCounts {
+        U64 pushed = 0;
+        U64 overwritten = 0;
+    };
+    bool started = false;
+    Tools::Snapshot<StartCounts> startCounts;
+
     Tools::Snapshot<F32> bufferFill{0.0f};
     Tools::Snapshot<std::pair<F32, F32>> throughput{{0.0f, 0.0f}};
     Tools::Snapshot<RadioLoss> radioLoss;
