@@ -17,15 +17,24 @@
 #include <jetstream/domains/core/unpad/module.hh>
 #include <jetstream/domains/core/multiply/module.hh>
 #include <jetstream/domains/core/multiply_constant/module.hh>
+#include <jetstream/domains/core/range/module.hh>
+#include <jetstream/domains/dsp/amplitude/module.hh>
 #include <jetstream/domains/dsp/fft/module.hh>
 #include <jetstream/domains/dsp/fold/module.hh>
+#include <jetstream/domains/dsp/invert/module.hh>
 #include <jetstream/domains/dsp/overlap_add/module.hh>
 #include <jetstream/domains/dsp/phase_correction/module.hh>
+#include <jetstream/domains/visualization/signal_view/module.hh>
 #include <jetstream/memory/axis.hh>
 
 namespace Jetstream::Blocks {
 
 namespace {
+
+constexpr F32 kPreviewRangeMin = -100.0f;
+constexpr F32 kPreviewRangeMax = 0.0f;
+constexpr U64 kPreviewAveraging = 8;
+constexpr U64 kPreviewMinimumSize = 2;
 
 struct FilterCandidatePlan {
     bool resample = false;
@@ -35,6 +44,7 @@ struct FilterCandidatePlan {
     std::vector<U64> resamplerOffsets;
     U64 resamplerSize = 0;
     F32 resampledSampleRate = 0.0f;
+    bool preview = false;
 };
 
 Result CalculateCandidatePlan(const Blocks::Filter& config,
@@ -207,6 +217,16 @@ struct FilterImpl : public Block::Impl,
         std::make_shared<Modules::Unpad>();
     std::shared_ptr<Modules::OverlapAdd> overlapConfig =
         std::make_shared<Modules::OverlapAdd>();
+    std::shared_ptr<Modules::Invert> invertPreviewConfig =
+        std::make_shared<Modules::Invert>();
+    std::shared_ptr<Modules::Fft> fftPreviewConfig =
+        std::make_shared<Modules::Fft>();
+    std::shared_ptr<Modules::Amplitude> amplitudePreviewConfig =
+        std::make_shared<Modules::Amplitude>();
+    std::shared_ptr<Modules::Range> rangePreviewConfig =
+        std::make_shared<Modules::Range>();
+    std::shared_ptr<Modules::SignalView> signalViewConfig =
+        std::make_shared<Modules::SignalView>();
 
  private:
     FilterCandidatePlan candidatePlan;
@@ -248,6 +268,11 @@ Result FilterImpl::validate() {
         if (signalSize == 0) {
             JST_ERROR("[BLOCK_FILTER] Signal input's sample dimension cannot be zero.");
             return Result::ERROR;
+        }
+        candidatePlan.preview = signalSize >= kPreviewMinimumSize;
+        for (Index dimension = 0; dimension < signalTensor.rank(); ++dimension) {
+            const bool batch = axes.batch && dimension == *axes.batch;
+            candidatePlan.preview &= dimension == signalSampleAxis || batch;
         }
 
         // Filter Taps remains responsible for rejecting an invalid tap count.
@@ -308,6 +333,21 @@ Result FilterImpl::configure() {
     }
     filterTapsConfig->taps = taps;
 
+    fftPreviewConfig->forward = true;
+
+    rangePreviewConfig->min = kPreviewRangeMin;
+    rangePreviewConfig->max = kPreviewRangeMax;
+
+    signalViewConfig->mode = "lineplot";
+    signalViewConfig->lineplotAveraging = kPreviewAveraging;
+    signalViewConfig->fill = true;
+    signalViewConfig->rangeMin = kPreviewRangeMin;
+    signalViewConfig->rangeMax = kPreviewRangeMax;
+    signalViewConfig->bandCenters = center;
+    signalViewConfig->bandCount = heads;
+    signalViewConfig->bandBandwidth = bandwidth;
+    signalViewConfig->bandSampleRate = sampleRate;
+
     return Result::SUCCESS;
 }
 
@@ -319,11 +359,6 @@ Result FilterImpl::define() {
                                     "Output",
                                     "Filtered output signal."));
 
-    JST_CHECK(defineInterfaceConfig("sampleRate",
-                                    "Sample Rate",
-                                    "The sampling rate of the input signal.",
-                                    {{"type", "float"}, {"unit", "MHz"}, {"scale", 1.0e6f}, {"precision", 3}}));
-
     JST_CHECK(defineInterfaceConfig("bandwidth",
                                     "Bandwidth",
                                     "The passband bandwidth of the filter.",
@@ -334,15 +369,20 @@ Result FilterImpl::define() {
                                     "Number of filter heads.",
                                     {{"type", "uint"}, {"unit", "heads"}}));
 
+    JST_CHECK(defineInterfaceConfig("sampleRate",
+                                    "Sample Rate",
+                                    "The sampling rate of the input signal.",
+                                    {{"type", "float"}, {"unit", "MHz"}, {"scale", 1.0e6f}, {"precision", 3}, {"advanced", true}}));
+
     JST_CHECK(defineInterfaceConfig("center",
                                     "Center",
                                     "The center frequency offset(s) of the filter.",
-                                    {{"type", "vector"}, {"value_type", "float"}, {"unit", "MHz"}, {"scale", 1.0e6f}, {"precision", 3}}));
+                                    {{"type", "vector"}, {"value_type", "float"}, {"unit", "MHz"}, {"scale", 1.0e6f}, {"precision", 3}, {"advanced", true}}));
 
     JST_CHECK(defineInterfaceConfig("taps",
                                     "Taps",
                                     "Number of filter coefficients (must be odd).",
-                                    {{"type", "uint"}, {"unit", "taps"}}));
+                                    {{"type", "uint"}, {"unit", "taps"}, {"advanced", true}}));
 
     return Result::SUCCESS;
 }
@@ -492,10 +532,8 @@ Result FilterImpl::create() {
     auto ifftInput = product;
 
     if (resample) {
-        foldConfig->offset = 0;
+        foldConfig->offsets = resamplerOffsets;
         foldConfig->size = resamplerSize;
-        phaseCorrectionConfig->phaseIncrement = 0.0;
-        JST_CHECK(product.tensor.setAttribute("channelOffsets", resamplerOffsets));
 
         JST_CHECK(moduleCreate("fold", foldConfig, {
             {"buffer", product}
@@ -531,16 +569,14 @@ Result FilterImpl::create() {
 
     auto normalizedOutput = moduleGetOutput({"normalize", "product"});
     if (applyPhaseCorrection) {
-        std::vector<F64> channelPhaseIncrements(resamplerOffsets.size());
+        phaseCorrectionConfig->phaseIncrements.resize(resamplerOffsets.size());
         for (U64 head = 0; head < resamplerOffsets.size(); ++head) {
-            channelPhaseIncrements[head] = std::remainder(
+            phaseCorrectionConfig->phaseIncrements[head] = std::remainder(
                 2.0 * JST_PI * static_cast<F64>(resamplerOffsets[head]) *
                     static_cast<F64>(signalSize) /
                     static_cast<F64>(candidatePlan.convolutionSize),
                 2.0 * JST_PI);
         }
-        JST_CHECK(normalizedOutput.tensor.setAttribute(
-            "channelPhaseIncrements", channelPhaseIncrements));
         JST_CHECK(moduleCreate("phase_correction", phaseCorrectionConfig, {
             {"signal", normalizedOutput}
         }));
@@ -578,6 +614,38 @@ Result FilterImpl::create() {
             "sampleRate", candidatePlan.resampledSampleRate));
     }
 
+    if (candidatePlan.preview) {
+        JST_CHECK(moduleCreate("invert_preview", invertPreviewConfig, {
+            {"signal", complexSignal}
+        }));
+
+        JST_CHECK(moduleCreate("fft_preview", fftPreviewConfig, {
+            {"signal", moduleGetOutput({"invert_preview", "signal"})}
+        }));
+        auto previewSpectrum = moduleGetOutput({"fft_preview", "signal"});
+        if (!signalTensor.hasAttribute("frequency")) {
+            JST_CHECK(previewSpectrum.tensor.setAttribute("frequency", 0.0f));
+        }
+        if (!signalTensor.hasAttribute("sampleRate")) {
+            JST_CHECK(previewSpectrum.tensor.setAttribute("sampleRate", sampleRate));
+        }
+
+        JST_CHECK(moduleCreate("amplitude_preview", amplitudePreviewConfig, {
+            {"signal", previewSpectrum}
+        }));
+
+        JST_CHECK(moduleCreate("range_preview", rangePreviewConfig, {
+            {"signal", moduleGetOutput({"amplitude_preview", "signal"})}
+        }));
+
+        JST_CHECK(moduleCreate("signal_view", signalViewConfig, {
+            {"signal", moduleGetOutput({"range_preview", "signal"})}
+        }));
+        JST_CHECK(moduleBindConfigEdit("signal_view", "bandCenters", "center"));
+        JST_CHECK(moduleBindConfigEdit("signal_view", "bandCount", "heads"));
+        JST_CHECK(moduleBindConfigEdit("signal_view", "bandBandwidth", "bandwidth"));
+    }
+
     return Result::SUCCESS;
 }
 
@@ -593,6 +661,10 @@ JST_REGISTER_BLOCK(FilterImpl,
                    {"phase_correction", true},
                    {"unpad", true},
                    {"overlap_add", true},
-                   {"fold", true});
+                   {"fold", true},
+                   {"invert", true},
+                   {"amplitude", true},
+                   {"range", true},
+                   {"signal_view", true});
 
 }  // namespace Jetstream::Blocks

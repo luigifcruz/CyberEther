@@ -358,6 +358,26 @@ struct SignalViewCanvas {
         Extent2D<F32> origin = {0.0f, 0.0f};
     };
 
+    enum class BandHitKind : U8 {
+        None = 0,
+        Body = 1,
+        LeftEdge = 2,
+        RightEdge = 3,
+    };
+
+    struct BandHit {
+        BandHitKind kind = BandHitKind::None;
+        U64 index = 0;
+    };
+
+    struct BandDrag {
+        BandHitKind kind = BandHitKind::None;
+        U64 index = 0;
+        bool moved = false;
+        F32 offsetHz = 0.0f;
+        Extent2D<F32> origin = {0.0f, 0.0f};
+    };
+
     struct OverloadState {
         struct Count {
             std::chrono::steady_clock::time_point time;
@@ -408,12 +428,19 @@ struct SignalViewCanvas {
     std::array<TagBounds, detail::MaxMarkers> tagBounds;
     std::array<bool, detail::MaxMarkers> pinned{};
     MarkerDrag markerDrag;
+    std::vector<F32> bandCenters;
+    F32 bandBandwidth = 0.0f;
+    bool updateBandsFlag = false;
+    BandDrag bandDrag;
+    bool emptyPress = false;
     std::optional<AmplitudeGrid> amplitudeGrid;
 
     std::shared_ptr<Render::Texture> framebufferTexture;
     std::shared_ptr<Render::Surface> renderSurface;
     std::shared_ptr<Render::Components::Axis> axis;
     std::shared_ptr<Render::Components::Text> text;
+    std::shared_ptr<Render::Components::Shapes> bandShapes;
+    std::shared_ptr<Render::Components::Text> bandTagText;
     std::shared_ptr<Render::Components::Shapes> cursorShapes;
     std::shared_ptr<Render::Components::Text> cursorText;
     std::shared_ptr<Render::Components::Shapes> markerShapes;
@@ -429,6 +456,12 @@ struct SignalViewCanvas {
     void updateOverload(const Context& context);
     Result updateCursor(const Context& context);
     Result updateMarkers(const Context& context);
+    Result updateBands(const Context& context);
+    void syncBands(const Context& context, const Edits& edits);
+    BandHit bandAt(const Context& context, const Extent2D<F32>& position) const;
+    void commitBandCenters(const Context& context, const Edits& edits);
+    bool addBand(const Context& context, const Edits& edits, const Extent2D<F32>& position);
+    void commitBandBandwidth(const Context& context, const Edits& edits);
     F32 viewTranslation() const;
     std::optional<F32> cursorPoint(const Context& context) const;
     F32 projectPointX(F32 xPoint) const;

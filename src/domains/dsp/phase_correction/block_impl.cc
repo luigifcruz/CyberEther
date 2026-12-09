@@ -17,7 +17,7 @@ struct PhaseCorrectionImpl : public Block::Impl,
 };
 
 Result PhaseCorrectionImpl::configure() {
-    phaseCorrectionConfig->phaseIncrement = phaseIncrement;
+    phaseCorrectionConfig->phaseIncrements = {phaseIncrement};
     return Result::SUCCESS;
 }
 

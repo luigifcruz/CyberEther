@@ -68,9 +68,7 @@ Result PhaseCorrectionImplNativeCpu::create() {
     phases.assign(channelCount, 0.0);
     wrappedPhaseIncrements.resize(channelCount);
     for (U64 channel = 0; channel < channelCount; ++channel) {
-        const F64 increment = channelPhaseIncrements.empty()
-            ? phaseIncrement
-            : channelPhaseIncrements[channel];
+        const F64 increment = channelPhaseIncrements[channel];
         wrappedPhaseIncrements[channel] =
             std::remainder(increment, 2.0 * JST_PI);
     }

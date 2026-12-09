@@ -25,6 +25,10 @@ struct SignalView : public Module::Config {
     F32 splitRatio = 0.5f;
     std::vector<F32> markers;
     std::vector<U64> pins;
+    std::vector<F32> bandCenters;
+    U64 bandCount = 0;
+    F32 bandBandwidth = 0.0f;
+    F32 bandSampleRate = 0.0f;
     std::string xLabel = "Frequency (MHz)";
     std::string amplitudeLabel = "Amplitude (dBFS)";
     std::string waterfallLabel = "Time";
@@ -35,7 +39,8 @@ struct SignalView : public Module::Config {
                       maxHold, fill, rangeMin, rangeMax, waterfallHeight,
                       density, amplitudeScale, persistence,
                       colormap, splitRatio,
-                      markers, pins, xLabel, amplitudeLabel, waterfallLabel,
+                      markers, pins, bandCenters, bandCount, bandBandwidth, bandSampleRate,
+                      xLabel, amplitudeLabel, waterfallLabel,
                       clipIndicator);
 };
 

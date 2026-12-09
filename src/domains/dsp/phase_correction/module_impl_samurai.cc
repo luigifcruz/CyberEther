@@ -133,9 +133,7 @@ Result PhaseCorrectionImplSamurai<D>::create() {
     JST_CHECK(incrementsCpu.create(DeviceType::CPU, DataType::F64, {channelCount}));
     auto* incrementsData = incrementsCpu.data<F64>();
     for (U64 channel = 0; channel < channelCount; ++channel) {
-        const F64 increment = channelPhaseIncrements.empty()
-            ? phaseIncrement
-            : channelPhaseIncrements[channel];
+        const F64 increment = channelPhaseIncrements[channel];
         incrementsData[channel] = std::remainder(increment, 2.0 * JST_PI);
     }
 

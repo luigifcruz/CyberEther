@@ -74,6 +74,20 @@ Result SignalViewImpl::validate() {
             return Result::ERROR;
         }
     }
+    for (const auto center : config.bandCenters) {
+        if (!std::isfinite(center)) {
+            JST_ERROR("[MODULE_SIGNAL_VIEW] Band center frequencies must be finite.");
+            return Result::ERROR;
+        }
+    }
+    if (!std::isfinite(config.bandBandwidth) || config.bandBandwidth < 0.0f) {
+        JST_ERROR("[MODULE_SIGNAL_VIEW] Band bandwidth must be finite and non-negative.");
+        return Result::ERROR;
+    }
+    if (!std::isfinite(config.bandSampleRate) || config.bandSampleRate < 0.0f) {
+        JST_ERROR("[MODULE_SIGNAL_VIEW] Band sample rate must be finite and non-negative.");
+        return Result::ERROR;
+    }
 
     if (!std::isfinite(config.splitRatio) ||
         config.splitRatio < detail::MinSplitRatio || config.splitRatio > detail::MaxSplitRatio) {
@@ -366,9 +380,16 @@ Result SignalViewImpl::reconfigure() {
         updateLayoutFlag |= config.splitRatio != splitRatio;
         splitRatio = config.splitRatio;
         canvas.updateMarkersFlag |= config.markers != markers || config.pins != pins;
+        canvas.updateBandsFlag |= config.bandCenters != bandCenters ||
+                                  config.bandBandwidth != bandBandwidth ||
+                                  config.bandSampleRate != bandSampleRate;
         redrawFlag = true;
         markers = config.markers;
         pins = config.pins;
+        bandCenters = config.bandCenters;
+        bandCount = config.bandCount;
+        bandBandwidth = config.bandBandwidth;
+        bandSampleRate = config.bandSampleRate;
         lineplotAveraging = config.lineplotAveraging;
         waterfallAveraging = config.waterfallAveraging;
         rangeMin = config.rangeMin;

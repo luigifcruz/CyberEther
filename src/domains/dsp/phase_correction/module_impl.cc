@@ -1,10 +1,8 @@
 #include "module_impl.hh"
 
 #include <cmath>
-#include <optional>
 #include <vector>
 
-#include <jetstream/memory/attributes.hh>
 #include <jetstream/memory/axis.hh>
 
 namespace Jetstream::Modules {
@@ -15,9 +13,15 @@ Result PhaseCorrectionImpl::validate() {
     validatedChannelPhaseIncrements.clear();
 
     const auto& config = *candidate();
-    if (!std::isfinite(config.phaseIncrement)) {
-        JST_ERROR("[MODULE_PHASE_CORRECTION] Phase increment must be finite.");
+    if (config.phaseIncrements.empty()) {
+        JST_ERROR("[MODULE_PHASE_CORRECTION] Phase increments cannot be empty.");
         return Result::ERROR;
+    }
+    for (const F64 increment : config.phaseIncrements) {
+        if (!std::isfinite(increment)) {
+            JST_ERROR("[MODULE_PHASE_CORRECTION] Phase increments must be finite.");
+            return Result::ERROR;
+        }
     }
     if (!inputs().contains("signal")) {
         return Result::SUCCESS;
@@ -28,28 +32,26 @@ Result PhaseCorrectionImpl::validate() {
         return Result::SUCCESS;
     }
 
-    std::optional<std::vector<F64>> typedIncrements;
-    JST_CHECK(ReadAttribute(inputTensor, "channelPhaseIncrements", typedIncrements));
-    const std::vector<F64> channelPhaseIncrements =
-        typedIncrements.value_or(std::vector<F64>{});
-
     SignalAxes axes;
     if (ResolveSignalAxes(inputTensor, axes) != Result::SUCCESS) {
         JST_ERROR("[MODULE_PHASE_CORRECTION] Input signal axis metadata is invalid.");
         return Result::ERROR;
     }
 
-    validatedBatchAxis = axes.batch;
-    if (!channelPhaseIncrements.empty()) {
-        if (!axes.channel ||
-            channelPhaseIncrements.size() != inputTensor.shape(*axes.channel)) {
-            JST_ERROR("[MODULE_PHASE_CORRECTION] Channel phase increments must "
-                      "match channelAxis extent.");
-            return Result::ERROR;
-        }
-        validatedChannelAxis = axes.channel;
-        validatedChannelPhaseIncrements = channelPhaseIncrements;
+    const U64 channels = axes.channel ? inputTensor.shape(*axes.channel) : 1;
+    if (config.phaseIncrements.size() != 1 && config.phaseIncrements.size() != channels) {
+        JST_ERROR("[MODULE_PHASE_CORRECTION] Phase increments must have one entry or one "
+                  "per channel ({}).",
+                  channels);
+        return Result::ERROR;
     }
+
+    validatedBatchAxis = axes.batch;
+    validatedChannelAxis = axes.channel;
+    validatedChannelPhaseIncrements = config.phaseIncrements.size() == 1
+        ? std::vector<F64>(channels, config.phaseIncrements.front())
+        : config.phaseIncrements;
+
     return Result::SUCCESS;
 }
 
@@ -68,8 +70,8 @@ Result PhaseCorrectionImpl::create() {
 
     JST_CHECK(output.create(input.device(), input.dtype(), input.shape()));
     JST_CHECK(output.propagateAttributes(input));
-    JST_CHECK(output.removeAttribute("channelPhaseIncrements"));
     outputs()["signal"].produced(name(), "signal", output);
+
     return Result::SUCCESS;
 }
 

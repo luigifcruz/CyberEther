@@ -1,6 +1,7 @@
 #include "module_impl.hh"
 
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include <jetstream/memory/attributes.hh>
@@ -12,6 +13,7 @@ namespace Jetstream::Modules {
 Result FoldImpl::validate() {
     validatedResolvedAxis = 0;
     validatedChannelAxis.reset();
+    validatedOffset = 0;
     validatedChannelOffsets.clear();
     validatedDecimationFactor = 0;
     validatedOutputSizeBytes = 0;
@@ -20,6 +22,11 @@ Result FoldImpl::validate() {
 
     if (config.size == 0) {
         JST_ERROR("[MODULE_FOLD] Size cannot be zero.");
+        return Result::ERROR;
+    }
+
+    if (config.offsets.empty()) {
+        JST_ERROR("[MODULE_FOLD] Offsets cannot be empty.");
         return Result::ERROR;
     }
 
@@ -49,33 +56,29 @@ Result FoldImpl::validate() {
         return Result::ERROR;
     }
 
-    std::optional<std::vector<U64>> typedOffsets;
-    JST_CHECK(ReadAttribute(inputTensor, "channelOffsets", typedOffsets));
-    const std::vector<U64> channelOffsets = typedOffsets.value_or(std::vector<U64>{});
+    std::vector<U64> resolvedOffsets;
+    if (axes.channel) {
+        const U64 channels = inputTensor.shape(*axes.channel);
+        if (config.offsets.size() != 1 && config.offsets.size() != channels) {
+            JST_ERROR("[MODULE_FOLD] Offsets must have one entry or one per channel ({}).", channels);
+            return Result::ERROR;
+        }
+        resolvedOffsets = config.offsets.size() == 1 ? std::vector<U64>(channels, config.offsets.front())
+                                                    : config.offsets;
+    } else if (config.offsets.size() != 1) {
+        JST_ERROR("[MODULE_FOLD] Offsets need a channelAxis to hold more than one entry.");
+        return Result::ERROR;
+    }
 
-    if (channelOffsets.empty()) {
-        if (axisSize < config.offset) {
-            JST_ERROR("[MODULE_FOLD] Offset ({}) is greater than the "
+    for (U64 index = 0; index < config.offsets.size(); ++index) {
+        if (axisSize < config.offsets[index]) {
+            JST_ERROR("[MODULE_FOLD] Offset #{} ({}) is greater than the "
                       "input shape ({}) along axis ({}).",
-                      config.offset, axisSize, *axes.sample);
+                      index,
+                      config.offsets[index],
+                      axisSize,
+                      *axes.sample);
             return Result::ERROR;
-        }
-    } else {
-        if (!axes.channel ||
-            channelOffsets.size() != inputTensor.shape(*axes.channel)) {
-            JST_ERROR("[MODULE_FOLD] Channel offsets must match channelAxis extent.");
-            return Result::ERROR;
-        }
-        for (U64 channel = 0; channel < channelOffsets.size(); ++channel) {
-            if (axisSize < channelOffsets[channel]) {
-                JST_ERROR("[MODULE_FOLD] Channel offset #{} ({}) is greater than "
-                          "the input shape ({}) along axis ({}).",
-                          channel,
-                          channelOffsets[channel],
-                          axisSize,
-                          *axes.sample);
-                return Result::ERROR;
-            }
         }
     }
 
@@ -90,12 +93,12 @@ Result FoldImpl::validate() {
     }
 
     validatedResolvedAxis = *axes.sample;
-    if (!channelOffsets.empty()) {
-        validatedChannelAxis = axes.channel;
-        validatedChannelOffsets = channelOffsets;
-    }
+    validatedChannelAxis = axes.channel;
+    validatedOffset = axes.channel ? 0 : config.offsets.front();
+    validatedChannelOffsets = std::move(resolvedOffsets);
     validatedDecimationFactor = decimationFactor;
     validatedOutputSizeBytes = outputSizeBytes;
+
     return Result::SUCCESS;
 }
 
@@ -114,6 +117,7 @@ Result FoldImpl::create() {
     input = inputTensor;
     resolvedAxis = validatedResolvedAxis;
     channelAxis = validatedChannelAxis;
+    offset = validatedOffset;
     channelOffsets = validatedChannelOffsets;
     decimationFactor = validatedDecimationFactor;
 
@@ -124,7 +128,6 @@ Result FoldImpl::create() {
     // Allocate output tensor with same dtype.
     JST_CHECK(output.create(input.device(), input.dtype(), outputShape));
     JST_CHECK(output.propagateAttributes(input));
-    JST_CHECK(output.removeAttribute("channelOffsets"));
 
     if (input.hasAttribute("sampleRate")) {
         const Tensor inputCopy = input;
