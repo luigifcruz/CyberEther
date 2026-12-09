@@ -17,6 +17,8 @@ namespace Jetstream::Modules {
 
 namespace {
 
+constexpr ColorRGBA<F32> kBlack = {0.0f, 0.0f, 0.0f, 1.0f};
+
 constexpr F32 kSelectionFillAlpha = 0.15f;
 constexpr F32 kSelectionEdgeAlpha = 0.9f;
 
@@ -321,6 +323,9 @@ Result FrameImpl::destroy() {
 
 Result FrameImpl::reconfigure() {
     const auto& config = *candidate();
+    if (config.overlay != overlay) {
+        return Result::RECREATE;
+    }
 
     fit = config.fit;
     colormap = config.colormap;
@@ -328,7 +333,6 @@ Result FrameImpl::reconfigure() {
     interpolation = config.interpolation;
     xLabel = config.xLabel;
     yLabel = config.yLabel;
-    showBoxes = config.showBoxes;
     redrawFlag = true;
 
     return Result::SUCCESS;
@@ -430,7 +434,7 @@ Result FrameImpl::createPresent() {
         JST_CHECK(window->build(frameProgram, cfg));
     }
 
-    {
+    if (overlay) {
         Render::Components::Axis::Config cfg;
         cfg.showInteriorGrid = false;
         cfg.showFrameTicks = false;
@@ -443,7 +447,7 @@ Result FrameImpl::createPresent() {
         JST_CHECK(window->bind(axis));
     }
 
-    {
+    if (overlay) {
         Render::Components::Text::Config cfg;
         cfg.maxCharacters = 256;
         cfg.color = {1.0f, 1.0f, 1.0f, 1.0f};
@@ -524,19 +528,25 @@ Result FrameImpl::createPresent() {
     }
 
     {
-        Render::Surface::Config cfg;
-        cfg.framebuffer = framebufferTexture;
-        cfg.multisampled = false;
-        cfg.retained = true;
-        cfg.clearColor = interaction.theme.background;
-        cfg.programs.push_back(frameProgram);
-        JST_CHECK(axis->surfaceUnderlay(cfg));
-        JST_CHECK(boxOutlines->surface(cfg));
-        JST_CHECK(boxLabels->surface(cfg));
-        JST_CHECK(axis->surfaceOverlay(cfg));
-        JST_CHECK(text->surface(cfg));
-        JST_CHECK(selection->surface(cfg));
-        JST_CHECK(window->build(renderSurface, cfg));
+        Render::Surface::Config surfaceConfig;
+        surfaceConfig.framebuffer = framebufferTexture;
+        surfaceConfig.multisampled = false;
+        surfaceConfig.retained = true;
+        surfaceConfig.clearColor = overlay ? interaction.theme.background : kBlack;
+        surfaceConfig.programs.push_back(frameProgram);
+        if (axis) {
+            JST_CHECK(axis->surfaceUnderlay(surfaceConfig));
+        }
+        JST_CHECK(boxOutlines->surface(surfaceConfig));
+        JST_CHECK(boxLabels->surface(surfaceConfig));
+        if (axis) {
+            JST_CHECK(axis->surfaceOverlay(surfaceConfig));
+        }
+        if (text) {
+            JST_CHECK(text->surface(surfaceConfig));
+        }
+        JST_CHECK(selection->surface(surfaceConfig));
+        JST_CHECK(window->build(renderSurface, surfaceConfig));
         JST_CHECK(window->bind(renderSurface));
     }
 
@@ -563,8 +573,15 @@ Result FrameImpl::destroyPresent() {
     JST_CHECK(window->unbind(selection));
     JST_CHECK(window->unbind(boxLabels));
     JST_CHECK(window->unbind(boxOutlines));
-    JST_CHECK(window->unbind(text));
-    JST_CHECK(window->unbind(axis));
+    if (text) {
+        JST_CHECK(window->unbind(text));
+        text.reset();
+    }
+    if (axis) {
+        JST_CHECK(window->unbind(axis));
+        axis.reset();
+    }
+
     return Result::SUCCESS;
 }
 
@@ -574,7 +591,7 @@ Result FrameImpl::applyTheme() {
         return Result::SUCCESS;
     }
     if (renderSurface) {
-        renderSurface->clearColor(theme.background);
+        renderSurface->clearColor(overlay ? theme.background : kBlack);
     }
     if (axis) {
         JST_CHECK(axis->updateColors(theme.grid, theme.majorGrid, theme.foreground));
@@ -656,7 +673,9 @@ Result FrameImpl::present() {
     JST_CHECK(lut.update(colormap));
 
     JST_CHECK(updateAxisState());
-    updateCursorReadout();
+    if (text) {
+        updateCursorReadout();
+    }
     JST_CHECK(updateTextState());
     JST_CHECK(updateSelectionState());
     JST_CHECK(updateBoxState());
@@ -677,16 +696,21 @@ Result FrameImpl::present() {
     frameUniforms.centerY = view.center.y;
     frameUniforms.fitScaleX = view.fitScale.x;
     frameUniforms.fitScaleY = view.fitScale.y;
-    frameUniforms.paddingScaleX = axis->paddingScale().x;
-    frameUniforms.paddingScaleY = axis->paddingScale().y;
+    const Extent2D<F32> padding = axis ? axis->paddingScale() : Extent2D<F32>{1.0f, 1.0f};
+    frameUniforms.paddingScaleX = padding.x;
+    frameUniforms.paddingScaleY = padding.y;
 
     if (std::memcmp(&frameUniforms, &uploadedFrameUniforms, sizeof(frameUniforms)) != 0) {
         JST_CHECK(frameUniformBuffer->update());
         uploadedFrameUniforms = frameUniforms;
     }
 
-    JST_CHECK(axis->present());
-    JST_CHECK(text->present());
+    if (axis) {
+        JST_CHECK(axis->present());
+    }
+    if (text) {
+        JST_CHECK(text->present());
+    }
     JST_CHECK(selection->present());
     JST_CHECK(boxOutlines->present());
     JST_CHECK(boxLabels->present());
@@ -757,7 +781,7 @@ void FrameImpl::stageBoxes() {
     pendingBoxes.clear();
 
     const std::string key(kFrameBoxesAttribute);
-    if (!showBoxes || !input.hasAttribute(key)) {
+    if (!input.hasAttribute(key)) {
         return;
     }
 
@@ -778,7 +802,7 @@ Result FrameImpl::updateBoxState() {
 
     const auto& viewSize = interaction.viewSize;
     const Extent2D<F32> padding = axis ? axis->paddingScale() : Extent2D<F32>{1.0f, 1.0f};
-    const U64 count = (showBoxes && width > 0 && height > 0) ? boxes.size() : 0;
+    const U64 count = (width > 0 && height > 0) ? boxes.size() : 0;
 
     if (count == 0 && drawnBoxes == 0) {
         boxesChanged = false;

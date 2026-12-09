@@ -8,15 +8,13 @@
 namespace Jetstream::Blocks {
 
 struct VideoDecoder : public Block::Config {
-    U64 width = 640;
-    U64 height = 360;
     std::string inputFormat = "auto";
     U64 audioSampleRate = 48000;
     U64 bufferMs = 750;
 
     JST_BLOCK_TYPE(video_decoder);
     JST_BLOCK_DOMAIN("IO");
-    JST_BLOCK_PARAMS(width, height, inputFormat, audioSampleRate, bufferMs);
+    JST_BLOCK_PARAMS(inputFormat, audioSampleRate, bufferMs);
     JST_BLOCK_DESCRIPTION(
         "Video Decoder",
         "Decodes compressed video and audio.",
@@ -30,8 +28,10 @@ struct VideoDecoder : public Block::Config {
         "`CYBERETHER_FFMPEG_DIRECTORY` to the folder of its libraries.\n"
         "- **The stream clock paces playback.** Pictures and audio leave when their "
         "timestamps come due, so radios and files play in real time.\n"
-        "- **Pictures keep their shape.** Each one is scaled to fit **Width** by "
-        "**Height**, with black bars.\n"
+        "- **Pictures come out at their display size.** The block rebuilds once a new "
+        "size holds for three pictures, up to 4K.\n"
+        "- **High dynamic range is tone mapped.** FFmpeg zscale and tonemap bring HDR10"
+        " and HLG pictures to standard range, if libavfilter has zimg.\n"
         "\n"
         "## Ports\n"
         "\n"
@@ -39,17 +39,18 @@ struct VideoDecoder : public Block::Config {
         "|---|---|---|\n"
         "| **Stream** (in) | U8 | One-dimensional bytes. A `byteCount` attribute marks "
         "how many leading bytes are new. |\n"
-        "| **Frame** (out) | F32 | **Height** by **Width** by 3, red, green and blue "
-        "from 0 to 1. |\n"
+        "| **Frame** (out) | F32 | The picture's display height by width by 3, red, "
+        "green and blue from 0 to 1, scaled down past 4K. Starts at 360 by 640 until a "
+        "size holds. |\n"
         "| **Audio** (out) | F32 | **Audio Rate** rows by 2 channels, with "
-        "`sampleCount` set to the rows due this buffer. |\n"
+        "`sampleCount` set to the rows due this buffer and `sampleRate` set to the "
+        "audio rate. |\n"
         "\n"
         "## Settings\n"
         "\n"
         "| Setting | Default | Range | Effect |\n"
         "|---|---|---|---|\n"
-        "| **Width** | 640 px | 1 to 8,192 px | Width of the output frame. |\n"
-        "| **Height** | 360 px | 1 to 8,192 px | Height of the output frame. |\n"
+
         "| **Input Format** | Auto | Auto, H.264, HEVC, MP4, MPEG-2 Video, MPEG-TS | "
         "Container of the stream. Auto detects it. |\n"
         "| **Audio Rate** | 48,000 Hz | 8,000 to 192,000 Hz | Sample rate of the audio "
@@ -63,7 +64,8 @@ struct VideoDecoder : public Block::Config {
         "|---|---|\n"
         "| **Status** | Waiting for stream, Buffering or Playing, or why the stream "
         "cannot be opened. |\n"
-        "| **Video** | Codec, size and frame rate of the video, or None. |\n"
+        "| **Video** | Codec, size and frame rate of the video, HDR10 or HLG for HDR "
+        "video, or None. It adds not tone mapped when HDR could not be tone mapped. |\n"
         "| **Audio** | Codec, sample rate and channels of the audio, or None. |\n"
         "| **Frames** | Pictures shown since the block started. |\n"
         "| **Dropped** | Pictures skipped because they came due before the chain could "
@@ -74,11 +76,11 @@ struct VideoDecoder : public Block::Config {
         "| Goal | Settings | Input | Output |\n"
         "|---|---|---|---|\n"
         "| Watch an ATSC 1.0 channel | Input Format MPEG-TS | Bytes from the MPEG-TS "
-        "Deframer | 640 by 360 pictures and 48 kHz stereo audio |\n"
+        "Deframer | Pictures at the stream's size and 48 kHz stereo audio |\n"
         "| Watch an ATSC 3.0 service | Input Format MP4 | Fragmented MP4 of an ATSC 3.0"
-        " service | 640 by 360 pictures and no audio |\n"
-        "| Play a recorded file | Width 1,280, Height 720 | File Reader with Data Type "
-        "U8 and Samples 8,192 | 1,280 by 720 pictures at the file frame rate |\n"
+        " service | Pictures at the service's size and no audio |\n"
+        "| Play a recorded file | Defaults | File Reader with Data Type U8 and Samples "
+        "8,192 | Pictures at the file's size and frame rate |\n"
         "\n"
         "## Troubleshooting\n"
         "\n"
@@ -99,8 +101,8 @@ struct VideoDecoder : public Block::Config {
         "\n"
         "## Under the Hood\n"
         "\n"
-        "A background thread demuxes and decodes the stream with FFmpeg, converts "
-        "pictures to RGB and audio to stereo, and queues both with their timestamps. "
+        "A background thread decodes the stream with FFmpeg, tone maps HDR pictures "
+        "with its filters, and queues pictures and audio with their timestamps. "
         "Each buffer shows the newest due picture on a clock started once Buffer is "
         "full, with the audio due since the last buffer. When the queue is full, the "
         "block holds its input until the next picture comes due, which paces a source "
@@ -111,6 +113,7 @@ struct VideoDecoder : public Block::Config {
         "- **Frame** shows the pictures.\n"
         "- **Audio** plays the sound.\n"
         "- Broadcast streams come from the **MPEG-TS Deframer**.\n"
+        "- The broadcast channel blocks, such as **ATSC 3.0 Channel**, run it inside.\n"
         "- **Throttle** paces a File Reader with large batches."
     );
 };

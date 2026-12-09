@@ -89,6 +89,7 @@ Result VideoDecoderImpl::create() {
     const U64 audioCapacity = audioSampleRate;
     JST_CHECK(audio.create(device(), DataType::F32, {audioCapacity, kChannelCount}));
     JST_CHECK(SetSignalAxes(audio, {.sample = Index{0}, .channel = Index{1}}));
+    JST_CHECK(audio.setAttribute("sampleRate", static_cast<F32>(audioSampleRate)));
     JST_CHECK(audio.setDerivedAttribute("sampleCount", [state = state]() -> std::any {
         return state->sampleCount.load(std::memory_order_relaxed);
     }));
@@ -116,6 +117,7 @@ Result VideoDecoderImpl::create() {
     pendingSamples = 0;
     shownFrames = 0;
     skippedFrames = 0;
+    notifiedSize = {0, 0};
     status.publish(std::string("Waiting for stream"));
     videoStream.publish(std::string("None"));
     audioStream.publish(std::string("None"));

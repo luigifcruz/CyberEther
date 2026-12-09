@@ -96,6 +96,16 @@ JST_CHECK(requestConfigChange(edit));
 
 Queued patches apply through standard block reconfiguration before the next compute cycle or export. Any unbound field rejects the entire patch, and repeated edits to the same field coalesce to the latest value. Use `configChangeEnabled(key)`, `configChangePending()`, and `configChangeResult()` to drive UI controls, keeping live drag previews separate from applied config and emitting requests only on user input (never in response to an accepted edit). The **Spectrum Analyzer** uses this pattern for `splitRatio`, previewing drags smoothly and persisting the final ratio in place without losing trace averaging or waterfall history.
 
+### Module Notifications
+
+A module that finds something in the signal that its block's layout depends on reports it with `notifyBlock(key, value)`, without any binding or config field:
+
+```cpp
+JST_CHECK(notifyBlock("layout", layout));
+```
+
+Before the next compute cycle, the flowgraph merges every module's notifications into the block's notices. When a value changed, it recreates the block once, and the new instance reads the value in `configure()` and `create()` with `notice<T>(key, default)`. Notices are never saved with the flowgraph. They survive config edits and rebuilds, and clear when the block's inputs are connected, disconnected or removed, or when the block is recreated with `blockRecreate`. A module outside a flowgraph drops its notifications, and a value `Parser::Equal` cannot compare is rejected. Notify only once a value has held for several frames, because each change rebuilds the block. A rebuild replaces the modules and drops reports their old instances had not delivered, so notify from information the stream keeps repeating, and the new instances report it again. A rebuild that fails is logged and not retried, as with a failed configuration edit.
+
 ## Compute Contract
 
 Runtime contexts supply compute hooks (such as `computeInitialize`, `computeSubmit`, and `computeDeinitialize` on `NativeCpuRuntimeContext`). On each cycle, the scheduler executes eligible modules in topological order at most once per cycle whenever every input carries an unread frame. A `BUFFERED` module also runs without fresh input while it has buffered work (see [Module Taints](#module-taints)).

@@ -9,6 +9,9 @@
 #include <jetstream/domains/dsp/mpegts_deframer/module.hh>
 #include <jetstream/domains/dsp/rs_decoder/module.hh>
 #include <jetstream/domains/dsp/rrc_filter/module.hh>
+#include <jetstream/memory/attributes.hh>
+
+#include <optional>
 
 namespace Jetstream::Blocks {
 
@@ -44,21 +47,17 @@ struct Atsc1ReceiverImpl : public Block::Impl, public DynamicConfig<Blocks::Atsc
 
 Result Atsc1ReceiverImpl::configure() {
     rrcFilterConfig->symbolRate = kRrcSymbolRate;
-    rrcFilterConfig->sampleRate = static_cast<F32>(sampleRate);
     rrcFilterConfig->rollOff = kRrcRollOff;
     rrcFilterConfig->taps = kRrcTaps;
 
     duplicateConfig->residency = "host";
     duplicateConfig->outputDevice = GetDeviceName(DeviceType::CPU);
 
-    atsc1DemodConfig->sampleRate = sampleRate;
     atsc1DemodConfig->constellationPoints = kConstellationPoints;
 
     deinterleaverConfig->mode = "atsc1_byte";
 
     rsDecoderConfig->parityBytes = kRsParityBytes;
-
-    mpegtsDeframerConfig->packetsPerTick = packetsPerTick;
 
     return Result::SUCCESS;
 }
@@ -67,16 +66,6 @@ Result Atsc1ReceiverImpl::define() {
     JST_CHECK(defineInterfaceInput("signal", "Signal", "Complex baseband of one ATSC 1.0 channel."));
     JST_CHECK(defineInterfaceOutput("stream", "Stream", "Recovered MPEG-TS bytes."));
     JST_CHECK(defineInterfaceOutput("constellation", "Constellation", "Symbol level against slicer error."));
-
-    JST_CHECK(defineInterfaceConfig("sampleRate",
-                                    "Sample Rate",
-                                    "Rate of the input signal.",
-                                    {{"type", "float"}, {"unit", "MHz"}, {"scale", 1.0e6f}, {"precision", 3}}));
-
-    JST_CHECK(defineInterfaceConfig("packetsPerTick",
-                                    "Packets per Tick",
-                                    "Packets written to the stream per buffer.",
-                                    {{"type", "uint"}}));
 
     JST_CHECK(defineInterfaceMetric("locked",
                                     "Lock",
@@ -117,6 +106,15 @@ Result Atsc1ReceiverImpl::define() {
 }
 
 Result Atsc1ReceiverImpl::create() {
+    std::optional<F32> sampleRate;
+    JST_CHECK(ReadAttribute(inputs().at("signal").tensor, "sampleRate", sampleRate));
+    if (!sampleRate) {
+        JST_ERROR("[BLOCK_ATSC1_RECEIVER] Input 'signal' has no sample rate. Set it with a Signal Attributes block.");
+        return Result::ERROR;
+    }
+    rrcFilterConfig->sampleRate = *sampleRate;
+    atsc1DemodConfig->sampleRate = *sampleRate;
+
     JST_CHECK(moduleCreate("rrc_filter", rrcFilterConfig, {
         {"buffer", inputs().at("signal")},
     }));
@@ -145,6 +143,8 @@ Result Atsc1ReceiverImpl::create() {
         {"payload", moduleGetOutput({"rs_decoder", "payload"})},
         {"valid", moduleGetOutput({"rs_decoder", "valid"})},
     }, DeviceType::CPU, RuntimeType::NATIVE, "generic"));
+
+    mpegtsDeframerConfig->packetsPerTick = moduleGetOutput({"atsc1_derandomizer", "payload"}).tensor.shape(0);
 
     JST_CHECK(moduleCreate("mpegts_deframer", mpegtsDeframerConfig, {
         {"payload", moduleGetOutput({"atsc1_derandomizer", "payload"})},

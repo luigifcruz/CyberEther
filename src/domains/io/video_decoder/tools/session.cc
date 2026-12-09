@@ -5,6 +5,8 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <string>
+#include <utility>
 
 #include <jetstream/logger.hh>
 #include <jetstream/scheduler_context.hh>
@@ -12,6 +14,10 @@
 namespace Jetstream::Modules {
 
 namespace {
+
+constexpr U64 kStablePictures = 3;
+constexpr U64 kSizeShift = 32;
+constexpr U64 kSizeMask = 0xFFFFFFFF;
 
 constexpr int kIoBufferSize = 65536;
 constexpr auto kReadTimeout = std::chrono::milliseconds(20);
@@ -35,6 +41,16 @@ F64 ToSeconds(const int64_t value, const FfmpegAbi::Rational base) {
     return static_cast<F64>(value) * base.num / base.den;
 }
 
+std::string CodecLabel(const char* name) {
+    std::string label = name ? name : "";
+    for (char& c : label) {
+        if (c >= 'a' && c <= 'z') {
+            c = static_cast<char>(c - 'a' + 'A');
+        }
+    }
+    return label;
+}
+
 }  // namespace
 
 struct FfmpegSession::Decoder {
@@ -49,6 +65,12 @@ struct FfmpegSession::Decoder {
 struct FfmpegSession::Converter {
     FfmpegAbi::ScaleContext* scale = nullptr;
     std::array<int, 7> scaleKey{};
+    FfmpegAbi::FilterGraph* graph = nullptr;
+    FfmpegAbi::FilterContext* source = nullptr;
+    FfmpegAbi::FilterContext* sink = nullptr;
+    FfmpegAbi::Frame* filtered = nullptr;
+    std::array<int, 11> graphKey{};
+    std::array<int, 8> describedKey{};
     FfmpegAbi::ResampleContext* resample = nullptr;
     std::array<int64_t, 5> resampleKey{};
     std::vector<F32> samples;
@@ -193,6 +215,11 @@ std::string FfmpegSession::videoDescription() const {
     return video;
 }
 
+std::pair<U64, U64> FfmpegSession::displaySize() const {
+    const U64 size = stableSize.load(std::memory_order_relaxed);
+    return {size >> kSizeShift, size & kSizeMask};
+}
+
 std::string FfmpegSession::audioDescription() const {
     std::lock_guard lock(mutex);
     return sound;
@@ -302,8 +329,8 @@ void FfmpegSession::decode() {
             describe(lastError, "The stream has no supported video or audio.");
         } else {
             describe(lastError, "");
-            describe(video, hasVideo ? api.codecName(videoDecoder.codecId) : "None");
-            describe(sound, hasAudio ? api.codecName(audioDecoder.codecId) : "None");
+            describe(video, hasVideo ? CodecLabel(api.codecName(videoDecoder.codecId)) : "None");
+            describe(sound, hasAudio ? CodecLabel(api.codecName(audioDecoder.codecId)) : "None");
         }
     } else if (!stopping) {
         describe(lastError, jst::fmt::format("FFmpeg could not open the stream: {}.", config.library->errorString(result)));
@@ -329,6 +356,10 @@ void FfmpegSession::decode() {
     api.frameFree(&frame);
     api.packetFree(&packet);
     api.scaleFree(converter.scale);
+    if (converter.graph != nullptr) {
+        api.filterGraphFree(&converter.graph);
+    }
+    api.frameFree(&converter.filtered);
     api.resampleFree(&converter.resample);
     api.codecFree(&videoDecoder.context);
     api.codecFree(&audioDecoder.context);
@@ -363,7 +394,7 @@ bool FfmpegSession::waitForRoom(const std::function<bool()>& hasRoom) {
     return !stopping;
 }
 
-void FfmpegSession::convertPicture(Decoder& decoder, const FfmpegAbi::Frame& frame, Converter& converter) {
+void FfmpegSession::convertPicture(Decoder& decoder, FfmpegAbi::Frame& frame, Converter& converter) {
     const auto& api = config.library->api();
     const F64 time = frame.pts == FfmpegAbi::NoTimestamp ? decoder.nextTime : ToSeconds(frame.pts, decoder.timeBase);
     decoder.nextTime = time + decoder.frameDuration;
@@ -378,6 +409,8 @@ void FfmpegSession::convertPicture(Decoder& decoder, const FfmpegAbi::Frame& fra
     const F64 height = static_cast<F64>(config.height);
     const int fitWidth = std::max(1, static_cast<int>(std::lround(std::min(width, height * aspect))));
     const int fitHeight = std::max(1, static_cast<int>(std::lround(std::min(height, width / aspect))));
+    const U64 size = (static_cast<U64>(std::max(1L, std::lround(frame.height * aspect))) << kSizeShift) |
+                     static_cast<U64>(frame.height);
 
     int64_t colorspace = kColorspaceUnspecified;
     int64_t range = 0;
@@ -387,9 +420,94 @@ void FfmpegSession::convertPicture(Decoder& decoder, const FfmpegAbi::Frame& fra
         colorspace = frame.height >= kHighDefinitionHeight ? kColorspaceBt709 : kColorspaceBt601;
     }
 
+    int64_t transfer = 0;
+    int64_t primaries = 0;
+    (void)api.optionGetInt(decoder.context, "color_trc", 0, &transfer);
+    (void)api.optionGetInt(decoder.context, "color_primaries", 0, &primaries);
+    const bool hdr = transfer == FfmpegAbi::TransferPq || transfer == FfmpegAbi::TransferHlg;
+    const bool toneMap = hdr && api.filterGraphAlloc != nullptr && api.filterByName("zscale") != nullptr &&
+                         api.filterByName("tonemap") != nullptr;
+    const std::array<int, 11> graphKey = {frame.width, frame.height, frame.format, fitWidth, fitHeight,
+                                          static_cast<int>(transfer), sampleAspect.num, sampleAspect.den,
+                                          static_cast<int>(primaries), static_cast<int>(colorspace),
+                                          static_cast<int>(range)};
+    if (!toneMap) {
+        if (converter.graph != nullptr) {
+            api.filterGraphFree(&converter.graph);
+        }
+        converter.graphKey = {};
+    }
+    if (toneMap && graphKey != converter.graphKey) {
+        if (converter.graph != nullptr) {
+            api.filterGraphFree(&converter.graph);
+        }
+        if (converter.filtered == nullptr) {
+            converter.filtered = api.frameAlloc();
+        }
+        converter.graph = api.filterGraphAlloc();
+        converter.graphKey = graphKey;
+        const std::array<std::pair<const char*, std::string>, 8> chain = {{
+            {"buffer", jst::fmt::format("video_size={}x{}:pix_fmt={}:time_base=1/1:pixel_aspect={}/{}",
+                                        frame.width, frame.height, frame.format,
+                                        std::max(sampleAspect.num, 1), std::max(sampleAspect.den, 1))},
+            {"zscale", jst::fmt::format("w={}:h={}:t=linear:npl=100", fitWidth, fitHeight)},
+            {"format", "pix_fmts=gbrpf32le"},
+            {"zscale", "p=bt709"},
+            {"tonemap", "tonemap=hable:desat=0"},
+            {"zscale", "t=bt709:m=bt709:r=pc"},
+            {"format", "pix_fmts=rgb24"},
+            {"buffersink", ""},
+        }};
+        bool built = converter.graph != nullptr && converter.filtered != nullptr;
+        FfmpegAbi::FilterContext* previous = nullptr;
+        for (U64 index = 0; built && index < chain.size(); ++index) {
+            const auto& [name, arguments] = chain[index];
+            FfmpegAbi::FilterContext* context = nullptr;
+            const std::string label = jst::fmt::format("{}{}", name, index);
+            built = api.filterCreate(&context, api.filterByName(name), label.c_str(),
+                                     arguments.empty() ? nullptr : arguments.c_str(), nullptr, converter.graph) >= 0 &&
+                    (previous == nullptr || api.filterLink(previous, 0, context, 0) >= 0);
+            converter.source = previous == nullptr ? context : converter.source;
+            previous = context;
+        }
+        converter.sink = previous;
+        if (!built || api.filterGraphConfig(converter.graph, nullptr) < 0) {
+            api.filterGraphFree(&converter.graph);
+        }
+    }
+    FfmpegPicture picture;
+    picture.time = time;
+    picture.pixels.assign(config.width * config.height * kPixelBytes, 0);
+    const U64 left = (config.width - static_cast<U64>(fitWidth)) / 2;
+    const U64 top = (config.height - static_cast<U64>(fitHeight)) / 2;
+    U8* corner = picture.pixels.data() + (top * config.width + left) * kPixelBytes;
+
+    bool filtering = toneMap && converter.graph != nullptr;
+    if (filtering) {
+        int status = api.bufferSourceAdd(converter.source, &frame, FfmpegAbi::BufferSourceKeepReference);
+        if (status >= 0) {
+            status = api.bufferSinkGet(converter.sink, converter.filtered);
+        }
+        if (status == FfmpegAbi::ErrorAgain) {
+            return;
+        }
+        if (status < 0) {
+            api.filterGraphFree(&converter.graph);
+            filtering = false;
+        } else {
+            const U64 rows = std::min<U64>(converter.filtered->height, fitHeight);
+            const U64 rowBytes = std::min<U64>(converter.filtered->width, fitWidth) * kPixelBytes;
+            for (U64 row = 0; row < rows; ++row) {
+                std::copy_n(converter.filtered->data[0] + row * converter.filtered->linesize[0], rowBytes,
+                            corner + row * config.width * kPixelBytes);
+            }
+            api.frameUnref(converter.filtered);
+        }
+    }
+
     const std::array<int, 7> key = {frame.width, frame.height, frame.format, static_cast<int>(colorspace),
                                     static_cast<int>(range), fitWidth, fitHeight};
-    if (converter.scale == nullptr || key != converter.scaleKey) {
+    if (!filtering && (converter.scale == nullptr || key != converter.scaleKey)) {
         converter.scale = api.scaleGetCachedContext(converter.scale,
                                                     frame.width,
                                                     frame.height,
@@ -413,21 +531,29 @@ void FfmpegSession::convertPicture(Decoder& decoder, const FfmpegAbi::Frame& fra
                                      kUnitScale,
                                      kUnitScale);
         converter.scaleKey = key;
-        describe(video, jst::fmt::format("{} {}x{} {:.2f} fps",
-                                         api.codecName(decoder.codecId),
-                                         frame.width,
-                                         frame.height,
-                                         1.0 / decoder.frameDuration));
+    }
+    if (!filtering) {
+        const std::array<uint8_t*, kScalePlanes> planes = {corner};
+        const std::array<int, kScalePlanes> strides = {static_cast<int>(config.width * kPixelBytes)};
+        api.scale(converter.scale, frame.data.data(), frame.linesize.data(), 0, frame.height, planes.data(),
+                  strides.data());
     }
 
-    FfmpegPicture picture;
-    picture.time = time;
-    picture.pixels.assign(config.width * config.height * kPixelBytes, 0);
-    const U64 left = (config.width - static_cast<U64>(fitWidth)) / 2;
-    const U64 top = (config.height - static_cast<U64>(fitHeight)) / 2;
-    const std::array<uint8_t*, kScalePlanes> planes = {picture.pixels.data() + (top * config.width + left) * kPixelBytes};
-    const std::array<int, kScalePlanes> strides = {static_cast<int>(config.width * kPixelBytes)};
-    api.scale(converter.scale, frame.data.data(), frame.linesize.data(), 0, frame.height, planes.data(), strides.data());
+    const std::array<int, 8> describedKey = {frame.width, frame.height, frame.format, static_cast<int>(colorspace),
+                                             static_cast<int>(range), static_cast<int>(transfer), filtering, 0};
+    if (describedKey != converter.describedKey) {
+        converter.describedKey = describedKey;
+        const char* dynamicRange = !hdr                                  ? ""
+                                   : transfer == FfmpegAbi::TransferHlg ? " HLG"
+                                                                        : " HDR10";
+        describe(video, jst::fmt::format("{} {}x{} {:.2f} FPS{}{}",
+                                         CodecLabel(api.codecName(decoder.codecId)),
+                                         frame.width,
+                                         frame.height,
+                                         1.0 / decoder.frameDuration,
+                                         dynamicRange,
+                                         hdr && !filtering ? ", not tone mapped" : ""));
+    }
 
     if (!waitForRoom([this]() { return pictures.size() < config.pictureCapacity; })) {
         return;
@@ -438,11 +564,15 @@ void FfmpegSession::convertPicture(Decoder& decoder, const FfmpegAbi::Frame& fra
         const bool wasEmpty = pictures.empty();
         lastTime = time;
         pictures.push_back(std::move(picture));
+        candidatePictures = (size == candidateSize) ? candidatePictures + 1 : 1;
+        candidateSize = size;
+        const bool resized = candidatePictures >= kStablePictures &&
+                             stableSize.exchange(size, std::memory_order_relaxed) != size;
         publishSnapshot();
         ++decodedPictures;
         const auto first = earliestTime();
         const bool reachedBuffer = first && (lastTime - *first) * kMillisecondsPerSecond >= static_cast<F64>(config.bufferMs);
-        notify = wasEmpty || reachedBuffer;
+        notify = wasEmpty || reachedBuffer || resized;
     }
     if (notify) {
         Scheduler::Context::NotifyPendingCompute();
@@ -481,7 +611,7 @@ void FfmpegSession::convertAudio(Decoder& decoder, const FfmpegAbi::Frame& frame
             return;
         }
         converter.resampleKey = key;
-        describe(sound, jst::fmt::format("{} {} Hz {} ch", api.codecName(decoder.codecId), rate, layout.channels));
+        describe(sound, jst::fmt::format("{} {} Hz {} Ch", CodecLabel(api.codecName(decoder.codecId)), rate, layout.channels));
     }
     api.channelLayoutUninit(&layout);
 

@@ -22,7 +22,7 @@ Result FrameImpl::configure() {
     frameConfig->interpolation = interpolation;
     frameConfig->xLabel = xLabel;
     frameConfig->yLabel = yLabel;
-    frameConfig->showBoxes = showBoxes;
+    frameConfig->overlay = overlay;
 
     return Result::SUCCESS;
 }
@@ -65,10 +65,10 @@ Result FrameImpl::define() {
                                         Parser::Map{{"label", "Bicubic"}, {"value", "bicubic"}},
                                     }}}));
 
-    JST_CHECK(defineInterfaceConfig("showBoxes",
-                                    "Boxes",
-                                    "Draw the boxes listed in the input's boxes attribute "
-                                    "over the frame.",
+    JST_CHECK(defineInterfaceConfig("overlay",
+                                    "Overlay",
+                                    "Draw the axes, tick labels and cursor readout around the picture. "
+                                    "When off, they are hidden and the picture shows on black.",
                                     {{"type", "bool"}}));
 
     return Result::SUCCESS;

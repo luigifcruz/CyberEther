@@ -9,14 +9,11 @@ namespace Jetstream::Blocks {
 
 struct Atsc1Channel : public Block::Config {
     std::string service = "auto";
-    U64 width = 1280;
-    U64 height = 720;
-    U64 bufferMs = 750;
 
     JST_BLOCK_TYPE(atsc1_channel);
     JST_BLOCK_DOMAIN("DSP");
     JST_BLOCK_NODE_SIZE(M);
-    JST_BLOCK_PARAMS(service, width, height, bufferMs);
+    JST_BLOCK_PARAMS(service);
     JST_BLOCK_DESCRIPTION(
         "ATSC 1.0 Channel",
         "Plays one program of an ATSC stream.",
@@ -30,8 +27,10 @@ struct Atsc1Channel : public Block::Config {
         "attribute that the receiver adds.\n"
         "- **FFmpeg comes from the system.** Install FFmpeg 6 or newer, or set "
         "`CYBERETHER_FFMPEG_DIRECTORY` to the folder of its libraries.\n"
-        "- **Pictures keep their shape.** Each one is scaled to fit **Width** by "
-        "**Height**, with black bars.\n"
+        "- **Pictures come out at their display size.** The block rebuilds once a new "
+        "size holds for three pictures, up to 4K.\n"
+        "- **Playback starts after a short buffer.** It holds 750 ms of media first, "
+        "and again after the stream runs dry.\n"
         "\n"
         "## Ports\n"
         "\n"
@@ -39,8 +38,9 @@ struct Atsc1Channel : public Block::Config {
         "|---|---|---|\n"
         "| **Stream** (in) | U8 | Transport stream bytes from an ATSC 1.0 Receiver, "
         "with the `programList` attribute. |\n"
-        "| **Frame** (out) | F32 | **Height** by **Width** by 3, red, green and blue "
-        "from 0 to 1. |\n"
+        "| **Frame** (out) | F32 | The picture's display height by width by 3, red, "
+        "green and blue from 0 to 1, scaled down past 4K. Starts at 720 by 1,280 until a "
+        "size holds. |\n"
         "| **Audio** (out) | F32 | Stereo audio of 48,000 rows by 2 channels, with "
         "`sampleCount` set to the rows due this buffer. |\n"
         "\n"
@@ -48,15 +48,12 @@ struct Atsc1Channel : public Block::Config {
         "\n"
         "| Setting | Default | Range | Effect |\n"
         "|---|---|---|---|\n"
-        "| **Service** | auto | auto, a channel, or a program number | Picks the "
-        "program: `auto`, a channel such as `10.1`, or a program number. With `auto`, "
+        "| **Service** | auto | auto, or a listed program | Picks a program the "
+        "receiver lists, by channel such as `10.1` or by number, or `auto`. With `auto`, "
         "it takes the lowest channel among programs whose map table PID is known, or "
         "the lowest program number when none has a channel, and keeps it while its PID "
         "stays known. |\n"
-        "| **Width** | 1,280 px | 1 to 8,192 px | Width of the output frame. |\n"
-        "| **Height** | 720 px | 1 to 8,192 px | Height of the output frame. |\n"
-        "| **Buffer** | 750 ms | 0 to 10,000 ms | Media held before playback starts, "
-        "and again after the stream runs dry. |\n"
+
         "\n"
         "## Readouts\n"
         "\n"
@@ -74,12 +71,12 @@ struct Atsc1Channel : public Block::Config {
         "\n"
         "| Goal | Settings | Input | Output |\n"
         "|---|---|---|---|\n"
-        "| Watch the first channel | Defaults | 384 packets of 188 bytes per buffer | "
-        "1,280 by 720 pictures and 48 kHz stereo audio |\n"
+        "| Watch the first channel | Defaults | Packets of 188 bytes | "
+        "Pictures at the stream's size and 48 kHz stereo audio |\n"
         "| Watch a channel | Service `10.1` | Same stream | Pictures and audio of "
         "channel 10.1 |\n"
-        "| Fill a small view | Width 640, Height 360 | Same stream | 640 by 360 "
-        "pictures |\n"
+        "| Watch a 720p channel | Service of a 720p program | Same stream | 1,280 by "
+        "720 pictures |\n"
         "\n"
         "## Troubleshooting\n"
         "\n"
