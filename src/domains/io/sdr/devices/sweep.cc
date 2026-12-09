@@ -71,7 +71,7 @@ Result Sweep::start(const Request& request) {
         return Result::ERROR;
     }
     if (request.firmware && !deviceCapabilities.firmwareSweep) {
-        JST_ERROR("[SDR] Firmware sweeps are not supported by {}.", deviceInfo.label);
+        JST_ERROR("[SDR] Firmware sweeps are not available on {}.", deviceInfo.label);
         return Result::ERROR;
     }
     close();

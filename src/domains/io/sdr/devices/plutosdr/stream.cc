@@ -156,7 +156,8 @@ Result PlutoSdrStream::connect(const Device::Info& info) {
         }
     }
     if (matches.empty()) {
-        JST_ERROR("[SDR_PLUTOSDR] Device with serial '{}' is no longer available.", info.serial);
+        JST_ERROR("[SDR_PLUTOSDR] Device with serial '{}' was not found. It may be unplugged, "
+                  "in use by another program, or missing USB access.", info.serial);
         return Result::INCOMPLETE;
     }
     if (matches.size() != 1) {

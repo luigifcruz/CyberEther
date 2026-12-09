@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <deque>
 #include <functional>
+#include <limits>
 #include <mutex>
 #include <span>
 #include <string>
@@ -17,6 +18,8 @@ namespace Jetstream::Radio {
 class JETSTREAM_API CaptureQueue {
  public:
     using Converter = std::function<void(CF32* output, U64 offset, U64 count)>;
+
+    static constexpr U64 UnknownLoss = std::numeric_limits<U64>::max();
 
     Result resize(U64 capacity, U64 sampleBytes = sizeof(CF32));
     void reset(U64 generation, U64 discard, F64 frequency, F64 sampleRate);

@@ -165,6 +165,11 @@ Every `JST_ERROR`/`JST_WARN` starts with an uppercase bracketed tag naming the s
 ## Rules
 
 - **Errors are `Result`.** Return `Result::ERROR`, propagate with `JST_CHECK(...)`, and log once at the place that knows why. Never `throw` for control flow. Precedent: `src/domains/dsp/fold/module_impl.cc`.
+- **Name a cause only when the code proved it.** A message that states a cause (unsupported, in use, not connected, out of range) must be reachable only from that cause.
+  - Check every return value and output handle of an external call. Treat a success code with a null handle as a failure.
+  - Keep a failed query apart from an empty or negative answer. A query that errored is "Failed to query X: {library text}", never "X is not supported".
+  - When the failing check can also be reached through an earlier failure, or the library hides the reason, give a generic message with the library's own error text or code, such as `"Failed to open device '{}': {}"`.
+  - Unknown quantities stay unknown. A gap of unknown length is one gap with unknown length, never an invented count.
 - **Blank line before the final `return Result::...;`.** A function with more than one statement ends with an empty line, then its final `return Result::SUCCESS;` (or other `Result`). This holds even where a sibling lacks it. Value-returning helpers in Sakura and the compositor follow their siblings.
 
   ```cpp

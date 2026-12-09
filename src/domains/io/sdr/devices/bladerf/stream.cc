@@ -444,7 +444,7 @@ Device::Capture BladeRfStream::readChannels(std::span<std::span<std::byte>> samp
     }
     if (!synchronized && resynchronize(guard()) != Result::SUCCESS) {
         return finish({.status = Status::Failure,
-                       .error = "failed to read the hardware timestamp"});
+                       .error = "failed to resynchronize the stream"});
     }
 
     raw.resize(size * 2 * channels);

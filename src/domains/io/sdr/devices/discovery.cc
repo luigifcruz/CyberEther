@@ -174,7 +174,8 @@ Result OpenMode(const std::string& selector, Factory Device::Driver::* factory,
         }
     }
     if (matches.empty()) {
-        JST_ERROR("[SDR] Selected device ({}) is not connected.", selector);
+        JST_ERROR("[SDR] Selected device ({}) was not found. It may be unplugged, "
+                  "in use by another program, or missing USB access.", selector);
         return Result::INCOMPLETE;
     }
     if (matches.size() != 1) {

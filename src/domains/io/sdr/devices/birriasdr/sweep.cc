@@ -96,7 +96,8 @@ Result BirriaSdrSweep::connect(const Device::Info& info) {
         }
     }
     if (!index) {
-        JST_ERROR("[SDR_BIRRIASDR] Device '{}' is no longer available.", info.serial);
+        JST_ERROR("[SDR_BIRRIASDR] Device '{}' was not found. It may be unplugged, "
+                  "in use by another program, or missing USB access.", info.serial);
         return Result::INCOMPLETE;
     }
     if (const int status = birriasdr_open(&handle, *index); status != BIRRIASDR_OK) {
@@ -165,7 +166,7 @@ void BirriaSdrSweep::Recovery(const birriasdr_recovery_event* event, void* conte
     }
     JST_WARN("[SDR_BIRRIASDR] Capture discontinuity ({}).",
              birriasdr_strerror(event->error));
-    sweep->queue.push(sweep->queueGeneration, 0, [](CF32*, U64, U64) {}, 1);
+    sweep->queue.push(sweep->queueGeneration, 0, [](CF32*, U64, U64) {}, CaptureQueue::UnknownLoss);
 }
 
 Result BirriaSdrSweep::open() {

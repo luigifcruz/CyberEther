@@ -111,6 +111,7 @@ The owning skill has the full shape. These are the points reviews miss most ofte
   - The base `validate()` checks the candidate config first, then returns success when the input is missing or has no valid shape, then checks the rank and other rules every backend shares.
   - Dtype checks live in each backend's `validate() final`, which calls the base first.
 - **Errors.** One check per `JST_ERROR`, with a message that names the setting and the value. When splitting a combined check, keep the same accept and reject set.
+- **Errors name only proven causes.** Every message that names a specific cause is reachable only from that cause. Trace each one back through ignored return values, null handles and failed queries. If another path can reach it, make it generic and include the library's error text.
 - **`define()` in blocks.** Each `defineInterfaceConfig` argument goes on its own line, with a blank line between settings. Dropdown options use one `Parser::Map{{"label", ...}, {"value", ...}}` per line.
 - **Long loops** are split into blank-line separated steps, like the siblings.
 - **Tests** follow the `testing` skill: provider in every `DYNAMIC_SECTION` name, runtime skips, self-contained fixtures, and the block test style. Restyle tests, never weaken them.

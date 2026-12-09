@@ -107,7 +107,7 @@ void CaptureQueue::write(const U64 sourceGeneration, U64 count, const U64 device
         };
 
         if (deviceLost > 0 && pushed > 0) {
-            addGap(deviceLost);
+            addGap(deviceLost == UnknownLoss ? 0 : deviceLost);
         }
 
         if (count == 0) {

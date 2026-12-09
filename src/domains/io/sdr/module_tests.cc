@@ -2593,7 +2593,7 @@ TEST_CASE_METHOD(ScriptedFlowgraph,
     REQUIRE(flowgraph->blockRecreate("radio", saved) == Result::SUCCESS);
     block = viewBlock("radio");
     REQUIRE(block.state == Block::State::Incomplete);
-    REQUIRE(block.diagnostic.find("not connected") != std::string::npos);
+    REQUIRE(block.diagnostic.find("was not found") != std::string::npos);
     const auto configured = options().back();
     REQUIRE(Parser::Get<std::string>(configured, "label") == "Configured device");
     REQUIRE(Parser::Get<std::string>(configured, "value") == Selector);
