@@ -50,6 +50,7 @@ class JETSTREAM_API Flowgraph::View {
 
     struct BlockData : BlockInfo {
         Parser::Map config;
+        Parser::Map notices;
         TensorMap inputs;
         TensorMap outputs;
         std::vector<InterfaceEntry> interfaceInputs;

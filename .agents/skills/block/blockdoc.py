@@ -242,7 +242,7 @@ class Checker:
             self.fail("text", "use 'such as' instead of 'e.g.'")
         for match in re.findall(r"\b[CFIU]+\d+\[[^\]]*\]", code_free):
             self.fail("text", f"bracket shape {match!r}, use named dimensions")
-        for match in re.findall(r"(?<![\w.,])(?<!Python )\d+\.\d*0(?![\d.])", code_free):
+        for match in re.findall(r"(?<![\w.,])(?<!Python )(?<!ATSC )\d+\.\d*0(?![\d.])", code_free):
             self.fail("text", f"padded zero in {match!r}")
         bare = re.sub(r"\*\*[^*\n]+\*\*", "", re.sub(r"`[^`]*`", "", code_free)).replace("\\*", "")
         for match in re.findall(r"\[[^\]\n]*[*_][^\]\n]*\]", bare):

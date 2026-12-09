@@ -16,27 +16,48 @@ namespace Jetstream {
 
 #ifdef JST_OS_BROWSER
 void Module::Impl::proxyCreate(void* arg) {
-    auto* ctx = static_cast<std::pair<Impl*, Result*>*>(arg);
-    *ctx->second = ctx->first->create();
+    auto* ctx = static_cast<ProxyCall*>(arg);
+    JST_LOG_LAST_WARNING().clear();
+    JST_LOG_LAST_ERROR().clear();
+    JST_LOG_LAST_FATAL().clear();
+    ctx->result = ctx->impl->create();
+    ctx->lastWarning = JST_LOG_LAST_WARNING();
+    ctx->lastError = JST_LOG_LAST_ERROR();
+    ctx->lastFatal = JST_LOG_LAST_FATAL();
 }
 
 void Module::Impl::proxyDestroy(void* arg) {
-    auto* ctx = static_cast<std::pair<Impl*, Result*>*>(arg);
-    *ctx->second = ctx->first->destroy();
+    auto* ctx = static_cast<ProxyCall*>(arg);
+    JST_LOG_LAST_WARNING().clear();
+    JST_LOG_LAST_ERROR().clear();
+    JST_LOG_LAST_FATAL().clear();
+    ctx->result = ctx->impl->destroy();
+    ctx->lastWarning = JST_LOG_LAST_WARNING();
+    ctx->lastError = JST_LOG_LAST_ERROR();
+    ctx->lastFatal = JST_LOG_LAST_FATAL();
 }
 #endif
 
 Result Module::Impl::destroyImplementation() {
 #ifdef JST_OS_BROWSER
     if ((_taint & Taint::BROWSER_MAIN_THREAD) == Taint::BROWSER_MAIN_THREAD) {
-        Result result;
-        std::pair<Impl*, Result*> ctx{this, &result};
+        ProxyCall ctx;
+        ctx.impl = this;
         emscripten_proxy_sync(
             emscripten_proxy_get_system_queue(),
             emscripten_main_runtime_thread_id(),
             Impl::proxyDestroy,
             &ctx);
-        return result;
+        if (!ctx.lastWarning.empty()) {
+            JST_LOG_LAST_WARNING() = ctx.lastWarning;
+        }
+        if (!ctx.lastError.empty()) {
+            JST_LOG_LAST_ERROR() = ctx.lastError;
+        }
+        if (!ctx.lastFatal.empty()) {
+            JST_LOG_LAST_FATAL() = ctx.lastFatal;
+        }
+        return ctx.result;
     }
 #endif
 
@@ -109,6 +130,27 @@ void Module::Impl::invalidateConfigChanges() {
     _configChangeResult = Result::ERROR;
     // Disconnect this module without clearing notifications from other modules.
     _configChangesPending.reset();
+
+    std::lock_guard notificationLock(_notificationMutex);
+    _notifications.clear();
+    _notificationsPending.reset();
+}
+
+Result Module::Impl::notifyBlock(const std::string& key, const std::any& value) {
+    if (!Parser::Equal(value, value)) {
+        JST_ERROR("[MODULE] Notification '{}' from '{}' has a type that cannot be compared.", key, _name);
+        return Result::ERROR;
+    }
+
+    std::lock_guard lock(_notificationMutex);
+    if (!_notificationsPending) {
+        return Result::SUCCESS;
+    }
+    _notifications[key] = value;
+    _notificationsPending->store(true);
+    Scheduler::Context::NotifyPendingCompute();
+
+    return Result::SUCCESS;
 }
 
 Result Module::Impl::defineTaint(const Taint& taint) {

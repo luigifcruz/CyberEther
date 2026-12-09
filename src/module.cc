@@ -72,6 +72,10 @@ Result Module::create(const std::string& name,
         impl->_configChangeInFlight = false;
         impl->_configChangeResult = Result::SUCCESS;
     }
+    {
+        std::lock_guard lock(impl->_notificationMutex);
+        impl->_notifications.clear();
+    }
 
     JST_DEBUG("[MODULE] Creating module '{}'.", impl->_name);
 
@@ -171,12 +175,23 @@ Result Module::create(const std::string& name,
     Result createResult;
 #ifdef JST_OS_BROWSER
     if ((impl->_taint & Taint::BROWSER_MAIN_THREAD) == Taint::BROWSER_MAIN_THREAD) {
-        std::pair<Impl*, Result*> ctx{impl.get(), &createResult};
+        Impl::ProxyCall ctx;
+        ctx.impl = impl.get();
         emscripten_proxy_sync(
             emscripten_proxy_get_system_queue(),
             emscripten_main_runtime_thread_id(),
             Impl::proxyCreate,
             &ctx);
+        if (!ctx.lastWarning.empty()) {
+            JST_LOG_LAST_WARNING() = ctx.lastWarning;
+        }
+        if (!ctx.lastError.empty()) {
+            JST_LOG_LAST_ERROR() = ctx.lastError;
+        }
+        if (!ctx.lastFatal.empty()) {
+            JST_LOG_LAST_FATAL() = ctx.lastFatal;
+        }
+        createResult = ctx.result;
     } else {
         createResult = impl->create();
     }

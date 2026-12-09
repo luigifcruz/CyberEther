@@ -6,6 +6,8 @@
 #include <jetstream/detail/block_interface_impl.hh>
 #include <jetstream/detail/module_impl.hh>
 
+#include <algorithm>
+
 namespace Jetstream {
 
 Result Block::Impl::validate() {
@@ -70,6 +72,7 @@ Result Block::Impl::moduleCreate(const std::string name,
                                          _context->impl->environment,
                                          _context->impl->view));
     module->impl->_configChangesPending = _configChangesPending;
+    module->impl->_notificationsPending = _notificationsPending;
     // Clone input tensors to give each module an independent layout.
 
     TensorMap clonedInputs;
@@ -200,6 +203,10 @@ std::shared_ptr<Module> Block::Impl::moduleHandle(const std::string& name) {
         return nullptr;
     }
     return _modules.at(name).module;
+}
+
+const Parser::Map& Block::Impl::notices() const {
+    return _notices;
 }
 
 Result Block::Impl::moduleBindConfigEdit(const std::string& module,
@@ -380,7 +387,19 @@ Result Block::Impl::defineInterfaceConfig(const std::string& key,
                                           const std::string& label,
                                           const std::string& help,
                                           const Parser::Map& format) {
-    JST_CHECK(Interface::ValidateFormat(format));
+    return defineInterfaceConfig(key, label, help, format, {});
+}
+
+Result Block::Impl::defineInterfaceConfig(const std::string& key,
+                                          const std::string& label,
+                                          const std::string& help,
+                                          const Parser::Map& format,
+                                          std::function<Parser::Sequence()> options) {
+    JST_CHECK(ValidateInterfaceFormat(format, false, static_cast<bool>(options)));
+    if (options && Parser::Get<std::string>(format, "type") != "dropdown") {
+        JST_ERROR("[BLOCK] Config '{}' can only take live options as a dropdown", key);
+        return Result::ERROR;
+    }
     for (const auto& config : _interface->impl->configs) {
         if (config.first == key) {
             JST_ERROR("[BLOCK] Config '{}' already exists", key);
@@ -388,14 +407,24 @@ Result Block::Impl::defineInterfaceConfig(const std::string& key,
         }
     }
     _interface->impl->configs.push_back({key, {label, format, help, {}}});
+    if (options) {
+        _interface->impl->options.push_back({key, std::move(options)});
+    }
     return Result::SUCCESS;
 }
 
 Result Block::Impl::updateInterfaceConfigFormat(const std::string& key,
                                                 const Parser::Map& format) {
-    JST_CHECK(Interface::ValidateFormat(format));
+    const auto& options = _interface->impl->options;
+    const bool live = std::any_of(options.begin(), options.end(),
+                                  [&](const auto& option) { return option.first == key; });
+    JST_CHECK(ValidateInterfaceFormat(format, false, live));
     for (auto& [configKey, entry] : _interface->impl->configs) {
         if (configKey == key) {
+            if (live && Parser::Get<std::string>(format, "type") != "dropdown") {
+                JST_ERROR("[BLOCK] Config '{}' has live options and must stay a dropdown", key);
+                return Result::ERROR;
+            }
             entry.format = format;
             return Result::SUCCESS;
         }

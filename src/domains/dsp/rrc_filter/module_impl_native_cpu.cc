@@ -108,6 +108,10 @@ Result RrcFilterImplNativeCpu::computeSubmit() {
 
 namespace {
 
+constexpr U64 kVectorLanes = 4;
+constexpr U64 kBlockVectors = 4;
+constexpr U64 kBlockComponents = kVectorLanes * kBlockVectors;
+
 template<typename T>
 void convolve(const T* samples,
               T* output,
@@ -115,33 +119,55 @@ void convolve(const T* samples,
               const U64 sampleCount,
               const U64 taps,
               const U64 outputStride) {
-    constexpr U64 blockSize = 32;
-    constexpr U64 componentCount = blockSize * sizeof(T) / sizeof(F32);
+    constexpr U64 kComponentsPerSample = sizeof(T) / sizeof(F32);
+    constexpr U64 kBlockSamples = kBlockComponents / kComponentsPerSample;
+    const U64 halfTaps = taps / 2;
+    const F32 centerCoefficient = coefficients[halfTaps];
     const U64 blockEnd = outputStride == 1
-        ? sampleCount - sampleCount % blockSize : 0;
+        ? sampleCount - sampleCount % kBlockSamples : 0;
 
-    for (U64 sample = 0; sample < blockEnd; sample += blockSize) {
-        std::array<F32, componentCount> sums{};
-        for (U64 tap = 0; tap < taps; ++tap) {
-            const F32* window = reinterpret_cast<const F32*>(
-                samples + sample + taps - 1 - tap);
-            for (U64 component = 0; component < componentCount; ++component) {
-                sums[component] += window[component] * coefficients[tap];
+    for (U64 sample = 0; sample < blockEnd; sample += kBlockSamples) {
+        const F32* centerWindow = reinterpret_cast<const F32*>(samples + sample + halfTaps);
+        alignas(16) F32 sums0[kVectorLanes];
+        alignas(16) F32 sums1[kVectorLanes];
+        alignas(16) F32 sums2[kVectorLanes];
+        alignas(16) F32 sums3[kVectorLanes];
+        for (U64 lane = 0; lane < kVectorLanes; ++lane) {
+            sums0[lane] = centerWindow[0 * kVectorLanes + lane] * centerCoefficient;
+            sums1[lane] = centerWindow[1 * kVectorLanes + lane] * centerCoefficient;
+            sums2[lane] = centerWindow[2 * kVectorLanes + lane] * centerCoefficient;
+            sums3[lane] = centerWindow[3 * kVectorLanes + lane] * centerCoefficient;
+        }
+
+        for (U64 tap = 0; tap < halfTaps; ++tap) {
+            const F32 coefficient = coefficients[tap];
+            const F32* windowLow = reinterpret_cast<const F32*>(samples + sample + tap);
+            const F32* windowHigh = reinterpret_cast<const F32*>(samples + sample + taps - 1 - tap);
+            for (U64 lane = 0; lane < kVectorLanes; ++lane) {
+                sums0[lane] += (windowLow[0 * kVectorLanes + lane] + windowHigh[0 * kVectorLanes + lane]) * coefficient;
+                sums1[lane] += (windowLow[1 * kVectorLanes + lane] + windowHigh[1 * kVectorLanes + lane]) * coefficient;
+                sums2[lane] += (windowLow[2 * kVectorLanes + lane] + windowHigh[2 * kVectorLanes + lane]) * coefficient;
+                sums3[lane] += (windowLow[3 * kVectorLanes + lane] + windowHigh[3 * kVectorLanes + lane]) * coefficient;
             }
         }
-        std::copy(sums.begin(), sums.end(), reinterpret_cast<F32*>(output + sample));
+
+        F32* destination = reinterpret_cast<F32*>(output + sample);
+        std::memcpy(destination + 0 * kVectorLanes, sums0, sizeof(sums0));
+        std::memcpy(destination + 1 * kVectorLanes, sums1, sizeof(sums1));
+        std::memcpy(destination + 2 * kVectorLanes, sums2, sizeof(sums2));
+        std::memcpy(destination + 3 * kVectorLanes, sums3, sizeof(sums3));
     }
 
     for (U64 sample = blockEnd; sample < sampleCount; ++sample) {
-        T sum{};
-        for (U64 tap = 0; tap < taps; ++tap) {
-            sum += samples[sample + taps - 1 - tap] * coefficients[tap];
+        T sum = samples[sample + halfTaps] * centerCoefficient;
+        for (U64 tap = 0; tap < halfTaps; ++tap) {
+            sum += (samples[sample + tap] + samples[sample + taps - 1 - tap]) * coefficients[tap];
         }
         output[sample * outputStride] = sum;
     }
 }
 
-}
+}  // namespace
 
 template<typename T>
 Result RrcFilterImplNativeCpu::filterKernel() {
@@ -182,18 +208,31 @@ Result RrcFilterImplNativeCpu::filterKernel() {
             const T* batchInput = inPtr + inputLaneOffset + batch * inputBatchStride;
             T* batchOutput = outPtr + outputLaneOffset + batch * outputBatchStride;
 
-            std::copy_n(laneHistory, historyCount, window);
-            if (inputSampleStride == 1) {
-                std::copy_n(batchInput, sampleCount, window + historyCount);
+            if (inputSampleStride == 1 && sampleCount > historyCount) {
+                std::memcpy(window, laneHistory, historyCount * sizeof(T));
+                std::memcpy(window + historyCount, batchInput, historyCount * sizeof(T));
+                convolve(window, batchOutput, coeffPtr, historyCount, taps, outputSampleStride);
+                convolve(batchInput,
+                         batchOutput + historyCount * outputSampleStride,
+                         coeffPtr,
+                         sampleCount - historyCount,
+                         taps,
+                         outputSampleStride);
+                std::memcpy(laneHistory, batchInput + sampleCount - historyCount, historyCount * sizeof(T));
             } else {
-                for (U64 sample = 0; sample < sampleCount; ++sample) {
-                    window[historyCount + sample] = batchInput[sample * inputSampleStride];
+                std::copy_n(laneHistory, historyCount, window);
+                if (inputSampleStride == 1) {
+                    std::copy_n(batchInput, sampleCount, window + historyCount);
+                } else {
+                    for (U64 sample = 0; sample < sampleCount; ++sample) {
+                        window[historyCount + sample] = batchInput[sample * inputSampleStride];
+                    }
                 }
+
+                convolve(window, batchOutput, coeffPtr, sampleCount, taps, outputSampleStride);
+
+                std::copy_n(window + sampleCount, historyCount, laneHistory);
             }
-
-            convolve(window, batchOutput, coeffPtr, sampleCount, taps, outputSampleStride);
-
-            std::copy_n(window + sampleCount, historyCount, laneHistory);
         }
     }
 

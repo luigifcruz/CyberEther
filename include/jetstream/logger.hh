@@ -49,6 +49,9 @@ namespace Jetstream::Logging {
 enum class Level { Trace, Debug, Info, Warn, Error, Fatal };
 
 JETSTREAM_API void Write(Level level, jst::fmt::string_view format, jst::fmt::format_args args);
+JETSTREAM_API std::string LastWarning();
+JETSTREAM_API std::string LastError();
+JETSTREAM_API std::string LastFatal();
 
 template<typename... Args>
 void WriteChecked(Level level, jst::fmt::format_string<Args...> format, Args&&... args) {

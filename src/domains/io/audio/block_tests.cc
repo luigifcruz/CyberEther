@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <filesystem>
 
 #include "jetstream/platform.hh"
@@ -25,10 +26,15 @@ void Cleanup(const std::filesystem::path& path) {
     }
 }
 
+bool HasConfig(const Flowgraph::View::BlockData& block, const std::string& name) {
+    return std::any_of(block.interfaceConfigs.begin(), block.interfaceConfigs.end(),
+                       [&name](const auto& entry) { return entry.name == name; });
+}
+
 }  // namespace
 
 TEST_CASE_METHOD(FlowgraphFixture,
-                 "Audio block connects to an F32 source",
+                 "Audio block takes its sample rate from an F32 source",
                  "[modules][io][audio][block]") {
     if (Registry::ListAvailableModules("audio").empty()) {
         SUCCEED("Audio module is unavailable in this build.");
@@ -53,15 +59,34 @@ TEST_CASE_METHOD(FlowgraphFixture,
     REQUIRE(flowgraph->blockCreate("reader", "file_reader", readerConfig, {}) ==
             Result::SUCCESS);
 
+    TensorMap untaggedInputs;
+    untaggedInputs["buffer"].requested("reader", "signal");
+
+    REQUIRE(flowgraph->blockCreate("audio_untagged", "audio", {}, untaggedInputs) ==
+            Result::SUCCESS);
+    REQUIRE(viewBlock("audio_untagged").state == Block::State::Created);
+    REQUIRE(HasConfig(viewBlock("audio_untagged"), "inSampleRate"));
+
+    TensorMap tagInputs;
+    tagInputs["buffer"].requested("reader", "signal");
+
+    Parser::Map tagConfig;
+    tagConfig["sampleRate"] = std::string("48000");
+    REQUIRE(flowgraph->blockCreate("tag", "signal_attributes", tagConfig, tagInputs) ==
+            Result::SUCCESS);
+
     TensorMap audioInputs;
-    audioInputs["buffer"].requested("reader", "signal");
+    audioInputs["buffer"].requested("tag", "buffer");
 
     REQUIRE(flowgraph->blockCreate("audio_out", "audio", {}, audioInputs) ==
             Result::SUCCESS);
     REQUIRE(viewBlock("audio_out").state ==
             Block::State::Created);
+    REQUIRE_FALSE(HasConfig(viewBlock("audio_out"), "inSampleRate"));
 
     REQUIRE(flowgraph->blockDestroy("audio_out", false) == Result::SUCCESS);
+    REQUIRE(flowgraph->blockDestroy("tag", false) == Result::SUCCESS);
+    REQUIRE(flowgraph->blockDestroy("audio_untagged", false) == Result::SUCCESS);
     REQUIRE(flowgraph->blockDestroy("reader", false) == Result::SUCCESS);
 
     Cleanup(path);
