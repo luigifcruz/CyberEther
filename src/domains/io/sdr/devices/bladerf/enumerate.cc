@@ -31,10 +31,12 @@ std::vector<Device::Info> BladeRf::Enumerate() {
                      "program or missing USB access.");
             continue;
         }
-        const bool second = std::string(list[i].product).find("2.0") != std::string::npos;
+        const std::string product = list[i].product;
+        const bool second = product.find("2.0") != std::string::npos;
         devices.push_back({
             .serial = serial,
             .label = jst::fmt::format("bladeRF ({})", serial.substr(0, 8)),
+            .name = product.empty() ? std::string("bladeRF") : product,
             .biasTee = second,
             .receiveChannels = second ? 2u : 1u,
         });

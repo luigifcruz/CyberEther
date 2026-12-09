@@ -64,7 +64,9 @@ void FlowgraphConfigFieldStack::appendItems(std::vector<Stack::Item>& items) {
         if (fields[i]->isSimple()) {
             std::vector<Sakura::NodeFieldGrid::Item> gridItems;
             do {
-                gridItems.push_back({.child = &fields[i]->component()});
+                for (auto* cell : fields[i]->cells()) {
+                    gridItems.push_back({.child = cell});
+                }
                 ++i;
             } while (i < fields.size() && fields[i]->isSimple());
             if (grids.size() <= gridCount) {

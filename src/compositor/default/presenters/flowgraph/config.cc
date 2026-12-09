@@ -1,22 +1,54 @@
 #include "config.hh"
 
+#include <algorithm>
+#include <optional>
+
 namespace Jetstream {
+
+namespace {
+
+bool StreamReadout(const std::string& name) {
+    return name == "bufferFill" || name == "bufferLoss" || name == "throughput" || name == "sweepSpeed";
+}
+
+}  // namespace
 
 std::vector<FlowgraphMetricConfig> BuildFlowgraphMetrics(
     const std::string& viewId, const Flowgraph::View::BlockData& block) {
+    const auto publishes = [&](const char* name) {
+        return std::any_of(block.metrics.begin(), block.metrics.end(), [&](const auto& metric) {
+            return metric.name == name && Parser::Get<std::string>(metric.format, "visibility") != "internal";
+        });
+    };
+    const bool streaming = publishes("bufferFill") && publishes("bufferLoss");
+
     std::vector<FlowgraphMetricConfig> metrics;
+    std::optional<U64> stream;
     for (const auto& metric : block.metrics) {
         if (Parser::Get<std::string>(metric.format, "visibility") == "internal") {
             continue;
         }
 
-        metrics.push_back({
+        FlowgraphMetricConfig entry{
             .id = jst::fmt::format("{}:metric:{}", viewId, metric.name),
+            .name = metric.name,
             .label = metric.label,
             .help = metric.help,
             .format = metric.format,
             .value = metric.value,
-        });
+        };
+        if (!streaming || !StreamReadout(metric.name)) {
+            metrics.push_back(std::move(entry));
+            continue;
+        }
+        if (!stream) {
+            stream = metrics.size();
+            metrics.push_back({
+                .id = jst::fmt::format("{}:metric:stream", viewId),
+                .format = {{"type", std::string("stream")}},
+            });
+        }
+        metrics[*stream].members.push_back(std::move(entry));
     }
     return metrics;
 }
@@ -47,6 +79,18 @@ std::vector<FlowgraphConfigFieldConfig> BuildFlowgraphConfigFields(
                                                           : Sakura::StatusTone::Error;
                     field.consoleOutput = diagnostic->console;
                     field.consoleVisible = !field.consoleOutput.empty();
+                }
+                break;
+            }
+        } else if (type == "playback" || type == "recording" || type == "audio" || type == "squelch") {
+            const std::string stateType = type + "-state";
+            for (const auto& metric : block.metrics) {
+                if (Parser::Get<std::string>(metric.format, "type") != stateType ||
+                    Parser::Get<std::string>(metric.format, "visibility") != "internal") {
+                    continue;
+                }
+                if (const auto* state = std::any_cast<Parser::Map>(&metric.value)) {
+                    field.liveState = *state;
                 }
                 break;
             }
@@ -130,6 +174,15 @@ std::vector<FlowgraphConfigFieldConfig> BuildFlowgraphDetachedConfigFields(
                                          std::move(patch),
                                          silent,
                                          std::move(onComplete)});
+        };
+        field.onInvoke = [enqueue, flowgraphId, blockName](std::string action,
+                                                           Parser::Map args,
+                                                           Sakura::Callback<void(Result)> onComplete) {
+            enqueue(MailInvokeBlockAction{flowgraphId,
+                                          blockName,
+                                          std::move(action),
+                                          std::move(args),
+                                          std::move(onComplete)});
         };
         field.onError = [enqueue](const Result result, const std::string& message) {
             enqueue(MailNotifyResult{.result = result, .message = message});

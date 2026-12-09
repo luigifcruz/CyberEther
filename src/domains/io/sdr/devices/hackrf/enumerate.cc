@@ -44,6 +44,7 @@ std::vector<Device::Info> HackRf::Enumerate() {
         devices.push_back({
             .serial = serial,
             .label = jst::fmt::format("{} ({})", board ? board : "HackRF", ShortSerial(serial)),
+            .name = board ? board : "HackRF",
         });
     }
     hackrf_device_list_free(list);

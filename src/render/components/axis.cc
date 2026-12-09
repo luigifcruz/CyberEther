@@ -25,6 +25,7 @@ constexpr F32 kTickLabelScale = 0.85f;
 constexpr U64 kMaxVerticalLines = 65;
 constexpr U64 kMaxHorizontalLines = 17;
 constexpr U64 kMaxMinorSubdivisions = 4;
+constexpr F64 kSteppedLineLabelRatio = 1.5;
 
 std::string FormatTickValue(F64 value, const AxisTicks& scale) {
     if (std::abs(value) < scale.step * 1e-9) {
@@ -1076,6 +1077,7 @@ void Axis::Impl::computeYRangeTicks(const F32 availableHeightPx,
     constexpr F64 kMinimumLinePx = 12.0;
     const F64 neededPx = std::max<F64>(minimumSpacingPx, kMinimumLinePx);
     const F64 labelSpacingPx = labelPx + collisionPadding;
+    const F64 steppedLinePx = std::max(kMinimumLinePx, kSteppedLineLabelRatio * labelSpacingPx);
     const U64 maxTicks = maxHorizontalLines - 2;
     const F32 bandBottom = bandLocalY(0, 2);
     const F32 bandTop = bandLocalY(1, 2);
@@ -1093,27 +1095,37 @@ void Axis::Impl::computeYRangeTicks(const F32 availableHeightPx,
     }
     pxPerUnit = std::max(pxPerUnit, 1e-12);
 
-    F64 minimumStep = yRangeStep > 0.0
-        ? std::max(yRangeStep, kMinimumLinePx / pxPerUnit)
-        : neededPx / pxPerUnit;
     std::vector<F64> kept;
     AxisTicks ticks;
-    for (U64 attempt = 0; attempt < 8; attempt++) {
-        ticks = AxisTicks::Compute(yRangeBottom, yRangeTop, minimumStep);
-        kept.clear();
-        F64 lastPx = -std::numeric_limits<F64>::infinity();
-        for (const F64 value : ticks.values) {
-            const F64 px = toPx(value);
-            const F64 lineSpacingPx = yRangeStep > 0.0 ? kMinimumLinePx : neededPx;
-            if (px - lastPx >= lineSpacingPx * (1.0 - 1e-6)) {
-                kept.push_back(value);
-                lastPx = px;
+    const auto select = [&](const F64 lineSpacingPx) {
+        F64 minimumStep = yRangeStep > 0.0 ? std::max(yRangeStep, lineSpacingPx / pxPerUnit)
+                                           : lineSpacingPx / pxPerUnit;
+        for (U64 attempt = 0; attempt < 8; attempt++) {
+            ticks = AxisTicks::Compute(yRangeBottom, yRangeTop, minimumStep);
+            kept.clear();
+            F64 lastPx = -std::numeric_limits<F64>::infinity();
+            for (const F64 value : ticks.values) {
+                const F64 px = toPx(value);
+                if (px - lastPx >= lineSpacingPx * (1.0 - 1e-6)) {
+                    kept.push_back(value);
+                    lastPx = px;
+                }
             }
+            if (kept.size() <= maxTicks) {
+                break;
+            }
+            minimumStep = ticks.step * 1.01;
         }
-        if (kept.size() <= maxTicks) {
-            break;
-        }
-        minimumStep = ticks.step * 1.01;
+    };
+    const auto labeled = [&] {
+        return std::any_of(kept.begin(), kept.end(), [&](const F64 value) {
+            const F64 px = toPx(value);
+            return px >= labelPx * 0.5 && px <= heightPx - labelPx * 0.5;
+        });
+    };
+    select(yRangeStep > 0.0 ? steppedLinePx : neededPx);
+    if (yRangeStep > 0.0 && steppedLinePx > kMinimumLinePx && !labeled()) {
+        select(kMinimumLinePx);
     }
     if (kept.size() > maxTicks) {
         kept.resize(maxTicks);

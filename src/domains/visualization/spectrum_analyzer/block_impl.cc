@@ -173,9 +173,11 @@ Result SpectrumAnalyzerImpl::define() {
                                         Parser::Map{{"label", "3D Waterfall"}, {"value", "waterfall_3d"}},
                                     }}}));
     if (SpectrumAnalyzerHasWaterfall(candidateMode)) {
+        Parser::Map colormapFormat = Render::Colormap::Format();
+        colormapFormat["advanced"] = true;
         JST_CHECK(defineInterfaceConfig("colormap", "Colormap",
                                         "Color palette for the waterfall.",
-                                        Render::Colormap::Format()));
+                                        colormapFormat));
     }
     JST_CHECK(defineInterfaceConfig("rangeMin", "Range Min",
                                     "Minimum displayed amplitude.",
@@ -202,20 +204,21 @@ Result SpectrumAnalyzerImpl::define() {
                                         {{"type", "dropdown"}, {"options", Parser::Sequence{
                                             Parser::Map{{"label", "Log (dB/div)"}, {"value", "log"}},
                                             Parser::Map{{"label", "Compressed"}, {"value", "compressed"}},
-                                        }}}));
+                                        }}, {"advanced", true}}));
         JST_CHECK(defineInterfaceConfig("density", "Spectral Density",
                                         "Enable spectral density behind the trace.",
                                         {{"type", "bool"}}));
         if (candidate()->density) {
             JST_CHECK(defineInterfaceConfig("persistence", "Persistence",
                                             "Number of spectra for the density to fade to half.",
-                                            {{"type", "range"}, {"min", 1.0f}, {"max", 4096.0f}, {"value_type", "uint"}, {"unit", "spectra"}}));
+                                            {{"type", "range"}, {"min", 1.0f}, {"max", 4096.0f}, {"value_type", "uint"}, {"unit", "spectra"},
+                                             {"advanced", true}}));
         }
     }
     if (SpectrumAnalyzerHasWaterfall(candidateMode)) {
         JST_CHECK(defineInterfaceConfig("waterfallHeight", "Waterfall Height",
                                         "Number of spectrum rows retained.",
-                                        {{"type", "uint"}, {"unit", "rows"}}));
+                                        {{"type", "uint"}, {"unit", "rows"}, {"advanced", true}}));
     }
     return Result::SUCCESS;
 }

@@ -178,7 +178,7 @@ struct SpectrumAnalyzer : public Block::Config {
         "## See Also\n"
         "\n"
         "- **Waterfall** draws only the history from a ready spectrum.\n"
-        "- **Spectrum Engine** produces a spectrum for other blocks.\n"
+        "- **Amplitude** and **Range** turn an FFT into a spectrum for other blocks.\n"
         "- **Slice** picks one head from a multi-head Filter."
     );
 };

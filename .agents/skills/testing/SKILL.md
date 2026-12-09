@@ -125,7 +125,7 @@ TEST_CASE_METHOD(FlowgraphFixture,
 - Name configs `sourceConfig`, or after the block (`foldConfig`).
 - Build reconfigure maps as a `Parser::Map`.
 - Separate the create, reconfigure, disconnect and reconnect steps with blank lines.
-- A block test that covers several devices gets them from `Registry::ListAvailableBlockTargets(type)` (as `src/domains/dsp/spectrum_engine/block_tests.cc` does), never from an `#ifdef`-built device list.
+- A block test that covers several devices gets them from `Registry::ListAvailableBlockTargets(type)`, never from an `#ifdef`-built device list.
 
 ### Skipping what is not built
 

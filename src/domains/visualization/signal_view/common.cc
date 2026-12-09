@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <any>
 #include <array>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string_view>
+#include <utility>
 
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -63,6 +65,15 @@ constexpr F32 kMarkerSpanArrowAngleDeg = 30.0f;
 constexpr F32 kMarkerSpanLabelGapPx = 10.0f;
 constexpr F32 kMarkerSpanTagGapPx = 5.0f;
 constexpr F32 kMarkerTableGapPx = 12.0f;
+constexpr F32 kBandFillAlpha = 0.16f;
+constexpr F32 kBandEdgeAlpha = 0.78f;
+constexpr F32 kBandEdgeGrabPx = 7.0f;
+constexpr F32 kBandEdgeGrabShare = 0.25f;
+constexpr F32 kBandEdgeThicknessPx = 2.0f;
+constexpr F32 kBandDragThresholdPx = 2.0f;
+constexpr F32 kBandMinBandwidthRatio = 0.005f;
+constexpr F32 kBandTagClearancePx = 6.0f;
+constexpr F32 kBandMinBandwidthHz = 1.0f;
 
 enum CursorInstance : U64 {
     kCursorLine = 0,
@@ -112,12 +123,27 @@ constexpr U64 ArrowInstance(const U64 span, const U64 arm) {
     return span * kSpanArrows + arm;
 }
 
+enum BandSegment : U64 {
+    kBandFill = 0,
+    kBandLeftEdge,
+    kBandRightEdge,
+    kBandSegments,
+};
+
+constexpr U64 BandInstance(const U64 band, const U64 segment) {
+    return band * kBandSegments + segment;
+}
+
 std::string MarkerElement(const U64 index, const char* suffix) {
     return jst::fmt::format("marker-{}-{}", index, suffix);
 }
 
 std::string SpanElement(const U64 index, const char* suffix) {
     return jst::fmt::format("span-{}-{}", index, suffix);
+}
+
+std::string BandElement(const U64 index, const char* suffix) {
+    return jst::fmt::format("band-{}-{}", index, suffix);
 }
 
 ColorRGBA<F32> GridColor(const SurfaceTheme& theme, bool density) {
@@ -174,6 +200,11 @@ void SignalViewCanvas::reset(const SignalView& config) {
     markerPositions = config.markers;
     updateMarkersFlag = false;
     markerDrag = {};
+    bandCenters = config.bandCenters;
+    bandBandwidth = config.bandBandwidth;
+    updateBandsFlag = false;
+    bandDrag = {};
+    emptyPress = false;
     tagBounds.fill({});
     applyPins(config.pins);
 }
@@ -443,6 +474,52 @@ Result SignalViewCanvas::create(const std::shared_ptr<Render::Window>& window,
         JST_CHECK(window->bind(markerTagText));
     }
 
+    {
+        Render::Components::Shapes::Config cfg;
+        cfg.pixelSize = {
+            2.0f / interaction.viewSize.x,
+            2.0f / interaction.viewSize.y,
+        };
+        cfg.elements["bands"] = {
+            .type = Render::Components::Shapes::Type::RECT,
+            .numberOfInstances = kBandSegments * detail::MaxMarkers,
+            .position = {-2.0f, -2.0f},
+            .size = {0.0f, 0.0f},
+            .cornerRadius = 0.0f,
+        };
+        JST_CHECK(window->build(bandShapes, cfg));
+        JST_CHECK(window->bind(bandShapes));
+
+        std::span<ColorRGBA<F32>> colors;
+        JST_CHECK(bandShapes->getColors("bands", colors));
+        for (U64 i = 0; i < detail::MaxMarkers; ++i) {
+            const auto& base = kMarkerPalette[i];
+            colors[BandInstance(i, kBandFill)] = {base.r, base.g, base.b, kBandFillAlpha};
+            colors[BandInstance(i, kBandLeftEdge)] = {base.r, base.g, base.b, kBandEdgeAlpha};
+            colors[BandInstance(i, kBandRightEdge)] = {base.r, base.g, base.b, kBandEdgeAlpha};
+        }
+        JST_CHECK(bandShapes->updateColors("bands"));
+    }
+
+    {
+        Render::Components::Text::Config cfg;
+        cfg.maxCharacters = 64;
+        cfg.color = {1.0f, 1.0f, 1.0f, 1.0f};
+        cfg.font = window->hasFont("default_mono_bold")
+            ? window->font("default_mono_bold")
+            : window->font("default_mono");
+        for (U64 i = 0; i < detail::MaxMarkers; ++i) {
+            cfg.elements[BandElement(i, "tag")] = {
+                .scale = kLabelScale,
+                .position = {-2.0f, -2.0f},
+                .alignment = {1, 2},
+                .color = kMarkerPalette[i],
+            };
+        }
+        JST_CHECK(window->build(bandTagText, cfg));
+        JST_CHECK(window->bind(bandTagText));
+    }
+
     // Framebuffer texture.
 
     {
@@ -466,9 +543,11 @@ Result SignalViewCanvas::create(const std::shared_ptr<Render::Window>& window,
             context.density->attach(cfg);
         }
         JST_CHECK(axis->surfaceUnderlay(cfg));
+        JST_CHECK(bandShapes->surface(cfg));
         if (lineplot) {
             context.lineplot->attach(cfg);
         }
+        JST_CHECK(bandTagText->surface(cfg));
         JST_CHECK(markerShapes->surface(cfg));
         JST_CHECK(markerSpanShapes->surface(cfg));
         JST_CHECK(markerTagShapes->surface(cfg));
@@ -607,6 +686,12 @@ Result SignalViewCanvas::destroy(const std::shared_ptr<Render::Window>& window) 
     if (markerShapes) {
         JST_CHECK(window->unbind(markerShapes));
     }
+    if (bandTagText) {
+        JST_CHECK(window->unbind(bandTagText));
+    }
+    if (bandShapes) {
+        JST_CHECK(window->unbind(bandShapes));
+    }
     if (text) {
         JST_CHECK(window->unbind(text));
     }
@@ -637,6 +722,7 @@ SurfaceCursor SignalViewCanvas::processInputEvents(std::vector<InputEvent>&& eve
     }
 
     syncMarkers(context, edits);
+    syncBands(context, edits);
 
     std::vector<InputEvent> plotEvents;
     bool keyPanned = false;
@@ -705,6 +791,11 @@ SurfaceCursor SignalViewCanvas::processInputEvents(std::vector<InputEvent>&& eve
                 markerPositions[*markerDrag.index] = context.config.markers[*markerDrag.index];
             }
             markerDrag = {};
+            if (bandDrag.kind != BandHitKind::None) {
+                bandCenters = context.config.bandCenters;
+                bandBandwidth = context.config.bandBandwidth;
+            }
+            bandDrag = {};
             splitter.dragging = false;
             splitter.ratio = splitRatio;
             plotEvents.push_back(event);
@@ -759,10 +850,58 @@ SurfaceCursor SignalViewCanvas::processInputEvents(std::vector<InputEvent>&& eve
                 continue;
             }
         }
+        if (bandDrag.kind != BandHitKind::None && bandDrag.index >= bandCenters.size()) {
+            bandDrag = {};
+        }
+        if (bandDrag.kind != BandHitKind::None) {
+            const bool released = event.type == MouseEventType::Release &&
+                                  event.button == MouseButton::Left;
+            const F32 sampleRate = context.config.bandSampleRate;
+            if ((event.type == MouseEventType::Move || released) && sampleRate > 0.0f) {
+                cursor.inside = true;
+                cursor.position = event.position;
+                const F32 travel = std::abs(event.position.x - bandDrag.origin.x) *
+                                   static_cast<F32>(interaction.viewSize.x);
+                if (bandDrag.moved || travel > kBandDragThresholdPx * interaction.scale) {
+                    bandDrag.moved = true;
+                    const F32 halfRate = sampleRate * 0.5f;
+                    const F32 cursorHz = pointAtX(event.position.x) * halfRate;
+                    if (bandDrag.kind == BandHitKind::Body) {
+                        bandCenters[bandDrag.index] = std::clamp(
+                            cursorHz - bandDrag.offsetHz, -halfRate, halfRate);
+                    } else {
+                        const F32 minimumBandwidth = std::min({std::max(kBandMinBandwidthHz, sampleRate * kBandMinBandwidthRatio),
+                                                               std::max(kBandMinBandwidthHz, context.config.bandBandwidth),
+                                                               sampleRate});
+                        bandBandwidth = std::clamp(
+                            2.0f * std::abs(cursorHz - bandDrag.offsetHz - bandCenters[bandDrag.index]),
+                            minimumBandwidth, sampleRate);
+                    }
+                }
+                if (!released) {
+                    continue;
+                }
+            }
+            if (released || event.type == MouseEventType::Leave) {
+                if (event.type == MouseEventType::Leave) {
+                    cursor.inside = false;
+                }
+                if (bandDrag.moved) {
+                    if (bandDrag.kind == BandHitKind::Body) {
+                        commitBandCenters(context, edits);
+                    } else {
+                        commitBandBandwidth(context, edits);
+                    }
+                }
+                bandDrag = {};
+                continue;
+            }
+        }
         if (event.type == MouseEventType::Click && event.button == MouseButton::Left &&
             !splitter.dragging) {
             cursor.inside = true;
             cursor.position = event.position;
+            const bool previousEmptyPress = std::exchange(emptyPress, false);
             if (const auto tag = tagAt(event.position)) {
                 pinned[*tag] = !pinned[*tag];
                 commitMarkers(context, edits);
@@ -771,6 +910,38 @@ SurfaceCursor SignalViewCanvas::processInputEvents(std::vector<InputEvent>&& eve
             if (const auto hit = markerAt(context, event.position)) {
                 markerDrag = {.index = hit, .origin = event.position};
                 continue;
+            }
+            const BandHit bandHit = bandAt(context, event.position);
+            if (bandHit.kind == BandHitKind::None) {
+                if (event.clicks >= 2 && previousEmptyPress && addBand(context, edits, event.position)) {
+                    continue;
+                }
+                emptyPress = true;
+            }
+            if (bandHit.kind != BandHitKind::None) {
+                const bool canEditCenter = bandHit.kind == BandHitKind::Body &&
+                                           edits.enabled("bandCenters");
+                const bool canEditBandwidth = (bandHit.kind == BandHitKind::LeftEdge ||
+                                               bandHit.kind == BandHitKind::RightEdge) &&
+                                              edits.enabled("bandBandwidth");
+                if (canEditCenter || canEditBandwidth) {
+                    const F32 halfRate = context.config.bandSampleRate * 0.5f;
+                    const F32 cursorHz = pointAtX(event.position.x) * halfRate;
+                    const F32 halfBandwidth = bandBandwidth * 0.5f;
+                    const F32 grabbedHz = bandHit.kind == BandHitKind::LeftEdge
+                        ? bandCenters[bandHit.index] - halfBandwidth
+                        : bandHit.kind == BandHitKind::RightEdge
+                        ? bandCenters[bandHit.index] + halfBandwidth
+                        : bandCenters[bandHit.index];
+                    bandDrag = {
+                        .kind = bandHit.kind,
+                        .index = bandHit.index,
+                        .moved = false,
+                        .offsetHz = cursorHz - grabbedHz,
+                        .origin = event.position,
+                    };
+                    continue;
+                }
             }
         }
         const auto layout = detail::CalculateSignalViewPanels(paddingScale,
@@ -802,16 +973,27 @@ SurfaceCursor SignalViewCanvas::processInputEvents(std::vector<InputEvent>&& eve
     SurfaceCursor shape = SurfaceCursor::Default;
     if (markerDrag.index) {
         shape = SurfaceCursor::ResizeEW;
+    } else if (bandDrag.kind == BandHitKind::LeftEdge || bandDrag.kind == BandHitKind::RightEdge) {
+        shape = SurfaceCursor::ResizeEW;
+    } else if (bandDrag.kind == BandHitKind::Body) {
+        shape = SurfaceCursor::Hand;
     } else if (splitter.dragging) {
         shape = SurfaceCursor::ResizeNS;
     } else if (cursor.inside) {
         const auto layout = detail::CalculateSignalViewPanels(paddingScale,
                                                                interaction.viewSize,
                                                                splitter.ratio);
+        const BandHit hoveredBand = bandAt(context, cursor.position);
         if (tagAt(cursor.position)) {
             shape = SurfaceCursor::Default;
         } else if (markerAt(context, cursor.position)) {
             shape = SurfaceCursor::ResizeEW;
+        } else if ((hoveredBand.kind == BandHitKind::LeftEdge ||
+                    hoveredBand.kind == BandHitKind::RightEdge) &&
+                   edits.enabled("bandBandwidth")) {
+            shape = SurfaceCursor::ResizeEW;
+        } else if (hoveredBand.kind == BandHitKind::Body && edits.enabled("bandCenters")) {
+            shape = SurfaceCursor::Hand;
         } else if (splitter.hovered(cursor.position, layout, interaction.viewSize,
                                     interaction.scale, edits.splitEnabled)) {
             shape = SurfaceCursor::ResizeNS;
@@ -903,11 +1085,18 @@ Result SignalViewCanvas::present(const Context& context) {
     JST_CHECK(updateLabels(context));
     updateOverload(context);
     JST_CHECK(updateMarkers(context));
+    JST_CHECK(updateBands(context));
     JST_CHECK(updateCursor(context));
 
     JST_CHECK(axis->present());
     if (text) {
         JST_CHECK(text->present());
+    }
+    if (bandShapes) {
+        JST_CHECK(bandShapes->present());
+    }
+    if (bandTagText) {
+        JST_CHECK(bandTagText->present());
     }
     if (markerShapes) {
         JST_CHECK(markerShapes->present());
@@ -1889,6 +2078,202 @@ Result SignalViewCanvas::updateMarkers(const Context& context) {
             JST_CHECK(markerText->update(SpanElement(i, "label"), label));
         }
     }
+
+    return Result::SUCCESS;
+}
+
+void SignalViewCanvas::syncBands(const Context& context, const Edits& edits) {
+    if (bandDrag.kind != BandHitKind::None || edits.pending()) {
+        return;
+    }
+    if (updateBandsFlag || edits.enabled("bandCenters")) {
+        bandCenters = context.config.bandCenters;
+    }
+    if (updateBandsFlag || edits.enabled("bandBandwidth")) {
+        bandBandwidth = context.config.bandBandwidth;
+    }
+    updateBandsFlag = false;
+}
+
+SignalViewCanvas::BandHit SignalViewCanvas::bandAt(const Context& context,
+                                                   const Extent2D<F32>& position) const {
+    if (!insidePlot(position) || bandCenters.empty() || bandBandwidth <= 0.0f) {
+        return {};
+    }
+    const F32 sampleRate = context.config.bandSampleRate;
+    if (sampleRate <= 0.0f) {
+        return {};
+    }
+    const F32 halfRate = sampleRate * 0.5f;
+    const F32 halfBandwidth = bandBandwidth * 0.5f;
+    const auto& padding = axis->paddingScale();
+    const F32 toPixelsX = static_cast<F32>(interaction.viewSize.x) * 0.5f;
+    const F32 mouseNdcX = position.x * 2.0f - 1.0f;
+    const F32 edgeGrabLimitPx = kBandEdgeGrabPx * interaction.scale;
+    const U64 count = std::min<U64>(bandCenters.size(), detail::MaxMarkers);
+
+    BandHit nearest;
+    F32 nearestDist = std::numeric_limits<F32>::infinity();
+    for (U64 i = 0; i < count; ++i) {
+        const F32 leftNdc = projectPointX((bandCenters[i] - halfBandwidth) / halfRate);
+        const F32 rightNdc = projectPointX((bandCenters[i] + halfBandwidth) / halfRate);
+        const F32 edgeGrabPx = std::min(edgeGrabLimitPx, std::abs(rightNdc - leftNdc) * toPixelsX * kBandEdgeGrabShare);
+        for (const auto& [ndc, kind] : {std::pair{leftNdc, BandHitKind::LeftEdge},
+                                        std::pair{rightNdc, BandHitKind::RightEdge}}) {
+            const F32 dist = std::abs(mouseNdcX - ndc) * toPixelsX;
+            if (ndc >= -padding.x && ndc <= padding.x && dist <= edgeGrabPx && dist < nearestDist) {
+                nearest = {.kind = kind, .index = i};
+                nearestDist = dist;
+            }
+        }
+    }
+    if (nearest.kind != BandHitKind::None) {
+        return nearest;
+    }
+
+    for (U64 i = 0; i < count; ++i) {
+        const F32 leftNdc = std::clamp(projectPointX((bandCenters[i] - halfBandwidth) / halfRate), -padding.x, padding.x);
+        const F32 rightNdc = std::clamp(projectPointX((bandCenters[i] + halfBandwidth) / halfRate), -padding.x, padding.x);
+        const F32 dist = std::abs(mouseNdcX - projectPointX(bandCenters[i] / halfRate));
+        if (rightNdc > leftNdc && mouseNdcX >= leftNdc && mouseNdcX <= rightNdc && dist < nearestDist) {
+            nearest = {.kind = BandHitKind::Body, .index = i};
+            nearestDist = dist;
+        }
+    }
+
+    return nearest;
+}
+
+void SignalViewCanvas::commitBandCenters(const Context& context, const Edits& edits) {
+    if (!edits.enabled("bandCenters")) {
+        return;
+    }
+    Parser::Map edit;
+    edit["bandCenters"] = bandCenters;
+    if (edits.request(edit) != Result::SUCCESS) {
+        bandCenters = context.config.bandCenters;
+    }
+}
+
+bool SignalViewCanvas::addBand(const Context& context, const Edits& edits, const Extent2D<F32>& position) {
+    const F32 sampleRate = context.config.bandSampleRate;
+    if (!edits.enabled("bandCenters") || !edits.enabled("bandCount") || bandCenters.size() >= detail::MaxMarkers ||
+        !insidePlot(position) || sampleRate <= 0.0f) {
+        return false;
+    }
+    const F32 halfRate = sampleRate * 0.5f;
+    bandCenters.push_back(std::clamp(pointAtX(position.x) * halfRate, -halfRate, halfRate));
+    Parser::Map edit;
+    edit["bandCenters"] = bandCenters;
+    edit["bandCount"] = static_cast<U64>(bandCenters.size());
+    if (edits.request(edit) != Result::SUCCESS) {
+        bandCenters = context.config.bandCenters;
+    }
+    return true;
+}
+
+void SignalViewCanvas::commitBandBandwidth(const Context& context, const Edits& edits) {
+    if (!edits.enabled("bandBandwidth")) {
+        return;
+    }
+    Parser::Map edit;
+    edit["bandBandwidth"] = bandBandwidth;
+    if (edits.request(edit) != Result::SUCCESS) {
+        bandBandwidth = context.config.bandBandwidth;
+    }
+}
+
+Result SignalViewCanvas::updateBands(const Context& context) {
+    if (!bandShapes) {
+        return Result::SUCCESS;
+    }
+
+    JST_CHECK(bandShapes->updatePixelSize({
+        2.0f / interaction.viewSize.x,
+        2.0f / interaction.viewSize.y,
+    }));
+
+    std::span<Extent2D<F32>> positions;
+    JST_CHECK(bandShapes->getPositions("bands", positions));
+    std::span<Extent2D<F32>> sizes;
+    JST_CHECK(bandShapes->getSizes("bands", sizes));
+    for (U64 i = 0; i < kBandSegments * detail::MaxMarkers; ++i) {
+        positions[i] = {-2.0f, -2.0f};
+        sizes[i] = {0.0f, 0.0f};
+    }
+
+    if (bandTagText) {
+        JST_CHECK(bandTagText->updatePixelSize(pixelSize));
+        for (U64 i = 0; i < detail::MaxMarkers; ++i) {
+            auto element = bandTagText->get(BandElement(i, "tag"));
+            element.position = {-2.0f, -2.0f};
+            element.fill = " ";
+            JST_CHECK(bandTagText->update(BandElement(i, "tag"), element));
+        }
+    }
+
+    const F32 sampleRate = context.config.bandSampleRate;
+    if (sampleRate <= 0.0f || bandCenters.empty() || bandBandwidth <= 0.0f) {
+        JST_CHECK(bandShapes->updatePositions("bands"));
+        JST_CHECK(bandShapes->updateSizes("bands"));
+        return Result::SUCCESS;
+    }
+
+    const auto& padding = axis->paddingScale();
+    const F32 toPixelsX = static_cast<F32>(interaction.viewSize.x) * 0.5f;
+    const F32 toPixelsY = static_cast<F32>(interaction.viewSize.y) * 0.5f;
+    const F32 scale = interaction.scale;
+    const F32 halfRate = sampleRate * 0.5f;
+    const F32 halfBandwidth = bandBandwidth * 0.5f;
+    const F32 heightPx = padding.y * 2.0f * toPixelsY;
+    const U64 count = std::min<U64>(bandCenters.size(), detail::MaxMarkers);
+
+    for (U64 i = 0; i < count; ++i) {
+        const F32 rawLeft = projectPointX((bandCenters[i] - halfBandwidth) / halfRate);
+        const F32 rawRight = projectPointX((bandCenters[i] + halfBandwidth) / halfRate);
+        const F32 left = std::clamp(rawLeft, -padding.x, padding.x);
+        const F32 right = std::clamp(rawRight, -padding.x, padding.x);
+        if (right <= left) {
+            continue;
+        }
+
+        const F32 centerX = 0.5f * (left + right);
+        const F32 widthPx = (right - left) * toPixelsX;
+        positions[BandInstance(i, kBandFill)] = {centerX, 0.0f};
+        sizes[BandInstance(i, kBandFill)] = {widthPx, heightPx};
+
+        if (rawLeft >= -padding.x && rawLeft <= padding.x) {
+            positions[BandInstance(i, kBandLeftEdge)] = {rawLeft, 0.0f};
+            sizes[BandInstance(i, kBandLeftEdge)] = {kBandEdgeThicknessPx * scale, heightPx};
+        }
+        if (rawRight >= -padding.x && rawRight <= padding.x) {
+            positions[BandInstance(i, kBandRightEdge)] = {rawRight, 0.0f};
+            sizes[BandInstance(i, kBandRightEdge)] = {kBandEdgeThicknessPx * scale, heightPx};
+        }
+
+        if (bandTagText) {
+            auto element = bandTagText->get(BandElement(i, "tag"));
+            const F32 bottomTickClearance = axis->getConfig().majorTickLengthPx + kBandTagClearancePx;
+            element.position = {centerX, -padding.y + bottomTickClearance * pixelSize.y};
+            if (bandDrag.kind != BandHitKind::None && bandDrag.index == i) {
+                if (bandDrag.kind == BandHitKind::Body) {
+                    const F64 hz = bandCenters[i];
+                    element.fill = jst::fmt::format("H{} {}{}",
+                                                    i + 1,
+                                                    hz < 0.0 ? "-" : "+",
+                                                    detail::FormatFrequencySpan(hz));
+                } else {
+                    element.fill = jst::fmt::format("BW {}", detail::FormatFrequencySpan(bandBandwidth));
+                }
+            } else {
+                element.fill = jst::fmt::format("H{}", i + 1);
+            }
+            JST_CHECK(bandTagText->update(BandElement(i, "tag"), element));
+        }
+    }
+
+    JST_CHECK(bandShapes->updatePositions("bands"));
+    JST_CHECK(bandShapes->updateSizes("bands"));
 
     return Result::SUCCESS;
 }

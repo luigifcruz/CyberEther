@@ -69,7 +69,7 @@ struct Amplitude : public Block::Config {
         "## See Also\n"
         "\n"
         "- Spectra to convert usually come from an **FFT**.\n"
-        "- **Spectrum Engine** windows, transforms, and scales in one block.\n"
+        "- **Spectrum Analyzer** windows, transforms, and scales in one block.\n"
         "- **Range** maps decibels onto 0 to 1 for a Waterfall.\n"
         "- **Signal Axes** marks the axes it needs."
     );

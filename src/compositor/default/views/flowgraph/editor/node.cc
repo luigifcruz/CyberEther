@@ -2,6 +2,12 @@
 
 namespace Jetstream {
 
+namespace {
+
+constexpr F32 kMetricsTrailingGap = 4.0f;
+
+}  // namespace
+
 FlowgraphTooltipRows FlowgraphTensorLayoutRows(const Tensor& tensor) {
     return {
         {"Device", jst::fmt::format("{}", tensor.device())},
@@ -513,7 +519,7 @@ void FlowgraphNode::updateContent(const BlockData& block, bool isBusy, bool conf
             items.push_back({.child = &metric->component()});
         }
         if (!metrics.empty()) {
-            items.back().trailingGap = Stack::Spacing;
+            items.back().trailingGap = kMetricsTrailingGap;
         }
 
         if (!configHidden) {

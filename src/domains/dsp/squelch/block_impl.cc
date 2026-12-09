@@ -13,7 +13,6 @@ struct SquelchImpl : public Block::Impl, public DynamicConfig<Blocks::Squelch> {
 
   protected:
     std::shared_ptr<Modules::Squelch> moduleConfig = std::make_shared<Modules::Squelch>();
-    Modules::SquelchImpl* moduleImpl = nullptr;
 };
 
 Result SquelchImpl::configure() {
@@ -26,34 +25,26 @@ Result SquelchImpl::define() {
     JST_CHECK(defineInterfaceInput("signal", "Input", "Signal to be gated by squelch."));
     JST_CHECK(defineInterfaceOutput("signal", "Output", "Input signal passed through while squelch is open."));
 
-    JST_CHECK(defineInterfaceMetric("state",
-                                    "Squelch",
-                                    "Whether the squelch is currently open or closed.",
-                                    {{"type", "label"}},
-        [this]() -> std::any {
-            if (!moduleImpl) {
-                return std::string("Closed");
-            }
-
-            return std::string(moduleImpl->getPassing() ? "Open" : "Closed");
-        }));
-
-    JST_CHECK(defineInterfaceMetric("amplitude",
-                                    "Signal Level",
-                                    "How strong the incoming signal is right now.",
-                                    {{"type", "label"}},
-        [this]() -> std::any {
-            if (!moduleImpl) {
-                return std::string("0.000");
-            }
-
-            return jst::fmt::format("{:.2f}", moduleImpl->getAmplitude());
-        }));
-
     JST_CHECK(defineInterfaceConfig("threshold",
-                                    "Threshold",
+                                    "Squelch",
                                     "Minimum signal level needed to open the squelch.",
-                                    {{"type", "float"}, {"precision", 3}}));
+                                    {{"type", "squelch"}}));
+
+    JST_CHECK(defineInterfaceMetric("squelchState",
+                                    "Squelch State",
+                                    "Whether the squelch is open and how strong the incoming signal is.",
+                                    {{"type", "squelch-state"}, {"visibility", "internal"}},
+        [this]() -> std::any {
+            Parser::Map state;
+            const auto module = moduleHandle("squelch");
+            const auto* impl = module ? module->getImpl<Modules::SquelchImpl>() : nullptr;
+            if (!impl) {
+                return state;
+            }
+            state["open"] = impl->getPassing();
+            state["level"] = impl->getAmplitude();
+            return state;
+        }));
 
     return Result::SUCCESS;
 }
@@ -63,8 +54,6 @@ Result SquelchImpl::create() {
         {"signal", inputs().at("signal")}
     }));
     JST_CHECK(moduleExposeOutput("signal", {"squelch", "signal"}));
-
-    moduleImpl = moduleHandle("squelch")->getImpl<Modules::SquelchImpl>();
 
     return Result::SUCCESS;
 }

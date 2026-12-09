@@ -23,9 +23,10 @@ void FlowgraphConfigFieldInstance::update(FlowgraphConfigFieldConfig config) {
     std::vector<std::shared_ptr<void>> replaced;
     if (nextKind != builtKind || config.id != builtId) {
         replaced = {std::move(dropdown), std::move(floatField), std::move(intField), std::move(uintField),
-                    std::move(vectorField), std::move(vectorInline), std::move(path), std::move(boolField),
-                    std::move(range), std::move(tensor), std::move(markdown), std::move(code),
-                    std::move(pythonConsole), std::move(multiline), std::move(text)};
+                    std::move(vectorField), std::move(vectorInline), std::move(path), std::move(playback),
+                    std::move(recording), std::move(audio), std::move(squelch), std::move(tuner), std::move(device),
+                    std::move(channel), std::move(boolField), std::move(range), std::move(tensor), std::move(markdown),
+                    std::move(code), std::move(pythonConsole), std::move(multiline), std::move(text)};
         reset();
         builtId = config.id;
         builtKind = nextKind;
@@ -68,6 +69,27 @@ void FlowgraphConfigFieldInstance::update(FlowgraphConfigFieldConfig config) {
             break;
         case Kind::Path:
             result = ensure(path).update(std::move(config));
+            break;
+        case Kind::Playback:
+            result = ensure(playback).update(std::move(config));
+            break;
+        case Kind::Recording:
+            result = ensure(recording).update(std::move(config));
+            break;
+        case Kind::Audio:
+            result = ensure(audio).update(std::move(config));
+            break;
+        case Kind::Squelch:
+            result = ensure(squelch).update(std::move(config));
+            break;
+        case Kind::Tuner:
+            result = ensure(tuner).update(std::move(config));
+            break;
+        case Kind::Device:
+            result = ensure(device).update(std::move(config));
+            break;
+        case Kind::Channel:
+            result = ensure(channel).update(std::move(config));
             break;
         case Kind::Bool:
             result = ensure(boolField).update(std::move(config));
@@ -131,12 +153,20 @@ bool FlowgraphConfigFieldInstance::isSimple() const {
         case Kind::Bool:
         case Kind::Range:
         case Kind::Text:
+        case Kind::Vector:
         case Kind::VectorInline:
         case Kind::Path:
             return true;
         default:
             return false;
     }
+}
+
+std::vector<Sakura::Component*> FlowgraphConfigFieldInstance::cells() {
+    if (!failed && kind == Kind::Vector && vectorField) {
+        return vectorField->cells();
+    }
+    return {&component()};
 }
 
 Sakura::Component& FlowgraphConfigFieldInstance::component() {
@@ -152,12 +182,24 @@ Sakura::Component& FlowgraphConfigFieldInstance::component() {
             return intField ? intField->component() : unknownFrame;
         case Kind::UInt:
             return uintField ? uintField->component() : unknownFrame;
-        case Kind::Vector:
-            return vectorField ? vectorField->component() : unknownFrame;
         case Kind::VectorInline:
             return vectorInline ? vectorInline->component() : unknownFrame;
         case Kind::Path:
             return path ? path->component() : unknownFrame;
+        case Kind::Playback:
+            return playback ? playback->component() : unknownFrame;
+        case Kind::Recording:
+            return recording ? recording->component() : unknownFrame;
+        case Kind::Audio:
+            return audio ? audio->component() : unknownFrame;
+        case Kind::Squelch:
+            return squelch ? squelch->component() : unknownFrame;
+        case Kind::Tuner:
+            return tuner ? tuner->component() : unknownFrame;
+        case Kind::Device:
+            return device ? device->component() : unknownFrame;
+        case Kind::Channel:
+            return channel ? channel->component() : unknownFrame;
         case Kind::Bool:
             return boolField ? boolField->component() : unknownFrame;
         case Kind::Range:
@@ -175,6 +217,7 @@ Sakura::Component& FlowgraphConfigFieldInstance::component() {
             return multiline ? multiline->component() : unknownFrame;
         case Kind::Text:
             return text ? text->component() : unknownFrame;
+        case Kind::Vector:
         case Kind::Unknown:
             return unknownFrame;
     }
@@ -191,6 +234,13 @@ FlowgraphConfigFieldInstance::Kind FlowgraphConfigFieldInstance::ParseKind(const
         {"vector-inline", Kind::VectorInline},
         {"filepicker", Kind::Path},
         {"filesave", Kind::Path},
+        {"playback", Kind::Playback},
+        {"recording", Kind::Recording},
+        {"audio", Kind::Audio},
+        {"squelch", Kind::Squelch},
+        {"tuner", Kind::Tuner},
+        {"device", Kind::Device},
+        {"channel", Kind::Channel},
         {"bool", Kind::Bool},
         {"range", Kind::Range},
         {"tensor-config", Kind::Tensor},
@@ -213,6 +263,13 @@ void FlowgraphConfigFieldInstance::reset() {
     vectorField.reset();
     vectorInline.reset();
     path.reset();
+    playback.reset();
+    recording.reset();
+    audio.reset();
+    squelch.reset();
+    tuner.reset();
+    device.reset();
+    channel.reset();
     boolField.reset();
     range.reset();
     tensor.reset();

@@ -59,7 +59,7 @@ TEST_CASE("Fold - 1D CF32 Uniform", "[modules][fold][cf32]") {
                            impl.runtime, impl.provider);
 
             Modules::Fold config;
-            config.offset = 0;
+            config.offsets = {0};
             config.size = 4;
 
             ctx.setConfig(config);
@@ -77,12 +77,9 @@ TEST_CASE("Fold - 1D CF32 Uniform", "[modules][fold][cf32]") {
             ctx.setInput("buffer", input);
 
             REQUIRE(ctx.start() == Result::SUCCESS);
-            REQUIRE(input.setAttribute(
-                "channelOffsets", std::vector<U64>{0}) == Result::SUCCESS);
             REQUIRE(ctx.compute() == Result::SUCCESS);
 
             auto& out = ctx.output("buffer");
-            REQUIRE_FALSE(out.hasAttribute("channelOffsets"));
 
             // Decimation factor = 16 / 4 = 4.
             // Each output element accumulates 4 inputs of 1.0,
@@ -108,7 +105,7 @@ TEST_CASE("Fold - 1D F32 Ramp", "[modules][fold][f32]") {
                            impl.runtime, impl.provider);
 
             Modules::Fold config;
-            config.offset = 0;
+            config.offsets = {0};
             config.size = 4;
 
             ctx.setConfig(config);
@@ -236,7 +233,7 @@ TEST_CASE("Fold - 1D F32 With Offset", "[modules][fold][offset]") {
                            impl.runtime, impl.provider);
 
             Modules::Fold config;
-            config.offset = 2;
+            config.offsets = {2};
             config.size = 4;
 
             ctx.setConfig(config);
@@ -294,7 +291,7 @@ TEST_CASE("Fold - 2D F32 Heads Use Channel Offsets", "[modules][fold][heads]") {
                            impl.runtime, impl.provider);
 
             Modules::Fold config;
-            config.offset = 0;
+            config.offsets = {0, 2};
             config.size = 4;
 
             ctx.setConfig(config);
@@ -306,8 +303,6 @@ TEST_CASE("Fold - 2D F32 Heads Use Channel Offsets", "[modules][fold][heads]") {
                                   {2, 8}) == Result::SUCCESS);
             REQUIRE(input.setAttribute("sampleAxis", Index{1}) == Result::SUCCESS);
             REQUIRE(input.setAttribute("channelAxis", Index{0}) == Result::SUCCESS);
-            REQUIRE(input.setAttribute(
-                "channelOffsets", std::vector<U64>{0, 2}) == Result::SUCCESS);
             for (U64 i = 0; i < 8; ++i) {
                 input.at<F32>(0, i) = static_cast<F32>(i);
                 input.at<F32>(1, i) = static_cast<F32>(10 + i);
@@ -324,7 +319,6 @@ TEST_CASE("Fold - 2D F32 Heads Use Channel Offsets", "[modules][fold][heads]") {
             REQUIRE(std::any_cast<Index>(out.attribute("sampleAxis")) == Index{1});
             REQUIRE(std::any_cast<Index>(out.attribute("channelAxis")) == Index{0});
             REQUIRE_FALSE(out.hasAttribute("batchAxis"));
-            REQUIRE_FALSE(out.hasAttribute("channelOffsets"));
 
             // Decimation factor = 8 / 4 = 2 on the sample axis.
             for (U64 i = 0; i < 4; ++i) {
@@ -562,7 +556,7 @@ TEST_CASE("Fold - Validation rejects invalid size and offset",
             RequireFoldValidationError(impl, config, input);
 
             config.size = 4;
-            config.offset = 9;
+            config.offsets = {9};
             RequireFoldValidationError(impl, config, input);
         }
     }

@@ -66,7 +66,8 @@ nlohmann::json DropdownOptionsJson(const Parser::Map& format) {
         return nullptr;
     }
 
-    if (!json.is_object() || json.value("type", std::string{}) != "dropdown") {
+    const auto type = json.is_object() ? json.value("type", std::string{}) : std::string{};
+    if (type != "dropdown" && type != "device" && type != "channel") {
         return nullptr;
     }
 

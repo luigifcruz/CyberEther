@@ -742,6 +742,30 @@ Result FlowgraphActions::handle(const MailReconfigureBlock& msg) {
     return Result::SUCCESS;
 }
 
+Result FlowgraphActions::handle(const MailInvokeBlockAction& msg) {
+    if (!state.flowgraph.items.contains(msg.flowgraph)) {
+        if (msg.onComplete) {
+            msg.onComplete(Result::ERROR);
+        }
+        JST_ERROR("[COMPOSITOR_IMPL_DEFAULT] Failed to invoke block action because flowgraph was not found.");
+        return Result::SUCCESS;
+    }
+
+    auto flowgraph = state.flowgraph.items[msg.flowgraph];
+    auto blockId = msg.blockId;
+    auto action = msg.action;
+    auto args = msg.args;
+
+    callbacks.enqueueCommandWithCompletion(
+        [flowgraph, blockId, action, args]() -> Result {
+            return flowgraph->blockInvoke(blockId, action, args);
+        },
+        true,
+        msg.onComplete);
+
+    return Result::SUCCESS;
+}
+
 Result FlowgraphActions::handle(const MailCopyBlock& msg) {
     if (!state.flowgraph.items.contains(msg.flowgraph)) {
         JST_ERROR("Failed to copy blocks because flowgraph was not found.");
