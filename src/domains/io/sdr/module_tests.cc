@@ -2456,7 +2456,7 @@ TEST_CASE_METHOD(ScriptedFlowgraph,
     };
     const auto format = field();
     REQUIRE(Parser::Get<std::string>(format, "type") == "dropdown");
-    REQUIRE_FALSE(format.contains("advanced"));
+    REQUIRE(Parser::Get<bool>(format, "advanced"));
     const auto options = Parser::Get<std::vector<Parser::Map>>(format, "options");
     REQUIRE(Parser::Get<std::string>(options.front(), "label") == "Auto");
     REQUIRE(Parser::Get<std::string>(options.front(), "value") == "0");
@@ -2489,7 +2489,7 @@ TEST_CASE_METHOD(ScriptedFlowgraph,
                                     [](const auto& item) { return item.name == "sampleFormat"; });
     REQUIRE(entry != view.interfaceConfigs.end());
     REQUIRE(Parser::Get<std::string>(entry->format, "type") == "dropdown");
-    REQUIRE_FALSE(entry->format.contains("advanced"));
+    REQUIRE(Parser::Get<bool>(entry->format, "advanced"));
     const auto options = Parser::Get<std::vector<Parser::Map>>(entry->format, "options");
     REQUIRE(options.size() == 2);
     REQUIRE(Parser::Get<std::string>(options[0], "value") == "CF32");
@@ -2572,10 +2572,13 @@ TEST_CASE_METHOD(ScriptedFlowgraph,
         REQUIRE(field != view.interfaceConfigs.end());
         return Parser::Get<std::vector<Parser::Map>>(field->format, "options");
     };
-    REQUIRE(options() == std::vector<Parser::Map>{
-        {{"label", "None"}, {"value", ""}},
-        {{"label", "Scripted Radio"}, {"value", Selector}},
-    });
+    const auto listed = options();
+    REQUIRE(listed.size() == 2);
+    REQUIRE(listed.front() == Parser::Map{{"label", "None"}, {"value", ""}});
+    REQUIRE(Parser::Get<std::string>(listed.back(), "label") == "Scripted Radio");
+    REQUIRE(Parser::Get<std::string>(listed.back(), "value") == Selector);
+    REQUIRE(Parser::Get<std::string>(listed.back(), "name") == "Scripted Radio");
+    REQUIRE(Parser::Get<std::string>(listed.back(), "driverLabel") == "scripted");
 
     REQUIRE(flowgraph->blockReconfigure("radio", {{"deviceString", Selector}}) == Result::SUCCESS);
     REQUIRE(viewBlock("radio").state == Block::State::Created);
@@ -2591,7 +2594,10 @@ TEST_CASE_METHOD(ScriptedFlowgraph,
     block = viewBlock("radio");
     REQUIRE(block.state == Block::State::Incomplete);
     REQUIRE(block.diagnostic.find("not connected") != std::string::npos);
-    REQUIRE(options().back() == Parser::Map{{"label", "Configured device"}, {"value", Selector}});
+    const auto configured = options().back();
+    REQUIRE(Parser::Get<std::string>(configured, "label") == "Configured device");
+    REQUIRE(Parser::Get<std::string>(configured, "value") == Selector);
+    REQUIRE(Parser::Get<bool>(configured, "missing"));
     REQUIRE(Parser::Get<std::string>(block.config, "deviceString") == Selector);
 
     REQUIRE(flowgraph->blockReconfigure("radio", {{"deviceString", ""}}) == Result::SUCCESS);

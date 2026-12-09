@@ -407,6 +407,27 @@ Result Block::Impl::defineInterfaceMetric(const std::string& key,
     return Result::SUCCESS;
 }
 
+Result Block::Impl::defineInterfaceAction(const std::string& key,
+                                          const std::string& label,
+                                          const std::string& help,
+                                          const Parser::Map& format,
+                                          std::function<Result(const Parser::Map&)> action) {
+    JST_CHECK(Interface::ValidateActionFormat(format));
+    if (!action) {
+        JST_ERROR("[BLOCK] Action '{}' has no handler.", key);
+        return Result::ERROR;
+    }
+    for (const auto& entry : _interface->impl->actions) {
+        if (entry.first == key) {
+            JST_ERROR("[BLOCK] Action '{}' already exists", key);
+            return Result::ERROR;
+        }
+    }
+    _interface->impl->actions.push_back({key, {label, format, help}});
+    _interface->impl->handlers.emplace(key, std::move(action));
+    return Result::SUCCESS;
+}
+
 Result Block::Impl::defineModuleTiming() {
     for (const auto& name : _moduleOrder) {
         const auto& module = _modules.at(name).module;

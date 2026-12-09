@@ -78,6 +78,7 @@ struct FlowgraphActions {
     Result handle(const MailConnectBlock& msg);
     Result handle(const MailDisconnectBlock& msg);
     Result handle(const MailReconfigureBlock& msg);
+    Result handle(const MailInvokeBlockAction& msg);
     Result handle(const MailCopyBlock& msg);
     Result handle(const MailPasteBlock& msg);
     Result handle(const MailDuplicateBlock& msg);

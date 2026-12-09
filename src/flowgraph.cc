@@ -2,6 +2,7 @@
 #include "flowgraph_document.hh"
 #include "jetstream/block_context.hh"
 #include "jetstream/detail/block_impl.hh"
+#include "jetstream/detail/block_interface_impl.hh"
 #include "jetstream/detail/module_impl.hh"
 #include "jetstream/detail/flowgraph_impl.hh"
 #include "jetstream/logger.hh"
@@ -1332,6 +1333,35 @@ Result Flowgraph::blockConfig(const std::string name, Parser::Map& config) const
     JST_CHECK(impl->blocks.at(name)->config(config));
 
     return Result::SUCCESS;
+}
+
+Result Flowgraph::blockInvoke(const std::string name, const std::string& action, const Parser::Map& args) {
+    std::lock_guard<std::recursive_mutex> mutationLock(impl->mutationMutex);
+
+    std::shared_ptr<Block::Interface> interface;
+    {
+        std::lock_guard<std::recursive_mutex> lock(impl->blockMutex);
+        if (!impl->blocks.contains(name)) {
+            JST_ERROR("[FLOWGRAPH] Cannot run '{}' on block '{}' because the block doesn't exist.", action, name);
+            return Result::ERROR;
+        }
+        const auto& block = impl->blocks.at(name);
+        if (block->state() != Block::State::Created || block->frozen()) {
+            JST_ERROR("[FLOWGRAPH] Cannot run '{}' on block '{}' because the block is not running.", action, name);
+            return Result::ERROR;
+        }
+        interface = block->interface();
+    }
+
+    if (interface) {
+        const auto& handlers = interface->impl->handlers;
+        if (const auto handler = handlers.find(action); handler != handlers.end()) {
+            return handler->second(args);
+        }
+    }
+
+    JST_ERROR("[FLOWGRAPH] Block '{}' has no action '{}'.", name, action);
+    return Result::ERROR;
 }
 
 Result Flowgraph::blockSetErroredFromModules(const std::unordered_set<std::string>& moduleNames) {

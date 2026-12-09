@@ -176,6 +176,36 @@ TEST_CASE("Components measure to finite sizes within the available space", "[cor
     subjects.push_back(Make<Sakura::NodeFloatInput>("stepped node float input", {.value = 1.0f, .step = 0.1f}));
     subjects.push_back(Make<Sakura::NodeBoolInput>("node bool input", {.value = true}));
     subjects.push_back(Make<Sakura::NodeCombo>("node combo", {.options = {"Alpha", "Beta"}, .value = "Alpha"}));
+    subjects.push_back(Make<Sakura::NodePlayback>("node playback", {
+        .playing = true,
+        .loop = true,
+        .loaded = true,
+        .position = 0.5f,
+        .startPosition = 0.1f,
+        .endPosition = 0.9f,
+        .fileSize = 1000 * sizeof(CF32),
+        .currentBytes = 500 * sizeof(CF32),
+        .sampleRate = 100.0f,
+        .sampleSize = sizeof(CF32),
+    }));
+    subjects.push_back(Make<Sakura::NodeTuner>("node tuner", {.value = 96.9e6, .step = 1.0e6}));
+    subjects.push_back(Make<Sakura::NodeChannelPicker>("node channel picker", {
+        .options = {"Input 0", "Input 1", "Input 2"},
+        .selected = 1,
+    }));
+    subjects.push_back(Make<Sakura::NodeStreamScope>("node stream scope", {
+        .history = {{.fill = 0.1f}, {.fill = 0.6f, .colorKey = "progress_warning"}},
+        .samples = 2,
+        .threshold = 0.5f,
+        .caption = "Buffer",
+        .fill = {.text = "60%"},
+        .rate = {.text = "16.0 MB/s"},
+        .loss = {.label = "Loss", .text = "0.0%"},
+    }));
+    subjects.push_back(Make<Sakura::NodeDevicePicker>("node device picker", {
+        .options = {{.title = "Radio", .tags = {"Driver", "S/N 0001", "1 CH"}}},
+        .selected = 0,
+    }));
     subjects.push_back(Make<Sakura::NodeInputRow>("node input row", {
         .shape = "[8]",
         .axes = "0",

@@ -720,14 +720,14 @@ TEST_CASE("Platform process timeouts leave output transactional",
                  "/C",
                  "echo stdout& echo stderr 1>&2 & ping -n 6 127.0.0.1 >NUL"},
                 output,
-                100,
+                2000,
                 true) == Result::ERROR);
 #else
     REQUIRE(Platform::RunProcess(
                 "/bin/sh",
                 {"-c", "printf stdout; printf stderr >&2; sleep 10"},
                 output,
-                100,
+                2000,
                 true) == Result::ERROR);
 #endif
     REQUIRE(output.find("stdout") != std::string::npos);

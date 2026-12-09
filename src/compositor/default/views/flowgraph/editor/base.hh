@@ -74,6 +74,7 @@ struct FlowgraphEditor {
         Sakura::Callback<void(const std::string&, const std::string&, const std::string&, const std::string&)> onConnectBlock;
         Sakura::Callback<void(const std::string&, const std::string&)> onDisconnectBlock;
         Sakura::Callback<void(const std::string&, Parser::Map, bool, Sakura::Callback<void(Result)>)> onReconfigureBlock;
+        Sakura::Callback<void(const std::string&, std::string, Parser::Map, Sakura::Callback<void(Result)>)> onInvokeBlockAction;
         Sakura::Callback<void(Result, std::string)> onConfigError;
         Sakura::Callback<void(bool, std::vector<std::string>, Sakura::Callback<void(std::string)>)> onBrowseConfigPath;
         Sakura::Callback<void(const std::string&)> onOpenUrl;

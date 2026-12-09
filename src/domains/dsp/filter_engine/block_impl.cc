@@ -522,15 +522,8 @@ Result FilterEngineImpl::create() {
     // Optional fold for resampling.
 
     auto ifftInput = product;
-    if (resample && multiHead) {
-        JST_CHECK(product.tensor.setAttribute(
-            "channelOffsets", resamplerOffsets));
-    } else {
-        JST_CHECK(product.tensor.removeAttribute("channelOffsets"));
-    }
-
     if (resample) {
-        foldConfig->offset = multiHead ? 0 : resamplerOffsets.front();
+        foldConfig->offsets = resamplerOffsets;
         foldConfig->size = resamplerSize;
 
         JST_CHECK(moduleCreate("fold", foldConfig, {
@@ -566,26 +559,11 @@ Result FilterEngineImpl::create() {
     }));
 
     auto normalizedOutput = moduleGetOutput({"normalize", "product"});
-    if (!applyPhaseCorrection || !multiHead) {
-        JST_CHECK(normalizedOutput.tensor.removeAttribute(
-            "channelPhaseIncrements"));
-    }
     if (applyPhaseCorrection) {
-        if (multiHead) {
-            std::vector<F64> channelPhaseIncrements(resamplerOffsets.size());
-            for (U64 head = 0; head < resamplerOffsets.size(); ++head) {
-                channelPhaseIncrements[head] = std::remainder(
-                    2.0 * JST_PI * static_cast<F64>(resamplerOffsets[head]) *
-                        static_cast<F64>(signalSize) /
-                        static_cast<F64>(candidatePlan->convolutionSize),
-                    2.0 * JST_PI);
-            }
-            JST_CHECK(normalizedOutput.tensor.setAttribute(
-                "channelPhaseIncrements", channelPhaseIncrements));
-            phaseCorrectionConfig->phaseIncrement = 0.0;
-        } else {
-            phaseCorrectionConfig->phaseIncrement = std::remainder(
-                2.0 * JST_PI * static_cast<F64>(resamplerOffsets.front()) *
+        phaseCorrectionConfig->phaseIncrements.resize(resamplerOffsets.size());
+        for (U64 head = 0; head < resamplerOffsets.size(); ++head) {
+            phaseCorrectionConfig->phaseIncrements[head] = std::remainder(
+                2.0 * JST_PI * static_cast<F64>(resamplerOffsets[head]) *
                     static_cast<F64>(signalSize) /
                     static_cast<F64>(candidatePlan->convolutionSize),
                 2.0 * JST_PI);

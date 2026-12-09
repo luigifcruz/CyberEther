@@ -3,5 +3,6 @@ src_lst += files([
     'error.cc',
     'label.cc',
     'progressbar.cc',
+    'stream.cc',
     'table.cc',
 ])

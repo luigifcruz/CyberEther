@@ -25,6 +25,7 @@ std::vector<Device::Info> LimeSdr::Enumerate() {
             .serial = board.serial,
             .label = jst::fmt::format("{} ({})", board.name.empty() ? "LimeSDR" : board.name,
                                       board.serial),
+            .name = board.name.empty() ? "LimeSDR" : board.name,
             .biasTee = false,
             .receiveChannels = board.addr.starts_with(FtdiAddressPrefix) ? 1u : 2u,
         });

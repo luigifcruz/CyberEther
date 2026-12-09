@@ -89,7 +89,6 @@ struct Range : public Block::Config {
         "## See Also\n"
         "\n"
         "- **Amplitude** turns samples into the dB levels it rescales.\n"
-        "- **Spectrum Engine** rescales its own output with Enable Scale.\n"
         "- **Waterfall** colors values from 0 to 1."
     );
 };

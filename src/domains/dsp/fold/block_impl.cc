@@ -16,7 +16,7 @@ struct FoldImpl : public Block::Impl, public DynamicConfig<Blocks::Fold> {
 };
 
 Result FoldImpl::configure() {
-    foldConfig->offset = offset;
+    foldConfig->offsets = {offset};
     foldConfig->size = size;
 
     return Result::SUCCESS;

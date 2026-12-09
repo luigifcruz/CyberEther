@@ -107,7 +107,7 @@ struct Fft : public Block::Config {
         "\n"
         "## See Also\n"
         "\n"
-        "- **Spectrum Engine** adds windowing and scaling for displays.\n"
+        "- **Spectrum Analyzer** adds windowing and scaling for displays.\n"
         "- **Invert** centers DC when placed before it.\n"
         "- **Amplitude** turns the bins into decibels.\n"
         "- **Cast** converts integer samples to F32 or CF32."

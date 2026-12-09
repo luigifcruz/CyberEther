@@ -75,6 +75,11 @@ struct JETSTREAM_API Block::Impl {
                                  const std::string& help,
                                  const Parser::Map& format,
                                  std::function<std::any()> metric);
+    Result defineInterfaceAction(const std::string& key,
+                                 const std::string& label,
+                                 const std::string& help,
+                                 const Parser::Map& format,
+                                 std::function<Result(const Parser::Map&)> action);
 
     // Components
 

@@ -40,8 +40,13 @@ Result FlowgraphConfigVectorField::update(Config config) {
     return Result::SUCCESS;
 }
 
-Sakura::Component& FlowgraphConfigVectorField::component() {
-    return grid;
+std::vector<Sakura::Component*> FlowgraphConfigVectorField::cells() {
+    std::vector<Sakura::Component*> result;
+    result.reserve(frames.size());
+    for (const auto& frame : frames) {
+        result.push_back(frame.get());
+    }
+    return result;
 }
 
 template<typename T>
@@ -112,7 +117,6 @@ void FlowgraphConfigVectorField::updateChildren() {
     }
 
     help.update(config.id, config.help);
-    std::vector<Sakura::NodeFieldGrid::Item> items;
     for (U64 i = 0; i < count; ++i) {
         Sakura::Component* content = nullptr;
         if (valueType == "float") {
@@ -127,10 +131,6 @@ void FlowgraphConfigVectorField::updateChildren() {
             .label = entryLabel(i),
             .tooltip = help.overlay(),
             .content = content,
-        });
-        items.push_back({
-            .child = frames[i].get(),
-            .fullWidth = true,
         });
     }
 
@@ -199,11 +199,6 @@ void FlowgraphConfigVectorField::updateChildren() {
             });
         }
     }
-
-    grid.update({
-        .id = config.id + "Grid",
-        .items = std::move(items),
-    });
 }
 
 }  // namespace Jetstream

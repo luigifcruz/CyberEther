@@ -50,6 +50,8 @@ Result FileWriterImplNativeCpu::computeSubmit() {
         return Result::SUCCESS;
     }
 
+    publishSignalShape();
+
     const auto& input = inputs().at("buffer").tensor;
     const U64 bytesToWrite = input.sizeBytes();
 
@@ -87,6 +89,7 @@ Result FileWriterImplNativeCpu::computeSubmit() {
 
     const U64 actualBytesWritten = static_cast<U64>(committedBytes);
     bytesWritten.publish(bytesWritten.get() + actualBytesWritten);
+    dataBytes.publish(dataBytes.get() + actualBytesWritten);
     if (actualBytesWritten > 0) {
         updateThroughput(actualBytesWritten);
     }

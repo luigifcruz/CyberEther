@@ -80,6 +80,11 @@ inline SyntheticFaultState& syntheticFaultState() {
     return state;
 }
 
+inline std::vector<Parser::Map>& syntheticActionCalls() {
+    static std::vector<Parser::Map> calls;
+    return calls;
+}
+
 struct SimpleMetaFixture {
     U64 order = 0;
     std::string label;
@@ -405,6 +410,14 @@ struct SyntheticSourceBlock : Block::Impl,
             "signal", "Output", "Synthetic output tensor."));
         JST_CHECK(defineInterfaceConfig(
             "bufferSize", "Buffer Size", "Output tensor size.", {{"type", "int"}}));
+        JST_CHECK(defineInterfaceAction("record", "Record", "Records its arguments.", {{"type", "hidden"}},
+            [](const Parser::Map& args) -> Result {
+                if (args.contains("fail")) {
+                    return Result::ERROR;
+                }
+                syntheticActionCalls().push_back(args);
+                return Result::SUCCESS;
+            }));
         return defineInterfaceConfig("value", "Value", "Output tensor value.", {{"type", "float"}});
     }
 

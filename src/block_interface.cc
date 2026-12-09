@@ -28,8 +28,8 @@ Result Block::Interface::ValidateFormat(const Parser::Map& format, const bool me
     }
     static const std::set<std::string> controls{
         "bool", "int", "uint", "float", "range", "dropdown", "text", "multiline",
-        "vector", "vector-inline", "filepicker", "filesave", "tensor-config", "markdown", "python",
-        "python-console", "samurai",
+        "vector", "vector-inline", "filepicker", "filesave", "playback", "recording", "audio", "squelch", "tuner", "device", "channel", "tensor-config",
+        "markdown", "python", "python-console", "samurai",
     };
     if ((!metric && !controls.contains(type)) ||
         (metric && visibility != "internal" && type != "label" && type != "progressbar" && type != "table")) {
@@ -162,8 +162,9 @@ Result Block::Interface::ValidateFormat(const Parser::Map& format, const bool me
             return invalid("'extensions' must be a sequence of strings.");
         }
     }
-    if (type == "dropdown") {
-        if (const auto error = optionsError("a dropdown"); !error.empty()) {
+    if (type == "dropdown" || type == "device" || type == "channel") {
+        const char* control = type == "device" ? "a device picker" : (type == "channel" ? "a channel picker" : "a dropdown");
+        if (const auto error = optionsError(control); !error.empty()) {
             return invalid(error);
         }
     }
@@ -173,6 +174,21 @@ Result Block::Interface::ValidateFormat(const Parser::Map& format, const bool me
         }
     }
 
+    return Result::SUCCESS;
+}
+
+Result Block::Interface::ValidateActionFormat(const Parser::Map& format) {
+    std::string type;
+    if (!format.contains("type") || Parser::Deserialize(format, "type", type) != Result::SUCCESS || type != "hidden") {
+        JST_ERROR("[INTERFACE] Invalid action format: 'type' must be hidden.");
+        return Result::ERROR;
+    }
+    for (const auto& [key, value] : format) {
+        if (!Parser::Equal(value, value)) {
+            JST_ERROR("[INTERFACE] Invalid action format: property '{}' cannot be compared reliably.", key);
+            return Result::ERROR;
+        }
+    }
     return Result::SUCCESS;
 }
 
@@ -198,6 +214,10 @@ const Block::Interface::EntryList& Block::Interface::outputs() const {
 
 const Block::Interface::EntryList& Block::Interface::metrics() const {
     return impl->metrics;
+}
+
+const Block::Interface::ActionList& Block::Interface::actions() const {
+    return impl->actions;
 }
 
 }  // namespace Jetstream

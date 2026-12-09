@@ -19,6 +19,7 @@ std::vector<Device::Info> AirspyHf::Enumerate() {
         devices.push_back({
             .serial = serial,
             .label = jst::fmt::format("Airspy HF+ ({})", serial),
+            .name = "Airspy HF+",
             .biasTee = false,
         });
     }

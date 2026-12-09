@@ -148,6 +148,30 @@ Result FilterTapsImpl::create() {
 
     // Attach filter parameters as tensor attributes so downstream
     // blocks (e.g. FilterEngine) can read them.
+    attachMetadata();
+
+    return Result::SUCCESS;
+}
+
+Result FilterTapsImpl::destroy() {
+    return Result::SUCCESS;
+}
+
+Result FilterTapsImpl::reconfigure() {
+    const auto& config = *candidate();
+    if (config.taps != taps || config.center.size() != center.size()) {
+        return Result::RECREATE;
+    }
+
+    sampleRate = config.sampleRate;
+    bandwidth = config.bandwidth;
+    center = config.center;
+    attachMetadata();
+
+    return Result::SUCCESS;
+}
+
+void FilterTapsImpl::attachMetadata() {
     coeffs.setAttribute("sampleRate", validatedSampleRateMetadata);
     coeffs.setAttribute("bandwidth", validatedBandwidthMetadata);
     if (validatedCenterMetadata.size() == 1) {
@@ -155,12 +179,6 @@ Result FilterTapsImpl::create() {
     } else {
         coeffs.setAttribute("center", validatedCenterMetadata);
     }
-
-    return Result::SUCCESS;
-}
-
-Result FilterTapsImpl::destroy() {
-    return Result::SUCCESS;
 }
 
 }  // namespace Jetstream::Modules

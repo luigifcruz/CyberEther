@@ -8,6 +8,7 @@
 #include "../context.hh"
 #include "../metrics.hh"
 #include "../detail/access.hh"
+#include "../detail/helpers.hh"
 #include "../detail/popup_layer.hh"
 #include "../detail/text_metrics.hh"
 
@@ -41,6 +42,7 @@ struct DropdownBody : public Component {
         bool operator==(const Metrics&) const = default;
     };
 
+    Box shadow;
     Box panel;
     Box highlights;
     Label texts;
@@ -66,7 +68,7 @@ struct DropdownBody : public Component {
     F32 stride = 0.0f;
 
     DropdownBody() {
-        setClipsChildren(true);
+        addChild(shadow);
         addChild(panel);
         addChild(highlights);
         addChild(texts);
@@ -126,6 +128,16 @@ struct DropdownBody : public Component {
         const Rect bounds = {outer.x + marginX, outer.y + marginY,
                              std::max(0.0f, outer.width - 2.0f * marginX), std::max(0.0f, outer.height - 2.0f * marginY)};
 
+        const F32 softness = Px(ctx, kDropdownShadowSoftness);
+        shadow.update({
+            .instances = {{.rect = Inflate({outer.x, outer.y + Px(ctx, kDropdownShadowDrop), outer.width, outer.height}, softness),
+                           .visible = !outer.empty(),
+                           .backgroundColor = ctx.color(kFloatingShadow)}},
+            .cornerRadius = metrics.panelRounding * unit,
+            .softness = softness,
+            .capacity = 1,
+        });
+        layoutChild(ctx, shadow, outer);
         panel.update({
             .instances = {{.rect = outer, .visible = !outer.empty(), .backgroundColor = ctx.color("popup_bg")}},
             .cornerRadius = metrics.panelRounding * unit,
