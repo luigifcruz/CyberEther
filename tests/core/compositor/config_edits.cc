@@ -265,3 +265,45 @@ TEST_CASE("Inline and detached config copies share one draft until the committed
     drafts.refresh(now);
     CHECK(state.flowgraph.configDrafts.empty());
 }
+
+TEST_CASE("Samurai inline and detached config copies share one draft",
+          "[core][compositor][config][draft][samurai]") {
+    DefaultCompositorState state;
+    DefaultCompositorCallbacks callbacks;
+    std::vector<Mail> messages;
+    callbacks.enqueueMail = [&](Mail&& mail) { messages.push_back(std::move(mail)); };
+    ConfigDraftActions drafts(state.flowgraph);
+    auto now = ConfigDraftActions::Clock::now();
+
+    Flowgraph::View::BlockData block;
+    block.config = {{"code", std::string("(kernel a (workgroup 64 1 1))")}};
+    block.interfaceConfigs.push_back({.name = "code", .format = {{"type", std::string("samurai")}}});
+    state.flowgraph.blocks["graph"].push_back({"kernel_block", block});
+
+    const auto buildInline = [&] {
+        auto fields = BuildFlowgraphConfigFields("node", state.flowgraph.blocks["graph"].front().data);
+        ApplyConfigDrafts(fields, callbacks.enqueueMail, state.flowgraph, "graph", "kernel_block");
+        REQUIRE(fields.size() == 1);
+        return fields[0];
+    };
+    const auto buildDetached = [&] {
+        auto fields = BuildFlowgraphDetachedConfigFields(callbacks.enqueueMail,
+                                                         state.flowgraph,
+                                                         "graph",
+                                                         "kernel_block",
+                                                         "detached",
+                                                         state.flowgraph.blocks["graph"].front().data);
+        REQUIRE(fields.size() == 1);
+        return fields[0];
+    };
+
+    const auto inlineField = buildInline();
+    REQUIRE(inlineField.onDraft);
+    inlineField.onDraft(std::string("(kernel b (workgroup 64 1 1))"), "(kernel a (workgroup 64 1 1))");
+    for (const auto& mail : messages) {
+        REQUIRE(drafts.handle(mail.get<MailSetConfigDraft>()) == Result::SUCCESS);
+    }
+    drafts.refresh(now);
+    CHECK(buildInline().draft == "(kernel b (workgroup 64 1 1))");
+    CHECK(buildDetached().draft == "(kernel b (workgroup 64 1 1))");
+}

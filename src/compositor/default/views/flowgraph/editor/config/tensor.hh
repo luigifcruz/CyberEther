@@ -51,6 +51,7 @@ struct FlowgraphConfigTensorField {
     Parser::Map parsedFormat;
     std::string source;
     U64 entryIndex = 0;
+    bool showDevice = true;
     std::vector<TensorSpec> tensorSpecs;
     Sakura::NodeInputRow row;
     FlowgraphFieldTooltip help;

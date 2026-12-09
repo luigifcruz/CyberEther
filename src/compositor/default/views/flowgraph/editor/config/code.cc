@@ -1,15 +1,15 @@
-#include "python.hh"
+#include "code.hh"
 
 namespace Jetstream {
 
-FlowgraphNodeHeightSpec FlowgraphConfigPythonField::heightSpec() const {
+FlowgraphNodeHeightSpec FlowgraphConfigCodeField::heightSpec() const {
     return {
         .policy = FlowgraphNodeHeightPolicy::FillRemaining,
         .minimum = 120.0f,
     };
 }
 
-Result FlowgraphConfigPythonField::update(Config config) {
+Result FlowgraphConfigCodeField::update(Config config) {
     this->config = std::move(config);
     std::string nextValue;
     JST_CHECK(Parser::Deserialize(this->config.values, this->config.name, nextValue));
@@ -33,7 +33,9 @@ Result FlowgraphConfigPythonField::update(Config config) {
         .statusTone = dirty ? Sakura::StatusTone::Info : this->config.statusTone,
         .consoleVisible = this->config.consoleVisible,
         .maxAutoHeightWindowRatio = 0.65f,
-        .language = Sakura::CodeEditor::Language::Python,
+        .language = Parser::Get<std::string>(this->config.format, "type") == "samurai"
+                        ? Sakura::CodeEditor::Language::Samurai
+                        : Sakura::CodeEditor::Language::Python,
         .lineNumbers = true,
         .lineWrapping = false,
         .fontSize = 15.0f,
@@ -54,10 +56,11 @@ Result FlowgraphConfigPythonField::update(Config config) {
         },
         .onContentOverflow = this->config.onContentOverflow,
     });
+
     return Result::SUCCESS;
 }
 
-Sakura::Component& FlowgraphConfigPythonField::component() {
+Sakura::Component& FlowgraphConfigCodeField::component() {
     return frame;
 }
 

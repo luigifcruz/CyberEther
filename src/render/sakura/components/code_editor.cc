@@ -44,6 +44,8 @@ TextEditor::Language ToEditorLanguage(CodeEditor::Language language) {
             return TextEditor::Language::Markdown;
         case CodeEditor::Language::Yaml:
             return TextEditor::Language::Yaml;
+        case CodeEditor::Language::Samurai:
+            return TextEditor::Language::Samurai;
         case CodeEditor::Language::Plain:
             return TextEditor::Language::Plain;
         default:
