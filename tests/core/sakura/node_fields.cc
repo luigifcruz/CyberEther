@@ -3008,6 +3008,40 @@ TEST_CASE("Node tuner buttons, well and step underline scale with the pixel rati
     }
 }
 
+TEST_CASE("Node tuners give up the unit before the step buttons as they narrow", kTags) {
+    const Scene scene;
+    Sakura::NodeTuner tuner;
+    tuner.update({.id = "tuner", .value = 88.9e6, .step = 1.0e6});
+    Host host(tuner);
+    const auto place = [&](const F32 width) {
+        host.place(scene.ctx, {0.0f, 0.0f, width, 57.0f});
+        const auto boxes = ChildrenOf<Sakura::Box>(tuner);
+        const auto labels = ChildrenOf<Sakura::Label>(tuner);
+        const auto unit = std::find_if(labels.begin(), labels.end(), [](const Sakura::Label* label) {
+            return label->config().instances.size() == 1 && label->config().instances[0].str == "MHz";
+        });
+        REQUIRE(unit != labels.end());
+        return std::tuple{boxes[1]->config().instances[0].visible, (*unit)->config().instances[0].visible,
+                          boxes[2]->config().instances[0].rect};
+    };
+
+    const auto [wideButtons, wideUnit, wideWell] = place(320.0f);
+    CHECK(wideButtons);
+    CHECK(wideUnit);
+    CHECK(wideWell.x == 40.0f);
+
+    const auto [narrowButtons, narrowUnit, narrowWell] = place(80.0f);
+    CHECK_FALSE(narrowButtons);
+    CHECK_FALSE(narrowUnit);
+    CHECK(narrowWell.x == 6.0f);
+
+    for (F32 width = 320.0f; width >= 80.0f; width -= 5.0f) {
+        CAPTURE(width);
+        const auto [buttons, unit, well] = place(width);
+        CHECK((buttons || !unit));
+    }
+}
+
 TEST_CASE("Node device picker wells and row lists scale with the pixel ratio", kTags) {
     const Scene scene;
     for (const F32 scale : {1.0f, 2.0f}) {
@@ -3112,6 +3146,56 @@ TEST_CASE("Node stream scopes keep their well and readout row heights at every p
         REQUIRE(separator != boxes.end());
         CHECK((*separator)->config().instances[1].rect.y == 46.0f * scale);
     }
+}
+
+TEST_CASE("Node stream scopes stack readouts that do not fit one row and drop readouts that do not fit at all", kTags) {
+    const Scene scene;
+    auto config = StreamScopeConfig();
+    config.rate = {.label = "BW", .text = "12.3 MB/s (82%)"};
+    Sakura::NodeStreamScope scope;
+    scope.update(config);
+    Host host(scope);
+    CHECK(host.measureOf(scene.ctx, {600.0f, kInfinite}).y == 74.0f);
+    CHECK(host.measureOf(scene.ctx, {200.0f, kInfinite}).y == 102.0f);
+    CHECK(host.measureOf(scene.ctx, {40.0f, kInfinite}).y == 46.0f);
+
+    host.place(scene.ctx, {0.0f, 0.0f, 200.0f, 102.0f});
+    const auto labels = ChildrenOf<Sakura::Label>(scope);
+    const auto texts = std::find_if(labels.begin(), labels.end(), [](const Sakura::Label* label) {
+        return label->config().instances.size() == 2 && label->config().instances[0].str == "12.3 MB/s (82%)";
+    });
+    REQUIRE(texts != labels.end());
+    CHECK((*texts)->config().instances[0].rect.y < (*texts)->config().instances[1].rect.y);
+    CHECK((*texts)->config().instances[1].str == "0.0%");
+}
+
+TEST_CASE("Node stream scopes fall back to the compact rate before stacking readouts", kTags) {
+    const Scene scene;
+    auto config = StreamScopeConfig();
+    config.rate = {.label = "BW", .text = "12.3 / 16.0 MB/s", .compact = "12.3 MB/s"};
+    Sakura::NodeStreamScope scope;
+    scope.update(config);
+    Host host(scope);
+    const auto singleRowRate = [&](const F32 width) -> std::string {
+        const F32 height = host.measureOf(scene.ctx, {width, kInfinite}).y;
+        host.place(scene.ctx, {0.0f, 0.0f, width, height});
+        if (height != 74.0f) {
+            return {};
+        }
+        for (const auto* label : ChildrenOf<Sakura::Label>(scope)) {
+            const auto& instances = label->config().instances;
+            if (instances.size() == 2 && instances[1].str == "0.0%") {
+                return instances[0].str;
+            }
+        }
+        return {};
+    };
+    CHECK(singleRowRate(600.0f) == "12.3 / 16.0 MB/s");
+    bool compact = false;
+    for (F32 width = 600.0f; width >= 100.0f; width -= 5.0f) {
+        compact = compact || singleRowRate(width) == "12.3 MB/s";
+    }
+    CHECK(compact);
 }
 
 TEST_CASE("Node combos at a pixel ratio of two hit test a doubled frame and open a doubled dropdown", kTags) {

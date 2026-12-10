@@ -48,6 +48,24 @@ constexpr F32 kLossValuePadX = 16.0f;
 }  // namespace
 
 struct NodeStreamScope::Impl {
+    struct Plan {
+        F32 gutterWidth = 0.0f;
+        F32 labelWidth = 0.0f;
+        F32 lossWidth = 0.0f;
+        bool stacked = false;
+        bool rate = false;
+        bool loss = false;
+        bool rateCompact = false;
+        bool lossCompact = false;
+
+        U64 rows() const {
+            if (stacked) {
+                return (rate ? 1 : 0) + (loss ? 1 : 0);
+            }
+            return rate || loss ? 1 : 0;
+        }
+    };
+
     Config config;
     Box panel;
     Box bars;
@@ -65,6 +83,70 @@ struct NodeStreamScope::Impl {
     Rect rateRect;
     Rect lossRect;
     Pointer pointer;
+
+    Plan plan(const Context& ctx, const F32 available) {
+        metrics.setWindow(ctx.render);
+        const F32 width = std::floor(available);
+        const F32 fontSize = Px(ctx, NodeFontOf(ctx));
+        const F32 textSize = std::round(fontSize * kTextScale);
+        const F32 labelSize = std::round(fontSize * kLabelScale);
+        const F32 hairline = Hairline(ctx);
+        const F32 readoutPad = std::round(Px(ctx, kReadoutPadX));
+        const F32 gutterText = std::max(metrics.measure(Typography::MonoFont, kWidestFill, fontSize),
+                                        metrics.measure(Typography::DisplayFont, config.caption, labelSize));
+
+        Plan plan;
+        plan.gutterWidth = std::min(width, std::round(gutterText + 2.0f * std::round(Px(ctx, kGutterPadX))));
+        const auto fits = [&](const Readout& readout, const std::string& text, const F32 cellWidth) {
+            if (readout.label.empty()) {
+                return metrics.measure(Typography::MonoFont, text, textSize) + 2.0f * readoutPad <= cellWidth;
+            }
+            const F32 labelText = metrics.measure(Typography::DisplayFont, readout.label, labelSize);
+            const F32 valueText = metrics.measure(Typography::MonoFont, text, textSize);
+            return labelText + readoutPad <= plan.labelWidth &&
+                   valueText + 2.0f * readoutPad <= cellWidth - plan.labelWidth - hairline;
+        };
+        const auto pick = [&](const Readout& readout, const F32 cellWidth, bool& compact) {
+            compact = false;
+            if (fits(readout, readout.text, cellWidth)) {
+                return true;
+            }
+            compact = !readout.compact.empty() && fits(readout, readout.compact, cellWidth);
+            return compact;
+        };
+
+        const bool hasRate = !config.rate.text.empty();
+        const bool hasLoss = !config.loss.text.empty();
+        if (hasRate && hasLoss) {
+            plan.labelWidth = std::max(0.0f, std::min(plan.gutterWidth, width * kLabelColumnShare));
+            const F32 lossValueWidth = std::max(metrics.measure(Typography::MonoFont, kWidestLoss, textSize),
+                                                metrics.measure(Typography::MonoFont, config.loss.text, textSize));
+            plan.lossWidth = std::round(plan.labelWidth + hairline + lossValueWidth +
+                                        2.0f * std::round(Px(ctx, kLossValuePadX)));
+            if (width - plan.lossWidth >= plan.labelWidth && pick(config.rate, width - plan.lossWidth, plan.rateCompact) &&
+                pick(config.loss, plan.lossWidth, plan.lossCompact)) {
+                plan.rate = true;
+                plan.loss = true;
+                return plan;
+            }
+            plan.stacked = true;
+        }
+        F32 labelsWidth = 0.0f;
+        for (const auto* readout : {&config.rate, &config.loss}) {
+            if (!readout->text.empty() && !readout->label.empty()) {
+                labelsWidth = std::max(labelsWidth, metrics.measure(Typography::DisplayFont, readout->label, labelSize));
+            }
+        }
+        for (const F32 labelWidth : {plan.gutterWidth, std::ceil(labelsWidth + readoutPad)}) {
+            plan.labelWidth = std::max(0.0f, labelWidth);
+            plan.rate = hasRate && pick(config.rate, width, plan.rateCompact);
+            plan.loss = hasLoss && pick(config.loss, width, plan.lossCompact);
+            if (plan.rate == hasRate && plan.loss == hasLoss) {
+                break;
+            }
+        }
+        return plan;
+    }
 };
 
 NodeStreamScope::NodeStreamScope() {
@@ -86,8 +168,8 @@ void NodeStreamScope::update(Config config) {
 }
 
 Extent2D<F32> NodeStreamScope::measure(const Context& ctx, Extent2D<F32> available) {
-    const bool readouts = !impl->config.rate.text.empty() || !impl->config.loss.text.empty();
-    const F32 height = std::round(Px(ctx, kScopeHeight)) + (readouts ? std::round(Px(ctx, kReadoutHeight)) : 0.0f);
+    const U64 rows = impl->plan(ctx, available.x).rows();
+    const F32 height = std::round(Px(ctx, kScopeHeight)) + static_cast<F32>(rows) * std::round(Px(ctx, kReadoutHeight));
     return {FillLength(available.x), FitLength(height, available.y)};
 }
 
@@ -95,7 +177,7 @@ void NodeStreamScope::layout(const Context& ctx) {
     const auto& config = impl->config;
     const Rect bounds = frame();
     const bool visible = !bounds.empty();
-    impl->metrics.setWindow(ctx.render);
+    const auto plan = impl->plan(ctx, bounds.width);
 
     const F32 rounding = Px(ctx, kFrameRounding);
     const F32 borderWidth = Px(ctx, 1.0f);
@@ -122,10 +204,7 @@ void NodeStreamScope::layout(const Context& ctx) {
         .strokeFringe = true,
     });
 
-    const F32 gutterPad = std::round(Px(ctx, kGutterPadX));
-    const F32 gutterText = std::max(impl->metrics.measure(Typography::MonoFont, kWidestFill, fontSize),
-                                    impl->metrics.measure(Typography::DisplayFont, config.caption, labelSize));
-    const F32 gutterRight = std::min(well.right(), std::round(well.x + gutterText + 2.0f * gutterPad));
+    const F32 gutterRight = std::min(well.right(), well.x + plan.gutterWidth);
     const F32 captionGap = std::round(Px(ctx, kCaptionGap));
     const F32 blockTop = std::round(well.y + (well.height - fontSize - captionGap - labelSize) * 0.5f);
     impl->fill.update({
@@ -249,28 +328,51 @@ void NodeStreamScope::layout(const Context& ctx) {
 
     const Rect row = {card.x, well.bottom(), card.width, std::max(0.0f, card.bottom() - well.bottom())};
     const bool rowVisible = visible && !row.empty();
-    const bool hasRate = !config.rate.text.empty();
-    const bool hasLoss = !config.loss.text.empty();
-    const F32 labelWidth = std::max(0.0f, std::min(gutterRight - card.x, row.width * kLabelColumnShare));
+    const F32 labelWidth = plan.labelWidth;
     const F32 readoutPad = std::round(Px(ctx, kReadoutPadX));
-    const F32 lossValueWidth = std::max(impl->metrics.measure(Typography::MonoFont, kWidestLoss, textSize),
-                                        impl->metrics.measure(Typography::MonoFont, config.loss.text, textSize));
-    const F32 lossWidth = std::round(labelWidth + hairline + lossValueWidth + 2.0f * std::round(Px(ctx, kLossValuePadX)));
-    const F32 split = hasRate && hasLoss ? std::max(row.x + labelWidth, row.right() - lossWidth)
-                                         : (hasRate ? row.right() : row.x);
-    const Rect rateRect = {row.x, row.y, split - row.x, row.height};
-    const Rect lossRect = {split, row.y, row.right() - split, row.height};
+    Rect rateRect;
+    Rect lossRect;
+    if (plan.stacked) {
+        const F32 rowHeight = plan.rows() > 0 ? row.height / static_cast<F32>(plan.rows()) : 0.0f;
+        F32 y = row.y;
+        for (const auto& [shown, rect] : {std::pair{plan.rate, &rateRect}, std::pair{plan.loss, &lossRect}}) {
+            if (shown) {
+                *rect = {row.x, y, row.width, rowHeight};
+                y += rowHeight;
+            }
+        }
+    } else if (plan.rate && plan.loss) {
+        const F32 split = std::max(row.x + labelWidth, row.right() - plan.lossWidth);
+        rateRect = {row.x, row.y, split - row.x, row.height};
+        lossRect = {split, row.y, row.right() - split, row.height};
+    } else if (plan.rate) {
+        rateRect = row;
+    } else if (plan.loss) {
+        lossRect = row;
+    }
     impl->rateRect = Intersect(rateRect, Intersect(bounds, clip()));
     impl->lossRect = Intersect(lossRect, Intersect(bounds, clip()));
-    if (hasRate || hasLoss) {
+    const bool extendGutter = plan.rows() > 0 && labelWidth >= plan.gutterWidth;
+    if (extendGutter) {
         dividers.front().rect = Snap({gutterRight, card.y, hairline, card.height});
-        dividers.push_back({.rect = Snap({row.x, row.y, row.width, hairline}),
-                            .visible = rowVisible,
-                            .backgroundColor = ctx.color("button_outline")});
     }
-    if (hasRate && hasLoss) {
-        for (const F32 x : {split, split + labelWidth}) {
-            dividers.push_back({.rect = Snap({x, row.y, hairline, row.height}),
+    for (const auto& [shown, rect] : {std::pair{plan.rate, rateRect}, std::pair{plan.loss, lossRect}}) {
+        if (!shown) {
+            continue;
+        }
+        if (plan.stacked || rect.x <= row.x) {
+            dividers.push_back({.rect = Snap({row.x, rect.y, row.width, hairline}),
+                                .visible = rowVisible,
+                                .backgroundColor = ctx.color("button_outline")});
+        }
+        const bool leading = rect.x <= row.x;
+        if (!leading) {
+            dividers.push_back({.rect = Snap({rect.x, rect.y, hairline, rect.height}),
+                                .visible = rowVisible,
+                                .backgroundColor = ctx.color("button_outline")});
+        }
+        if (labelWidth > 0.0f && !(leading && extendGutter)) {
+            dividers.push_back({.rect = Snap({rect.x + labelWidth, rect.y, hairline, rect.height}),
                                 .visible = rowVisible,
                                 .backgroundColor = ctx.color("button_outline")});
         }
@@ -278,31 +380,43 @@ void NodeStreamScope::layout(const Context& ctx) {
     impl->divider.update({
         .instances = std::move(dividers),
         .clip = card,
-        .capacity = 4,
+        .capacity = 5,
     });
 
     std::vector<Box::Instance> tones;
     std::vector<Label::Instance> labels;
     std::vector<Label::Instance> texts;
     const U8 bottomCorners = Box::BottomLeft | Box::BottomRight;
-    const U8 rateCorners = hasLoss ? Box::BottomLeft : bottomCorners;
-    const U8 lossCorners = hasRate ? Box::BottomRight : bottomCorners;
-    for (const auto& [readout, rect, corners] : {std::tuple{&config.rate, rateRect, rateCorners},
-                                                 std::tuple{&config.loss, lossRect, lossCorners}}) {
+    const auto cornersOf = [&](const Rect& rect) -> U8 {
+        if (rect.bottom() < row.bottom()) {
+            return 0;
+        }
+        U8 corners = 0;
+        if (rect.x <= row.x) {
+            corners |= Box::BottomLeft;
+        }
+        if (rect.right() >= row.right()) {
+            corners |= Box::BottomRight;
+        }
+        return corners & bottomCorners;
+    };
+    for (const auto& [shown, readout, rect, compact] : {std::tuple{plan.rate, &config.rate, rateRect, plan.rateCompact},
+                                                        std::tuple{plan.loss, &config.loss, lossRect, plan.lossCompact}}) {
+        if (!shown) {
+            continue;
+        }
         const Rect cell = Snap({rect.x, rect.y + hairline, rect.width, std::max(0.0f, rect.height - hairline)});
-        if (!readout->text.empty() && !readout->colorKey.empty()) {
+        if (!readout->colorKey.empty()) {
             const F32 left = cell.x <= card.x ? borderWidth : 0.0f;
             const F32 right = cell.right() >= card.right() ? borderWidth : 0.0f;
+            const U8 corners = cornersOf(rect);
             tones.push_back({
                 .rect = {cell.x + left, cell.y, std::max(0.0f, cell.width - left - right),
-                         std::max(0.0f, cell.height - borderWidth)},
+                         std::max(0.0f, cell.height - (corners ? borderWidth : 0.0f))},
                 .visible = rowVisible,
                 .backgroundColor = WithAlpha(ctx.color(readout->colorKey), kToneFillAlpha),
                 .corners = corners,
             });
-        }
-        if (readout->text.empty()) {
-            continue;
         }
         const F32 lead = readout->label.empty() ? 0.0f : labelWidth + hairline;
         if (lead > 0.0f) {
@@ -318,7 +432,7 @@ void NodeStreamScope::layout(const Context& ctx) {
         const Rect value = {cell.x + lead, cell.y, std::max(0.0f, cell.width - lead), cell.height};
         texts.push_back({
             .rect = value,
-            .str = impl->metrics.ellipsize(Typography::MonoFont, readout->text, textSize,
+            .str = impl->metrics.ellipsize(Typography::MonoFont, compact ? readout->compact : readout->text, textSize,
                                            std::max(0.0f, value.width - 2.0f * readoutPad)),
             .visible = rowVisible && !value.empty(),
             .color = textColor(readout->textColorKey),

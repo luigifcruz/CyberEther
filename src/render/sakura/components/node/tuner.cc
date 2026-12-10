@@ -37,6 +37,7 @@ constexpr F32 kCellHeightScale = 1.2f;
 constexpr F64 kStepTolerance = 1e-6;
 constexpr F64 kHzPerMHz = 1.0e6;
 constexpr I32 kMinIntegerDigits = 4;
+constexpr I32 kCompactIntegerDigits = 3;
 constexpr I32 kFractionDigits = 6;
 
 struct Glyph {
@@ -44,11 +45,11 @@ struct Glyph {
     std::optional<I32> place;
 };
 
-std::vector<Glyph> FormatFrequency(const F64 hz) {
+std::vector<Glyph> FormatFrequency(const F64 hz, const I32 minIntegerDigits) {
     const auto total = static_cast<U64>(std::llround(std::max(0.0, hz)));
     const U64 megahertz = total / static_cast<U64>(kHzPerMHz);
     const U64 fraction = total % static_cast<U64>(kHzPerMHz);
-    const std::string integer = jst::fmt::format("{:0{}}", megahertz, kMinIntegerDigits);
+    const std::string integer = jst::fmt::format("{:0{}}", megahertz, minIntegerDigits);
     const std::string decimals = jst::fmt::format("{:0{}}", fraction, kFractionDigits);
 
     std::vector<Glyph> glyphs;
@@ -240,10 +241,21 @@ void NodeTuner::layout(const Context& ctx) {
     const ColorRGBA<F32> primary = ctx.color("text_primary");
     const ColorRGBA<F32> secondary = ctx.color("text_secondary");
 
-    impl->minusRect = Snap({innerX, top, buttonWidth, wellHeight});
-    impl->plusRect = Snap({innerRight - buttonWidth, top, buttonWidth, wellHeight});
-    impl->wellRect = Snap({impl->minusRect.right() + buttonGap, top,
-                           std::max(0.0f, impl->plusRect.x - buttonGap - impl->minusRect.right() - buttonGap), wellHeight});
+    const F32 wellPad = std::round(Px(ctx, kWellPadX));
+    const F32 floorSize = std::round(Px(ctx, NodeFontOf(ctx)));
+    const F32 floorCell = std::round(impl->metrics.measure(Typography::MonoFont, "0", floorSize));
+    const F32 compactWidth = floorCell * static_cast<F32>(FormatFrequency(impl->value(), kCompactIntegerDigits).size()) + 2.0f * wellPad;
+    const bool showButtons = innerRight - innerX - 2.0f * (buttonWidth + buttonGap) >= compactWidth;
+    if (showButtons) {
+        impl->minusRect = Snap({innerX, top, buttonWidth, wellHeight});
+        impl->plusRect = Snap({innerRight - buttonWidth, top, buttonWidth, wellHeight});
+        impl->wellRect = Snap({impl->minusRect.right() + buttonGap, top,
+                               std::max(0.0f, impl->plusRect.x - buttonGap - impl->minusRect.right() - buttonGap), wellHeight});
+    } else {
+        impl->minusRect = {};
+        impl->plusRect = {};
+        impl->wellRect = Snap({innerX, top, std::max(0.0f, innerRight - innerX), wellHeight});
+    }
     const Rect& well = impl->wellRect;
     const bool wellVisible = visible && !well.empty();
 
@@ -260,8 +272,8 @@ void NodeTuner::layout(const Context& ctx) {
     };
     impl->buttons.update({
         .instances = {
-            {.rect = impl->minusRect, .visible = visible, .backgroundColor = buttonFill(minusHovered, impl->minus.pressed)},
-            {.rect = impl->plusRect, .visible = visible, .backgroundColor = buttonFill(plusHovered, impl->plus.pressed)},
+            {.rect = impl->minusRect, .visible = visible && showButtons, .backgroundColor = buttonFill(minusHovered, impl->minus.pressed)},
+            {.rect = impl->plusRect, .visible = visible && showButtons, .backgroundColor = buttonFill(plusHovered, impl->plus.pressed)},
         },
         .clip = bounds,
         .cornerRadius = rounding,
@@ -281,8 +293,8 @@ void NodeTuner::layout(const Context& ctx) {
     });
     impl->rims.update({
         .instances = {
-            {.rect = impl->minusRect, .visible = visible, .backgroundColor = {0.0f, 0.0f, 0.0f, 0.0f}},
-            {.rect = impl->plusRect, .visible = visible, .backgroundColor = {0.0f, 0.0f, 0.0f, 0.0f}},
+            {.rect = impl->minusRect, .visible = visible && showButtons, .backgroundColor = {0.0f, 0.0f, 0.0f, 0.0f}},
+            {.rect = impl->plusRect, .visible = visible && showButtons, .backgroundColor = {0.0f, 0.0f, 0.0f, 0.0f}},
             {.rect = well, .visible = wellVisible, .backgroundColor = {0.0f, 0.0f, 0.0f, 0.0f}},
         },
         .clip = bounds,
@@ -292,18 +304,30 @@ void NodeTuner::layout(const Context& ctx) {
         .strokeFringe = true,
     });
 
-    const auto glyphs = FormatFrequency(impl->value());
     const F32 unitSize = std::round(Px(ctx, NodeFontOf(ctx) * kUnitScale));
     const F32 unitWidth = std::round(impl->metrics.measure(Typography::MonoFont, "MHz", unitSize));
-    const F32 wellPad = std::round(Px(ctx, kWellPadX));
-    const F32 room = std::max(0.0f, well.width - 2.0f * wellPad - unitWidth - Px(ctx, kUnitGap));
+    const F32 span = well.width - 2.0f * wellPad;
+    const F32 unitSpan = unitWidth + Px(ctx, kUnitGap);
     F32 digitSize = std::round(Px(ctx, NodeFontOf(ctx) * kDigitScale));
     const F32 naturalCell = impl->metrics.measure(Typography::MonoFont, "0", digitSize);
-    const F32 naturalWidth = naturalCell * static_cast<F32>(glyphs.size());
-    if (naturalWidth > room && naturalWidth > 0.0f) {
-        digitSize = std::floor(digitSize * room / naturalWidth);
+    const auto naturalWidth = [&](const std::vector<Glyph>& glyphs) {
+        return naturalCell * static_cast<F32>(glyphs.size());
+    };
+    auto glyphs = FormatFrequency(impl->value(), kMinIntegerDigits);
+    bool showUnit = true;
+    if (naturalWidth(glyphs) > span - unitSpan) {
+        glyphs = FormatFrequency(impl->value(), kCompactIntegerDigits);
+        showUnit = naturalWidth(glyphs) <= span - unitSpan;
     }
-    const F32 cellWidth = std::round(impl->metrics.measure(Typography::MonoFont, "0", digitSize));
+    const F32 room = std::max(0.0f, showUnit ? span - unitSpan : span);
+    if (naturalWidth(glyphs) > room && naturalWidth(glyphs) > 0.0f) {
+        digitSize = std::max(floorSize, std::floor(digitSize * room / naturalWidth(glyphs)));
+    }
+    F32 cellWidth = std::round(impl->metrics.measure(Typography::MonoFont, "0", digitSize));
+    while (digitSize > floorSize && cellWidth * static_cast<F32>(glyphs.size()) > room) {
+        digitSize -= 1.0f;
+        cellWidth = std::round(impl->metrics.measure(Typography::MonoFont, "0", digitSize));
+    }
     const F32 cellHeight = std::round(digitSize * kCellHeightScale);
     const F32 cellY = std::round(well.y + (well.height - cellHeight) * 0.5f);
 
@@ -321,13 +345,13 @@ void NodeTuner::layout(const Context& ctx) {
                                   .color = dim ? WithAlpha(secondary, kLeadingAlpha) : primary, .fontSize = digitSize,
                                   .alignment = {1, 1}});
         if (glyph.place) {
-            impl->cells.push_back({.rect = cell, .place = *glyph.place});
+            impl->cells.push_back({.rect = Intersect(cell, well), .place = *glyph.place});
         }
         x += cellWidth;
     }
 
     if (!impl->cells.empty()) {
-        impl->maxPlace = impl->cells.front().place;
+        impl->maxPlace = std::max(impl->cells.front().place, kFractionDigits + kMinIntegerDigits - 1);
     }
     const auto hoveredPlace = impl->hoveredPlace;
     const auto selectedPlace = StepPlace(impl->step());
@@ -364,7 +388,7 @@ void NodeTuner::layout(const Context& ctx) {
     });
     impl->unit.update({
         .instances = {{.rect = {well.right() - wellPad - unitWidth, well.y, unitWidth, well.height}, .str = "MHz",
-                       .visible = wellVisible, .color = secondary, .fontSize = unitSize,
+                       .visible = wellVisible && showUnit, .color = secondary, .fontSize = unitSize,
                        .alignment = {2, 1}}},
         .clip = well,
         .fontName = Typography::MonoFont,
@@ -373,9 +397,9 @@ void NodeTuner::layout(const Context& ctx) {
     const F32 iconSize = Px(ctx, NodeFontOf(ctx)) * kIconScale;
     impl->icons.update({
         .instances = {
-            {.rect = impl->minusRect, .str = ICON_LC_MINUS, .visible = visible, .color = minusHovered ? primary : secondary,
+            {.rect = impl->minusRect, .str = ICON_LC_MINUS, .visible = visible && showButtons, .color = minusHovered ? primary : secondary,
              .fontSize = iconSize, .alignment = {1, 1}},
-            {.rect = impl->plusRect, .str = ICON_LC_PLUS, .visible = visible, .color = plusHovered ? primary : secondary,
+            {.rect = impl->plusRect, .str = ICON_LC_PLUS, .visible = visible && showButtons, .color = plusHovered ? primary : secondary,
              .fontSize = iconSize, .alignment = {1, 1}},
         },
         .clip = bounds,

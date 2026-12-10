@@ -21,6 +21,7 @@ struct NodeStreamScope : public Component {
         std::string colorKey;
         std::string textColorKey;
         NodeOverlay tooltip;
+        std::string compact;
 
         bool operator==(const Readout&) const = default;
     };
