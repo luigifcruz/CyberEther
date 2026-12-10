@@ -21,7 +21,7 @@ struct Map : public Block::Config {
         "\n"
         "Draws the targets, receivers, and circles sent to its slot on a world map, "
         "each target with a short trail of recent positions. It usually sits next to "
-        "an ADS-B Decoder set to the same slot.\n"
+        "an ADS-B Decoder or an AIS Decoder set to the same slot.\n"
         "\n"
         "- **It has no ports.** Sources reach it through the flowgraph environment, not"
         " through wires.\n"
@@ -46,6 +46,8 @@ struct Map : public Block::Config {
         "|---|---|---|---|\n"
         "| Track aircraft | Defaults | One ADS-B Decoder with Map Slot A | Up to 256 "
         "located aircraft, fitted into view two seconds after the first one |\n"
+        "| Track ships | Defaults | One AIS Decoder with Map Slot A | Located ships, "
+        "labeled with their names once a name report arrives |\n"
         "| Merge two receivers | Defaults | Two ADS-B Decoders with Map Slot A | The "
         "aircraft of both on one map, each shown once from its newest report |\n"
         "| Show the receiver range | Defaults | An ADS-B Decoder and a Python observer,"
@@ -166,7 +168,8 @@ struct Map : public Block::Config {
         "\n"
         "## See Also\n"
         "\n"
-        "- Aircraft come from the **ADS-B Decoder**."
+        "- Aircraft come from the **ADS-B Decoder**.\n"
+        "- Ships come from the **AIS Decoder**."
     );
 };
 
