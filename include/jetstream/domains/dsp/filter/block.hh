@@ -145,7 +145,7 @@ struct Filter : public Block::Config {
         "\n"
         "## See Also\n"
         "\n"
-        "- **Filter Taps** and **Filter Engine** split this block in two.\n"
+        "- **Filter Taps** generates the same taps on their own.\n"
         "- **Slice** picks one head for single-channel blocks.\n"
         "- **Rational Resampler** handles non-integer rate changes."
     );

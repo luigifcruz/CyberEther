@@ -63,7 +63,6 @@ Signal-processing transforms, filters, demodulators, resamplers, and waveform ge
 | FFT | `fft` | Computes the Fast Fourier Transform. |
 | FM Demodulator | `fm` | Demodulates a frequency-modulated signal. |
 | Filter | `filter` | Applies an FIR bandpass filter to the input signal. |
-| Filter Engine | `filter_engine` | Convolves a signal with supplied FIR filter coefficients. |
 | Filter Taps | `filter_taps` | Generates FIR bandpass filter coefficients. |
 | Fold | `fold` | Folds the input signal along its sample axis. |
 | Invert | `invert` | Shifts a signal so the following FFT is centered around zero frequency. |
