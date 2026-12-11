@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "flowgraph_fixture.hh"
+#include "jetstream/constants.hh"
 #include "jetstream/domains/core/ones_tensor/block.hh"
 #include "jetstream/domains/dsp/filter/block.hh"
 
@@ -347,25 +348,30 @@ TEST_CASE_METHOD(FlowgraphFixture,
 }
 
 TEST_CASE_METHOD(FlowgraphFixture,
-                 "Filter block translates per-head centers with negated fold offsets",
+                 "Filter block translates per-head centers to baseband without bin quantization",
                  "[modules][dsp][filter][block][numeric][resample]") {
     TestFlowgraph::SyntheticSourceBlockConfig source;
-    source.bufferSize = 4;
+    source.bufferSize = 512;
     source.value = 0.0f;
     REQUIRE(flowgraph->blockCreate("center_src", source, {}) == Result::SUCCESS);
     Tensor signal = viewBlock("center_src").outputs.at("signal").tensor;
     TagSamples(signal, 0);
-    const F32 signalValues[] = {1.0f, -0.5f, -0.5f, 1.0f};
+    constexpr F64 kSampleRate = 2.0e6;
+    constexpr F64 kCenter0 = 247.123e3;
+    constexpr F64 kCenter1 = -712.5e3;
     for (U64 sample = 0; sample < signal.size(); ++sample) {
-        signal.at<F32>(sample) = signalValues[sample];
+        const F64 time = static_cast<F64>(sample);
+        signal.at<F32>(sample) = static_cast<F32>(
+            std::cos(2.0 * JST_PI * (kCenter0 / kSampleRate) * time) +
+            std::cos(2.0 * JST_PI * (kCenter1 / kSampleRate) * time));
     }
 
     Blocks::Filter config;
-    config.sampleRate = 6.0f;
-    config.bandwidth = 3.0f;
-    config.taps = 3;
+    config.sampleRate = static_cast<F32>(kSampleRate);
+    config.bandwidth = 213.7e3f;
+    config.taps = 101;
     config.heads = 2;
-    config.center = {1.6f, -1.6f};
+    config.center = {static_cast<F32>(kCenter0), static_cast<F32>(kCenter1)};
 
     TensorMap inputs;
     inputs["signal"].requested("center_src", "signal");
@@ -373,35 +379,16 @@ TEST_CASE_METHOD(FlowgraphFixture,
     REQUIRE(flowgraph->compute() == Result::SUCCESS);
 
     const Tensor output = viewBlock("center_filter").outputs.at("buffer").tensor;
-    REQUIRE(output.shape() == Shape{2, 2});
+    REQUIRE(output.shape() == Shape{2, 55});
+    REQUIRE_THAT(std::any_cast<F32>(output.attribute("sampleRate")),
+                 Catch::Matchers::WithinAbs(config.bandwidth, 1e-2f));
     for (U64 head = 0; head < output.shape(0); ++head) {
-        const F32 imaginarySign = head == 0 ? -1.0f : 1.0f;
-        REQUIRE_THAT(output.at<CF32>(head, 0).real(),
-                     Catch::Matchers::WithinAbs(0.0f, 1e-5f));
-        REQUIRE_THAT(output.at<CF32>(head, 1).real(),
-                     Catch::Matchers::WithinAbs(0.125f, 1e-5f));
-        REQUIRE_THAT(output.at<CF32>(head, 1).imag(),
-                     Catch::Matchers::WithinAbs(
-                         imaginarySign * 0.21650635f, 1e-5f));
-    }
-
-    const F32 nextSignalValues[] = {-0.5f, -0.5f, 1.0f, -0.5f};
-    for (U64 sample = 0; sample < signal.size(); ++sample) {
-        signal.at<F32>(sample) = nextSignalValues[sample];
-    }
-    REQUIRE(flowgraph->compute() == Result::SUCCESS);
-
-    for (U64 head = 0; head < output.shape(0); ++head) {
-        const F32 imaginarySign = head == 0 ? -1.0f : 1.0f;
-        REQUIRE_THAT(output.at<CF32>(head, 0).real(),
-                     Catch::Matchers::WithinAbs(-0.25f, 1e-5f));
-        REQUIRE_THAT(output.at<CF32>(head, 0).imag(),
-                     Catch::Matchers::WithinAbs(
-                         imaginarySign * 0.4330127f, 1e-5f));
-        REQUIRE_THAT(output.at<CF32>(head, 1).real(),
-                     Catch::Matchers::WithinAbs(-0.25f, 1e-5f));
-        REQUIRE_THAT(output.at<CF32>(head, 1).imag(),
-                     Catch::Matchers::WithinAbs(0.0f, 1e-5f));
+        for (U64 sample = 20; sample < output.shape(1); ++sample) {
+            REQUIRE_THAT(output.at<CF32>(head, sample).real(),
+                         Catch::Matchers::WithinAbs(0.5f, 2e-2f));
+            REQUIRE_THAT(output.at<CF32>(head, sample).imag(),
+                         Catch::Matchers::WithinAbs(0.0f, 2e-2f));
+        }
     }
 }
 
@@ -425,7 +412,7 @@ TEST_CASE_METHOD(FlowgraphFixture,
 }
 
 TEST_CASE_METHOD(FlowgraphFixture,
-                  "Filter block safely bypasses an out-of-range resampler ratio",
+                  "Filter block rejects extreme sample rate to bandwidth ratio that stalls countdown",
                   "[modules][dsp][filter][block][validation]") {
     Blocks::OnesTensor source;
     source.shape = {512};
@@ -440,10 +427,7 @@ TEST_CASE_METHOD(FlowgraphFixture,
     TensorMap inputs;
     inputs["signal"].requested("ratio_src", "buffer");
     REQUIRE(flowgraph->blockCreate("ratio_filter", config, inputs) == Result::SUCCESS);
-    const auto block = viewBlock("ratio_filter");
-    REQUIRE(block.state == Block::State::Created);
-    REQUIRE(block.outputs.at("buffer").tensor.shape() == Shape{1, 512});
-    REQUIRE(flowgraph->compute() == Result::SUCCESS);
+    RequireErroredWithInterface(viewBlock("ratio_filter"));
 }
 
 TEST_CASE_METHOD(FlowgraphFixture,
@@ -521,10 +505,10 @@ TEST_CASE_METHOD(FlowgraphFixture,
 }
 
 TEST_CASE_METHOD(FlowgraphFixture,
-                  "Filter block normalizes folded inverse FFT output",
+                  "Filter block maintains unity passband gain",
                   "[modules][dsp][filter][block][numeric]") {
     Blocks::OnesTensor source;
-    source.shape = {4};
+    source.shape = {16};
     source.dataType = "CF32";
     REQUIRE(flowgraph->blockCreate("normalize_src", source, {}) ==
             Result::SUCCESS);
@@ -543,22 +527,20 @@ TEST_CASE_METHOD(FlowgraphFixture,
 
     const Tensor output =
         viewBlock("normalize_filter").outputs.at("buffer").tensor;
-    REQUIRE(output.shape() == Shape{1, 2});
-    REQUIRE_THAT(output.at<CF32>(0, 0).real(),
-                 Catch::Matchers::WithinAbs(0.0f, 1e-5f));
-    REQUIRE_THAT(output.at<CF32>(0, 1).real(),
-                 Catch::Matchers::WithinAbs(0.5f, 1e-5f));
-    REQUIRE_THAT(output.at<CF32>(0, 0).imag(),
-                 Catch::Matchers::WithinAbs(0.0f, 1e-5f));
-    REQUIRE_THAT(output.at<CF32>(0, 1).imag(),
-                 Catch::Matchers::WithinAbs(0.0f, 1e-5f));
+    REQUIRE(output.shape() == Shape{1, 8});
+    for (U64 sample = 2; sample < output.shape(1); ++sample) {
+        REQUIRE_THAT(output.at<CF32>(0, sample).real(),
+                     Catch::Matchers::WithinAbs(1.0f, 1e-5f));
+        REQUIRE_THAT(output.at<CF32>(0, sample).imag(),
+                     Catch::Matchers::WithinAbs(0.0f, 1e-5f));
+    }
 }
 
 TEST_CASE_METHOD(FlowgraphFixture,
-                 "Filter block supports one tap without overlap-add",
+                 "Filter block supports one tap with unity gain",
                  "[modules][dsp][filter][block][numeric]") {
     Blocks::OnesTensor source;
-    source.shape = {4};
+    source.shape = {8};
     source.dataType = "CF32";
     REQUIRE(flowgraph->blockCreate("one_tap_src", source, {}) ==
             Result::SUCCESS);
@@ -578,14 +560,14 @@ TEST_CASE_METHOD(FlowgraphFixture,
 
     const Tensor output =
         viewBlock("one_tap_filter").outputs.at("buffer").tensor;
-    REQUIRE(output.shape() == Shape{1, 2});
+    REQUIRE(output.shape() == Shape{1, 4});
     REQUIRE(std::any_cast<Index>(output.attribute("channelAxis")) == 0);
     REQUIRE(std::any_cast<Index>(output.attribute("sampleAxis")) == 1);
     REQUIRE_FALSE(output.hasAttribute("batchAxis"));
     REQUIRE(std::any_cast<F32>(output.attribute("sampleRate")) == 4.0f);
-    for (U64 sample = 0; sample < output.shape(1); ++sample) {
+    for (U64 sample = 1; sample < output.shape(1); ++sample) {
         REQUIRE_THAT(output.at<CF32>(0, sample).real(),
-                     Catch::Matchers::WithinAbs(0.5f, 1e-5f));
+                     Catch::Matchers::WithinAbs(1.0f, 1e-5f));
         REQUIRE_THAT(output.at<CF32>(0, sample).imag(),
                      Catch::Matchers::WithinAbs(0.0f, 1e-5f));
     }
@@ -621,4 +603,31 @@ TEST_CASE_METHOD(FlowgraphFixture,
             Result::SUCCESS);
     REQUIRE(viewBlock("tagged").state == Block::State::Created);
     REQUIRE_FALSE(HasConfig(viewBlock("tagged"), "sampleRate"));
+}
+
+TEST_CASE_METHOD(FlowgraphFixture,
+                 "Filter block decimates power-of-two buffers for non-divisible bandwidths",
+                 "[modules][dsp][filter][block][resample]") {
+    Blocks::OnesTensor source;
+    source.shape = {8192};
+    source.dataType = "CF32";
+    REQUIRE(flowgraph->blockCreate("pow2_src", source, {}) == Result::SUCCESS);
+    Tensor sourceTensor = viewBlock("pow2_src").outputs.at("buffer").tensor;
+    TagSamples(sourceTensor, 0);
+    REQUIRE(sourceTensor.setAttribute("sampleRate", F32{2.0e6f}) == Result::SUCCESS);
+
+    Blocks::Filter config;
+    config.bandwidth = 0.2e6f;
+    config.taps = 101;
+    config.heads = 1;
+    config.center = {0.4e6f};
+
+    TensorMap inputs;
+    inputs["signal"].requested("pow2_src", "buffer");
+    REQUIRE(flowgraph->blockCreate("pow2_filter", config, inputs) == Result::SUCCESS);
+    REQUIRE(flowgraph->compute() == Result::SUCCESS);
+
+    const Tensor output = viewBlock("pow2_filter").outputs.at("buffer").tensor;
+    REQUIRE(output.shape() == Shape{1, 820});
+    REQUIRE(std::any_cast<F32>(output.attribute("sampleRate")) == 0.2e6f);
 }

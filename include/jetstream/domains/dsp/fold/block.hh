@@ -97,7 +97,6 @@ struct Fold : public Block::Config {
         "## See Also\n"
         "\n"
         "- **Decimator** averages neighboring samples instead.\n"
-        "- **Filter** folds spectra to decimate each head.\n"
         "- **Signal Axes** assigns the `sampleAxis` it needs."
     );
 };

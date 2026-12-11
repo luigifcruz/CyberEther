@@ -90,7 +90,7 @@ struct PhaseCorrection : public Block::Config {
         "\n"
         "## See Also\n"
         "\n"
-        "- **Filter** applies this correction itself when resampling.\n"
+        "- **Filter** mixes each head to baseband itself.\n"
         "- **Signal Axes** adds the `batchAxis` it steps over.\n"
         "- **Cast** converts real input to CF32."
     );
