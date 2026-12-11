@@ -7,6 +7,7 @@
 #include <jetstream/memory/attributes.hh>
 
 #include <cmath>
+#include <limits>
 #include <optional>
 
 namespace Jetstream::Blocks {
@@ -19,9 +20,24 @@ constexpr F64 kFilterTapsPerRatio = 20.0;
 constexpr const char* kFmMode = "narrow";
 constexpr const char* kFmDeemphasis = "none";
 
+std::optional<U64> FilterTaps(const F64 sampleRate) {
+    const F64 ratio = sampleRate / kChannelBandwidth;
+    if (!std::isfinite(ratio) || ratio < 1.0) {
+        return U64{1};
+    }
+
+    const F64 halfTaps = std::floor(ratio * kFilterTapsPerRatio / 2.0);
+    if (halfTaps > static_cast<F64>(std::numeric_limits<U32>::max())) {
+        return std::nullopt;
+    }
+
+    return 2 * static_cast<U64>(halfTaps) + 1;
+}
+
 }  // namespace
 
 struct AisImpl : public Block::Impl, public DynamicConfig<Blocks::Ais> {
+    Result validate() override;
     Result configure() override;
     Result define() override;
     Result create() override;
@@ -43,17 +59,24 @@ std::optional<F32> AisImpl::inputRate() const {
     return rate;
 }
 
+Result AisImpl::validate() {
+    const F64 signalRate = inputRate().value_or(candidate()->sampleRate);
+    if (!FilterTaps(signalRate)) {
+        JST_ERROR("[BLOCK_AIS] Sample rate ({:.2f} MHz) needs more filter taps than supported.",
+                  signalRate / 1e6);
+        return Result::ERROR;
+    }
+
+    return Result::SUCCESS;
+}
+
 Result AisImpl::configure() {
     const F64 signalRate = inputRate().value_or(sampleRate);
-    const F64 ratio = signalRate / kChannelBandwidth;
 
     filterConfig->sampleRate = signalRate;
     filterConfig->bandwidth = kChannelBandwidth;
     filterConfig->center = {-kChannelOffset, kChannelOffset};
-    filterConfig->taps = 1;
-    if (std::isfinite(ratio) && ratio >= 1.0) {
-        filterConfig->taps = 2 * static_cast<U64>(ratio * kFilterTapsPerRatio / 2.0) + 1;
-    }
+    filterConfig->taps = FilterTaps(signalRate).value_or(1);
 
     fmConfig->mode = kFmMode;
     fmConfig->deemphasis = kFmDeemphasis;
