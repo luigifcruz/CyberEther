@@ -623,7 +623,7 @@ TEST_CASE("Samurai output does not depend on the process locale",
     REQUIRE(mslNumeric == msl);
 }
 
-TEST_CASE("Samurai lowers log2 and exp2 for PTX and SPIR-V", "[core][samurai][compiler]") {
+TEST_CASE("Samurai lowers log2 and exp2 for PTX, SPIR-V, and MSL", "[core][samurai][compiler]") {
     Samurai samurai;
     const Samurai::SpecMap specs = {
         {"N", U64(1024)},
@@ -647,6 +647,16 @@ TEST_CASE("Samurai lowers log2 and exp2 for PTX and SPIR-V", "[core][samurai][co
         REQUIRE(samurai.compile(kLog2Exp2Kernel, specs, options, artifact) == Result::SUCCESS);
         REQUIRE(HasGlslExtInst(artifact.spirv, spv::GLSL_Log2));
         REQUIRE(HasGlslExtInst(artifact.spirv, spv::GLSL_Exp2));
+    }
+
+    SECTION("MSL calls log2 and exp2") {
+        Samurai::Options options;
+        options.target = Samurai::Target::MSL;
+
+        Samurai::Artifact artifact;
+        REQUIRE(samurai.compile(kLog2Exp2Kernel, specs, options, artifact) == Result::SUCCESS);
+        REQUIRE(artifact.msl.find("log2(") != std::string::npos);
+        REQUIRE(artifact.msl.find("exp2(") != std::string::npos);
     }
 }
 
@@ -870,6 +880,53 @@ TEST_CASE("Samurai MSL kernels run on the native Metal runtime context",
     }
 
     REQUIRE(runtime.destroyKernel("scale_cf32") == Result::SUCCESS);
+
+    SECTION("Log2 and exp2 match the CPU on Metal") {
+        Tensor logInput;
+        Tensor logOutput;
+        Tensor expOutput;
+        REQUIRE(logInput.create(DeviceType::Metal, DataType::F32, {kElementCount}) == Result::SUCCESS);
+        REQUIRE(logOutput.create(DeviceType::Metal, DataType::F32, {kElementCount}) == Result::SUCCESS);
+        REQUIRE(expOutput.create(DeviceType::Metal, DataType::F32, {kElementCount}) == Result::SUCCESS);
+
+        Tensor logInputCpu(DeviceType::CPU, logInput);
+        for (U64 index = 0; index < kElementCount; ++index) {
+            logInputCpu.at<F32>(index) = 0.01f + static_cast<F32>(index) * 0.015f;
+        }
+
+        const Samurai::SpecMap logSpecs = {
+            {"N", kElementCount},
+        };
+        REQUIRE(runtime.createKernelFromSamurai("log2_exp2", kLog2Exp2Kernel, logSpecs) == Result::SUCCESS);
+
+        auto* logCommandBuffer = commandQueue->commandBuffer();
+        REQUIRE(logCommandBuffer != nullptr);
+        const std::vector<NativeMetalRuntimeContext::BufferBinding> logBuffers = {
+            NativeMetalRuntimeContext::makeBufferBinding(logInput, true),
+            NativeMetalRuntimeContext::makeBufferBinding(logOutput, false),
+            NativeMetalRuntimeContext::makeBufferBinding(expOutput, false),
+        };
+        REQUIRE(runtime.scheduleKernel("log2_exp2",
+                                       logCommandBuffer,
+                                       {(kElementCount + 255) / 256, 1, 1},
+                                       logBuffers) == Result::SUCCESS);
+        logCommandBuffer->commit();
+        logCommandBuffer->waitUntilCompleted();
+        REQUIRE(logCommandBuffer->status() == MTL::CommandBufferStatusCompleted);
+
+        Tensor logOutputCpu(DeviceType::CPU, logOutput);
+        Tensor expOutputCpu(DeviceType::CPU, expOutput);
+        for (U64 index = 0; index < kElementCount; ++index) {
+            const F32 value = logInputCpu.at<F32>(index);
+            const F32 expectedLog = std::log2(value);
+            const F32 expectedExp = std::exp2(value);
+            REQUIRE(std::abs(logOutputCpu.at<F32>(index) - expectedLog) < 1e-5f);
+            REQUIRE(std::abs(expOutputCpu.at<F32>(index) - expectedExp) <
+                    1e-5f * std::max(1.0f, std::abs(expectedExp)));
+        }
+
+        REQUIRE(runtime.destroyKernel("log2_exp2") == Result::SUCCESS);
+    }
 
     SECTION("Software F64 helpers match CPU IEEE-754 reference on Metal") {
         constexpr const char* kSoftF64Kernel = R"samurai(

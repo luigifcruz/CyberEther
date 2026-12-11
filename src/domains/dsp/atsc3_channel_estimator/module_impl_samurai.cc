@@ -891,5 +891,9 @@ JST_REGISTER_MODULE(Atsc3ChannelEstimatorImplSamurai<DeviceType::CUDA>, DeviceTy
 JST_REGISTER_MODULE(Atsc3ChannelEstimatorImplSamurai<DeviceType::Vulkan>, DeviceType::Vulkan, RuntimeType::NATIVE,
                     "samurai");
 #endif
+#ifdef JETSTREAM_BACKEND_METAL_AVAILABLE
+JST_REGISTER_MODULE(Atsc3ChannelEstimatorImplSamurai<DeviceType::Metal>, DeviceType::Metal, RuntimeType::NATIVE,
+                    "samurai");
+#endif
 
 }  // namespace Jetstream::Modules

@@ -931,6 +931,14 @@ class Emitter {
                 expr = jst::fmt::format("tanh({})", Val(in.args[0]));
                 break;
 
+            case OpCode::Log2:
+                expr = jst::fmt::format("log2({})", Val(in.args[0]));
+                break;
+
+            case OpCode::Exp2:
+                expr = jst::fmt::format("exp2({})", Val(in.args[0]));
+                break;
+
             case OpCode::Pow:
                 expr = jst::fmt::format("pow({}, {})", Val(in.args[0]), Val(in.args[1]));
                 break;

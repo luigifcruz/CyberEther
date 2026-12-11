@@ -225,5 +225,8 @@ JST_REGISTER_MODULE(PilotEqualizerImplSamurai<DeviceType::CUDA>, DeviceType::CUD
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
 JST_REGISTER_MODULE(PilotEqualizerImplSamurai<DeviceType::Vulkan>, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
+#ifdef JETSTREAM_BACKEND_METAL_AVAILABLE
+JST_REGISTER_MODULE(PilotEqualizerImplSamurai<DeviceType::Metal>, DeviceType::Metal, RuntimeType::NATIVE, "samurai");
+#endif
 
 }  // namespace Jetstream::Modules

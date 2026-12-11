@@ -199,4 +199,8 @@ JST_REGISTER_MODULE(DabDemodImplSamurai<DeviceType::CUDA>, DeviceType::CUDA, Run
 JST_REGISTER_MODULE(DabDemodImplSamurai<DeviceType::Vulkan>, DeviceType::Vulkan, RuntimeType::NATIVE, "samurai");
 #endif
 
+#ifdef JETSTREAM_BACKEND_METAL_AVAILABLE
+JST_REGISTER_MODULE(DabDemodImplSamurai<DeviceType::Metal>, DeviceType::Metal, RuntimeType::NATIVE, "samurai");
+#endif
+
 }  // namespace Jetstream::Modules
