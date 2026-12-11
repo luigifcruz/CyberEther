@@ -5,6 +5,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <locale>
 #include <string>
 #include <vector>
@@ -657,6 +658,252 @@ TEST_CASE("Samurai lowers log2 and exp2 for PTX, SPIR-V, and MSL", "[core][samur
         REQUIRE(samurai.compile(kLog2Exp2Kernel, specs, options, artifact) == Result::SUCCESS);
         REQUIRE(artifact.msl.find("log2(") != std::string::npos);
         REQUIRE(artifact.msl.find("exp2(") != std::string::npos);
+    }
+}
+
+TEST_CASE("Samurai rejects ambiguous declarations and malformed expressions on every target",
+          "[core][samurai][validation]") {
+    constexpr const char* kInvalidKernels[] = {
+        "(kernel first) (kernel second)",
+        "(fn f () U64 1) (fn f () U64 2) (kernel k (f))",
+        "(fn min ((x F32)) F32 x) (kernel k)",
+        "(fn f ((x F32) (x F32)) F32 x) (kernel k)",
+        "(fn f ((x Missing)) F32 x) (kernel k)",
+        "(fn f () U64 (g)) (fn g () U64 (f)) (kernel k (f))",
+        "(fn f ((x F32)) F32 x) (kernel k (f))",
+        "(fn f ((x F32)) F32 x) (kernel k (f 1u32))",
+        "(fn f ((x F32)) U32 x) (kernel k (f 1.0f))",
+        "(fn bad () F32 1u32) (kernel k)",
+        "(fn bad ((x F32)) U32 (+ x 1.0f)) (kernel k)",
+        "(fn bad () F32 (convert 1u32)) (fn convert ((x U32)) U32 x) (kernel k)",
+        "(kernel k (params (a F32) (a (Buf U32))))",
+        "(kernel k (params (a F32 1.0f)))",
+        "(kernel k (params (a Void)))",
+        "(kernel k (params (a (Buf Void))))",
+        "(kernel k (workgroup 1 2 3 4))",
+        "(kernel k (workgroup 0))",
+        "(kernel k (workgroup -1))",
+        "(kernel k (workgroup 4294967296))",
+        "(kernel k (workgroup (+ 1 2garbage)))",
+        "(kernel k (workgroup (/ 8 2 2)))",
+        "(kernel k (workgroup (+ 9223372036854775807 1)))",
+        "(kernel k (workgroup (* 4294967296 4294967296)))",
+        "(kernel k (workgroup (/ -9223372036854775808 -1)))",
+        "(kernel k (let ((x)) x))",
+        "(kernel k (let ((x 1) (x 2)) x))",
+        "(kernel k (let (((x) (frexp 1.0f))) x))",
+        "(kernel k (for (i 0 1 2) (barrier)))",
+        "(kernel k (unroll (i 0 1 0) (barrier)))",
+        "(kernel k (if true))",
+        "(kernel k (when 1 (barrier)))",
+        "(kernel k (barrier 1))",
+        "(kernel k (set! x))",
+        "(kernel k (cast F32))",
+        "(kernel k (bitcast U32 1.0))",
+        "(kernel k (select true 1 2 3))",
+        "(kernel k (min 1 2 3))",
+        "(kernel k (params (a (Buf F32x2))) (min (load a 0) 1.0f))",
+        "(kernel k (params (a (Buf F32x2)) (b (Buf F32x4))) (max (load a 0) (load b 0)))",
+        "(kernel k (sin 1.0f 2.0f))",
+        "(kernel k (abs))",
+        "(kernel k (norm2 1.0f))",
+        "(kernel k (cf32x2 1.0f 2.0f))",
+        "(kernel k (+ 1 (barrier)))",
+        "(kernel k (and true false 1))",
+        "(kernel k (or true false missing))",
+        "(kernel k (not true false))",
+        "(kernel k (params (out (MutBuf CF32))) (store out 0 1.0f))",
+        "(kernel k (params (out (MutBuf F32))) (store out 0 (cf32 1.0f 2.0f)))",
+        "(kernel k (params (v (Buf F32x2))) (let ((x (load v 0))) x.z))",
+        "(kernel k 256u8)",
+        "(kernel k 1x)",
+    };
+
+    for (const auto target : {Samurai::Target::PTX, Samurai::Target::SPIRV, Samurai::Target::MSL}) {
+        Samurai compiler;
+        Samurai::Options options;
+        options.target = target;
+        Samurai::Artifact artifact;
+        Samurai::Diagnostic diagnostic;
+        for (const auto* source : kInvalidKernels) {
+            CAPTURE(source, target);
+            REQUIRE(compiler.compile(source, {}, options, artifact, diagnostic) == Result::ERROR);
+            CHECK(diagnostic.line > 0);
+            CHECK(diagnostic.column > 0);
+            CHECK_FALSE(diagnostic.message.empty());
+        }
+        CHECK(compiler.cacheStats().entries == 0);
+    }
+}
+
+TEST_CASE("Samurai diagnostics point to source and reset on successful compilation and cache hits",
+          "[core][samurai][diagnostics]") {
+    constexpr const char* kValidKernel = R"samurai(
+(fn twice ((x T)) T (add x x))
+(fn add ((x T) (y T)) T (+ x y))
+(kernel valid
+  (spec (T Type))
+  (params (out (MutBuf T)))
+  (store out 0 (twice 1.0f)))
+)samurai";
+    constexpr const char* kWrongArgument = R"samurai((fn scale ((x F32)) F32 x)
+(kernel wrong
+  (scale 1u32)))samurai";
+    Samurai compiler;
+    Samurai::Artifact artifact;
+    Samurai::Diagnostic diagnostic;
+    const Samurai::SpecMap specs = {{"T", DataType::F32}};
+    REQUIRE(compiler.compile(kWrongArgument, {}, {}, artifact, diagnostic) == Result::ERROR);
+    CHECK(diagnostic.line == 3);
+    CHECK(diagnostic.column == 10);
+    CHECK(diagnostic.message.find("F32") != std::string::npos);
+    CHECK(diagnostic.message.find("U32") != std::string::npos);
+    REQUIRE(compiler.compile(kValidKernel, specs, {}, artifact, diagnostic) == Result::SUCCESS);
+    CHECK(diagnostic.message.empty());
+    REQUIRE(compiler.compile("; comment\n  (kernel bad", {}, {}, artifact, diagnostic) == Result::ERROR);
+    CHECK(diagnostic.line == 2);
+    CHECK(diagnostic.column == 3);
+    CHECK(artifact.kernelName == "valid");
+    REQUIRE(compiler.compile(kValidKernel, {{"T", U64{1}}}, {}, artifact, diagnostic) == Result::ERROR);
+    REQUIRE(compiler.compile(kValidKernel, specs, {}, artifact, diagnostic) == Result::SUCCESS);
+    CHECK(compiler.cacheStats().hits == 1);
+    CHECK(diagnostic.line == 0);
+    CHECK(diagnostic.column == 0);
+    CHECK(diagnostic.message.empty());
+}
+
+TEST_CASE("Samurai evaluates every boolean operand in runtime and compile-time expressions",
+          "[core][samurai][compiler]") {
+    constexpr const char* kLogicKernel = R"samurai(
+(kernel logic
+  (params (out (MutBuf U32)))
+  (when-const (and true true false) (store out gid.x missing))
+  (when-const (not (or false false true)) (store out gid.x missing))
+  (when-const (or false false true)
+    (let ((a (< gid.x 2)) (b (< gid.x 4)) (c (< gid.x 6)))
+      (store out gid.x (select (and a b c) 1u32 (select (or a b c) 2u32 0u32))))))
+)samurai";
+    for (const auto target : {Samurai::Target::PTX, Samurai::Target::SPIRV, Samurai::Target::MSL}) {
+        for (const bool optimize : {true, false}) {
+            CAPTURE(target, optimize);
+            Samurai::Options options;
+            options.target = target;
+            options.optimize = optimize;
+            Samurai::Artifact artifact;
+            REQUIRE(Samurai::Compile(kLogicKernel, {}, options, artifact) == Result::SUCCESS);
+        }
+    }
+}
+
+TEST_CASE("Samurai checks unused functions without including their resources in the kernel",
+          "[core][samurai][validation]") {
+    constexpr const char* kUnusedKernel = R"samurai(
+(fn unused ((x CF32)) F32
+  (shared values (Array F64 32))
+  (norm2 x))
+(kernel simple
+  (params (out (MutBuf F32)))
+  (store out 0 1.0f))
+)samurai";
+    for (const auto target : {Samurai::Target::PTX, Samurai::Target::SPIRV, Samurai::Target::MSL}) {
+        CAPTURE(target);
+        Samurai::Options options;
+        options.target = target;
+        Samurai::Artifact artifact;
+        REQUIRE(Samurai::Compile(kUnusedKernel, {}, options, artifact) == Result::SUCCESS);
+        CHECK(artifact.sharedMemoryBytes == 0);
+        CHECK(artifact.params.size() == 1);
+    }
+}
+
+TEST_CASE("Samurai compares unsigned compile-time operands without wrapping through signed values",
+          "[core][samurai][validation]") {
+    constexpr const char* kCompareKernel = R"samurai(
+(kernel compare
+  (spec (LIMIT U64) (SIZES (Array U64)))
+  (when-const (and true true (<= LIMIT 0)) (shared wrong (Array F32 8)))
+  (when-const (and (> LIMIT -1) (< -1 LIMIT) (>= LIMIT 9223372036854775808u64)
+                   (== LIMIT 18446744073709551615u64) (!= (at SIZES 0) -1))
+    (shared correct (Array F32 1))))
+)samurai";
+    constexpr U64 kLimit = std::numeric_limits<U64>::max();
+    const Samurai::SpecMap specs = {{"LIMIT", kLimit}, {"SIZES", std::vector<U64>{kLimit}}};
+    for (const auto target : {Samurai::Target::PTX, Samurai::Target::SPIRV, Samurai::Target::MSL}) {
+        CAPTURE(target);
+        Samurai::Options options;
+        options.target = target;
+        Samurai::Artifact artifact;
+        REQUIRE(Samurai::Compile(kCompareKernel, specs, options, artifact) == Result::SUCCESS);
+        CHECK(artifact.sharedMemoryBytes == sizeof(F32));
+    }
+}
+
+TEST_CASE("Samurai accepts matching vector min and max on targets with vector arithmetic",
+          "[core][samurai][compiler]") {
+    constexpr const char* kVectorKernel = R"samurai(
+(kernel extrema
+  (params (a (Buf F32x2)) (b (Buf U32x4)) (low (MutBuf F32x2)) (high (MutBuf U32x4)))
+  (store low 0 (min (load a 0) (load a 1)))
+  (store high 0 (max (load b 0) (load b 1))))
+)samurai";
+    for (const auto target : {Samurai::Target::PTX, Samurai::Target::SPIRV, Samurai::Target::MSL}) {
+        CAPTURE(target);
+        Samurai::Options options;
+        options.target = target;
+        Samurai::Artifact artifact;
+        const auto result = Samurai::Compile(kVectorKernel, {}, options, artifact);
+        if (target == Samurai::Target::PTX) {
+            CHECK(result == Result::ERROR);
+        } else {
+            REQUIRE(result == Result::SUCCESS);
+        }
+    }
+}
+
+TEST_CASE("Samurai preserves double specs and narrows float stores without requiring device doubles",
+          "[core][samurai][specs]") {
+    constexpr const char* kDoubleKernel = R"samurai(
+(fn identity ((x F64)) F64 x)
+(kernel precise
+  (spec (SCALE F64))
+  (params (out (MutBuf F64)))
+  (store out gid.x (+ (identity SCALE) (identity (let () SCALE)))))
+)samurai";
+    constexpr const char* kFloatKernel = R"samurai(
+(kernel narrowed
+  (workgroup 1 1 1)
+  (spec (SCALE F64))
+  (params (out (MutBuf F32)) (samples (MutBuf CF32)))
+  (store out 0 (cast F32 SCALE))
+  (store out 1 SCALE)
+  (let ((level 0.0f))
+    (set! level SCALE)
+    (store out 2 level))
+  (store out 3 (let () SCALE))
+  (store out 4 (let ((x 0.0f)) (store out 5 x) (let () SCALE)))
+  (store samples 0 (cf32 SCALE (sin SCALE))))
+)samurai";
+    const Samurai::SpecMap specs = {{"SCALE", F64{1.0000000001}}};
+    for (const auto target : {Samurai::Target::PTX, Samurai::Target::SPIRV, Samurai::Target::MSL}) {
+        CAPTURE(target);
+        Samurai::Options options;
+        options.target = target;
+        Samurai::Artifact artifact;
+        REQUIRE(Samurai::Compile(kDoubleKernel, specs, options, artifact) == Result::SUCCESS);
+        REQUIRE(Samurai::Compile(kFloatKernel, specs, options, artifact) == Result::SUCCESS);
+        if (target == Samurai::Target::SPIRV) {
+            const auto& words = artifact.spirv;
+            for (U64 i = spv::HeaderWordCount; i < words.size();) {
+                const U32 count = words[i] >> spv::WordCountShift;
+                REQUIRE(count > 0);
+                REQUIRE(i + count <= words.size());
+                if ((words[i] & spv::OpCodeMask) == spv::OpCapability) {
+                    REQUIRE(count == 2);
+                    CHECK(words[i + 1] != spv::CapFloat64);
+                }
+                i += count;
+            }
+        }
     }
 }
 

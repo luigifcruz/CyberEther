@@ -7,16 +7,23 @@
 
 namespace Jetstream::detail::samurai {
 
-Result ParseSExprs(const std::string& source, std::vector<SExpr>& forms) {
+Result SourceError(Samurai::Diagnostic& diagnostic, const SExpr& expr, std::string message) {
+    diagnostic = {expr.line, expr.col, std::move(message)};
+    JST_ERROR("[SAMURAI] Line {}:{}: {}", expr.line, expr.col, diagnostic.message);
+
+    return Result::ERROR;
+}
+
+Result ParseSExprs(const std::string& source, std::vector<SExpr>& forms, Samurai::Diagnostic& diagnostic) {
     struct Token {
         std::string text;
-        int line;
-        int col;
+        U64 line;
+        U64 col;
     };
 
     std::vector<Token> tokens;
-    int line = 1;
-    int col = 1;
+    U64 line = 1;
+    U64 col = 1;
     std::size_t i = 0;
     const std::size_t n = source.size();
 
@@ -45,7 +52,7 @@ Result ParseSExprs(const std::string& source, std::vector<SExpr>& forms) {
             ++i;
             continue;
         }
-        const int startCol = col;
+        const U64 startCol = col;
         const std::size_t start = i;
         while (i < n && !std::isspace(static_cast<unsigned char>(source[i])) &&
                source[i] != '(' && source[i] != ')' && source[i] != ';') {
@@ -57,36 +64,28 @@ Result ParseSExprs(const std::string& source, std::vector<SExpr>& forms) {
 
     std::size_t pos = 0;
     auto parseOne = [&](auto& self, SExpr& node) -> Result {
-        if (pos >= tokens.size()) {
-            JST_ERROR("[SAMURAI] Unexpected EOF while parsing S-expression.");
-            return Result::ERROR;
-        }
         const Token& tok = tokens[pos++];
+        node.line = tok.line;
+        node.col = tok.col;
         if (tok.text == "(") {
             node.kind = SExpr::Kind::List;
-            node.line = tok.line;
-            node.col = tok.col;
             while (pos < tokens.size() && tokens[pos].text != ")") {
                 SExpr child;
                 JST_CHECK(self(self, child));
                 node.list.push_back(std::move(child));
             }
             if (pos >= tokens.size()) {
-                JST_ERROR("[SAMURAI] Unclosed '(' at {}.", node.loc());
-                return Result::ERROR;
+                return SourceError(diagnostic, node, "Unclosed '('.");
             }
             ++pos;  // consume ')'
 
             return Result::SUCCESS;
         }
         if (tok.text == ")") {
-            JST_ERROR("[SAMURAI] Unexpected ')' at line {}:{}.", tok.line, tok.col);
-            return Result::ERROR;
+            return SourceError(diagnostic, node, "Unexpected ')'.");
         }
         node.kind = SExpr::Kind::Atom;
         node.atom = tok.text;
-        node.line = tok.line;
-        node.col = tok.col;
 
         return Result::SUCCESS;
     };
