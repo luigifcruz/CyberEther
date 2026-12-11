@@ -70,7 +70,7 @@ Signal-processing transforms, filters, demodulators, resamplers, waveform genera
 | Decimator | `decimator` | Decimates a signal along its sample axis. |
 | Deinterleaver | `deinterleaver` | Undoes interleaving on symbols or soft bits. |
 | FFT | `fft` | Performs the Fast Fourier Transform. |
-| Filter | `filter` | Filters a signal with an FIR bandpass filter. |
+| Filter | `filter` | Filters and resamples a signal. |
 | Filter Taps | `filter_taps` | Generates FIR bandpass filter coefficients. |
 | FM Demodulator | `fm` | Demodulates a frequency-modulated signal. |
 | Fold | `fold` | Folds the input signal along its sample axis. |

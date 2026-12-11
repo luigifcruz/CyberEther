@@ -73,7 +73,7 @@ struct OverlapAdd : public Block::Config {
         "\n"
         "- **Unpad** splits the inverse FFT into Buffer and Overlap.\n"
         "- **Pad** makes room for the tail before the forward FFT.\n"
-        "- **Filter** runs the whole overlap-add chain in one block."
+        "- **Filter** filters and resamples in one block."
     );
 };
 
