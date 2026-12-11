@@ -2,15 +2,22 @@
 #include <jetstream/detail/block_impl.hh>
 
 #include <jetstream/domains/dsp/ais/module.hh>
+#include <jetstream/domains/dsp/filter/module.hh>
 #include <jetstream/domains/dsp/fm/module.hh>
+#include <jetstream/memory/attributes.hh>
+
+#include <cmath>
+#include <optional>
 
 namespace Jetstream::Blocks {
 
 namespace {
 
+constexpr F64 kChannelOffset = 25e3;
+constexpr F64 kChannelBandwidth = 48e3;
+constexpr F64 kFilterTapsPerRatio = 20.0;
 constexpr const char* kFmMode = "narrow";
 constexpr const char* kFmDeemphasis = "none";
-constexpr F32 kFmSampleRate = 48e3f;
 
 }  // namespace
 
@@ -20,14 +27,37 @@ struct AisImpl : public Block::Impl, public DynamicConfig<Blocks::Ais> {
     Result create() override;
 
  protected:
+    std::optional<F32> inputRate() const;
+
+    std::shared_ptr<Modules::Filter> filterConfig = std::make_shared<Modules::Filter>();
     std::shared_ptr<Modules::FM> fmConfig = std::make_shared<Modules::FM>();
     std::shared_ptr<Modules::Ais> aisConfig = std::make_shared<Modules::Ais>();
 };
 
+std::optional<F32> AisImpl::inputRate() const {
+    std::optional<F32> rate;
+    if (inputs().contains("signal") &&
+        ReadAttribute(inputs().at("signal").tensor, "sampleRate", rate) != Result::SUCCESS) {
+        rate.reset();
+    }
+    return rate;
+}
+
 Result AisImpl::configure() {
+    const F64 signalRate = inputRate().value_or(sampleRate);
+    const F64 ratio = signalRate / kChannelBandwidth;
+
+    filterConfig->sampleRate = signalRate;
+    filterConfig->bandwidth = kChannelBandwidth;
+    filterConfig->center = {-kChannelOffset, kChannelOffset};
+    filterConfig->taps = 1;
+    if (std::isfinite(ratio) && ratio >= 1.0) {
+        filterConfig->taps = 2 * static_cast<U64>(ratio * kFilterTapsPerRatio / 2.0) + 1;
+    }
+
     fmConfig->mode = kFmMode;
     fmConfig->deemphasis = kFmDeemphasis;
-    fmConfig->sampleRate = kFmSampleRate;
+    fmConfig->sampleRate = kChannelBandwidth;
 
     aisConfig->slot = slot;
 
@@ -37,7 +67,7 @@ Result AisImpl::configure() {
 Result AisImpl::define() {
     JST_CHECK(defineInterfaceInput("signal",
                                    "Input",
-                                   "One or more AIS channels mixed to baseband."));
+                                   "Capture tuned to 162 MHz."));
 
     JST_CHECK(defineInterfaceMetric("shipTable",
                                     "Ships",
@@ -57,12 +87,23 @@ Result AisImpl::define() {
                                         Parser::Map{{"label", "Slot D"}, {"value", "D"}},
                                     }}}));
 
+    if (!inputRate()) {
+        JST_CHECK(defineInterfaceConfig("sampleRate",
+                                        "Sample Rate",
+                                        "Sample rate of an input that carries none.",
+                                        {{"type", "float"}, {"unit", "MHz"}, {"scale", 1.0e6f}, {"precision", 3}}));
+    }
+
     return Result::SUCCESS;
 }
 
 Result AisImpl::create() {
-    JST_CHECK(moduleCreate("fm", fmConfig, {
+    JST_CHECK(moduleCreate("filter", filterConfig, {
         {"signal", inputs().at("signal")}
+    }));
+
+    JST_CHECK(moduleCreate("fm", fmConfig, {
+        {"signal", moduleGetOutput({"filter", "buffer"})}
     }));
 
     JST_CHECK(moduleCreate("ais", aisConfig, {
@@ -72,6 +113,6 @@ Result AisImpl::create() {
     return Result::SUCCESS;
 }
 
-JST_REGISTER_BLOCK(AisImpl, {"fm"}, {"ais"});
+JST_REGISTER_BLOCK(AisImpl, {"filter"}, {"fm"}, {"ais"});
 
 }  // namespace Jetstream::Blocks
