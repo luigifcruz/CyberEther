@@ -19,7 +19,7 @@ struct Filter : public Block::Config {
     JST_BLOCK_PARAMS(sampleRate, bandwidth, center, taps, heads);
     JST_BLOCK_DESCRIPTION(
         "Filter",
-        "Filters input signal with a FIR bandpass filter.",
+        "Filters a signal with an FIR bandpass filter.",
         "# Filter\n"
         "\n"
         "Extracts one or more channels from a wideband signal with a bandpass filter. "

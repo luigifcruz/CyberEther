@@ -70,7 +70,7 @@ Signal-processing transforms, filters, demodulators, resamplers, waveform genera
 | Decimator | `decimator` | Decimates a signal along its sample axis. |
 | Deinterleaver | `deinterleaver` | Undoes interleaving on symbols or soft bits. |
 | FFT | `fft` | Performs the Fast Fourier Transform. |
-| Filter | `filter` | Filters input signal with a FIR bandpass filter. |
+| Filter | `filter` | Filters a signal with an FIR bandpass filter. |
 | Filter Taps | `filter_taps` | Generates FIR bandpass filter coefficients. |
 | FM Demodulator | `fm` | Demodulates a frequency modulated signal. |
 | Fold | `fold` | Folds the input signal along its sample axis. |
@@ -123,7 +123,7 @@ Interactive views and live documentation notes rendered on the GPU directly insi
 | Eye Diagram | `eye_diagram` | Displays an eye diagram of an oversampled signal. |
 | Frame | `frame` | Displays images and heat maps. |
 | Lineplot | `lineplot` | Displays data in a line plot visualization. |
-| Map | `map` | Draws targets, receivers, and circles from the flowgraph environment on a world map. |
+| Map | `map` | Draws targets, receivers, and circles on a world map. |
 | Note | `note` | Displays formatted markdown text inside a node. |
 | Spectrum Analyzer | `spectrum_analyzer` | Shows the spectrum of complex samples as a trace and a waterfall. |
 | Waterfall | `waterfall` | Shows frequency spectrum over time as a scrolling waterfall. |
