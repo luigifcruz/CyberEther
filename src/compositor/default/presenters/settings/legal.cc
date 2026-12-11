@@ -8,7 +8,7 @@ LegalSettingsView::Config LegalSettingsPresenter::build() const {
     const auto enqueue = context.callbacks.enqueueMail;
     return LegalSettingsView::Config{
         .onViewFullLicenses = [enqueue]() {
-            enqueue(MailOpenUrl{.url = "https://cyberether.org/docs/acknowledgments"});
+            enqueue(MailOpenDocs{.page = "acknowledgments"});
         },
     };
 }

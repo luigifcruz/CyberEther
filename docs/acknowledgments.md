@@ -53,6 +53,7 @@ CyberEther incorporates the following open-source libraries, fonts, and datasets
 | [tree-sitter-json](https://github.com/tree-sitter/tree-sitter-json) | Grammar for JSON syntax in tree-sitter. | MIT |
 | [ONNX Runtime](https://github.com/microsoft/onnxruntime) | Machine learning inference runtime. | MIT |
 | [GLFW](https://www.glfw.org/) | Window and input handling. | zlib/libpng |
+| [Wayland](https://wayland.freedesktop.org/) | Touchpad scrolling and gestures on Linux. | MIT |
 | [spirv-cross](https://github.com/KhronosGroup/SPIRV-Cross) | Shader conversion to Metal. | Apache-2.0 |
 | [Apple metal-cpp](https://developer.apple.com/metal/cpp/) | Bindings in C++ for the Metal backend. | Apache-2.0 |
 | [Nanobench](https://nanobench.ankerl.com/) | Performance benchmarking tools. | MIT |
@@ -90,6 +91,9 @@ CyberEther incorporates the following open-source libraries, fonts, and datasets
 | [Google Turbo colormap](https://research.google/blog/turbo-an-improved-rainbow-colormap-for-visualization/) | Colormap used by visualization modules. | Apache-2.0 |
 | [Velopack](https://velopack.io/) | Cross-platform installer and update manager. | MIT |
 | [Natural Earth](https://www.naturalearthdata.com/) | Map datasets used for geodata layers. | Public Domain |
+| [OpenStreetMap](https://www.openstreetmap.org/copyright) | Online map tiles, served by OpenFreeMap with the OpenMapTiles schema. | ODbL-1.0, CC-BY-4.0 |
+
+<!-- [NEW DEPENDENCY HOOK] -->
 
 ### Miniaudio
 Single-file, cross-platform audio playback and capture library. Used for audio in the CyberEther GUI. Licensed under MIT. [Website](https://miniaud.io/) [GitHub](https://github.com/mackron/miniaudio)
@@ -8655,5 +8659,18 @@ Natural Earth is a public domain map dataset. CyberEther uses Natural Earth vect
 Natural Earth data is in the public domain.
 
 No permission is needed to use Natural Earth. Giving credit is appreciated.
+```
+</details>
+
+### OpenStreetMap
+OpenStreetMap is a community-built map of the world. CyberEther draws its online map layer from OpenStreetMap data, served as vector tiles by OpenFreeMap with the OpenMapTiles schema. The data is licensed under ODbL 1.0, and the OpenMapTiles schema under CC-BY 4.0. [Website](https://www.openstreetmap.org/copyright) [OpenFreeMap](https://openfreemap.org/) [OpenMapTiles](https://openmaptiles.org/)
+
+<details>
+  <summary>View Terms</summary>
+
+```
+Map data © OpenStreetMap contributors, available under the Open Database License (ODbL) 1.0.
+OpenMapTiles schema © OpenMapTiles, licensed under Creative Commons Attribution 4.0 (CC-BY 4.0).
+Tiles served by OpenFreeMap.
 ```
 </details>
