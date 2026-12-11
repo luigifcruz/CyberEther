@@ -65,7 +65,7 @@ std::optional<F32> AudioImpl::inputRate() const {
 
 Result AudioImpl::configure() {
     moduleConfig->deviceName = deviceName;
-    moduleConfig->inSampleRate = inSampleRate;
+    moduleConfig->inSampleRate = inputRate().value_or(inSampleRate);
     moduleConfig->outSampleRate = outSampleRate;
     moduleConfig->volume = volume;
 
@@ -126,10 +126,6 @@ Result AudioImpl::define() {
 }
 
 Result AudioImpl::create() {
-    if (const auto rate = inputRate()) {
-        moduleConfig->inSampleRate = *rate;
-    }
-
     JST_CHECK(moduleCreate("audio", moduleConfig, {
         {"buffer", inputs().at("buffer")}
     }));

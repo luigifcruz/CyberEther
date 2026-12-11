@@ -29,6 +29,11 @@ Result ThrottleImpl::validate() {
         return Result::ERROR;
     }
 
+    if (!std::isfinite(config.sampleRate) || config.sampleRate <= 0.0f) {
+        JST_ERROR("[MODULE_THROTTLE] Sample rate must be above 0.");
+        return Result::ERROR;
+    }
+
     return Result::SUCCESS;
 }
 
@@ -64,6 +69,7 @@ Result ThrottleImpl::reconfigure() {
 
     pacing = config.pacing;
     intervalMs = config.intervalMs;
+    sampleRate = config.sampleRate;
     warnedSampleRate = false;
     resetDeadline();
 
@@ -78,26 +84,26 @@ void ThrottleImpl::resetDeadline() {
 }
 
 std::chrono::steady_clock::duration ThrottleImpl::bufferDuration() {
-    std::optional<F64> sampleRate;
+    F64 rate = sampleRate;
     const std::string sampleRateKey(SampleRateAttribute);
     if (input.hasAttribute(sampleRateKey)) {
         const auto value = input.attribute(sampleRateKey);
         if (const auto* number = std::any_cast<F32>(&value)) {
-            sampleRate = *number;
+            rate = *number;
         } else if (const auto* number = std::any_cast<F64>(&value)) {
-            sampleRate = *number;
+            rate = *number;
         }
     }
 
-    if (!sampleRate || !std::isfinite(*sampleRate) || *sampleRate <= 0.0) {
+    if (!std::isfinite(rate) || rate <= 0.0) {
         if (!warnedSampleRate) {
-            JST_WARN("[MODULE_THROTTLE] Input has no sample rate, so buffers pass unpaced.");
+            JST_WARN("[MODULE_THROTTLE] Input sample rate is not above 0, so buffers pass unpaced.");
             warnedSampleRate = true;
         }
         return {};
     }
 
-    const F64 seconds = std::min(static_cast<F64>(samplesPerBuffer) / *sampleRate,
+    const F64 seconds = std::min(static_cast<F64>(samplesPerBuffer) / rate,
                                  static_cast<F64>(kMaxIntervalMs) / 1e3);
     return std::chrono::ceil<std::chrono::steady_clock::duration>(std::chrono::duration<F64>(seconds));
 }

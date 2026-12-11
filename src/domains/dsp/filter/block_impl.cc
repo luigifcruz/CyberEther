@@ -25,6 +25,7 @@
 #include <jetstream/domains/dsp/overlap_add/module.hh>
 #include <jetstream/domains/dsp/phase_correction/module.hh>
 #include <jetstream/domains/visualization/signal_view/module.hh>
+#include <jetstream/memory/attributes.hh>
 #include <jetstream/memory/axis.hh>
 
 namespace Jetstream::Blocks {
@@ -54,6 +55,7 @@ bool NeedsPhaseCorrection(const FilterCandidatePlan& plan) {
 }
 
 Result CalculateCandidatePlan(const Blocks::Filter& config,
+                               F32 sampleRate,
                                U64 signalSize,
                                FilterCandidatePlan& candidatePlan) {
     const U64 filterSize = config.taps;
@@ -67,7 +69,7 @@ Result CalculateCandidatePlan(const Blocks::Filter& config,
     }
     candidatePlan.convolutionSize = convolutionSize;
 
-    const F64 sr = config.sampleRate;
+    const F64 sr = sampleRate;
     const F64 bw = config.bandwidth;
     const F64 resamplerRatio = sr / bw;
 
@@ -193,6 +195,8 @@ struct FilterImpl : public Block::Impl,
     Result create() override;
 
  protected:
+    std::optional<F32> inputRate() const;
+
     std::shared_ptr<Modules::FilterTaps> filterTapsConfig =
         std::make_shared<Modules::FilterTaps>();
     std::shared_ptr<Modules::Cast> castSignalConfig =
@@ -241,6 +245,15 @@ struct FilterImpl : public Block::Impl,
     std::optional<bool> appliedPhaseCorrection;
 };
 
+std::optional<F32> FilterImpl::inputRate() const {
+    std::optional<F32> rate;
+    if (inputs().contains("signal") &&
+        ReadAttribute(inputs().at("signal").tensor, "sampleRate", rate) != Result::SUCCESS) {
+        rate.reset();
+    }
+    return rate;
+}
+
 Result FilterImpl::validate() {
     const auto& config = *candidate();
     candidatePlan = {};
@@ -287,7 +300,10 @@ Result FilterImpl::validate() {
 
         // Filter Taps remains responsible for rejecting an invalid tap count.
         if (config.taps != 0) {
-            JST_CHECK(CalculateCandidatePlan(config, signalSize, candidatePlan));
+            JST_CHECK(CalculateCandidatePlan(config,
+                                             inputRate().value_or(config.sampleRate),
+                                             signalSize,
+                                             candidatePlan));
         }
 
         candidatePlan.outputAxes.sample = signalSampleAxis + 1;
@@ -340,7 +356,8 @@ Result FilterImpl::configure() {
 
     castSignalConfig->outputType = "CF32";
 
-    filterTapsConfig->sampleRate = sampleRate;
+    const F32 signalRate = inputRate().value_or(sampleRate);
+    filterTapsConfig->sampleRate = signalRate;
     filterTapsConfig->bandwidth = bandwidth;
     for (U64 i = 0; i < center.size(); ++i) {
         filterTapsConfig->center[i] = center[i];
@@ -374,7 +391,7 @@ Result FilterImpl::configure() {
     signalViewConfig->bandCenters = center;
     signalViewConfig->bandCount = heads;
     signalViewConfig->bandBandwidth = bandwidth;
-    signalViewConfig->bandSampleRate = sampleRate;
+    signalViewConfig->bandSampleRate = signalRate;
 
     return Result::SUCCESS;
 }
@@ -397,10 +414,12 @@ Result FilterImpl::define() {
                                     "Number of filter heads.",
                                     {{"type", "uint"}, {"unit", "heads"}}));
 
-    JST_CHECK(defineInterfaceConfig("sampleRate",
-                                    "Sample Rate",
-                                    "The sampling rate of the input signal.",
-                                    {{"type", "float"}, {"unit", "MHz"}, {"scale", 1.0e6f}, {"precision", 3}, {"advanced", true}}));
+    if (!inputRate()) {
+        JST_CHECK(defineInterfaceConfig("sampleRate",
+                                        "Sample Rate",
+                                        "Sample rate of an input that carries none.",
+                                        {{"type", "float"}, {"unit", "MHz"}, {"scale", 1.0e6f}, {"precision", 3}, {"advanced", true}}));
+    }
 
     JST_CHECK(defineInterfaceConfig("center",
                                     "Center",

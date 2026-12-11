@@ -24,6 +24,11 @@ constexpr F32 kSampleRate = 10.0e6f;
 constexpr U64 kPacketBytes = 188;
 constexpr U64 kPacketsPerBatch = 340;
 
+bool HasConfig(const Flowgraph::View::BlockData& block, const std::string& name) {
+    return std::any_of(block.interfaceConfigs.begin(), block.interfaceConfigs.end(),
+                       [&name](const auto& entry) { return entry.name == name; });
+}
+
 std::any MetricValue(const std::vector<Flowgraph::View::MetricEntry>& metrics, const std::string& name) {
     const auto metric = std::find_if(metrics.begin(), metrics.end(),
                                      [&name](const auto& entry) { return entry.name == name; });
@@ -109,7 +114,8 @@ TEST_CASE_METHOD(FlowgraphFixture,
 
     Blocks::Atsc1Receiver atsc1ReceiverConfig;
     REQUIRE(flowgraph->blockCreate("receiver", atsc1ReceiverConfig, inputs) == Result::SUCCESS);
-    REQUIRE(viewBlock("receiver").state == Block::State::Errored);
+    REQUIRE(viewBlock("receiver").state == Block::State::Created);
+    REQUIRE(HasConfig(viewBlock("receiver"), "sampleRate"));
 
     Parser::Map invalid;
     invalid["sampleRate"] = std::string("1000000");
@@ -120,6 +126,7 @@ TEST_CASE_METHOD(FlowgraphFixture,
     recovery["sampleRate"] = std::string("20000000");
     REQUIRE(flowgraph->blockReconfigure("tag", recovery) == Result::SUCCESS);
     REQUIRE(viewBlock("receiver").state == Block::State::Created);
+    REQUIRE_FALSE(HasConfig(viewBlock("receiver"), "sampleRate"));
 }
 
 TEST_CASE_METHOD(FlowgraphFixture,

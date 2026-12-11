@@ -25,6 +25,11 @@ constexpr U64 kConstellationCells = 4096;
 constexpr U64 kKronServices = 7;
 constexpr F32 kSampleRate = 6.912e6f;
 
+bool HasConfig(const Flowgraph::View::BlockData& block, const std::string& name) {
+    return std::any_of(block.interfaceConfigs.begin(), block.interfaceConfigs.end(),
+                       [&name](const auto& entry) { return entry.name == name; });
+}
+
 std::any MetricValue(const std::vector<Flowgraph::View::MetricEntry>& metrics, const std::string& name) {
     const auto metric = std::find_if(metrics.begin(), metrics.end(),
                                      [&name](const auto& entry) { return entry.name == name; });
@@ -135,12 +140,14 @@ TEST_CASE_METHOD(FlowgraphFixture,
 
     Blocks::Atsc3Receiver atsc3ReceiverConfig;
     REQUIRE(flowgraph->blockCreate("receiver", atsc3ReceiverConfig, inputs) == Result::SUCCESS);
-    REQUIRE(viewBlock("receiver").state == Block::State::Errored);
+    REQUIRE(viewBlock("receiver").state == Block::State::Created);
+    REQUIRE(HasConfig(viewBlock("receiver"), "sampleRate"));
 
     Parser::Map tagged;
     tagged["sampleRate"] = std::string("6912000");
     REQUIRE(flowgraph->blockReconfigure("tag", tagged) == Result::SUCCESS);
     REQUIRE(viewBlock("receiver").state == Block::State::Created);
+    REQUIRE_FALSE(HasConfig(viewBlock("receiver"), "sampleRate"));
 }
 
 TEST_CASE_METHOD(FlowgraphFixture,

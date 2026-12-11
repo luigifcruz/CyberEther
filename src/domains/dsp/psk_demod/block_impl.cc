@@ -2,6 +2,9 @@
 #include <jetstream/detail/block_impl.hh>
 
 #include <jetstream/domains/dsp/psk_demod/module.hh>
+#include <jetstream/memory/attributes.hh>
+
+#include <optional>
 
 namespace Jetstream::Blocks {
 
@@ -11,12 +14,23 @@ struct PskDemodImpl : public Block::Impl, public DynamicConfig<Blocks::PskDemod>
     Result create() override;
 
  protected:
+    std::optional<F32> inputRate() const;
+
     std::shared_ptr<Modules::PskDemod> pskDemodConfig = std::make_shared<Modules::PskDemod>();
 };
 
+std::optional<F32> PskDemodImpl::inputRate() const {
+    std::optional<F32> rate;
+    if (inputs().contains("signal") &&
+        ReadAttribute(inputs().at("signal").tensor, "sampleRate", rate) != Result::SUCCESS) {
+        rate.reset();
+    }
+    return rate;
+}
+
 Result PskDemodImpl::configure() {
     pskDemodConfig->pskType = pskType;
-    pskDemodConfig->sampleRate = sampleRate;
+    pskDemodConfig->sampleRate = inputRate().value_or(sampleRate);
     pskDemodConfig->symbolRate = symbolRate;
     pskDemodConfig->frequencyLoopBandwidth = frequencyLoopBandwidth;
     pskDemodConfig->timingLoopBandwidth = timingLoopBandwidth;
@@ -43,10 +57,12 @@ Result PskDemodImpl::define() {
                                         Parser::Map{{"label", "8-PSK"}, {"value", "8psk"}},
                                     }}}));
 
-    JST_CHECK(defineInterfaceConfig("sampleRate",
-                                    "Sample Rate",
-                                    "Input signal sample rate.",
-                                    {{"type", "float"}, {"unit", "MHz"}, {"scale", 1.0e6f}, {"precision", 3}}));
+    if (!inputRate()) {
+        JST_CHECK(defineInterfaceConfig("sampleRate",
+                                        "Sample Rate",
+                                        "Sample rate of an input that carries none.",
+                                        {{"type", "float"}, {"unit", "MHz"}, {"scale", 1.0e6f}, {"precision", 3}}));
+    }
 
     JST_CHECK(defineInterfaceConfig("symbolRate",
                                     "Symbol Rate",

@@ -64,7 +64,7 @@ The **Audio** block (`audio`) is a **playback** sink that sends mono or stereo `
 
 Keep three rules in mind when wiring **Audio** at the end of a demodulator chain (such as **FM Demodulator** or **AM Demodulator**):
 
-1. **Match the upstream sample rate:** The **Sample Rate** field is not read automatically from the input tensor, so set it to match the block feeding **Audio**. If audio sounds too slow and deep, or too fast and high-pitched, adjust **Sample Rate**.
+1. **Let the rate come from upstream:** **Audio** reads the `sampleRate` attribute of its input, as demodulators, filters and sources set it. The **Sample Rate** field appears only when the input carries no rate, such as a raw file. If audio then sounds too slow and deep, or too fast and high-pitched, adjust **Sample Rate**.
 2. **Automatic 48 kHz resampling:** CyberEther resamples incoming audio to 48 kHz for playback. Setting an upstream rate of 48 kHz plays directly without resampling.
 3. **Pace non-realtime sources:** Hardware radios deliver samples in real time. When playing from a **File Reader** or **Signal Generator**, insert a **Throttle** block upstream so audio does not stutter or overrun the ring buffer.
 

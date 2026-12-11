@@ -2,6 +2,9 @@
 #include <jetstream/detail/block_impl.hh>
 
 #include <jetstream/domains/dsp/fm/module.hh>
+#include <jetstream/memory/attributes.hh>
+
+#include <optional>
 
 namespace Jetstream::Blocks {
 
@@ -11,13 +14,24 @@ struct FmImpl : public Block::Impl, public DynamicConfig<Blocks::FM> {
     Result create() override;
 
  protected:
+    std::optional<F32> inputRate() const;
+
     std::shared_ptr<Modules::FM> fmConfig = std::make_shared<Modules::FM>();
 };
+
+std::optional<F32> FmImpl::inputRate() const {
+    std::optional<F32> rate;
+    if (inputs().contains("signal") &&
+        ReadAttribute(inputs().at("signal").tensor, "sampleRate", rate) != Result::SUCCESS) {
+        rate.reset();
+    }
+    return rate;
+}
 
 Result FmImpl::configure() {
     fmConfig->mode = mode;
     fmConfig->deemphasis = deemphasis;
-    fmConfig->sampleRate = sampleRate;
+    fmConfig->sampleRate = inputRate().value_or(sampleRate);
 
     return Result::SUCCESS;
 }
@@ -48,10 +62,12 @@ Result FmImpl::define() {
                                         Parser::Map{{"label", "75 us [USA]"}, {"value", "75us"}},
                                     }}}));
 
-    JST_CHECK(defineInterfaceConfig("sampleRate",
-                                    "Sample Rate",
-                                    "Input signal sample rate.",
-                                    {{"type", "float"}, {"unit", "MHz"}, {"scale", 1.0e6f}, {"precision", 3}}));
+    if (!inputRate()) {
+        JST_CHECK(defineInterfaceConfig("sampleRate",
+                                        "Sample Rate",
+                                        "Sample rate of an input that carries none.",
+                                        {{"type", "float"}, {"unit", "MHz"}, {"scale", 1.0e6f}, {"precision", 3}}));
+    }
 
     return Result::SUCCESS;
 }

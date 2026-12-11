@@ -2,6 +2,9 @@
 #include <jetstream/detail/block_impl.hh>
 
 #include <jetstream/domains/dsp/rrc_filter/module.hh>
+#include <jetstream/memory/attributes.hh>
+
+#include <optional>
 
 namespace Jetstream::Blocks {
 
@@ -12,13 +15,24 @@ struct RrcFilterImpl : public Block::Impl,
     Result create() override;
 
  protected:
+    std::optional<F32> inputRate() const;
+
     std::shared_ptr<Modules::RrcFilter> filterConfig =
         std::make_shared<Modules::RrcFilter>();
 };
 
+std::optional<F32> RrcFilterImpl::inputRate() const {
+    std::optional<F32> rate;
+    if (inputs().contains("buffer") &&
+        ReadAttribute(inputs().at("buffer").tensor, "sampleRate", rate) != Result::SUCCESS) {
+        rate.reset();
+    }
+    return rate;
+}
+
 Result RrcFilterImpl::configure() {
     filterConfig->symbolRate = symbolRate;
-    filterConfig->sampleRate = sampleRate;
+    filterConfig->sampleRate = inputRate().value_or(sampleRate);
     filterConfig->rollOff = rollOff;
     filterConfig->taps = taps;
 
@@ -34,11 +48,12 @@ Result RrcFilterImpl::define() {
                                     "Output",
                                     "Filtered output signal."));
 
-    JST_CHECK(defineInterfaceConfig("sampleRate",
-                                    "Sample Rate",
-                                    "Sampling rate of the input "
-                                    "signal.",
-                                    {{"type", "float"}, {"unit", "MHz"}, {"scale", 1.0e6f}, {"precision", 3}}));
+    if (!inputRate()) {
+        JST_CHECK(defineInterfaceConfig("sampleRate",
+                                        "Sample Rate",
+                                        "Sample rate of an input that carries none.",
+                                        {{"type", "float"}, {"unit", "MHz"}, {"scale", 1.0e6f}, {"precision", 3}}));
+    }
 
     JST_CHECK(defineInterfaceConfig("symbolRate",
                                     "Symbol Rate",

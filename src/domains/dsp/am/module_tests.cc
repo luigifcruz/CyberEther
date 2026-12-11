@@ -60,7 +60,6 @@ TEST_CASE("AM - Constant Envelope Input", "[modules][am]") {
                            impl.provider);
 
             Modules::AM config;
-            config.sampleRate = 240e3f;
             config.dcAlpha = 0.995f;
 
             ctx.setConfig(config);
@@ -98,15 +97,6 @@ TEST_CASE("AM - Validation Rejects Invalid Configuration Before Create",
 
     for (const auto& impl : implementations) {
         DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
-            SECTION("sample rate must be finite and positive") {
-                Modules::AM config;
-                config.sampleRate = 0.0f;
-                RequireAmValidationError(impl, config, DataType::CF32);
-
-                config.sampleRate = std::numeric_limits<F32>::quiet_NaN();
-                RequireAmValidationError(impl, config, DataType::CF32);
-            }
-
             SECTION("DC alpha must be finite and in range") {
                 Modules::AM config;
                 for (const F32 dcAlpha : {
@@ -139,7 +129,6 @@ TEST_CASE("AM - Modulated Signal", "[modules][am][modulation]") {
 
             const F32 sampleRate = 240e3f;
             Modules::AM config;
-            config.sampleRate = sampleRate;
             config.dcAlpha = 0.995f;
 
             ctx.setConfig(config);
@@ -197,7 +186,6 @@ TEST_CASE("AM - Output Size Matches Input", "[modules][am][size]") {
                            impl.provider);
 
             Modules::AM config;
-            config.sampleRate = 240e3f;
             config.dcAlpha = 0.995f;
 
             ctx.setConfig(config);

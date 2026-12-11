@@ -10,11 +10,6 @@ Result AmImpl::validate() {
 
     const auto& config = *candidate();
 
-    if (!std::isfinite(config.sampleRate) || config.sampleRate <= 0.0f) {
-        JST_ERROR("[MODULE_AM] Sample rate must be finite and positive.");
-        return Result::ERROR;
-    }
-
     if (!std::isfinite(config.dcAlpha) ||
         config.dcAlpha < 0.0f || config.dcAlpha >= 1.0f) {
         JST_ERROR("[MODULE_AM] DC alpha must be in range [0, 1).");

@@ -6,13 +6,12 @@
 namespace Jetstream::Blocks {
 
 struct AM : public Block::Config {
-    F32 sampleRate = 240e3f;
     F32 dcAlpha = 0.995f;
 
     JST_BLOCK_TYPE(am);
     JST_BLOCK_DOMAIN("DSP");
     JST_BLOCK_NODE_SIZE(M);
-    JST_BLOCK_PARAMS(sampleRate, dcAlpha);
+    JST_BLOCK_PARAMS(dcAlpha);
     JST_BLOCK_DESCRIPTION(
         "AM Demodulator",
         "Demodulates an amplitude-modulated signal.",
@@ -22,8 +21,6 @@ struct AM : public Block::Config {
         "and removing the carrier level. It usually follows a Filter that isolates one "
         "station, and feeds an Audio block that plays the result.\n"
         "\n"
-        "- **Sample Rate changes nothing.** The output never depends on it, and the "
-        "input `sampleRate` passes through.\n"
         "- **The carrier offset does not matter.** The envelope is the same wherever "
         "the carrier sits in the band.\n"
         "- **Batches form one stream.** Each channel keeps its filter state across "
@@ -43,7 +40,6 @@ struct AM : public Block::Config {
         "\n"
         "| Setting | Default | Range | Effect |\n"
         "|---|---|---|---|\n"
-        "| **Sample Rate** | 0.24 MHz | Above 0 | Not used by the demodulator. |\n"
         "| **DC Alpha** | 0.995 | 0 up to but not including 1, slider 0.9 to 0.999 | "
         "Pole of the DC blocker. Higher keeps more bass, with the corner near 190 Hz at"
         " 240 kS/s for 0.995. |\n"

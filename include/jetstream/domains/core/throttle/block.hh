@@ -9,23 +9,25 @@ namespace Jetstream::Blocks {
 struct Throttle : public Block::Config {
     std::string pacing = "interval";
     F32 intervalMs = 100.0f;
+    F32 sampleRate = 2.0e6f;
 
     JST_BLOCK_TYPE(throttle);
     JST_BLOCK_DOMAIN("Core");
-    JST_BLOCK_PARAMS(pacing, intervalMs);
+    JST_BLOCK_PARAMS(pacing, intervalMs, sampleRate);
     JST_BLOCK_DESCRIPTION(
         "Throttle",
         "Limits data flow rate by introducing time delays.",
         "# Throttle\n"
         "\n"
         "Passes each buffer through unchanged, holding it until a fixed Interval or the"
-        " time the previous buffer lasts at its `sampleRate` has passed. It usually follows a Signal Generator or File Reader, which "
-        "otherwise run as fast as the computer allows.\n"
+        " time the previous buffer lasts at its `sampleRate` has passed. It usually "
+        "follows a Signal Generator or File Reader, which otherwise run as fast as the "
+        "computer allows.\n"
         "\n"
         "- **Passes average one wait apart.** A late pass shortens the next wait, and a"
         " slower chain sets its own pace.\n"
         "- **Sample Rate pacing plays in real time.** Each buffer waits as long as it "
-        "lasts at the input `sampleRate`.\n"
+        "lasts at the input rate.\n"
         "\n"
         "## Ports\n"
         "\n"
@@ -40,11 +42,13 @@ struct Throttle : public Block::Config {
         "\n"
         "| Setting | Default | Range | Effect |\n"
         "|---|---|---|---|\n"
-        "| **Pacing** | Interval | Interval, Sample Rate | Interval waits a fixed time. "
-        "Sample Rate waits as long as each buffer lasts at the input `sampleRate`, "
-        "counting samples per channel. |\n"
+        "| **Pacing** | Interval | Interval, Sample Rate | Interval waits a fixed time."
+        " Sample Rate waits as long as each buffer lasts at the input rate, counting "
+        "samples per channel. |\n"
         "| **Interval** | 100 ms | 0.001 ms to 86,400,000 ms | Average time between two"
         " buffers, down to fractions of a millisecond. Hidden for Sample Rate. |\n"
+        "| **Sample Rate** | 2 MHz | Above 0 | Rate of an input without a `sampleRate` "
+        "attribute, for Sample Rate pacing. Hidden otherwise. |\n"
         "\n"
         "## Recipes\n"
         "\n"
@@ -52,8 +56,8 @@ struct Throttle : public Block::Config {
         "|---|---|---|---|\n"
         "| Ten updates per second | Defaults | 8,192 samples from a Signal Generator | "
         "The same 8,192 samples, about every 100 ms |\n"
-        "| Play a recording in real time | Pacing Sample Rate | 8,192 samples at 2 MS/s "
-        "from a File Reader | The same 8,192 samples, about every 4.1 ms |\n"
+        "| Play a recording in real time | Pacing Sample Rate | 8,192 samples at 2 MS/s"
+        " from a File Reader | The same 8,192 samples, about every 4.1 ms |\n"
         "| Low latency test tone | Interval 0.5 ms | 500 samples at 1 MS/s | The same "
         "500 samples, every 0.5 ms on average |\n"
         "| Step through a recording | Interval 1,000 ms | 8,192 samples per batch from "
@@ -73,9 +77,9 @@ struct Throttle : public Block::Config {
         "| Audio from a test source gaps or skips | The buffer does not last Interval, "
         "or passes run slightly late | Size the buffer to last Interval, such as 8,000 "
         "samples at 1 MS/s with Interval 8 ms. |\n"
-        "| Sample Rate pacing passes buffers at full speed | The input has no "
-        "`sampleRate`, and the log warns about it | Use Interval pacing, or set the "
-        "rate with a Signal Attributes block before it. |\n"
+        "| Sample Rate pacing runs too fast or too slow | The input has no "
+        "`sampleRate`, and Sample Rate does not match the source | Set Sample Rate to "
+        "the source rate. |\n"
         "| The block reports that it expects a contiguous tensor | The input is "
         "strided, such as a Slice with Contiguous off | Turn on Contiguous in the "
         "Slice. |\n"

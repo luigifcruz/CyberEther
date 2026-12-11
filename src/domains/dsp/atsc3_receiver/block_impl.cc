@@ -92,6 +92,7 @@ struct Atsc3ReceiverImpl : public Block::Impl, public DynamicConfig<Blocks::Atsc
     Result create() override;
 
  protected:
+    std::optional<F32> inputRate() const;
     std::string unsupportedMode();
     Parser::Sequence plpOptions(const std::string& selected);
 
@@ -129,7 +130,17 @@ struct Atsc3ReceiverImpl : public Block::Impl, public DynamicConfig<Blocks::Atsc
     std::shared_ptr<Modules::Duplicate> toHostConfig = std::make_shared<Modules::Duplicate>();
 };
 
+std::optional<F32> Atsc3ReceiverImpl::inputRate() const {
+    std::optional<F32> rate;
+    if (inputs().contains("signal") &&
+        ReadAttribute(inputs().at("signal").tensor, "sampleRate", rate) != Result::SUCCESS) {
+        rate.reset();
+    }
+    return rate;
+}
+
 Result Atsc3ReceiverImpl::configure() {
+    atsc3FrameSyncConfig->sampleRate = inputRate().value_or(sampleRate);
     atsc3FrameSyncConfig->fftSize = kFftSize;
     atsc3FrameSyncConfig->guardInterval = kGuardInterval;
     atsc3FrameSyncConfig->preambleSymbols = kPreambleSymbols;
@@ -306,6 +317,13 @@ Result Atsc3ReceiverImpl::define() {
                                     {{"type", "dropdown"}},
                                     [this, selectedPlp]() { return plpOptions(selectedPlp); }));
 
+    if (!inputRate()) {
+        JST_CHECK(defineInterfaceConfig("sampleRate",
+                                        "Sample Rate",
+                                        "Sample rate of an input that carries none.",
+                                        {{"type", "float"}, {"unit", "MHz"}, {"scale", 1.0e6f}, {"precision", 3}}));
+    }
+
     JST_CHECK(defineInterfaceMetric("locked",
                                     "Lock",
                                     "Whether each frame lines up with its guard interval, or what the station uses that "
@@ -342,14 +360,6 @@ Result Atsc3ReceiverImpl::define() {
 }
 
 Result Atsc3ReceiverImpl::create() {
-    std::optional<F32> sampleRate;
-    JST_CHECK(ReadAttribute(inputs().at("signal").tensor, "sampleRate", sampleRate));
-    if (!sampleRate) {
-        JST_ERROR("[BLOCK_ATSC3_RECEIVER] Input 'signal' has no sample rate. Set it with a Signal Attributes block.");
-        return Result::ERROR;
-    }
-    atsc3FrameSyncConfig->sampleRate = *sampleRate;
-
     JST_CHECK(moduleCreate("atsc3_frame_sync", atsc3FrameSyncConfig, {
         {"signal", inputs().at("signal")},
     }, DeviceType::CPU, RuntimeType::NATIVE, "generic"));

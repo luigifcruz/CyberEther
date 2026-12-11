@@ -33,6 +33,8 @@ struct Atsc1ReceiverImpl : public Block::Impl, public DynamicConfig<Blocks::Atsc
     Result create() override;
 
  protected:
+    std::optional<F32> inputRate() const;
+
     std::shared_ptr<Modules::RrcFilter> rrcFilterConfig = std::make_shared<Modules::RrcFilter>();
     std::shared_ptr<Modules::Duplicate> duplicateConfig = std::make_shared<Modules::Duplicate>();
     std::shared_ptr<Modules::Atsc1Demod> atsc1DemodConfig = std::make_shared<Modules::Atsc1Demod>();
@@ -45,7 +47,19 @@ struct Atsc1ReceiverImpl : public Block::Impl, public DynamicConfig<Blocks::Atsc
     std::shared_ptr<Modules::MpegtsDeframer> mpegtsDeframerConfig = std::make_shared<Modules::MpegtsDeframer>();
 };
 
+std::optional<F32> Atsc1ReceiverImpl::inputRate() const {
+    std::optional<F32> rate;
+    if (inputs().contains("signal") &&
+        ReadAttribute(inputs().at("signal").tensor, "sampleRate", rate) != Result::SUCCESS) {
+        rate.reset();
+    }
+    return rate;
+}
+
 Result Atsc1ReceiverImpl::configure() {
+    const F32 signalRate = inputRate().value_or(sampleRate);
+
+    rrcFilterConfig->sampleRate = signalRate;
     rrcFilterConfig->symbolRate = kRrcSymbolRate;
     rrcFilterConfig->rollOff = kRrcRollOff;
     rrcFilterConfig->taps = kRrcTaps;
@@ -53,6 +67,7 @@ Result Atsc1ReceiverImpl::configure() {
     duplicateConfig->residency = "host";
     duplicateConfig->outputDevice = GetDeviceName(DeviceType::CPU);
 
+    atsc1DemodConfig->sampleRate = signalRate;
     atsc1DemodConfig->constellationPoints = kConstellationPoints;
 
     deinterleaverConfig->mode = "atsc1_byte";
@@ -66,6 +81,13 @@ Result Atsc1ReceiverImpl::define() {
     JST_CHECK(defineInterfaceInput("signal", "Signal", "Complex baseband of one ATSC 1.0 channel."));
     JST_CHECK(defineInterfaceOutput("stream", "Stream", "Recovered MPEG-TS bytes."));
     JST_CHECK(defineInterfaceOutput("constellation", "Constellation", "Symbol level against slicer error."));
+
+    if (!inputRate()) {
+        JST_CHECK(defineInterfaceConfig("sampleRate",
+                                        "Sample Rate",
+                                        "Sample rate of an input that carries none.",
+                                        {{"type", "float"}, {"unit", "MHz"}, {"scale", 1.0e6f}, {"precision", 3}}));
+    }
 
     JST_CHECK(defineInterfaceMetric("locked",
                                     "Lock",
@@ -106,15 +128,6 @@ Result Atsc1ReceiverImpl::define() {
 }
 
 Result Atsc1ReceiverImpl::create() {
-    std::optional<F32> sampleRate;
-    JST_CHECK(ReadAttribute(inputs().at("signal").tensor, "sampleRate", sampleRate));
-    if (!sampleRate) {
-        JST_ERROR("[BLOCK_ATSC1_RECEIVER] Input 'signal' has no sample rate. Set it with a Signal Attributes block.");
-        return Result::ERROR;
-    }
-    rrcFilterConfig->sampleRate = *sampleRate;
-    atsc1DemodConfig->sampleRate = *sampleRate;
-
     JST_CHECK(moduleCreate("rrc_filter", rrcFilterConfig, {
         {"buffer", inputs().at("signal")},
     }));
