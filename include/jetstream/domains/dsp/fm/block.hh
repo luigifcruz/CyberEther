@@ -16,7 +16,7 @@ struct FM : public Block::Config {
     JST_BLOCK_PARAMS(mode, deemphasis, sampleRate);
     JST_BLOCK_DESCRIPTION(
         "FM Demodulator",
-        "Demodulates a frequency modulated signal.",
+        "Demodulates a frequency-modulated signal.",
         "# FM Demodulator\n"
         "\n"
         "Turns frequency-modulated samples into mono or stereo audio. It usually "

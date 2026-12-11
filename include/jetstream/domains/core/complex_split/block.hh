@@ -16,7 +16,7 @@ struct ComplexSplit : public Block::Config {
     JST_BLOCK_PARAMS(mode);
     JST_BLOCK_DESCRIPTION(
         "Complex Split",
-        "Splits a complex signal in two.",
+        "Splits complex samples into two real signals.",
         "# Complex Split\n"
         "\n"
         "Splits each complex sample into two real values, either its real and imaginary"

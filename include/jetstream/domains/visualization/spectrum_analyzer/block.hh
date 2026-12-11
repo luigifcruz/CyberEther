@@ -37,7 +37,7 @@ struct SpectrumAnalyzer : public Block::Config {
                      splitRatio, markers, pins, xLabel, amplitudeLabel, waterfallLabel);
     JST_BLOCK_DESCRIPTION(
         "Spectrum Analyzer",
-        "Shows the spectrum of complex samples as a trace and a waterfall.",
+        "Displays a spectrum trace and waterfall of complex samples.",
         "# Spectrum Analyzer\n"
         "\n"
         "Computes the spectrum of complex samples and draws it as a live trace, a "

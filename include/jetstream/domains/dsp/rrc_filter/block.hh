@@ -16,7 +16,7 @@ struct RrcFilter : public Block::Config {
     JST_BLOCK_PARAMS(symbolRate, sampleRate, rollOff, taps);
     JST_BLOCK_DESCRIPTION(
         "RRC Filter",
-        "Applies a root raised cosine matched filter to a PSK signal.",
+        "Applies a root-raised-cosine matched filter to a PSK signal.",
         "# RRC Filter\n"
         "\n"
         "Applies a root raised cosine matched filter to a phase-shift keyed signal, "

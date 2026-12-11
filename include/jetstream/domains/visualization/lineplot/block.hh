@@ -28,7 +28,7 @@ struct Lineplot : public Block::Config {
                      xLabel, yLabel, markers, pins);
     JST_BLOCK_DESCRIPTION(
         "Lineplot",
-        "Displays data in a line plot visualization.",
+        "Displays a live line plot of each buffer.",
         "# Lineplot\n"
         "\n"
         "Draws each buffer as a live trace, with optional smoothing and a peak trace. "

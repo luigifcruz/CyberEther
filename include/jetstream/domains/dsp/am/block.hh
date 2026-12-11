@@ -15,7 +15,7 @@ struct AM : public Block::Config {
     JST_BLOCK_PARAMS(sampleRate, dcAlpha);
     JST_BLOCK_DESCRIPTION(
         "AM Demodulator",
-        "Demodulates an amplitude modulated signal.",
+        "Demodulates an amplitude-modulated signal.",
         "# AM Demodulator\n"
         "\n"
         "Recovers the audio of an amplitude-modulated signal by following its envelope "

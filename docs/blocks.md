@@ -28,7 +28,7 @@ Tensor plumbing, math, reshaping, metadata helpers, and custom Python scripts an
 | Cast | `cast` | Casts the input to a type. |
 | Comparator | `comparator` | Compares inputs for numerical similarity. |
 | Complex Merge | `complex_merge` | Merges two signals into a complex one. |
-| Complex Split | `complex_split` | Splits a complex signal in two. |
+| Complex Split | `complex_split` | Splits complex samples into two real signals. |
 | Duplicate | `duplicate` | Copies and transfers signal data. |
 | Expand Dims | `expand_dims` | Inserts a new dimension of size 1 at a specified axis. |
 | Flatten | `flatten` | Flattens a tensor to one dimension. |
@@ -43,7 +43,7 @@ Tensor plumbing, math, reshaping, metadata helpers, and custom Python scripts an
 | Reshape | `reshape` | Changes the shape of a tensor. |
 | Samurai | `samurai` | Runs a custom Samurai GPU kernel. |
 | Selector | `selector` | Selects one input or one channel of an axis. |
-| Signal Attributes | `signal_attributes` | Sets signal attributes. |
+| Signal Attributes | `signal_attributes` | Sets the sample rate and center frequency of a signal. |
 | Signal Axes | `signal_axes` | Assigns signal roles to tensor dimensions. |
 | Slice | `slice` | Extracts a subset of a tensor. |
 | Squeeze Dims | `squeeze_dims` | Removes a dimension of size 1 at a specified axis. |
@@ -58,7 +58,7 @@ Signal-processing transforms, filters, demodulators, resamplers, waveform genera
 |---|---|---|
 | ADS-B Decoder | `adsb` | Decodes ADS-B Mode S frames and sends aircraft positions to a map. |
 | AGC | `agc` | Normalizes a signal to a target RMS level. |
-| AM Demodulator | `am` | Demodulates an amplitude modulated signal. |
+| AM Demodulator | `am` | Demodulates an amplitude-modulated signal. |
 | Amplitude | `amplitude` | Calculates the amplitude of a signal in decibels. |
 | ATSC 1.0 Channel | `atsc1_channel` | Plays one program of an ATSC stream. |
 | ATSC 1.0 Receiver | `atsc1_receiver` | Receives 8-VSB broadcasts as MPEG-TS. |
@@ -72,7 +72,7 @@ Signal-processing transforms, filters, demodulators, resamplers, waveform genera
 | FFT | `fft` | Performs the Fast Fourier Transform. |
 | Filter | `filter` | Filters a signal with an FIR bandpass filter. |
 | Filter Taps | `filter_taps` | Generates FIR bandpass filter coefficients. |
-| FM Demodulator | `fm` | Demodulates a frequency modulated signal. |
+| FM Demodulator | `fm` | Demodulates a frequency-modulated signal. |
 | Fold | `fold` | Folds the input signal along its sample axis. |
 | Invert | `invert` | Shifts a signal so that the following FFT is centered. |
 | LDPC Decoder | `ldpc_decoder` | Decodes LDPC codewords from soft bits. |
@@ -84,7 +84,7 @@ Signal-processing transforms, filters, demodulators, resamplers, waveform genera
 | Pilot Equalizer | `pilot_equalizer` | Equalizes OFDM carriers and gathers cells. |
 | PSK Demodulator | `psk_demod` | Demodulates PSK signals with carrier and timing recovery. |
 | Rational Resampler | `rational_resampler` | Resamples a signal by a rational factor. |
-| RRC Filter | `rrc_filter` | Applies a root raised cosine matched filter to a PSK signal. |
+| RRC Filter | `rrc_filter` | Applies a root-raised-cosine matched filter to a PSK signal. |
 | Reed-Solomon Decoder | `rs_decoder` | Corrects Reed-Solomon codewords. |
 | Signal Generator | `signal_generator` | Generates synthetic waveforms, noise, and chirps. |
 | Soft Demapper | `soft_demapper` | Turns constellation symbols into soft bits. |
@@ -122,11 +122,11 @@ Interactive views and live documentation notes rendered on the GPU directly insi
 | Constellation | `constellation` | Displays a constellation scatter plot. |
 | Eye Diagram | `eye_diagram` | Displays an eye diagram of an oversampled signal. |
 | Frame | `frame` | Displays images and heat maps. |
-| Lineplot | `lineplot` | Displays data in a line plot visualization. |
-| Map | `map` | Draws targets, receivers, and circles on a world map. |
-| Note | `note` | Displays formatted markdown text inside a node. |
-| Spectrum Analyzer | `spectrum_analyzer` | Shows the spectrum of complex samples as a trace and a waterfall. |
-| Waterfall | `waterfall` | Shows frequency spectrum over time as a scrolling waterfall. |
+| Lineplot | `lineplot` | Displays a live line plot of each buffer. |
+| Map | `map` | Displays targets, receivers, and circles on a world map. |
+| Note | `note` | Displays formatted Markdown text inside a node. |
+| Spectrum Analyzer | `spectrum_analyzer` | Displays a spectrum trace and waterfall of complex samples. |
+| Waterfall | `waterfall` | Displays the spectrum over time as a scrolling waterfall. |
 | 3D Waterfall | `waterfall_3d` | Displays spectrum history as a 3D surface. |
 
 ## ML
