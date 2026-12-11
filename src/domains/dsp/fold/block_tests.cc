@@ -64,6 +64,26 @@ TEST_CASE_METHOD(FlowgraphFixture,
 }
 
 TEST_CASE_METHOD(FlowgraphFixture,
+                 "Fold block passes data through with default settings",
+                 "[modules][dsp][fold][block]") {
+    Blocks::SignalGenerator source;
+    source.signalType = "dc";
+    source.bufferSize = 8;
+    REQUIRE(flowgraph->blockCreate("fold_default_src", source, {}) == Result::SUCCESS);
+
+    Tensor sourceTensor = viewBlock("fold_default_src").outputs.at("signal").tensor;
+    REQUIRE(sourceTensor.setAttribute("sampleAxis", Index{0}) == Result::SUCCESS);
+
+    TensorMap inputs;
+    inputs["buffer"].requested("fold_default_src", "signal");
+
+    REQUIRE(flowgraph->blockCreate("fold_default", Blocks::Fold{}, inputs) == Result::SUCCESS);
+    const auto block = viewBlock("fold_default");
+    REQUIRE(block.state == Block::State::Created);
+    REQUIRE(block.outputs.at("buffer").tensor.shape() == Shape{8});
+}
+
+TEST_CASE_METHOD(FlowgraphFixture,
                  "Fold block delegates dtype validation to its module",
                  "[modules][dsp][fold][block][validation]") {
     Blocks::OnesTensor source;

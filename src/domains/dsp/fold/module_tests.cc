@@ -5,6 +5,7 @@
 #include <cmath>
 #include <limits>
 #include <string>
+#include <vector>
 
 #include "jetstream/testing.hh"
 #include "jetstream/registry.hh"
@@ -280,6 +281,51 @@ TEST_CASE("Fold - 1D F32 With Offset", "[modules][fold][offset]") {
     }
 }
 
+TEST_CASE("Fold - Zero size keeps the input length", "[modules][fold][offset]") {
+    auto implementations = Registry::ListAvailableModules("fold");
+    REQUIRE(!implementations.empty());
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            TestContext ctx("fold", impl.device,
+                           impl.runtime, impl.provider);
+
+            Modules::Fold config;
+            config.offsets = {2};
+            config.size = 0;
+
+            ctx.setConfig(config);
+
+            const U64 inputSize = 8;
+            Tensor input;
+            REQUIRE(input.create(DeviceType::CPU, DataType::F32,
+                                 {inputSize}) == Result::SUCCESS);
+            REQUIRE(input.setAttribute("sampleAxis", Index{0}) == Result::SUCCESS);
+            REQUIRE(input.setAttribute("sampleRate", F32{8.0f}) == Result::SUCCESS);
+
+            for (U64 i = 0; i < inputSize; ++i) {
+                input.at<F32>(i) = static_cast<F32>(i);
+            }
+
+            ctx.setInput("buffer", input);
+
+            REQUIRE(ctx.run() == Result::SUCCESS);
+
+            const auto& out = ctx.output("buffer");
+            REQUIRE(out.shape() == Shape{inputSize});
+            REQUIRE(std::any_cast<F32>(out.attribute("sampleRate")) == 8.0f);
+
+            const std::vector<F32> expected = {6, 7, 0, 1, 2, 3, 4, 5};
+            for (U64 i = 0; i < inputSize; ++i) {
+                REQUIRE_THAT(out.at<F32>(i),
+                    Catch::Matchers::WithinAbs(expected[i], 1e-5f));
+            }
+        }
+    }
+}
+
 TEST_CASE("Fold - 2D F32 Heads Use Channel Offsets", "[modules][fold][heads]") {
     auto implementations = Registry::ListAvailableModules("fold");
     REQUIRE(!implementations.empty());
@@ -548,9 +594,6 @@ TEST_CASE("Fold - Validation rejects invalid size and offset",
             Tensor input = MakeFoldTensor(impl, DataType::F32, {8});
             REQUIRE(input.setAttribute("sampleAxis", Index{0}) == Result::SUCCESS);
             Modules::Fold config;
-
-            config.size = 0;
-            RequireFoldValidationError(impl, config, input);
 
             config.size = 3;
             RequireFoldValidationError(impl, config, input);

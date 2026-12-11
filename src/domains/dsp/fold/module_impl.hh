@@ -24,6 +24,7 @@ struct FoldImpl : public Module::Impl, public DynamicConfig<Fold> {
     std::optional<Index> validatedChannelAxis;
     U64 validatedOffset = 0;
     std::vector<U64> validatedChannelOffsets;
+    U64 validatedFoldSize = 0;
     U64 validatedDecimationFactor = 0;
     U64 validatedOutputSizeBytes = 0;
 
@@ -31,6 +32,7 @@ struct FoldImpl : public Module::Impl, public DynamicConfig<Fold> {
     std::optional<Index> channelAxis;
     U64 offset = 0;
     std::vector<U64> channelOffsets;
+    U64 foldSize = 0;
     U64 decimationFactor = 0;
 };
 

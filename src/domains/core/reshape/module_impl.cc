@@ -29,8 +29,8 @@ Result ParseShapeString(const std::string& shapeStr, Shape& result) {
 
     skipWhitespace();
     if (position == closingBracket) {
-        JST_ERROR("[MODULE_RESHAPE] Shape must have at least one dimension.");
-        return Result::ERROR;
+        result = {};
+        return Result::SUCCESS;
     }
 
     while (position < closingBracket) {
@@ -115,7 +115,7 @@ Result ReshapeImpl::validate() {
                 return Result::ERROR;
             }
 
-            if (inputTensor.size() != targetSize) {
+            if (!candidateShape.empty() && inputTensor.size() != targetSize) {
                 JST_ERROR("[MODULE_RESHAPE] Cannot reshape tensor with {} elements "
                           "to shape with {} elements.",
                           inputTensor.size(), targetSize);
@@ -143,7 +143,9 @@ Result ReshapeImpl::create() {
     input = inputTensor;
     output = input.clone();
 
-    JST_CHECK(output.reshape(parsedShape));
+    if (!parsedShape.empty()) {
+        JST_CHECK(output.reshape(parsedShape));
+    }
     JST_CHECK(output.propagateAttributes(input));
 
     if (input.shape() == output.shape()) {

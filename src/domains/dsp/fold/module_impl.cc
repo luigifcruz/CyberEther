@@ -15,15 +15,11 @@ Result FoldImpl::validate() {
     validatedChannelAxis.reset();
     validatedOffset = 0;
     validatedChannelOffsets.clear();
+    validatedFoldSize = 0;
     validatedDecimationFactor = 0;
     validatedOutputSizeBytes = 0;
 
     const auto& config = *candidate();
-
-    if (config.size == 0) {
-        JST_ERROR("[MODULE_FOLD] Size cannot be zero.");
-        return Result::ERROR;
-    }
 
     if (config.offsets.empty()) {
         JST_ERROR("[MODULE_FOLD] Offsets cannot be empty.");
@@ -49,10 +45,11 @@ Result FoldImpl::validate() {
     JST_CHECK(ReadAttribute(inputTensor, "sampleRate", sampleRate));
 
     const U64 axisSize = inputTensor.shape(*axes.sample);
-    if (axisSize % config.size != 0) {
+    const U64 foldSize = config.size == 0 ? axisSize : config.size;
+    if (axisSize % foldSize != 0) {
         JST_ERROR("[MODULE_FOLD] Size ({}) is not a divisor of "
                   "the input shape ({}) along axis ({}).",
-                  config.size, axisSize, *axes.sample);
+                  foldSize, axisSize, *axes.sample);
         return Result::ERROR;
     }
 
@@ -82,7 +79,7 @@ Result FoldImpl::validate() {
         }
     }
 
-    const U64 decimationFactor = axisSize / config.size;
+    const U64 decimationFactor = axisSize / foldSize;
     const U64 outputElementCount = inputTensor.size() / decimationFactor;
     U64 outputSizeBytes = 0;
     if (!detail::CheckedMultiply(outputElementCount,
@@ -96,6 +93,7 @@ Result FoldImpl::validate() {
     validatedChannelAxis = axes.channel;
     validatedOffset = axes.channel ? 0 : config.offsets.front();
     validatedChannelOffsets = std::move(resolvedOffsets);
+    validatedFoldSize = foldSize;
     validatedDecimationFactor = decimationFactor;
     validatedOutputSizeBytes = outputSizeBytes;
 
@@ -119,11 +117,12 @@ Result FoldImpl::create() {
     channelAxis = validatedChannelAxis;
     offset = validatedOffset;
     channelOffsets = validatedChannelOffsets;
+    foldSize = validatedFoldSize;
     decimationFactor = validatedDecimationFactor;
 
     // Build output shape.
     auto outputShape = input.shape();
-    outputShape[resolvedAxis] = size;
+    outputShape[resolvedAxis] = foldSize;
 
     // Allocate output tensor with same dtype.
     JST_CHECK(output.create(input.device(), input.dtype(), outputShape));
