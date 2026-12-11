@@ -28,6 +28,7 @@ subprojects/*
 !subprojects/libad9361.wrap
 !subprojects/libairspy.wrap
 !subprojects/libairspyhf.wrap
+!subprojects/libais.wrap
 !subprojects/libbladerf.wrap
 !subprojects/libdatachannel.wrap
 !subprojects/libdrm.wrap

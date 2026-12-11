@@ -1,5 +1,6 @@
 subdir('adsb')
 subdir('agc')
+subdir('ais')
 subdir('am')
 subdir('amplitude')
 subdir('atsc1_channel')

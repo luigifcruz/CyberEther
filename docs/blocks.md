@@ -58,6 +58,7 @@ Signal-processing transforms, filters, demodulators, resamplers, waveform genera
 |---|---|---|
 | ADS-B Decoder | `adsb` | Decodes ADS-B Mode S frames and sends aircraft positions to a map. |
 | AGC | `agc` | Normalizes a signal to a target RMS level. |
+| AIS Decoder | `ais` | Decodes AIS ship reports for a map. |
 | AM Demodulator | `am` | Demodulates an amplitude-modulated signal. |
 | Amplitude | `amplitude` | Calculates the amplitude of a signal in decibels. |
 | ATSC 1.0 Channel | `atsc1_channel` | Plays one program of an ATSC stream. |

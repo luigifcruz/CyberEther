@@ -1,0 +1,8 @@
+[wrap-git]
+directory = libais
+url = https://github.com/schwehr/libais.git
+revision = 87dadfaa1b4db0b0e9953680051391f2c4375455
+patch_directory = libais
+
+[provide]
+libais = libais_dep
