@@ -4385,13 +4385,13 @@ TEST_CASE("About update card offers the action for each update state", "[core][s
     CHECK(Find<Sakura::ProgressBar>(card).size() == 1);
 }
 
-TEST_CASE("Legal settings list the license and third-party software with a full licenses button",
+TEST_CASE("Legal settings show the license with a full licenses button",
           "[core][sakura][views]") {
     SettingsRig rig;
     rig.show(SettingsSection::Legal);
 
     CHECK(Find<Sakura::SettingCard>(rig.view.component()).size() == 2);
-    CHECK_FALSE(Find<Sakura::Badge>(rig.view.component()).empty());
+    CHECK(Find<Sakura::Badge>(rig.view.component()).empty());
     auto buttons = Actions(rig.view.component());
     REQUIRE(buttons.size() == 1);
     CHECK(Press(rig.host, *buttons[0]));

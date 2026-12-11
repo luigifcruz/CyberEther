@@ -9,11 +9,12 @@ namespace Jetstream::Blocks {
 
 struct Atsc3Receiver : public Block::Config {
     std::string plp = "auto";
+    F32 sampleRate = 6.912e6f;
 
     JST_BLOCK_TYPE(atsc3_receiver);
     JST_BLOCK_DOMAIN("DSP");
     JST_BLOCK_NODE_SIZE(L);
-    JST_BLOCK_PARAMS(plp);
+    JST_BLOCK_PARAMS(plp, sampleRate);
     JST_BLOCK_DESCRIPTION(
         "ATSC 3.0 Receiver",
         "Decodes a broadcast pipe into IP datagrams.",
@@ -27,16 +28,16 @@ struct Atsc3Receiver : public Block::Config {
         "symbols, and 64K pipes with CTI.\n"
         "- **Lock flags any other layout.** When the signaling reports something else, "
         "**Lock** lists what differs.\n"
-        "- **The rate comes from the input.** Raw files need a Signal Attributes block "
-        "to set it.\n"
+        "- **The rate comes from the input.** The Sample Rate setting appears only when"
+        " the input has no `sampleRate` attribute.\n"
         "- **Feed it from the CPU.** The frame search runs on the CPU on every device.\n"
         "\n"
         "## Ports\n"
         "\n"
         "| Port | Type | Shape |\n"
         "|---|---|---|\n"
-        "| **Signal** (in) | CF32 | One-dimensional, contiguous complex baseband with a "
-        "`sampleRate` attribute of 6.144 to 36.864 MS/s in 768 kHz steps. |\n"
+        "| **Signal** (in) | CF32 | One-dimensional, contiguous complex baseband at "
+        "6.144 to 36.864 MS/s in 768 kHz steps. |\n"
         "| **Packets** (out) | U8 | Each datagram after its little-endian four-byte "
         "length, ending with a zero length. The `serviceList` attribute holds the "
         "latest service list. Segmented, concatenated and TS link-layer packets are "
@@ -48,6 +49,8 @@ struct Atsc3Receiver : public Block::Config {
         "\n"
         "| Setting | Default | Range | Effect |\n"
         "|---|---|---|---|\n"
+        "| **Sample Rate** | 6.912 MHz | 6.144 to 36.864 MHz, in 768 kHz steps | Rate "
+        "of an input without a `sampleRate` attribute. Hidden when the input has one. |\n"
         "| **PLP** | Auto | Auto, or 0 to 63 | Pipe to decode. Auto follows the pipe "
         "that carries the service list, or pipe 0. The list shows each pipe's "
         "modulation and code rate once locked. |\n"
@@ -80,10 +83,9 @@ struct Atsc3Receiver : public Block::Config {
         "\n"
         "| Symptom | Cause | Fix |\n"
         "|---|---|---|\n"
-        "| The block errors on its sample rate, or **Lock** stays at Searching | "
-        "**Signal** has no `sampleRate` attribute, the rate does not match the "
-        "broadcast, or the signal is weak | Set the rate with Signal Attributes, 6.912"
-        " MS/s in the United States, and check the antenna. |\n"
+        "| The block errors on its sample rate, or **Lock** stays at Searching | The "
+        "rate does not match the broadcast, or the signal is weak | Capture at 6.912 "
+        "MS/s in the United States, and check the antenna. |\n"
         "| **PLPs** stays empty while locked | The L1 signaling fails its check | "
         "Improve the signal, since only the strongest L1 protection is decoded. |\n"
         "| **Lock** shows Unsupported | The station uses a layout or pipe the block "

@@ -1,11 +1,22 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <any>
 #include <string>
 
 #include "flowgraph_fixture.hh"
+#include "jetstream/domains/core/ones_tensor/block.hh"
 
 using namespace Jetstream;
+
+namespace {
+
+bool HasConfig(const Flowgraph::View::BlockData& block, const std::string& name) {
+    return std::any_of(block.interfaceConfigs.begin(), block.interfaceConfigs.end(),
+                       [&name](const auto& entry) { return entry.name == name; });
+}
+
+}  // namespace
 
 TEST_CASE_METHOD(FlowgraphFixture,
                  "FM block creates and outputs demodulated stream",
@@ -64,4 +75,36 @@ TEST_CASE_METHOD(FlowgraphFixture,
     REQUIRE(output.shape() == Shape{128, 2});
     REQUIRE(std::any_cast<Index>(output.attribute("sampleAxis")) == Index{0});
     REQUIRE(std::any_cast<Index>(output.attribute("channelAxis")) == Index{1});
+}
+
+TEST_CASE_METHOD(FlowgraphFixture,
+                 "FM block takes its sample rate from the input",
+                 "[modules][dsp][fm][block]") {
+    Blocks::OnesTensor untaggedSource;
+    untaggedSource.shape = {1024};
+    untaggedSource.dataType = "CF32";
+    REQUIRE(flowgraph->blockCreate("untagged_src", untaggedSource, {}) == Result::SUCCESS);
+
+    Parser::Map blockConfig;
+
+    TensorMap untaggedInputs;
+    untaggedInputs["signal"].requested("untagged_src", "buffer");
+    REQUIRE(flowgraph->blockCreate("untagged", "fm", blockConfig, untaggedInputs) ==
+            Result::SUCCESS);
+    REQUIRE(viewBlock("untagged").state == Block::State::Created);
+    REQUIRE(HasConfig(viewBlock("untagged"), "sampleRate"));
+
+    Parser::Map taggedSource;
+    taggedSource["signalDataType"] = std::string("CF32");
+    taggedSource["bufferSize"] = std::string("1024");
+    taggedSource["sampleRate"] = std::string("240000");
+    REQUIRE(flowgraph->blockCreate("tagged_src", "signal_generator", taggedSource, {}) ==
+            Result::SUCCESS);
+
+    TensorMap taggedInputs;
+    taggedInputs["signal"].requested("tagged_src", "signal");
+    REQUIRE(flowgraph->blockCreate("tagged", "fm", blockConfig, taggedInputs) ==
+            Result::SUCCESS);
+    REQUIRE(viewBlock("tagged").state == Block::State::Created);
+    REQUIRE_FALSE(HasConfig(viewBlock("tagged"), "sampleRate"));
 }

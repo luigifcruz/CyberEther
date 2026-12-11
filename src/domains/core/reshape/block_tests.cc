@@ -27,6 +27,23 @@ TEST_CASE_METHOD(FlowgraphFixture, "Reshape block creates with target shape",
     REQUIRE(viewBlock("reshape_block").outputs.count("buffer") == 1);
 }
 
+TEST_CASE_METHOD(FlowgraphFixture, "Reshape block passes data through with default settings",
+                 "[modules][reshape][block]") {
+    Blocks::Window source;
+    source.size = 8;
+    REQUIRE(flowgraph->blockCreate("reshape_default_src", source, {}) == Result::SUCCESS);
+
+    TensorMap inputs;
+    inputs["buffer"].requested("reshape_default_src", "window");
+
+    REQUIRE(flowgraph->blockCreate("reshape_default", Blocks::Reshape{}, inputs) ==
+            Result::SUCCESS);
+    const auto block = viewBlock("reshape_default");
+    REQUIRE(block.state == Block::State::Created);
+    REQUIRE(block.outputs.at("buffer").tensor.shape() ==
+            viewBlock("reshape_default_src").outputs.at("window").tensor.shape());
+}
+
 TEST_CASE_METHOD(FlowgraphFixture, "Reshape block keeps contiguous copies on CUDA",
                  "[modules][reshape][block][CUDA]") {
     if (Registry::ListAvailableModules("window", DeviceType::CUDA).empty() ||

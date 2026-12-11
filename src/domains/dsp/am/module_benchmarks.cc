@@ -13,7 +13,6 @@ JST_BENCHMARKS("am") {
             },
             .config = JST_BENCHMARK_CONFIG(([]{
                 AM cfg;
-                cfg.sampleRate = 240e3f;
                 cfg.dcAlpha = 0.995f;
                 return cfg;
             }())),
@@ -25,7 +24,6 @@ JST_BENCHMARKS("am") {
             },
             .config = JST_BENCHMARK_CONFIG(([]{
                 AM cfg;
-                cfg.sampleRate = 240e3f;
                 cfg.dcAlpha = 0.995f;
                 return cfg;
             }())),

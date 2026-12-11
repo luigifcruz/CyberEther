@@ -14,7 +14,7 @@ struct Note : public Block::Config {
     JST_BLOCK_PARAMS(content);
     JST_BLOCK_DESCRIPTION(
         "Note",
-        "Displays formatted markdown text inside a node.",
+        "Displays formatted Markdown text inside a node.",
         "# Note\n"
         "\n"
         "Shows markdown text on the canvas, with live values from the flowgraph "

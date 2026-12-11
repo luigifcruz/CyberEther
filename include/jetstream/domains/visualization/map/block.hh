@@ -16,7 +16,7 @@ struct Map : public Block::Config {
     JST_BLOCK_PARAMS(slot);
     JST_BLOCK_DESCRIPTION(
         "Map",
-        "Draws targets, receivers, and circles from the flowgraph environment on a world map.",
+        "Displays targets, receivers, and circles on a world map.",
         "# Map\n"
         "\n"
         "Draws the targets, receivers, and circles sent to its slot on a world map, "

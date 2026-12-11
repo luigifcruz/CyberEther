@@ -22,6 +22,7 @@ It does no math itself. It creates modules and wires them together. The math goe
 | Tests | `src/domains/<domain>/<name>/block_tests.cc` |
 | meson | `src/domains/<domain>/<name>/meson.build`, plus `subdir('<name>')` in `src/domains/<domain>/meson.build` (alphabetical) |
 | Doc helper | `.agents/skills/block/blockdoc.py` |
+| Block catalog | `docs/blocks.md`, one row per block |
 
 The block's own module sits in the same folder (`module.hh` next to `block.hh`). A module shared by several blocks gets its own folder with no `block.hh` (`signal_view`). A block built only from other modules has no `module.hh` (`decimator`, `lineplot`).
 
@@ -206,11 +207,23 @@ Never use generic names such as `plotConfig`, `demodConfig` or `tsConfig` when t
 - **Help strings are plain sentences** for the user, with no dtype or shape in parentheses ("Recovered data bytes." not "Recovered data stream (U8, 64-byte frames).").
 - **Readouts read module readouts by key,** never tensor attributes or the module's impl. The module declares them with `defineReadout` (see the `module` skill), and the metric lambda calls `moduleReadout<T>("<module>", "<key>")` and handles the empty optional first. It is empty until the module is created, and when the key or type is wrong.
 - **`getImpl` is only for settings.** A block may call `getImpl` on a module in its own folder to build setting formats from the module's applied state, as SDR does for its gain range and antennas. Never for readouts.
+- **Rates come from the input first.** A block that needs its input's sample rate does what `io/audio` and `dsp/fm` do:
+  - a private `inputRate()` reads the input's `sampleRate` attribute with `ReadAttribute`, and returns an empty optional when it is missing;
+  - `configure()` passes `inputRate().value_or(sampleRate)` to the modules. Never apply it only in `create()`, because an in-place reconfigure runs `configure()` again and would push the setting back into a live module;
+  - `define()` defines the Sample Rate setting only when `inputRate()` is empty;
+  - `block_tests.cc` checks that the setting appears for an input without a rate and is hidden for one with a rate.
+
+  Sources and blocks without a signal input (SDR, Signal Generator, Filter Taps) keep a plain setting, and Signal Attributes keeps its own, since it is what sets the rate. A setting the code never reads is removed, not hidden.
 - **Fixed values are named constants** in an anonymous namespace, with no explanatory comment. This covers roll-offs, tap counts, packet budgets and standard names.
 - **`JST_REGISTER_BLOCK` lists every module the block creates,** with continuation lines aligned under the first argument.
 - **One block per folder and per file.** `block.hh` declares one `JST_BLOCK_TYPE`, and `block_impl.cc` implements and registers that one block.
 - **No device logic in a block.** A block does not branch on device, except to pin a child module's target as shown above.
 - **Switch devices sparingly.** A device change usually adds a `duplicate` copy, so prefer keeping the chain on one device. When a stage really has to run elsewhere, place the change where the data is smallest, and consider porting a CPU-only stage before wiring a round trip around it.
+- **The catalog follows the headers.** Every change that adds, removes or renames a block, or changes its domain, display name or summary, updates `docs/blocks.md` in the same change:
+  - each row is ``| <Display Name> | `<type>` | <summary> |``, with the name and summary copied exactly from `JST_BLOCK_DESCRIPTION`;
+  - the row sits in the table of the block's `JST_BLOCK_DOMAIN`, and each table is sorted by type;
+  - every block registered under `include/jetstream/domains` has a row. Test-only blocks and internal blocks outside those domains (`dynamic_tensor_import`) have none;
+  - removing or renaming a block also means searching every `block.hh` See Also and `docs/*.md` for its name, as with the Spectrum Engine mention that stayed in Invert's help.
 - **A composite block only wires modules.** It creates children with `moduleCreate`, connects their tensors, and reads their readouts with `moduleReadout`. It never includes a module's implementation headers or helpers, never calls their code, and never reads their constants or tables. A value a child needs, such as an FFT size, is a named constant of the block or comes from another child's output.
 
 ## Docs (`JST_BLOCK_DESCRIPTION`)
@@ -280,7 +293,7 @@ Thirteen finished examples show the target exactly. Read the ones closest to you
    - A block whose Reference documents an API (Python's `ctx`, Note's `${ }` paths) keeps every public name a user can call, read or write: methods, attributes, returned keys and syntax options. The usefulness test applies to prose, never to that API surface.
 7. **Check.** Run `blockdoc.py check` on the markdown with `--model`, and fix every problem until it prints OK. Treat warnings as problems and shorten every narrow cell it flags. The one accepted warning is a cell that lists fixed option labels that cannot be shortened, such as Waterfall's colormaps. Never work around a limit; shorten the text instead.
 8. **Run the model** and check it against the recipes and any values the block's tests assert (see [Under the Hood](#under-the-hood)). Also test at least one boundary input the code branches on, against a line-by-line port of the C++, since recipes rarely reach those branches. Examples are a center halfway between two bins, a sweep boundary, or equal bounds.
-9. **Embed** with `blockdoc.py embed`, adding `--summary "<text>"` when the summary changes. Then run `blockdoc.py check` on the header once more.
+9. **Embed** with `blockdoc.py embed`, adding `--summary "<text>"` when the summary changes. Then run `blockdoc.py check` on the header once more, and update the block's row in `docs/blocks.md` when the summary or display name changed.
 10. **Verify.** Run `ninja -C build` and the block's tests (`build/tests/modules/jetstream-modules-<domain>-<block>-block-tests`). The `conventions` skill covers what not to run and when not to commit.
 
 ### Layout
@@ -368,7 +381,7 @@ Calibrate against the examples:
 
 ```markdown
 - **Wideband is stereo.** Left and right come out on a new `channelAxis`.
-- **Sample Rate is not read from the input.** Set it to match the source.
+- **The rate comes from the input.** The Sample Rate setting appears only when the input has no `sampleRate` attribute.
 ```
 
 A first draft, and the same bullets cut down:
@@ -419,6 +432,7 @@ One row per setting the user can see, using the exact UI label in bold.
 - **Changing labels.** When a label changes with another setting, keep the default label in bold and add "Labeled Level for DC." to the effect cell.
 - **Dropdowns.** List the option labels.
 - **Effect cell.** Say what the setting changes, and call out a setting that must match something upstream.
+- **Fallback rate.** A Sample Rate that only applies to an input without a rate reads "Rate of an input without a `sampleRate` attribute. Hidden when the input has one."
 - **Live vs rebuild.** Do not mention whether a change applies live or rebuilds the block, except in a Troubleshooting row when the symptom differs while running.
 
 #### Readouts
@@ -795,6 +809,8 @@ New format keys get valid and malformed cases in `tests/core/serialization/inter
 | 9 new blocks shipped without `block_tests.cc` | Tests in the same change |
 | `JST_REGISTER_BLOCK(\n    ReceiverImpl,` | `JST_REGISTER_BLOCK(ReceiverImpl,` with aligned continuation lines |
 | No blank line before `return Result::SUCCESS;` in `configure()` and `create()` | Blank line |
+| Filter, FM, RRC Filter and PSK Demod made the user type a Sample Rate matching the source, the ATSC receivers failed without the attribute, and AM showed a Sample Rate it never used | `inputRate().value_or(sampleRate)` in `configure()`, the setting shown only for an input without a rate, unused settings removed |
+| `docs/blocks.md` missed 21 blocks, about 60 of its summaries had drifted from the headers, and Invert's help still named the removed Spectrum Engine | Update the catalog row and every mention of the block in the same change |
 | `atsc3_receiver` included `../atsc3_common/atsc3_phy.hh` to read `Atsc3Phy::kFftSize` and four other constants | Block constants, or values from a child's outputs |
 
 ## Checklist
@@ -806,7 +822,9 @@ New format keys get valid and malformed cases in `tests/core/serialization/inter
 - [ ] Readouts use `moduleReadout` and follow the table.
 - [ ] Every module listed in `JST_REGISTER_BLOCK` (or `JST_REGISTER_BLOCK_NO_MODULES`), with fixed targets in both places.
 - [ ] The block includes only its children's public `module.hh`, and uses none of their code or constants.
+- [ ] A block that needs its input's rate reads `sampleRate` first and shows its Sample Rate setting only for an input without one.
 - [ ] Block `validate()` only for block-owned rules. `define()` reads `candidate()` when config changes the ports.
 - [ ] Doc written from the code, with `blockdoc.py check` OK and the model run.
 - [ ] meson updated (`subdir` alphabetical, sources, tests).
+- [ ] `docs/blocks.md` row matches `JST_BLOCK_DESCRIPTION` and sits in the domain's table, sorted by type. A removed or renamed block is gone from every See Also and doc page.
 - [ ] Block tests pass (see the `testing` skill).

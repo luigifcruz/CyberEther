@@ -6,11 +6,10 @@
 namespace Jetstream::Modules {
 
 struct AM : public Module::Config {
-    F32 sampleRate = 240e3f;
     F32 dcAlpha = 0.995f;
 
     JST_MODULE_TYPE(am);
-    JST_MODULE_PARAMS(sampleRate, dcAlpha);
+    JST_MODULE_PARAMS(dcAlpha);
 };
 
 }  // namespace Jetstream::Modules

@@ -15,7 +15,6 @@ struct AmImpl : public Block::Impl, public DynamicConfig<Blocks::AM> {
 };
 
 Result AmImpl::configure() {
-    amConfig->sampleRate = sampleRate;
     amConfig->dcAlpha = dcAlpha;
 
     return Result::SUCCESS;
@@ -29,11 +28,6 @@ Result AmImpl::define() {
     JST_CHECK(defineInterfaceOutput("signal",
                                     "Output",
                                     "Demodulated audio signal."));
-
-    JST_CHECK(defineInterfaceConfig("sampleRate",
-                                    "Sample Rate",
-                                    "Input signal sample rate.",
-                                    {{"type", "float"}, {"unit", "MHz"}, {"scale", 1.0e6f}, {"precision", 3}}));
 
     JST_CHECK(defineInterfaceConfig("dcAlpha",
                                     "DC Alpha",

@@ -15,7 +15,7 @@ struct SignalAttributes : public Block::Config {
     JST_BLOCK_PARAMS(sampleRate, frequency);
     JST_BLOCK_DESCRIPTION(
         "Signal Attributes",
-        "Sets signal attributes.",
+        "Sets the sample rate and center frequency of a signal.",
         "# Signal Attributes\n"
         "\n"
         "Sets the sample rate and center frequency that later blocks read, without "

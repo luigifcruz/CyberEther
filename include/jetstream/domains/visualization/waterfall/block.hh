@@ -23,7 +23,7 @@ struct Waterfall : public Block::Config {
     JST_BLOCK_PARAMS(height, averaging, colormap, xLabel, yLabel, markers, pins);
     JST_BLOCK_DESCRIPTION(
         "Waterfall",
-        "Shows frequency spectrum over time as a scrolling waterfall.",
+        "Displays the spectrum over time as a scrolling waterfall.",
         "# Waterfall\n"
         "\n"
         "Draws a scrolling color history of spectra, adding one row per buffer with the"

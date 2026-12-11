@@ -19,61 +19,77 @@ If you are browsing the catalog to figure out which blocks work together, here a
 
 ## Core
 
-Tensor plumbing, math, reshaping, metadata helpers, and custom Python scripting that glue signal chains together.
+Tensor plumbing, math, reshaping, metadata helpers, and custom Python scripts and Samurai kernels that glue signal chains together.
 
 | Block | Type | Summary |
 |---|---|---|
 | Add | `add` | Adds two tensors element by element, with broadcasting. |
 | Arithmetic | `arithmetic` | Reduces a tensor along an axis using an arithmetic operation. |
-| Cast | `cast` | Converts input elements to a target data type. |
+| Cast | `cast` | Casts the input to a type. |
 | Comparator | `comparator` | Compares inputs for numerical similarity. |
-| Complex Merge | `complex_merge` | Combines two real signals into one complex signal. |
-| Complex Split | `complex_split` | Splits a complex signal into real and imaginary components. |
-| Duplicate | `duplicate` | Copies and transfers signal data across buffers or devices. |
-| Expand Dims | `expand_dims` | Inserts a new dimension of size 1 at a chosen axis. |
-| Flatten | `flatten` | Collapses a tensor into one dimension. |
+| Complex Merge | `complex_merge` | Merges two signals into a complex one. |
+| Complex Split | `complex_split` | Splits complex samples into two real signals. |
+| Duplicate | `duplicate` | Copies and transfers signal data. |
+| Expand Dims | `expand_dims` | Inserts a new dimension of size 1 at a specified axis. |
+| Flatten | `flatten` | Flattens a tensor to one dimension. |
 | Multiply | `multiply` | Multiplies two tensors element by element, with broadcasting. |
-| Multiply Constant | `multiply_constant` | Scales input elements by a constant value. |
-| Ones Tensor | `ones_tensor` | Produces a constant tensor filled with ones. |
-| Pad | `pad` | Appends zeros to the end of a tensor. |
-| Permutation | `permutation` | Reorders tensor axes using a custom permutation. |
-| Python | `python` | Executes custom Python compute code on tensors and metadata. |
-| Range | `range` | Normalizes input values using an affine range mapping. |
-| Remove Indices | `remove_indices` | Removes selected entries by index. |
-| Reshape | `reshape` | Changes the shape of a tensor without copying samples. |
+| Multiply Constant | `multiply_constant` | Multiplies input by a constant value. |
+| Ones Tensor | `ones_tensor` | Creates a tensor filled with ones. |
+| Pad | `pad` | Adds zeros to the end of a tensor. |
+| Permutation | `permutation` | Reorders tensor axes with a user-defined permutation. |
+| Python | `python` | Runs custom Python compute code. |
+| Range | `range` | Normalizes input using an affine range mapping. |
+| Remove Indices | `remove_indices` | Removes entries by index. |
+| Reshape | `reshape` | Changes the shape of a tensor. |
+| Samurai | `samurai` | Runs a custom Samurai GPU kernel. |
 | Selector | `selector` | Selects one input or one channel of an axis. |
-| Signal Attributes | `signal_attributes` | Attaches or overrides signal attributes on a tensor. |
-| Signal Axes | `signal_axes` | Assigns batch, channel, and sample roles to tensor dimensions. |
-| Slice | `slice` | Extracts a sub-range of a tensor as a view. |
-| Squeeze Dims | `squeeze_dims` | Removes a dimension of size 1 at a chosen axis. |
-| Throttle | `throttle` | Limits pipeline flow rate by pacing execution intervals. |
-| Unpad | `unpad` | Strips padding from the end of a tensor. |
+| Signal Attributes | `signal_attributes` | Sets the sample rate and center frequency of a signal. |
+| Signal Axes | `signal_axes` | Assigns signal roles to tensor dimensions. |
+| Slice | `slice` | Extracts a subset of a tensor. |
+| Squeeze Dims | `squeeze_dims` | Removes a dimension of size 1 at a specified axis. |
+| Throttle | `throttle` | Limits data flow rate by introducing time delays. |
+| Unpad | `unpad` | Removes padding from a tensor. |
 
 ## DSP
 
-Signal-processing transforms, filters, demodulators, resamplers, and waveform generators.
+Signal-processing transforms, filters, demodulators, resamplers, waveform generators, channel decoders, and broadcast receivers.
 
 | Block | Type | Summary |
 |---|---|---|
 | ADS-B Decoder | `adsb` | Decodes ADS-B Mode S frames and sends aircraft positions to a map. |
-| AGC | `agc` | Normalizes signal amplitude to a target RMS level. |
+| AGC | `agc` | Normalizes a signal to a target RMS level. |
 | AM Demodulator | `am` | Demodulates an amplitude-modulated signal. |
-| Amplitude | `amplitude` | Computes signal magnitude in decibels. |
-| Decimator | `decimator` | Downsamples a signal along its sample axis. |
-| FFT | `fft` | Computes the Fast Fourier Transform. |
-| FM Demodulator | `fm` | Demodulates a frequency-modulated signal. |
-| Filter | `filter` | Applies an FIR bandpass filter to the input signal. |
-| Filter Engine | `filter_engine` | Convolves a signal with supplied FIR filter coefficients. |
+| Amplitude | `amplitude` | Calculates the amplitude of a signal in decibels. |
+| ATSC 1.0 Channel | `atsc1_channel` | Plays one program of an ATSC stream. |
+| ATSC 1.0 Receiver | `atsc1_receiver` | Receives 8-VSB broadcasts as MPEG-TS. |
+| ATSC 3.0 Channel | `atsc3_channel` | Plays one service of an ATSC pipe. |
+| ATSC 3.0 Receiver | `atsc3_receiver` | Decodes a broadcast pipe into IP datagrams. |
+| BCH Decoder | `bch_decoder` | Corrects BCH codewords. |
+| DAB Channel | `dab_channel` | Plays one service of a DAB ensemble. |
+| DAB Receiver | `dab_receiver` | Decodes a DAB ensemble and its services. |
+| Decimator | `decimator` | Decimates a signal along its sample axis. |
+| Deinterleaver | `deinterleaver` | Undoes interleaving on symbols or soft bits. |
+| FFT | `fft` | Performs the Fast Fourier Transform. |
+| Filter | `filter` | Filters a signal with an FIR bandpass filter. |
 | Filter Taps | `filter_taps` | Generates FIR bandpass filter coefficients. |
+| FM Demodulator | `fm` | Demodulates a frequency-modulated signal. |
 | Fold | `fold` | Folds the input signal along its sample axis. |
-| Invert | `invert` | Shifts a signal so the following FFT is centered around zero frequency. |
-| Overlap Add | `overlap_add` | Accumulates overlap buffers for continuous streaming convolution. |
+| Invert | `invert` | Shifts a signal so that the following FFT is centered. |
+| LDPC Decoder | `ldpc_decoder` | Decodes LDPC codewords from soft bits. |
+| MPEG-TS Deframer | `mpegts_deframer` | Turns decoded packets into an MPEG-TS stream. |
+| MPEG-TS Program | `mpegts_program` | Keeps one program of a transport stream. |
+| OFDM Sync | `ofdm_sync` | Removes guard intervals from OFDM symbols. |
+| Overlap Add | `overlap_add` | Sums overlap with buffer for streaming convolution. |
 | Phase Correction | `phase_correction` | Applies a phase rotation to a complex signal. |
+| Pilot Equalizer | `pilot_equalizer` | Equalizes OFDM carriers and gathers cells. |
 | PSK Demodulator | `psk_demod` | Demodulates PSK signals with carrier and timing recovery. |
 | Rational Resampler | `rational_resampler` | Resamples a signal by a rational factor. |
 | RRC Filter | `rrc_filter` | Applies a root-raised-cosine matched filter to a PSK signal. |
-| Signal Generator | `signal_generator` | Produces synthetic waveforms, noise, and frequency chirps. |
-| Squelch | `squelch` | Passes samples through only when signal strength exceeds a threshold. |
+| Reed-Solomon Decoder | `rs_decoder` | Corrects Reed-Solomon codewords. |
+| Signal Generator | `signal_generator` | Generates synthetic waveforms, noise, and chirps. |
+| Soft Demapper | `soft_demapper` | Turns constellation symbols into soft bits. |
+| Squelch | `squelch` | Passes input only when signal strength is above a threshold. |
+| Viterbi Decoder | `viterbi_decoder` | Decodes convolutional codes from soft bits. |
 | Window | `window` | Generates a Blackman window function. |
 
 ## IO
@@ -82,19 +98,20 @@ Sources and sinks connecting CyberEther to radios, audio playback devices, files
 
 | Block | Type | Summary |
 |---|---|---|
-| Audio | `audio` | Plays mono or stereo audio streams through a system sound output device (playback only). |
-| File Reader | `file_reader` | Reads SigMF recordings or raw binary signal samples from a file on disk. |
-| File Writer | `file_writer` | Writes SigMF recordings or raw binary signal samples to a file on disk. |
-| SDR | `sdr` | Receives live samples from a connected software-defined radio. |
-| SDR Sweep | `sdr_sweep` | Sweeps a radio across a wide frequency span and stitches the band together. |
-| TCP Receiver | `tcp_receiver` | Receives streaming tensor data over TCP. |
-| TCP Transmitter | `tcp_transmitter` | Transmits streaming tensor data over TCP. |
-| UDP Receiver | `udp_receiver` | Receives streaming tensor data over UDP. |
-| UDP Transmitter | `udp_transmitter` | Transmits streaming tensor data over UDP. |
-| WebSocket Receiver | `websocket_receiver` | Receives streaming tensor data over WebSocket. |
-| WebSocket Transmitter | `websocket_transmitter` | Transmits streaming tensor data over WebSocket. |
-| ZeroMQ Receiver | `zeromq_receiver` | Receives streaming tensor data over ZeroMQ. |
-| ZeroMQ Transmitter | `zeromq_transmitter` | Transmits streaming tensor data over ZeroMQ. |
+| Audio | `audio` | Plays audio through a sound device. |
+| File Reader | `file_reader` | Reads signal samples from a file. |
+| File Writer | `file_writer` | Writes signal samples to a file. |
+| SDR | `sdr` | Receives samples from a USB radio. |
+| SDR Sweep | `sdr_sweep` | Sweeps a radio across a wide band. |
+| TCP Receiver | `tcp_receiver` | Receives data streams over TCP. |
+| TCP Transmitter | `tcp_transmitter` | Sends data streams over TCP. |
+| UDP Receiver | `udp_receiver` | Receives data streams over UDP. |
+| UDP Transmitter | `udp_transmitter` | Sends data streams over UDP. |
+| Video Decoder | `video_decoder` | Decodes compressed video and audio. |
+| WebSocket Receiver | `websocket_receiver` | Receives data streams over WebSocket. |
+| WebSocket Transmitter | `websocket_transmitter` | Sends data streams over WebSocket. |
+| ZeroMQ Receiver | `zeromq_receiver` | Receives data streams over ZeroMQ. |
+| ZeroMQ Transmitter | `zeromq_transmitter` | Sends data streams over ZeroMQ. |
 
 ## Visualization
 
@@ -102,15 +119,15 @@ Interactive views and live documentation notes rendered on the GPU directly insi
 
 | Block | Type | Summary |
 |---|---|---|
-| Constellation | `constellation` | Renders an I/Q constellation scatter plot. |
-| Eye Diagram | `eye_diagram` | Overlays an oversampled signal two symbols at a time to inspect timing and signal quality. |
-| Frame | `frame` | Displays 2D images and heat maps. |
-| Lineplot | `lineplot` | Draws real-time 1D line plots. |
-| Map | `map` | Draws targets, receivers, and circles from the flowgraph environment on a world map. |
-| Note | `note` | Renders formatted Markdown text and live environment stats inside a node. |
-| Spectrum Analyzer | `spectrum_analyzer` | Combines a live spectrum trace and scrolling waterfall for complex samples. |
-| Waterfall | `waterfall` | Plots frequency spectrum history over time as a scrolling waterfall. |
-| 3D Waterfall | `waterfall_3d` | Renders spectrum history as an interactive 3D surface. |
+| Constellation | `constellation` | Displays a constellation scatter plot. |
+| Eye Diagram | `eye_diagram` | Displays an eye diagram of an oversampled signal. |
+| Frame | `frame` | Displays images and heat maps. |
+| Lineplot | `lineplot` | Displays a live line plot of each buffer. |
+| Map | `map` | Displays targets, receivers, and circles on a world map. |
+| Note | `note` | Displays formatted Markdown text inside a node. |
+| Spectrum Analyzer | `spectrum_analyzer` | Displays a spectrum trace and waterfall of complex samples. |
+| Waterfall | `waterfall` | Displays the spectrum over time as a scrolling waterfall. |
+| 3D Waterfall | `waterfall_3d` | Displays spectrum history as a 3D surface. |
 
 ## ML
 
@@ -118,7 +135,7 @@ Neural-network inference on live signal tensors, available in builds compiled wi
 
 | Block | Type | Summary |
 |---|---|---|
-| ONNX Inference | `onnx_inference` | Runs an ONNX model directly on incoming tensors. |
+| ONNX Inference | `onnx_inference` | Runs an ONNX model on input tensors. |
 
 ## Extending the Catalog
 

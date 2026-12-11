@@ -90,7 +90,7 @@ struct PhaseCorrection : public Block::Config {
         "\n"
         "## See Also\n"
         "\n"
-        "- **Filter Engine** applies this correction itself when resampling.\n"
+        "- **Filter** applies this correction itself when resampling.\n"
         "- **Signal Axes** adds the `batchAxis` it steps over.\n"
         "- **Cast** converts real input to CF32."
     );

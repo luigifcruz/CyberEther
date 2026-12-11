@@ -8,10 +8,7 @@
 #include "jetstream/render/sakura/base.hh"
 #include "jetstream/render/tools/icons_lucide.hh"
 
-#include <memory>
-#include <string>
 #include <utility>
-#include <vector>
 
 namespace Jetstream {
 
@@ -24,17 +21,9 @@ struct LegalSettingsView {
     Sakura::Component& content();
 
  private:
-    struct Dependency {
-        std::string name;
-        std::string license;
-    };
-
-    static const std::vector<Dependency>& Dependencies();
-
     Config config;
     SettingsHeader header;
     SectionGroup licenseGroup;
-    std::vector<std::unique_ptr<Sakura::Badge>> licenses;
     CompactButton fullLicensesButton;
     SectionGroup thirdPartyGroup;
     Sakura::Stack stack;

@@ -178,7 +178,7 @@ Result FoldImplNativeCpu::kernelCF32() {
                             channelAxis,
                             offset,
                             channelOffsets,
-                            size,
+                            foldSize,
                             decimationFactor,
                             inputStrides,
                             outputStrides);
@@ -191,7 +191,7 @@ Result FoldImplNativeCpu::kernelF32() {
                            channelAxis,
                            offset,
                            channelOffsets,
-                           size,
+                           foldSize,
                            decimationFactor,
                            inputStrides,
                            outputStrides);

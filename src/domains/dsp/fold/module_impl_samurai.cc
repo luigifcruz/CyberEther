@@ -178,7 +178,7 @@ Result FoldImplSamurai<D>::create() {
         {"HAS_CHANNEL_OFFSETS", hasChannelOffsets},
         {"SCALAR_OFFSET", offset % axisSize},
         {"AXIS_SIZE", axisSize},
-        {"FOLD_SIZE", size},
+        {"FOLD_SIZE", foldSize},
         {"DECIM_FACTOR", decimationFactor},
         {"FOLD_IN_STRIDE", inStrides[resolvedAxis]},
         {"IS_COMPLEX", input.dtype() == DataType::CF32},

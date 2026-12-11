@@ -147,7 +147,7 @@ Result FilterTapsImpl::create() {
     outputs()["coeffs"].produced(name(), "coeffs", coeffs);
 
     // Attach filter parameters as tensor attributes so downstream
-    // blocks (e.g. FilterEngine) can read them.
+    // blocks can read them.
     attachMetadata();
 
     return Result::SUCCESS;

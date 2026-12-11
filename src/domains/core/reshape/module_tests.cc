@@ -72,6 +72,43 @@ TEST_CASE("Reshape Module - Flatten 2D to 1D F32", "[modules][reshape][F32]") {
     }
 }
 
+TEST_CASE("Reshape Module - Empty shape keeps the input shape", "[modules][reshape][F32]") {
+    auto implementations = Registry::ListAvailableModules("reshape");
+    REQUIRE(!implementations.empty());
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            TestContext ctx("reshape", impl.device, impl.runtime, impl.provider);
+
+            Modules::Reshape config;
+            config.shape = "[ ]";
+
+            ctx.setConfig(config);
+
+            auto input = ctx.createTensor<F32>({2, 4});
+            REQUIRE(input.setAttribute("sampleAxis", Index{1}) == Result::SUCCESS);
+            for (U64 i = 0; i < 8; ++i) {
+                input.at(i / 4, i % 4) = static_cast<F32>(i);
+            }
+
+            ctx.setInput("buffer", input);
+
+            REQUIRE(ctx.run() == Result::SUCCESS);
+
+            auto& out = ctx.output("buffer");
+
+            REQUIRE(out.shape() == Shape{2, 4});
+            REQUIRE(std::any_cast<Index>(out.attribute("sampleAxis")) == Index{1});
+
+            for (U64 i = 0; i < 8; ++i) {
+                REQUIRE_THAT(out.at<F32>(i / 4, i % 4),
+                             Catch::Matchers::WithinAbs(static_cast<F32>(i), 1e-6f));
+            }
+        }
+    }
+}
+
 TEST_CASE("Reshape Module - Unflatten 1D to 2D F32", "[modules][reshape][F32]") {
     auto implementations = Registry::ListAvailableModules("reshape");
     REQUIRE(!implementations.empty());
@@ -253,10 +290,6 @@ TEST_CASE("Reshape Module - Validation rejects malformed shapes",
 
             SECTION("missing shape brackets") {
                 RequireReshapeValidationError(impl, "4,4", {16});
-            }
-
-            SECTION("shape with no dimensions") {
-                RequireReshapeValidationError(impl, "[]", {4});
             }
 
             SECTION("shape with trailing comma") {

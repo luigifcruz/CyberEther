@@ -6,10 +6,12 @@
 namespace Jetstream::Blocks {
 
 struct Atsc1Receiver : public Block::Config {
+    F32 sampleRate = 10.0e6f;
+
     JST_BLOCK_TYPE(atsc1_receiver);
     JST_BLOCK_DOMAIN("DSP");
     JST_BLOCK_NODE_SIZE(L);
-    JST_BLOCK_PARAMS();
+    JST_BLOCK_PARAMS(sampleRate);
     JST_BLOCK_DESCRIPTION(
         "ATSC 1.0 Receiver",
         "Receives 8-VSB broadcasts as MPEG-TS.",
@@ -26,17 +28,26 @@ struct Atsc1Receiver : public Block::Config {
         " **Signal** buffer can carry, padded with null packets.\n"
         "- **Lock takes a moment.** Packets appear after the pilot, segment sync and "
         "field sync are found.\n"
+        "- **The rate comes from the input.** The Sample Rate setting appears only when"
+        " the input has no `sampleRate` attribute.\n"
         "\n"
         "## Ports\n"
         "\n"
         "| Port | Type | Shape |\n"
         "|---|---|---|\n"
         "| **Signal** (in) | CF32 | One-dimensional complex baseband centered on the "
-        "channel, with a `sampleRate` attribute of 6 to 40 MS/s. |\n"
-        "| **Stream** (out) | U8 | One **Signal** buffer's worth of 188-byte packets. The "
-        "`programList` attribute holds the latest program list. |\n"
+        "channel, at 6 to 40 MS/s. |\n"
+        "| **Stream** (out) | U8 | One **Signal** buffer's worth of 188-byte packets. "
+        "The `programList` attribute holds the latest program list. |\n"
         "| **Constellation** (out) | CF32 | Symbol level against slicer error, for a "
         "Constellation view. |\n"
+        "\n"
+        "## Settings\n"
+        "\n"
+        "| Setting | Default | Range | Effect |\n"
+        "|---|---|---|---|\n"
+        "| **Sample Rate** | 10 MHz | 6 to 40 MHz | Rate of an input without a "
+        "`sampleRate` attribute. Hidden when the input has one. |\n"
         "\n"
         "## Readouts\n"
         "\n"
@@ -51,8 +62,8 @@ struct Atsc1Receiver : public Block::Config {
         "\n"
         "| Symptom | Cause | Fix |\n"
         "|---|---|---|\n"
-        "| The block errors on its sample rate | **Signal** has no `sampleRate` "
-        "attribute, as with raw files | Add a Signal Attributes block before it. |\n"
+        "| The block errors on its sample rate | The rate is outside 6 to 40 MS/s | "
+        "Capture at 10 MS/s or more, up to 40 MS/s. |\n"
         "| **Lock** stays at Searching | The channel is off center, or the rate is "
         "below 10 MS/s | Center the tuner on the channel and capture at 10 MS/s or "
         "more. |\n"
