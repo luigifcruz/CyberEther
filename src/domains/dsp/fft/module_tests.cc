@@ -3,12 +3,22 @@
 
 #include "jetstream/testing.hh"
 #include "jetstream/registry.hh"
+#include "jetstream/domains/core/duplicate/module.hh"
+#include "jetstream/domains/core/multiply/module.hh"
+#include "jetstream/domains/core/range/module.hh"
+#include "jetstream/domains/dsp/amplitude/module.hh"
 #include "jetstream/domains/dsp/fft/module.hh"
 
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
+#include <cstring>
 #include <limits>
+#include <string>
+#include <string_view>
+#include <unordered_set>
 #include <utility>
+#include <vector>
 
 using namespace Jetstream;
 
@@ -141,6 +151,93 @@ TEST_CASE("FFT - Forward/Inverse Roundtrip CF32", "[modules][fft][roundtrip]") {
                 const F32 expectedImag = input.at<CF32>(i).imag() * scale;
                 REQUIRE_THAT(recovered.at<CF32>(i).real(), Catch::Matchers::WithinAbs(expectedReal, 1e-2f));
                 REQUIRE_THAT(recovered.at<CF32>(i).imag(), Catch::Matchers::WithinAbs(expectedImag, 1e-2f));
+            }
+        }
+    }
+}
+
+TEST_CASE("FFT - Windowed spectrum preserves every intermediate output",
+          "[modules][fft][fusion]") {
+    constexpr U64 kSize = 8192;
+    constexpr F32 kRealCycles = 3.5f;
+    constexpr F32 kImaginaryCycles = 7.25f;
+    constexpr F32 kMinDecibels = -100.0f;
+    TypedTensor<CF32> samples(DeviceType::CPU, {kSize});
+    TypedTensor<CF32> window(DeviceType::CPU, {kSize});
+    for (U64 i = 0; i < kSize; ++i) {
+        const F32 phase = 2.0f * JST_PI * static_cast<F32>(i) / kSize;
+        samples.at(i) = {std::sin(phase * kRealCycles), std::cos(phase * kImaginaryCycles)};
+        window.at(i) = {0.5f * (1.0f - std::cos(phase)), 0.0f};
+    }
+
+    const auto implementations = Registry::ListAvailableModules("fft");
+    REQUIRE_FALSE(implementations.empty());
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
+            const auto upload = [&](const Tensor& host) {
+                TensorLink link;
+                const Buffer::Config shared{.residency = Residency::Shared};
+                REQUIRE(link.tensor.create(impl.device, host.dtype(), host.shape(), shared) == Result::SUCCESS);
+                REQUIRE(link.tensor.copyFrom(host) == Result::SUCCESS);
+                REQUIRE(link.tensor.setAttribute("sampleAxis", Index{0}) == Result::SUCCESS);
+                return link;
+            };
+
+            Runtime::Modules modules;
+            std::vector<std::string> order;
+            const auto add = [&](const Module::Config& config, const TensorMap& inputs) {
+                const auto name = config.type();
+                auto& module = modules[name];
+                REQUIRE(Registry::BuildModule(name, impl.device, impl.runtime, impl.provider, module) == Result::SUCCESS);
+                REQUIRE(module->create(name, config, inputs) == Result::SUCCESS);
+                REQUIRE(module->outputs().size() == 1);
+                order.push_back(name);
+                return module->outputs().begin()->second;
+            };
+            const auto product = add(Modules::Multiply{}, {{"a", upload(samples)}, {"b", upload(window)}});
+            const auto spectrum = add(Modules::Fft{}, {{"signal", product}});
+            const auto amplitude = add(Modules::Amplitude{}, {{"signal", spectrum}});
+            Modules::Range range;
+            range.min = kMinDecibels;
+            range.max = 0.0f;
+            add(range, {{"signal", amplitude}});
+
+            Runtime runtime("spectrum", impl.device, impl.runtime);
+            REQUIRE(runtime.create(modules) == Result::SUCCESS);
+            std::unordered_set<std::string> skipped, stalled, failed;
+            REQUIRE(runtime.compute(order, skipped, stalled, failed) == Result::SUCCESS);
+            REQUIRE(skipped.empty());
+            REQUIRE(stalled.empty());
+            REQUIRE(failed.empty());
+
+            const auto* option = std::getenv("JETSTREAM_SAMURAI_FUSION");
+            const bool fused = impl.provider == "samurai" && (!option || std::string_view(option) != "0");
+            CHECK(modules.at("multiply")->timing().fusionPartner == (fused ? "fft" : ""));
+            CHECK(modules.at("fft")->timing().fusionPartner == (fused ? "amplitude, range" : ""));
+            CHECK(modules.at("fft")->timing().includedCycles == 0);
+            CHECK(modules.at("amplitude")->timing().includedCycles == (fused ? 1 : 0));
+            CHECK(modules.at("range")->timing().includedCycles == (fused ? 1 : 0));
+
+            const auto download = [&](Tensor tensor) {
+                TestContext copy("duplicate", impl.device, impl.runtime, impl.provider);
+                copy.setConfig(Modules::Duplicate{});
+                copy.setInput("buffer", tensor);
+                REQUIRE(copy.run() == Result::SUCCESS);
+                return copy.output("buffer");
+            };
+            for (const auto& name : order) {
+                CAPTURE(name);
+                const auto& output = modules.at(name)->outputs().begin()->second.tensor;
+                const Tensor chained = download(output);
+                REQUIRE(runtime.compute({name}, skipped, stalled, failed) == Result::SUCCESS);
+                const Tensor isolated = download(output);
+                REQUIRE(chained.sizeBytes() == isolated.sizeBytes());
+                CHECK(std::memcmp(chained.data(), isolated.data(), isolated.sizeBytes()) == 0);
+            }
+
+            REQUIRE(runtime.destroy() == Result::SUCCESS);
+            for (auto it = order.rbegin(); it != order.rend(); ++it) {
+                REQUIRE(modules.at(*it)->destroy() == Result::SUCCESS);
             }
         }
     }
