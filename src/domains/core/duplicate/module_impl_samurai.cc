@@ -4,8 +4,6 @@
 #include <jetstream/scheduler_context.hh>
 
 #include <algorithm>
-#include <cstddef>
-#include <cstdint>
 #include <string>
 
 #include "module_impl.hh"
@@ -83,6 +81,7 @@ struct DuplicateImplSamurai : public DuplicateImpl,
     Result validate() final;
     Result create() final;
     Result computeInitialize() override;
+    void computePlan(Samurai::Plan& plan) const override;
     Result computeSubmit(const Handle& handle) override;
     Result computeDeinitialize() override;
 
@@ -229,13 +228,9 @@ Result DuplicateImplSamurai<D>::computeInitialize() {
 }
 
 template<DeviceType D>
-Result DuplicateImplSamurai<D>::computeSubmit(const Handle& handle) {
-    if (input.size() == 0) {
-        return Result::SUCCESS;
-    }
-
-    if (!requiresKernel) {
-        return staging.copyFrom(input, handle);
+void DuplicateImplSamurai<D>::computePlan(Samurai::Plan& plan) const {
+    if (!requiresKernel || input.size() == 0) {
+        return;
     }
 
     const DuplicateScalars scalars{
@@ -250,9 +245,16 @@ Result DuplicateImplSamurai<D>::computeSubmit(const Handle& handle) {
         1,
         1,
     };
-    return this->scheduleKernel(kDuplicateStridedKernelName, handle, grid,
-                                {&input, &staging, &shapeTensor, &strideTensor},
-                                &scalars, offsetof(DuplicateScalars, rank) + sizeof(I32));
+    plan.dispatch(kDuplicateStridedKernelName, grid, {&input, &staging, &shapeTensor, &strideTensor}, scalars);
+}
+
+template<DeviceType D>
+Result DuplicateImplSamurai<D>::computeSubmit(const Handle& handle) {
+    if (input.size() == 0) {
+        return Result::SUCCESS;
+    }
+
+    return staging.copyFrom(input, handle);
 }
 
 template<DeviceType D>
