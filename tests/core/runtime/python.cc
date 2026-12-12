@@ -520,6 +520,37 @@ TEST_CASE("Python runtime rejects stale dependency approvals and denied installs
     REQUIRE(ReconcilePythonDependencies() == Result::SUCCESS);
 }
 
+TEST_CASE("Python dependency installs stream pip through a terminal when requested",
+          "[core][runtime][python][pep723]") {
+    EnsurePythonCacheSandbox();
+    RequirePythonPip();
+    if (!Platform::PseudoTerminal::Supported()) {
+        SKIP("Pseudo terminals are not supported on this platform.");
+    }
+
+    std::string output;
+    const auto collect = [&output](std::string_view chunk) {
+        output.append(chunk.data(), chunk.size());
+    };
+
+    PythonDependencyEnvironment installed;
+    const auto installResult = PreparePythonDependencyEnvironment(
+        {"cyberether-terminal-fixture; python_version < '0'"}, true, installed, collect, true);
+    INFO(JST_LOG_LAST_ERROR());
+    INFO(output);
+    REQUIRE(installResult == Result::SUCCESS);
+    CHECK(output.find("\r\n") != std::string::npos);
+
+    output.clear();
+    PythonTempDirectory missing("terminal-missing");
+    PythonDependencyEnvironment failed;
+    const auto failedResult = PreparePythonDependencyEnvironment(
+        {"cyberether-terminal-missing @ " + PythonFileUrl(missing.root / "missing-1.0-py3-none-any.whl")},
+        true, failed, collect, true);
+    CHECK(failedResult == Result::ERROR);
+    CHECK_FALSE(output.empty());
+}
+
 TEST_CASE("Python runtime installs approved and automatic requests in the background",
           "[core][runtime][python][pep723]") {
     EnsurePythonCacheSandbox();

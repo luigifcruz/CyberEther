@@ -38,6 +38,8 @@ struct PythonDependencyRegistry {
     U64 resolvedGeneration = std::numeric_limits<U64>::max();
     Result resolvedResult = Result::INCOMPLETE;
     U64 generation = 0;
+    U64 attempts = 0;
+    bool terminal = false;
     std::future<Result> installation;
 };
 
@@ -93,6 +95,12 @@ Result SetPythonDependencyPolicy(const std::string& value) {
     InvalidateDependencyResolution(registry);
     ++registry.generation;
     return Result::SUCCESS;
+}
+
+void SetPythonDependencyTerminal(bool enabled) {
+    auto& registry = DependencyRegistry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    registry.terminal = enabled;
 }
 
 Result SetPythonDependencyOrigin(PythonRuntimeContext* context,
@@ -309,6 +317,7 @@ Result BeginPythonDependencyInstallation(U64 generation) {
     }
 
     registry.request.state = PythonDependencyRequestState::Installing;
+    registry.request.attempt = ++registry.attempts;
     registry.request.output.clear();
     registry.request.message.clear();
     registry.request.approved = true;
@@ -339,8 +348,10 @@ namespace {
 Result InstallPythonDependencies(U64 generation) {
     auto& registry = DependencyRegistry();
     std::vector<std::string> requirements;
+    bool terminal = false;
     {
         std::lock_guard<std::mutex> lock(registry.mutex);
+        terminal = registry.terminal;
         if (registry.generation != generation ||
             registry.request.generation != generation ||
             registry.request.state != PythonDependencyRequestState::Installing) {
@@ -371,7 +382,7 @@ Result InstallPythonDependencies(U64 generation) {
         registry.request.output.append(output.data(), output.size());
     };
     const auto prepareResult = PreparePythonDependencyEnvironment(
-        requirements, true, environment, onOutput);
+        requirements, true, environment, onOutput, terminal);
     // Serialize the generation check with staging, teardown and activation.
     std::lock_guard<std::recursive_mutex> operationLock(PythonOperationMutex());
     {

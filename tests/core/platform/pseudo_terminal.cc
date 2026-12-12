@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "jetstream/platform.hh"
 
@@ -49,6 +50,44 @@ TEST_CASE("Pseudo terminals run a program and report when it exits", kTags) {
     CHECK(output.find("ready:value") != std::string::npos);
     CHECK_FALSE(terminal.running());
     CHECK(terminal.write("late") == Result::ERROR);
+}
+
+TEST_CASE("Pseudo terminals report the program's exit code", kTags) {
+    if (!Platform::PseudoTerminal::Supported()) {
+        SKIP("Pseudo terminals are not supported on this platform.");
+    }
+    const I32 code = GENERATE(0, 3);
+    Platform::PseudoTerminal terminal;
+    REQUIRE(terminal.start({
+        .program = "/bin/sh",
+        .arguments = {"-c", "printf done; exit " + std::to_string(code)},
+    }) == Result::SUCCESS);
+
+    std::string output;
+    CHECK(Drain(terminal, output, [&] { return terminal.exitCode().has_value(); }));
+    CHECK(terminal.exitCode() == code);
+    terminal.stop();
+    CHECK(terminal.exitCode() == code);
+}
+
+TEST_CASE("Terminal processes stream their output and fail on a nonzero exit", kTags) {
+    if (!Platform::PseudoTerminal::Supported()) {
+        SKIP("Pseudo terminals are not supported on this platform.");
+    }
+    std::string streamed;
+    const auto collect = [&](std::string_view chunk) {
+        streamed.append(chunk.data(), chunk.size());
+    };
+
+    std::string output;
+    CHECK(Platform::RunTerminalProcess("/bin/sh", {"-c", "printf 'term:%s' \"$TERM\""}, output, 10000, collect) ==
+          Result::SUCCESS);
+    CHECK(output.find("term:xterm-256color") != std::string::npos);
+    CHECK(streamed == output);
+
+    output.clear();
+    CHECK(Platform::RunTerminalProcess("/bin/sh", {"-c", "printf failed; exit 3"}, output, 10000) == Result::ERROR);
+    CHECK(output.find("failed") != std::string::npos);
 }
 
 TEST_CASE("Pseudo terminals echo input and apply their window size", kTags) {

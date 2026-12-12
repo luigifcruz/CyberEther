@@ -201,15 +201,7 @@ void TerminalActions::publish(Terminal& terminal, Session& entry) {
 }
 
 TerminalSession::Theme TerminalActions::palette() const {
-    const auto color = [&](const std::string& key, ColorRGBA<F32> fallback) {
-        const auto entry = state.sakura.colorMap.find(key);
-        return entry == state.sakura.colorMap.end() ? fallback : entry->second;
-    };
-    const TerminalSession::Theme fallback;
-    return {
-        .foreground = color("text_primary", fallback.foreground),
-        .background = color("tile_bg", fallback.background),
-    };
+    return TerminalSession::Theme::Resolve(state.sakura.colorMap, "tile_bg");
 }
 
 U64 TerminalActions::open(const std::string& key) {

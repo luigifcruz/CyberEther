@@ -45,6 +45,7 @@ struct FlowgraphPanePresenter {
     std::optional<FlowgraphDocumentation::Config> documentation(const std::string& flowgraphId) const;
     Callout::Tone dependencyReviewTone() const;
     std::string dependencyReviewMessage() const;
+    std::string dependencyReviewAction() const;
     bool hasDependencyReview(const std::shared_ptr<Flowgraph>& currentFlowgraph) const;
 };
 

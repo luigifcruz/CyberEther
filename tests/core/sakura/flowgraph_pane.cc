@@ -782,12 +782,13 @@ TEST_CASE("The editor's bottom right holds the toolbar row and a dependency pill
         config.dependencyReviewAvailable = review;
         config.dependencyReviewTone = Callout::Tone::Warning;
         config.dependencyReviewMessage = "Python dependencies need approval.";
+        config.dependencyReviewAction = "Review";
         config.onReviewDependencies = [&] {
             ++reviews;
         };
     };
     rig.frame();
-    CHECK(Find<Sakura::PillField>(rig.layoutDock()).empty());
+    CHECK(Pill(rig.layoutDock(), "Review") == nullptr);
     std::vector<Jetstream::Rect> buttons;
     for (auto* button : Find<Sakura::PillIconButton>(rig.layoutDock())) {
         buttons.push_back(Peek::Frame(*button));
@@ -832,15 +833,39 @@ TEST_CASE("The editor's bottom right holds the toolbar row and a dependency pill
 
     review = true;
     rig.frame();
-    const auto pills = Find<Sakura::PillField>(rig.layoutDock());
-    REQUIRE(pills.size() == 1);
-    const auto dependency = Peek::Frame(*pills[0]);
-    CHECK(dependency.right() == 1188.0f - FlowgraphEditor::PillMargin);
-    CHECK(dependency.y == top);
+    const auto* pill = Pill(rig.layoutDock(), "Review");
+    REQUIRE(pill != nullptr);
+    const auto dependency = Peek::Frame(*pill);
+    CHECK(dependency.right() == 1188.0f - FlowgraphEditor::PillMargin - FlowgraphPane::DependencyNoticeInset);
+    CHECK(dependency.y == top + FlowgraphPane::DependencyNoticeInset);
+    CHECK(Labeled(rig.layoutDock(), "Python dependencies need approval."));
     rig.host.click(dependency.x + 20.0f, dependency.y + 10.0f);
     CHECK(reviews == 1);
+    const auto* message = ShownText(rig.layoutDock(), "Python dependencies need approval.");
+    REQUIRE(message != nullptr);
+    const auto text = Peek::Frame(*message);
+    rig.host.click(text.x + 10.0f, text.y + text.height * 0.5f);
+    CHECK(reviews == 2);
 }
 
+
+TEST_CASE("A narrow pane shortens the dependency message and keeps its button inside the pane",
+          "[core][sakura][flowgraph][pane]") {
+    PaneRig rig;
+    rig.screen = {0.0f, 0.0f, 300.0f, 600.0f};
+    rig.tweak = [&](FlowgraphPane::Config& config) {
+        config.dependencyReviewAvailable = true;
+        config.dependencyReviewMessage = "Python dependencies need approval.";
+        config.dependencyReviewAction = "Review";
+    };
+    rig.frame();
+    const auto* pill = Pill(rig.layoutDock(), "Review");
+    REQUIRE(pill != nullptr);
+    const auto button = Peek::Frame(*pill);
+    CHECK(button.x >= 0.0f);
+    CHECK(button.right() <= 300.0f);
+    CHECK(button.width > 0.0f);
+}
 
 TEST_CASE("Documentation from a node opens one tile beside the editor with that block's markdown",
           "[core][sakura][flowgraph][pane][documentation]") {

@@ -620,6 +620,30 @@ TEST_CASE("The terminal scrollbar track stays clear of the rounded corners", kTa
     }
 }
 
+TEST_CASE("Read-only terminals let plain keys and text reach their ancestors and keep copy", kTags) {
+    Scene scene;
+    auto screen = MakeScreen();
+    Terminal terminal;
+    Place place(terminal, kBounds);
+    Frames frames(place, kScreen, scene.context());
+    const auto update = [&] {
+        terminal.update({.id = "readonly", .screen = &screen, .revision = 1});
+    };
+    REQUIRE(frames.settle(update));
+    ClickFocus(place, Extent2D<F32>{kBounds.x + 20.0f, kBounds.y + 20.0f});
+    REQUIRE(frames.settle(update));
+    REQUIRE(FocusOwner(place) == &terminal);
+
+    CHECK_FALSE(Tap(place, KeyCode::Escape));
+    CHECK_FALSE(Tap(place, KeyCode::Enter));
+    CHECK_FALSE(Sakura::Access::text(place, {.codepoint = U'a'}));
+
+    auto* window = scene.ctx.render;
+    screen.selection = "selected text";
+    CHECK(Tap(place, KeyCode::C, {.super = true}));
+    CHECK(Sakura::GetClipboardText(window) == "selected text");
+}
+
 TEST_CASE("Focused terminals send keys to the shell and keep copy, paste, and app shortcuts", kTags) {
     Scene scene;
     Recorder recorder;

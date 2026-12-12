@@ -4,7 +4,9 @@
 #include <atomic>
 #include <chrono>
 #include <climits>
+#include <functional>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -37,6 +39,7 @@ constexpr U64 kReadChunk = 64 * 1024;
 constexpr int kFallbackDescriptorLimit = 65536;
 constexpr int kShutdownPolls = 20;
 constexpr useconds_t kShutdownPollInterval = 2500;
+constexpr I32 kSignalExitOffset = 128;
 
 bool SetDescriptorFlags(int descriptor) {
     const int status = fcntl(descriptor, F_GETFL, 0);
@@ -90,6 +93,7 @@ struct PseudoTerminal::Impl {
     int interruptRead = -1;
     int interruptWrite = -1;
     pid_t process = -1;
+    std::optional<I32> exitCode;
     std::atomic<bool> alive = false;
     bool hungUp = false;
     std::string pending;
@@ -119,6 +123,9 @@ struct PseudoTerminal::Impl {
         do {
             result = waitpid(process, &status, block ? 0 : WNOHANG);
         } while (result < 0 && errno == EINTR);
+        if (result == process) {
+            exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : kSignalExitOffset + WTERMSIG(status);
+        }
         if (result == process || (result < 0 && errno == ECHILD)) {
             process = -1;
             alive = false;
@@ -299,6 +306,7 @@ Result PseudoTerminal::start(const Config& config) {
 
     impl->master = master;
     impl->process = process;
+    impl->exitCode.reset();
     impl->alive = true;
     impl->hungUp = false;
     impl->pending.clear();
@@ -333,6 +341,11 @@ void PseudoTerminal::stop() {
 
 bool PseudoTerminal::running() const {
     return impl->alive;
+}
+
+std::optional<I32> PseudoTerminal::exitCode() {
+    impl->reap(false);
+    return impl->exitCode;
 }
 
 Result PseudoTerminal::read(std::string& output, U64 limit) {
@@ -483,6 +496,10 @@ bool PseudoTerminal::running() const {
     return false;
 }
 
+std::optional<I32> PseudoTerminal::exitCode() {
+    return std::nullopt;
+}
+
 Result PseudoTerminal::read(std::string&, U64) {
     return Result::ERROR;
 }
@@ -506,5 +523,57 @@ Result PseudoTerminal::resize(U16, U16, U16, U16) {
 }
 
 #endif
+
+namespace {
+
+constexpr U64 kTerminalReadLimit = 64 * 1024;
+constexpr auto kTerminalPollInterval = std::chrono::milliseconds(50);
+
+}  // namespace
+
+Result RunTerminalProcess(const std::string& executable,
+                          const std::vector<std::string>& arguments,
+                          std::string& output,
+                          U64 timeoutMilliseconds,
+                          std::function<void(std::string_view)> onOutput) {
+    PseudoTerminal terminal;
+    JST_CHECK(terminal.start({
+        .program = executable,
+        .arguments = arguments,
+        .environment = {{"TERM", "xterm-256color"}},
+    }));
+
+    const auto start = std::chrono::steady_clock::now();
+    const auto expired = [&] {
+        return timeoutMilliseconds > 0 &&
+               std::chrono::steady_clock::now() - start > std::chrono::milliseconds(timeoutMilliseconds);
+    };
+    std::string chunk;
+    while (true) {
+        if (expired()) {
+            terminal.stop();
+            return Result::ERROR;
+        }
+        (void)terminal.wait(kTerminalPollInterval);
+        chunk.clear();
+        if (terminal.read(chunk, kTerminalReadLimit) != Result::SUCCESS) {
+            break;
+        }
+        if (!chunk.empty()) {
+            output += chunk;
+            if (onOutput) {
+                onOutput(chunk);
+            }
+        }
+    }
+
+    auto code = terminal.exitCode();
+    while (!code.has_value() && !expired()) {
+        std::this_thread::sleep_for(kTerminalPollInterval);
+        code = terminal.exitCode();
+    }
+    terminal.stop();
+    return code == 0 ? Result::SUCCESS : Result::ERROR;
+}
 
 }  // namespace Jetstream::Platform
