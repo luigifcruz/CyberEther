@@ -26,30 +26,16 @@ void DependencyReviewView::update(Config config) {
         .icon = ICON_LC_SHIELD_HALF,
         .tone = Callout::Tone::Warning,
     });
-    while (dependencyCells.size() < this->config.dependencies.size()) {
-        dependencyCells.push_back(std::make_unique<DependencyCells>());
-    }
-    std::vector<std::vector<Sakura::Component*>> cellRows;
-    for (U64 i = 0; i < this->config.dependencies.size(); ++i) {
-        const auto& entry = this->config.dependencies[i];
-        auto& cells = *dependencyCells[i];
-        cells.requirement.update({
-            .str = entry.requirement,
-            .wrapped = true,
-        });
-        const bool attributed = !entry.requestedBy.empty();
-        cells.requestedBy.update({
-            .str = attributed ? entry.requestedBy : "Unknown",
-            .font = Text::Font::Sans,
-            .tone = attributed ? Text::Tone::Secondary : Text::Tone::Disabled,
-        });
-        cellRows.push_back({&cells.requirement, &cells.requestedBy});
+    std::vector<std::vector<std::string>> rows;
+    for (const auto& entry : this->config.dependencies) {
+        rows.push_back({entry.requirement, entry.requestedBy.empty() ? "Unknown" : entry.requestedBy});
     }
     dependencyTable.update({
         .columns = {"Package", "Requested By"},
-        .cellRows = std::move(cellRows),
+        .rows = std::move(rows),
         .fixedColumnWidths = {0.0f, 190.0f},
         .maxHeight = 320.0f,
+        .wrapped = true,
     });
     emptySpacingTop.update({.lines = 2});
     emptySpacingBottom.update({.lines = 2});

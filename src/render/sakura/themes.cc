@@ -232,11 +232,10 @@ const std::unordered_map<std::string, Palette> Themes = {
             {"toggle_knob", {1.00f, 1.00f, 1.00f, 1.00f}},
 
             // Table Colors
-            {"table_header_bg", {0.06f, 0.06f, 0.06f, 0.95f}},
             {"table_border_strong", {0.15f, 0.15f, 0.15f, 0.70f}},
-            {"table_border_light", {0.10f, 0.10f, 0.10f, 0.50f}},
-            {"table_row_bg", {0.00f, 0.00f, 0.00f, 0.00f}},
-            {"table_row_bg_alt", {1.00f, 1.00f, 1.00f, 0.02f}},
+            {"table_header_fill", {1.00f, 1.00f, 1.00f, 0.05f}},
+            {"table_outline", {1.00f, 1.00f, 1.00f, 0.10f}},
+            {"table_divider", {1.00f, 1.00f, 1.00f, 0.06f}},
 
             // Node Editor Colors
             {"node_background", {0.05f, 0.05f, 0.05f, 1.0f}},
@@ -477,11 +476,10 @@ const std::unordered_map<std::string, Palette> Themes = {
             {"toggle_knob", {1.00f, 1.00f, 1.00f, 1.00f}},
 
             // Table Colors
-            {"table_header_bg", {0.94f, 0.94f, 0.95f, 0.95f}},
             {"table_border_strong", {0.80f, 0.80f, 0.82f, 0.70f}},
-            {"table_border_light", {0.88f, 0.88f, 0.90f, 0.50f}},
-            {"table_row_bg", {0.00f, 0.00f, 0.00f, 0.00f}},
-            {"table_row_bg_alt", {0.00f, 0.00f, 0.00f, 0.02f}},
+            {"table_header_fill", {0.00f, 0.00f, 0.00f, 0.04f}},
+            {"table_outline", {0.00f, 0.00f, 0.00f, 0.12f}},
+            {"table_divider", {0.00f, 0.00f, 0.00f, 0.07f}},
 
             // Node Editor Colors
             {"node_background", {1.00f, 1.00f, 1.00f, 1.0f}},

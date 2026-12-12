@@ -22,7 +22,6 @@ src_lst += files([
     'range_input.cc',
     'stream_scope.cc',
     'surface.cc',
-    'table.cc',
     'text_input.cc',
     'tuner.cc',
     'uint_input.cc',

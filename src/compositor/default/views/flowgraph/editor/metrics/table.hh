@@ -25,7 +25,7 @@ struct FlowgraphMetricTable {
     FlowgraphFieldTooltip help;
     Sakura::NodeField frame;
     FlowgraphMetricError error;
-    Sakura::NodeTable table;
+    Sakura::Table table;
 };
 
 }  // namespace Jetstream

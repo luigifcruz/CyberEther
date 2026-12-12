@@ -1078,14 +1078,9 @@ TEST_CASE("Assistant pills animate only while working and shown and settle other
 }
 
 TEST_CASE("Tables shift their rows with the elastic overscroll and spring back", "[core][sakura][controls]") {
-    std::vector<std::unique_ptr<Probe>> probes;
     Sakura::Table::Config config{.columns = {"Name", "Value"}};
     for (U64 row = 0; row < 10; ++row) {
-        auto& name = *probes.emplace_back(std::make_unique<Probe>(Extent2D<F32>{38.0f, 10.0f}));
-        auto& value = *probes.emplace_back(std::make_unique<Probe>(Extent2D<F32>{138.0f, 10.0f}));
-        name.consume = false;
-        value.consume = false;
-        config.cellRows.push_back({&name, &value});
+        config.rows.push_back({"name" + std::to_string(row), "value" + std::to_string(row)});
     }
     Sakura::Table table;
     table.update(config);
@@ -1094,7 +1089,10 @@ TEST_CASE("Tables shift their rows with the elastic overscroll and spring back",
     ctx.time = 1.0;
     const Rect bounds = {0.0f, 0.0f, 400.0f, 100.0f};
     host.place(ctx, bounds);
-    const F32 rest = probes[0]->laidFrame.y;
+    const auto top = [&](const std::string& name) {
+        return TableCell(table, 0, name).value_or(Rect{}).y;
+    };
+    const F32 rest = top("name0");
     const auto trackpad = [&](F32 dy, ScrollPhase phase) {
         auto event = Wheel(50.0f, 50.0f, 0.0f, dy);
         event.phase = phase;
@@ -1104,16 +1102,16 @@ TEST_CASE("Tables shift their rows with the elastic overscroll and spring back",
 
     trackpad(0.0f, ScrollPhase::Began);
     trackpad(3.0f, ScrollPhase::Changed);
-    const F32 stretched = probes[0]->laidFrame.y;
+    const F32 stretched = top("name0");
     CHECK(stretched > rest);
-    CHECK(probes[2]->laidFrame.y - probes[0]->laidFrame.y > 0.0f);
+    CHECK(top("name1") - top("name0") > 0.0f);
 
     trackpad(0.0f, ScrollPhase::Ended);
     for (U64 frame = 0; frame < 120; ++frame) {
         ctx.time += 1.0 / 60.0;
         host.place(ctx, bounds);
     }
-    CHECK(probes[0]->laidFrame.y == rest);
+    CHECK(top("name0") == rest);
 }
 
 TEST_CASE("Combo dropdown rows follow the elastic overscroll for drawing and picking", "[core][sakura][controls]") {

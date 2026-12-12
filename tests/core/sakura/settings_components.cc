@@ -423,31 +423,6 @@ TEST_CASE("Text inputs and combos draw an outline only when a border color is se
     CHECK(bordered(combo));
 }
 
-TEST_CASE("Tables reclaim cells another parent mounted while their config was unchanged",
-          "[core][sakura][settings]") {
-    Sakura::Text cell;
-    cell.update({.str = "Value"});
-    Sakura::Table table;
-    Sakura::Stack thief;
-    const auto update = [&] {
-        table.update({.columns = {"Name"}, .cellRows = {{&cell}}});
-    };
-    const auto owned = [&] {
-        for (const auto* child : Peek::Children(table)) {
-            if (child == &cell || Owns(*child, cell)) {
-                return true;
-            }
-        }
-        return false;
-    };
-    update();
-    CHECK(owned());
-    thief.update({.items = {{.child = &cell}}});
-    CHECK_FALSE(owned());
-    update();
-    CHECK(owned());
-}
-
 TEST_CASE("Feature cards without an action measure the same every time", "[core][sakura][settings]") {
     const Scene scene;
     Sakura::FeatureCard card;

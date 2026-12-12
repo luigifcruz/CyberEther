@@ -15,6 +15,7 @@
 
 #include "render/sakura/detail/input_router.hh"
 #include "render/sakura/detail/root_component.hh"
+#include "component_harness.hh"
 #include "harness.hh"
 
 #include <functional>
@@ -778,26 +779,27 @@ TEST_CASE("Table column resizing retains the left gesture across right and middl
     const auto secondary = GENERATE(MouseButton::Right, MouseButton::Middle);
     const bool cancel = GENERATE(false, true);
     ModalFixture fixture;
-    InputProbe left;
-    InputProbe right;
     Sakura::Table table;
-    table.update({.columns = {"Left", "Right"}, .cellRows = {{&left, &right}}, .fixedColumnWidths = {200},
+    table.update({.columns = {"Left", "Right"}, .rows = {{"left", "right"}}, .fixedColumnWidths = {200},
                   .size = {Sakura::Fill, Sakura::Fill}, .resizable = true});
+    const auto leftCell = [&] {
+        return SakuraTest::TableCell(table, 0, "left").value_or(Rect{});
+    };
     Sakura::Layer base;
     base.update({.content = &table});
     fixture.root.setLayers({&base});
     fixture.place();
-    const F32 before = left.placed.width;
+    const F32 before = leftCell().width;
     fixture.mouse(MouseEventType::Click, 200, 10);
     fixture.mouse(MouseEventType::Move, 230, 10);
     fixture.mouse(MouseEventType::Click, 230, 10, secondary);
     fixture.mouse(MouseEventType::Release, 230, 10, secondary);
     fixture.mouse(MouseEventType::Move, 260, 10);
-    CHECK(left.placed.width == before + 60);
+    CHECK(leftCell().width == before + 60);
     fixture.mouse(cancel ? MouseEventType::Cancel : MouseEventType::Release, 260, 10);
-    const F32 stopped = left.placed.width;
+    const F32 stopped = leftCell().width;
     fixture.mouse(MouseEventType::Move, 290, 10);
-    CHECK(left.placed.width == stopped);
+    CHECK(leftCell().width == stopped);
 }
 
 TEST_CASE("Modal transitions hide background popups without stealing modal hits or cursors and reveal them again",
@@ -1091,12 +1093,13 @@ TEST_CASE("Nested popup capture is cancelled by a higher modal and can be reopen
 TEST_CASE("A modal cancels a table resize without allowing the old left gesture to resume",
           "[core][sakura][modal-scope][modal-pointer]") {
     ModalFixture fixture;
-    InputProbe left;
-    InputProbe right;
     InputProbe dialog;
     Sakura::Table table;
-    table.update({.columns = {"Left", "Right"}, .cellRows = {{&left, &right}}, .fixedColumnWidths = {200},
+    table.update({.columns = {"Left", "Right"}, .rows = {{"left", "right"}}, .fixedColumnWidths = {200},
                   .size = {Sakura::Fill, Sakura::Fill}, .resizable = true});
+    const auto leftCell = [&] {
+        return SakuraTest::TableCell(table, 0, "left").value_or(Rect{});
+    };
     Sakura::Layer base;
     base.update({.content = &table});
     Sakura::ModalLayer modal;
@@ -1104,12 +1107,12 @@ TEST_CASE("A modal cancels a table resize without allowing the old left gesture 
     fixture.place();
     fixture.mouse(MouseEventType::Click, 200, 10);
     fixture.mouse(MouseEventType::Move, 230, 10);
-    const auto stopped = left.placed;
+    const auto stopped = leftCell();
     modal.update({.content = &dialog});
     modal.update({});
     fixture.mouse(MouseEventType::Move, 290, 10);
     fixture.mouse(MouseEventType::Release, 290, 10);
-    CHECK(left.placed == stopped);
+    CHECK(leftCell() == stopped);
 }
 
 TEST_CASE("Closing a modal restores focus to a surviving background popup after it is revealed",
@@ -1461,11 +1464,12 @@ TEST_CASE("Floating table resizes retain their content window across right and m
     const auto secondary = GENERATE(MouseButton::Right, MouseButton::Middle);
     const bool primaryFirst = GENERATE(false, true);
     ModalFixture fixture;
-    InputProbe left;
-    InputProbe right;
     RoutedTable table;
-    table.update({.columns = {"Left", "Right"}, .cellRows = {{&left, &right}}, .fixedColumnWidths = {140},
+    table.update({.columns = {"Left", "Right"}, .rows = {{"left", "right"}}, .fixedColumnWidths = {140},
                   .size = {Sakura::Fill, Sakura::Fill}, .resizable = true});
+    const auto leftCell = [&] {
+        return SakuraTest::TableCell(table, 0, "left").value_or(Rect{});
+    };
     Sakura::FloatingLayer floating;
     floating.update({.windows = {{.id = "metadata", .title = "Metadata", .content = &table, .size = {300, 220}}}});
     fixture.root.setLayers({&floating});
@@ -1473,19 +1477,19 @@ TEST_CASE("Floating table resizes retain their content window across right and m
     const auto bounds = FrameProbe::of(table);
     const F32 x = bounds.x + 140;
     const F32 y = bounds.y + 10;
-    const F32 before = left.placed.width;
+    const F32 before = leftCell().width;
     fixture.mouse(MouseEventType::Click, x, y);
     fixture.mouse(MouseEventType::Move, x + 30, y);
-    REQUIRE(left.placed.width == before + 30);
+    REQUIRE(leftCell().width == before + 30);
     fixture.mouse(MouseEventType::Click, x + 30, y, secondary);
     if (!primaryFirst) fixture.mouse(MouseEventType::Release, x + 30, y, secondary);
     fixture.mouse(MouseEventType::Move, 750, y);
-    CHECK(left.placed.width > before + 30);
+    CHECK(leftCell().width > before + 30);
     fixture.mouse(MouseEventType::Release, 750, y);
     if (primaryFirst) fixture.mouse(MouseEventType::Release, 750, y, secondary);
-    const F32 stopped = left.placed.width;
+    const F32 stopped = leftCell().width;
     fixture.mouse(MouseEventType::Move, bounds.x + 70, y);
-    CHECK(left.placed.width == stopped);
+    CHECK(leftCell().width == stopped);
     CHECK(table.count(MouseEventType::Click, MouseButton::Left) == 1);
     CHECK(table.count(MouseEventType::Click, secondary) == 1);
     CHECK(table.count(MouseEventType::Release, MouseButton::Left) == 1);

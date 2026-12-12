@@ -240,6 +240,32 @@ inline Jetstream::Sakura::Div* Owner(Jetstream::Sakura::Component& root, const s
     return found;
 }
 
+inline std::vector<Jetstream::Sakura::Label*> TableColumns(Jetstream::Sakura::Component& table) {
+    auto labels = Direct<Jetstream::Sakura::Label>(table);
+    if (!labels.empty()) {
+        labels.pop_back();
+    }
+    return labels;
+}
+
+inline Jetstream::Sakura::Label* TableHeader(Jetstream::Sakura::Component& table) {
+    const auto labels = Direct<Jetstream::Sakura::Label>(table);
+    return labels.empty() ? nullptr : labels.back();
+}
+
+inline std::optional<Rect> TableCell(Jetstream::Sakura::Component& table, U64 column, const std::string& str) {
+    const auto columns = TableColumns(table);
+    if (column >= columns.size()) {
+        return std::nullopt;
+    }
+    for (const auto& instance : columns[column]->config().instances) {
+        if (instance.str == str) {
+            return instance.rect;
+        }
+    }
+    return std::nullopt;
+}
+
 struct Probe : Jetstream::Sakura::Component {
     Extent2D<F32> desired = {0.0f, 0.0f};
     bool consume = true;

@@ -23,8 +23,7 @@ void FlowgraphMetricTable::update(Config config) {
         .id = this->config.id + "Table",
         .columns = columns,
         .rows = rows,
-        .showHeaders = true,
-        .visibleRows = kVisibleRows,
+        .maxRows = kVisibleRows,
     });
     error.update({
         .id = this->config.id + "Error",

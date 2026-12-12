@@ -165,11 +165,10 @@ TEST_CASE("Components measure to finite sizes within the available space", "[cor
     subjects.push_back(Make<Sakura::NodeLabel>("node label", {.str = "Gain"}));
     subjects.push_back(Make<Sakura::NodeLabel>("boxed node label", {.str = "Gain", .boxed = true}));
     subjects.push_back(Make<Sakura::NodeProgressBar>("node progress bar", {.value = 0.5f, .overlay = "50%"}));
-    subjects.push_back(Make<Sakura::NodeTable>("node table", {.columns = {"Key", "Value"}, .rows = {{"Gain", "1.0"}}}));
-    subjects.push_back(Make<Sakura::NodeTable>("capped node table", {
+    subjects.push_back(Make<Sakura::Table>("row capped table", {
         .columns = {"Key", "Value"},
         .rows = {{"Gain", "1.0"}, {"Rate", "2.0"}, {"Mode", "AM"}},
-        .visibleRows = 2,
+        .maxRows = 2,
     }));
     subjects.push_back(Make<Sakura::NodeTextInput>("node text input", {.value = "alpha"}));
     subjects.push_back(Make<Sakura::NodeFloatInput>("node float input", {.value = 1.0f}));
@@ -404,23 +403,6 @@ TEST_CASE("Natural width divs measure wrapped content at their capped width", "[
     CHECK(host.measureOf(scene.ctx, {100.0f, kInfinite}) == Extent2D<F32>{100.0f, 45.0f});
 }
 
-TEST_CASE("Tables measure rows at their capped width", "[core][sakura][sizing]") {
-    Scene scene;
-    Flow wide(300.0f, 15.0f);
-    Flow wider(300.0f, 15.0f);
-    Sakura::Table table;
-    Host host(table);
-
-    for (const auto size : {Extent2D<F32>{0.0f, 0.0f}, Extent2D<F32>{400.0f, 0.0f}}) {
-        CAPTURE(size.x);
-        table.update({.columns = {"Value"}, .cellRows = {{&wide}, {&wider}}, .size = size, .wrapped = true});
-        const auto loose = host.measureOf(scene.ctx, {kInfinite, kInfinite});
-        const auto tight = host.measureOf(scene.ctx, {150.0f, kInfinite});
-        CHECK(tight.x == 150.0f);
-        CHECK(tight.y > loose.y);
-    }
-}
-
 TEST_CASE("Scroll areas scroll by a wheel step that follows the pixel ratio", "[core][sakura][sizing]") {
     Scene scene;
     const auto scrolled = [&](F32 pixelRatio) {
@@ -444,25 +426,28 @@ TEST_CASE("Scroll areas scroll by a wheel step that follows the pixel ratio", "[
 
 TEST_CASE("Resized table columns keep their logical width across pixel ratios", "[core][sakura][sizing]") {
     Scene scene;
-    Probe first({20.0f, 15.0f});
-    Probe second({20.0f, 15.0f});
     Sakura::Table table;
-    table.update({.columns = {"Name", "Value"}, .cellRows = {{&first, &second}}, .showHeaders = false, .resizable = true});
+    table.update({.columns = {"Name", "Value"}, .rows = {{"first", "second"}}, .showHeaders = false,
+                  .resizable = true});
     Host host(table);
     const Rect bounds = {0.0f, 0.0f, 400.0f, 100.0f};
     host.place(scene.ctx, bounds);
+    const auto width = [&] {
+        return TableCell(table, 0, "first").value_or(Rect{}).width;
+    };
 
-    const F32 border = second.laidFrame.x - 6.0f;
+    const F32 border = TableCell(table, 1, "second").value_or(Rect{}).x - 10.0f;
     host.send(Mouse(MouseEventType::Click, border, 10.0f));
     host.send(Mouse(MouseEventType::Move, border + 40.0f, 10.0f));
     host.send(Mouse(MouseEventType::Release, border + 40.0f, 10.0f));
     host.place(scene.ctx, bounds);
-    const F32 single = first.laidFrame.width;
+    const F32 single = width();
+    REQUIRE(single > 0.0f);
 
     auto doubled = scene.ctx;
     doubled.pixelRatio = 2.0f;
     host.place(doubled, bounds);
-    CHECK(first.laidFrame.width == 2.0f * single);
+    CHECK(width() == 2.0f * single);
 }
 
 TEST_CASE("Filling scroll areas take the available height and claim none when unbounded", "[core][sakura][sizing]") {

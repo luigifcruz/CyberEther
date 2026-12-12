@@ -59,16 +59,10 @@ struct DependencyReviewView {
     std::string statusLine() const;
     Callout::Tone statusTone() const;
 
-    struct DependencyCells {
-        Sakura::Text requirement;
-        Sakura::Text requestedBy;
-    };
-
     Config config;
     ModalHeader header;
     Sakura::Text overviewText;
     Callout thirdPartyCallout;
-    std::vector<std::unique_ptr<DependencyCells>> dependencyCells;
     Sakura::Table dependencyTable;
     Sakura::Spacer emptySpacingTop;
     Sakura::Spacer emptySpacingBottom;

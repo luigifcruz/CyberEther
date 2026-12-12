@@ -70,4 +70,57 @@ std::string TextMetrics::ellipsize(const std::string& fontName, const std::strin
     return text.substr(0, cut) + "...";
 }
 
+std::vector<std::string> TextMetrics::Wrap(const std::string& text, F32 width,
+                                           const std::function<F32(const std::string&)>& measure) {
+    const auto trimmed = [](std::string value) {
+        while (!value.empty() && value.back() == ' ') {
+            value.pop_back();
+        }
+        return value;
+    };
+    const auto fits = [&](const std::string& value) {
+        return measure(trimmed(value)) <= width;
+    };
+    std::vector<std::string> lines;
+    U64 start = 0;
+    while (true) {
+        const U64 end = std::min<U64>(text.find('\n', start), text.size());
+        const std::string paragraph = text.substr(start, end - start);
+        std::string current;
+        U64 cursor = 0;
+        while (cursor < paragraph.size()) {
+            const U64 space = paragraph.find(' ', cursor);
+            const U64 wordEnd = space == std::string::npos ? paragraph.size() : space + 1;
+            const std::string word = paragraph.substr(cursor, wordEnd - cursor);
+            cursor = wordEnd;
+            if (!current.empty() && !fits(current + word)) {
+                lines.push_back(trimmed(current));
+                current.clear();
+            }
+            if (!current.empty() || fits(word)) {
+                current += word;
+                continue;
+            }
+            U64 index = 0;
+            while (index < word.size()) {
+                const U8 lead = static_cast<U8>(word[index]);
+                const U64 length = lead < 0x80 ? 1 : (lead >> 5) == 0x6 ? 2 : (lead >> 4) == 0xE ? 3 : 4;
+                const std::string glyph = word.substr(index, length);
+                if (!current.empty() && !fits(current + glyph)) {
+                    lines.push_back(trimmed(current));
+                    current.clear();
+                }
+                current += glyph;
+                index += length;
+            }
+        }
+        lines.push_back(trimmed(current));
+        if (end >= text.size()) {
+            break;
+        }
+        start = end + 1;
+    }
+    return lines;
+}
+
 }  // namespace Jetstream::Sakura
