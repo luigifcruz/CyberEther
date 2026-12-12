@@ -928,7 +928,8 @@ TEST_CASE("Retained console resize cancellation discards its preview and ignores
     SakuraTest::Scene scene;
     U64 changes = 0;
     Sakura::CodeEditor editor;
-    editor.update({.height = 256, .consoleVisible = true, .onChange = [&](const auto&) { ++changes; }});
+    editor.update({.consoleOutput = {"one", "two", "three"}, .height = 256, .consoleVisible = true,
+                   .onChange = [&](const auto&) { ++changes; }});
     SakuraTest::Host host(editor);
     const auto layout = [&] { host.place(scene.ctx, {0, 0, 256, 256}); };
     layout();

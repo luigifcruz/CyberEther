@@ -292,6 +292,29 @@ TEST_CASE("Vertical cursor moves climb wrapped rows ending in multibyte characte
     CHECK(grid.cursor() == TextGrid::Position{0, 58});
 }
 
+TEST_CASE("Resizing a bottom-following text grid preserves a reader's scroll position",
+          "[core][sakura][text-grid][viewport]") {
+    const auto ctx = MakeContext();
+    TextGrid grid;
+    Host host(grid);
+    TextGrid::Config config{.value = Document(100), .stickToBottom = true};
+    grid.update(config);
+    host.place(ctx, {0.0f, 0.0f, 320.0f, 200.0f});
+    const auto& metrics = grid.metrics();
+    REQUIRE(metrics.scrollY == Catch::Approx(metrics.contentHeight - metrics.viewportHeight));
+
+    grid.scrollToLine(8);
+    host.place(ctx, {0.0f, 0.0f, 320.0f, 200.0f});
+    const F32 position = metrics.scrollY;
+    REQUIRE(position < metrics.contentHeight - metrics.viewportHeight);
+    host.place(ctx, {0.0f, 0.0f, 320.0f, 100.0f});
+    CHECK(metrics.scrollY == position);
+    config.value += "\nlatest";
+    grid.update(config);
+    host.place(ctx, {0.0f, 0.0f, 320.0f, 100.0f});
+    CHECK(metrics.scrollY == position);
+}
+
 TEST_CASE("Text grids keep document geometry independent of parent clipping",
           "[core][sakura][text-grid][viewport]") {
     const auto ctx = MakeContext();
@@ -779,6 +802,64 @@ TEST_CASE("Horizontal overflow in an editor does not create vertical scrolling",
     host.place(ctx, {0.0f, 0.0f, 75.0f, 200.0f});
     CHECK(grid.metrics().scrollY == 0.0f);
     CHECK(grid.metrics().scrollX > 0.0f);
+}
+
+TEST_CASE("Growing console output keeps a visible editor caret in view without pulling back a scrolled editor",
+          "[core][sakura][text-grid][code-editor][scroll]") {
+    const Scene scene;
+    Sakura::CodeEditor editor;
+    Sakura::CodeEditor::Config config{
+        .value = Document(10) + "\n" + std::string(160, 'x') + "\n" + Document(19),
+        .consoleOutput = {"first"},
+        .consoleVisible = true,
+    };
+    Host host(editor);
+    const auto layout = [&] {
+        editor.update(config);
+        host.place(scene.ctx, {0.0f, 0.0f, 420.0f, 300.0f});
+    };
+    layout();
+    const auto toggle = Texts(editor, "Console").at(0).rect.center();
+    REQUIRE(host.click(toggle.x, toggle.y));
+    layout();
+    auto& grid = *Find<TextGrid>(editor).at(0);
+    const auto& metrics = grid.metrics();
+    const auto line = metrics.sourceLines.at(10);
+    REQUIRE(line.top + line.height <= metrics.viewportHeight);
+    REQUIRE(host.click(100.0f, line.top + line.height * 0.5f));
+    layout();
+    REQUIRE(grid.focused());
+    REQUIRE(grid.cursor().line == 10);
+
+    SECTION("The console would cover the caret") {
+        config.consoleOutput.resize(8, "next");
+        layout();
+        REQUIRE(metrics.viewportHeight < line.top);
+        const auto& caret = metrics.sourceLines.at(grid.cursor().line);
+        CHECK(caret.top >= 0.0f);
+        CHECK(caret.top + caret.height <= metrics.viewportHeight);
+    }
+
+    SECTION("The reader scrolled horizontally past the caret") {
+        REQUIRE(host.send(Wheel(100.0f, line.top, -5.0f, 0.0f)));
+        layout();
+        const F32 position = metrics.scrollX;
+        REQUIRE(position > 100.0f);
+        config.consoleOutput.resize(8, "next");
+        layout();
+        CHECK(metrics.scrollX == position);
+        CHECK(metrics.scrollY == 0.0f);
+    }
+
+    SECTION("The reader scrolled vertically past the caret") {
+        grid.scrollToLine(24);
+        layout();
+        REQUIRE(metrics.sourceLines.at(10).top < 0.0f);
+        const F32 position = metrics.scrollY;
+        config.consoleOutput.resize(8, "next");
+        layout();
+        CHECK(metrics.scrollY == position);
+    }
 }
 
 TEST_CASE("Cursor stays visible when a scrollbar appears and rewraps the text",

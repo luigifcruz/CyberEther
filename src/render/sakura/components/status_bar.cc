@@ -3,8 +3,10 @@
 #include <jetstream/render/sakura/components/box.hh>
 #include <jetstream/render/sakura/components/label.hh>
 #include <jetstream/render/sakura/components/menu.hh>
+#include <jetstream/render/tools/icons_lucide.hh>
 
 #include "../context.hh"
+#include "../detail/helpers.hh"
 #include "../detail/text_metrics.hh"
 #include "../metrics.hh"
 
@@ -19,42 +21,20 @@ namespace Jetstream::Sakura {
 
 namespace {
 
-constexpr F32 kHeight = 24.0f;
-constexpr F32 kTextHorizontalPadding = 8.0f;
+constexpr F32 kHeight = 28.0f;
 constexpr F32 kDotDiameter = 6.0f;
-constexpr F32 kToggleInset = 4.0f;
-constexpr F32 kToggleGap = 6.0f;
-constexpr F32 kCaretRows = 4.0f;
-constexpr F32 kMenuTextAlpha = 0.8f;
+constexpr F32 kControlInset = 3.0f;
+constexpr F32 kControlRounding = 6.0f;
+constexpr F32 kMessageReserve = 72.0f;
 
-ColorRGBA<F32> BarColor(const Context& ctx, const StatusTone tone) {
+ColorRGBA<F32> StatusColor(const Context& ctx, const StatusTone tone) {
     switch (tone) {
-        case StatusTone::Success: return ctx.color("editor_status_success");
-        case StatusTone::Warning: return ctx.color("editor_status_warning");
-        case StatusTone::Error: return ctx.color("editor_status_error");
+        case StatusTone::Success: return ctx.color("run_state_running");
+        case StatusTone::Warning: return ctx.color("callout_warning");
+        case StatusTone::Error: return ctx.color("callout_error");
         case StatusTone::Info: break;
     }
-    return ctx.color("editor_status_info");
-}
-
-ColorRGBA<F32> TextColor(const Context& ctx, const StatusTone tone) {
-    switch (tone) {
-        case StatusTone::Success: return ctx.color("editor_status_success_text");
-        case StatusTone::Warning: return ctx.color("editor_status_warning_text");
-        case StatusTone::Error: return ctx.color("editor_status_error_text");
-        case StatusTone::Info: break;
-    }
-    return ctx.color("editor_status_info_text");
-}
-
-ColorRGBA<F32> SeparatorColor(const Context& ctx, const StatusTone tone) {
-    switch (tone) {
-        case StatusTone::Success: return ctx.color("editor_status_success_separator");
-        case StatusTone::Warning: return ctx.color("editor_status_warning_separator");
-        case StatusTone::Error: return ctx.color("editor_status_error_separator");
-        case StatusTone::Info: break;
-    }
-    return ctx.color("editor_status_info_separator");
+    return ctx.color("info_blue");
 }
 
 }  // namespace
@@ -63,16 +43,17 @@ struct StatusBar::Impl {
     Config config;
 
     Box bar;
-    Box pill;
+    Box controls;
     Box dot;
-    Box caret;
     Label labels;
+    Label icons;
     Menu menu;
 
     TextMetrics textMetrics;
     Rect toggleRect;
     Rect menuRect;
     std::optional<Rect> menuAnchor;
+    bool toggleHovered = false;
     bool menuHovered = false;
     bool menuOpen = false;
 
@@ -93,16 +74,16 @@ struct StatusBar::Impl {
 };
 
 Extent2D<F32> StatusBar::measure(const Context& ctx, Extent2D<F32> available) {
-    return {FillLength(available.x), FitLength(std::max(kHeight, kHeight * ctx.pixelRatio), available.y)};
+    return {FillLength(available.x), FitLength(std::round(Px(ctx, kHeight)), available.y)};
 }
 
 StatusBar::StatusBar() {
     this->impl = std::make_unique<Impl>();
     addChild(this->impl->bar);
-    addChild(this->impl->pill);
+    addChild(this->impl->controls);
     addChild(this->impl->dot);
-    addChild(this->impl->caret);
     addChild(this->impl->labels);
+    addChild(this->impl->icons);
     addChild(this->impl->menu);
 }
 
@@ -111,6 +92,9 @@ StatusBar::~StatusBar() = default;
 void StatusBar::update(Config config) {
     if (config != impl->config) {
         invalidate(Dirty::Layout);
+    }
+    if (config.id != impl->config.id || config.toggleText != impl->config.toggleText || !config.onToggle) {
+        impl->toggleHovered = false;
     }
     if (config.id != impl->config.id || config.menuOptions != impl->config.menuOptions) {
         impl->menuOpen = false;
@@ -125,140 +109,136 @@ void StatusBar::layout(const Context& ctx) {
     impl.textMetrics.setWindow(ctx.render);
 
     const Rect bar = frame();
-    const F32 ratio = std::max(0.1f, ctx.pixelRatio);
     const bool visible = !bar.empty();
     const bool statusTextOn = visible && !config.status.empty();
     const bool toggleOn = visible && !config.toggleText.empty();
     const bool menuOn = visible && !config.menuOptions.empty();
-    const bool idle = !statusTextOn && !toggleOn;
-
-    const F32 pad = kTextHorizontalPadding * ratio;
-    const F32 gap = kToggleGap * ratio;
-    const F32 inset = kToggleInset * ratio;
-    const F32 outline = Hairline(ctx);
-    const F32 dot = std::max(2.0f, std::round(kDotDiameter * ratio));
-    const F32 caretRows = std::max(2.0f, std::round(kCaretRows * ratio));
-    const F32 caretWidth = 2.0f * caretRows - 1.0f;
+    const bool alert = config.tone == StatusTone::Error || config.tone == StatusTone::Warning;
+    const F32 pad = std::round(Px(ctx, Spacing::Small));
+    const F32 gap = std::round(Px(ctx, Spacing::XSmall));
+    const F32 inset = std::round(Px(ctx, kControlInset));
+    const F32 dot = std::round(Px(ctx, kDotDiameter));
     const F32 fontSize = config.fontSize * Typography::ChromeScale;
-    const auto textColor = TextColor(ctx, config.tone);
-    const auto barColor = idle ? ctx.color("card") : BarColor(ctx, config.tone);
-    const auto separatorColor = idle ? ctx.color("editor_gutter_separator") : SeparatorColor(ctx, config.tone);
-
+    const F32 iconSize = std::round(fontSize);
+    const auto statusColor = StatusColor(ctx, config.tone);
+    const bool toggleActive = impl.toggleHovered || config.toggleExpanded;
     const bool menuActive = impl.menuHovered || impl.menuOpen;
-    const auto menuColor = idle ? ctx.color(menuActive ? "text_primary" : "text_secondary")
-                                : WithAlpha(textColor, menuActive ? 1.0f : kMenuTextAlpha);
-    const auto controlWidth = [&](const std::string& text) {
-        const F32 textWidth = impl.textMetrics.measure(Typography::MonoFont, text, fontSize);
-        return std::round(textWidth + gap + caretWidth + 2.0f * pad);
+    const auto toggleColor = ctx.color(toggleActive ? "text_primary" : "tile_header_text");
+    const auto menuColor = ctx.color(menuActive ? "text_primary" : "tile_header_text");
+    const auto width = [&](const std::string& text) {
+        return std::ceil(impl.textMetrics.measure(Typography::DisplayFont, text, fontSize));
     };
-    const F32 toggleWidth = toggleOn ? controlWidth(config.toggleText) : 0.0f;
-    const F32 messageLeft = bar.x + pad + dot + gap;
-    F32 messageRight = bar.right() - pad;
-    impl.menuRect = {};
-    bool menuLabel = false;
-    if (menuOn) {
-        const F32 width = controlWidth(config.menuText);
-        const F32 left = statusTextOn ? messageLeft : bar.x;
-        menuLabel = width + toggleWidth + gap <= bar.right() - left;
-        const F32 menuWidth = menuLabel ? width : caretWidth + 2.0f * pad;
-        impl.menuRect = {bar.right() - menuWidth, bar.y, menuWidth, bar.height};
-        messageRight = impl.menuRect.x - gap;
-    }
-    impl.toggleRect = {};
-    if (toggleOn) {
-        impl.toggleRect = {std::round(messageRight - toggleWidth),
-                           std::round(bar.y + inset),
-                           toggleWidth,
-                           std::max(0.0f, std::round(bar.height - 2.0f * inset))};
-        messageRight = impl.toggleRect.x - gap;
-    }
+
+    const F32 messageLeft = bar.x + pad + iconSize + gap;
+    const F32 reserve = statusTextOn
+                            ? messageLeft - bar.x + std::min(width(config.status), Px(ctx, kMessageReserve)) + gap
+                            : 0.0f;
+    const F32 compact = iconSize + 2.0f * pad;
+    const F32 room = bar.width - reserve - (toggleOn ? compact : 0.0f) - (menuOn ? compact : 0.0f);
+    const F32 toggleTextWidth = toggleOn ? width(config.toggleText) : 0.0f;
+    const F32 menuTextWidth = menuOn ? width(config.menuText) : 0.0f;
+    const bool toggleLabel = toggleOn && toggleTextWidth + gap <= room;
+    const F32 toggleCaption = toggleLabel ? toggleTextWidth + gap : 0.0f;
+    const bool menuLabel = menuOn && !config.menuText.empty() && toggleCaption + menuTextWidth + gap <= room;
+    const F32 toggleWidth = toggleOn ? compact + toggleCaption : 0.0f;
+    const F32 menuWidth = menuOn ? compact + (menuLabel ? menuTextWidth + gap : 0.0f) : 0.0f;
+    const F32 controlsLeft = bar.right() - menuWidth - toggleWidth;
+    impl.menuRect = menuOn ? Rect{bar.right() - menuWidth, bar.y, menuWidth, bar.height} : Rect{};
+    impl.toggleRect = toggleOn ? Rect{controlsLeft, bar.y, toggleWidth, bar.height} : Rect{};
     const auto& toggle = impl.toggleRect;
     const auto& menu = impl.menuRect;
+    const bool showMarker = statusTextOn && controlsLeft >= messageLeft;
 
     impl.bar.update({
         .instances = {
-            {.rect = bar, .visible = visible, .backgroundColor = barColor,
+            {.rect = bar, .visible = visible, .backgroundColor = ctx.color("card"),
              .corners = Box::BottomLeft | Box::BottomRight},
-            {.rect = {bar.x, std::floor(bar.y), bar.width, outline},
-             .visible = visible, .backgroundColor = separatorColor,
-             .corners = Box::BottomLeft | Box::BottomRight},
+            {.rect = {bar.x, std::round(bar.y), bar.width, Hairline(ctx)},
+             .visible = visible, .backgroundColor = ctx.color("tile_border"), .corners = 0},
         },
         .cornerRadius = config.cornerRadius,
     });
+    impl.controls.update({
+        .instances = {
+            {.rect = Snap(Inset(toggle, inset)), .visible = toggleOn && toggleActive,
+             .backgroundColor = ctx.color(config.toggleExpanded ? "tile_button_active_bg" : "chrome_button_hover")},
+            {.rect = Snap(Inset(menu, inset)), .visible = menuOn && menuActive,
+             .backgroundColor = ctx.color("chrome_button_hover")},
+        },
+        .clip = bar,
+        .cornerRadius = Px(ctx, kControlRounding),
+    });
     impl.dot.update({
         .instances = {{
-            .rect = {std::round(bar.x + pad), std::round(bar.y + (bar.height - dot) * 0.5f), dot, dot},
-            .visible = statusTextOn && messageRight >= messageLeft,
-            .backgroundColor = textColor,
+            .rect = {std::round(bar.x + pad + (iconSize - dot) * 0.5f),
+                     std::round(bar.y + (bar.height - dot) * 0.5f), dot, dot},
+            .visible = showMarker && !alert,
+            .backgroundColor = statusColor,
         }},
+        .clip = bar,
         .cornerRadius = dot * 0.5f,
     });
-    impl.pill.update({
-        .instances = {{
-            .rect = toggle,
-            .visible = toggleOn,
-            .backgroundColor = separatorColor,
-        }},
-        .cornerRadius = toggle.height * 0.5f,
-    });
 
-    std::vector<Box::Instance> caretInstances;
-    const auto addCaret = [&](const Rect& rect, bool expanded, ColorRGBA<F32> color) {
-        if (rect.empty()) {
-            return;
-        }
-        const F32 x = std::round(rect.right() - pad - caretWidth);
-        const F32 y = std::round(rect.y + (rect.height - caretRows) * 0.5f);
-        for (F32 row = 0.0f; row < caretRows; row += 1.0f) {
-            const F32 step = expanded ? caretRows - 1.0f - row : row;
-            const F32 width = 2.0f * step + 1.0f;
-            caretInstances.push_back({
-                .rect = {x + (caretWidth - width) * 0.5f, y + row, width, 1.0f},
-                .backgroundColor = color,
-            });
-        }
-    };
-    addCaret(toggle, config.toggleExpanded, textColor);
-    addCaret(menu, impl.menuOpen, menuColor);
-    impl.caret.update({
-        .instances = std::move(caretInstances),
-    });
-
-    const F32 messageWidth = std::max(0.0f, messageRight - messageLeft);
-    std::string message = impl.textMetrics.ellipsize(Typography::MonoFont, config.status, fontSize, messageWidth);
-    const bool messageFits = impl.textMetrics.measure(Typography::MonoFont, message, fontSize) <= messageWidth;
-    const auto labelRect = [&](const Rect& rect) {
-        return Rect{rect.x + pad, rect.y, std::max(0.0f, rect.width - 2.0f * pad - gap - caretWidth), rect.height};
-    };
+    const F32 messageWidth = std::max(0.0f, controlsLeft - messageLeft - (toggleOn || menuOn ? gap : pad));
+    auto message = impl.textMetrics.ellipsize(Typography::DisplayFont, config.status, fontSize, messageWidth);
+    const bool messageFits = messageWidth > 0.0f && width(message) <= messageWidth;
     impl.labels.update({
         .instances = {
             {.rect = {messageLeft, bar.y, messageWidth, bar.height},
              .str = std::move(message),
              .visible = statusTextOn && messageFits,
-             .color = textColor,
+             .color = alert ? statusColor : ctx.color("tile_header_text"),
              .fontSize = fontSize,
              .alignment = {0, 1}},
-            {.rect = labelRect(toggle),
+            {.rect = {toggle.x + pad, bar.y, toggleTextWidth, bar.height},
              .str = config.toggleText,
-             .visible = toggleOn,
-             .color = textColor,
+             .visible = toggleLabel,
+             .color = toggleColor,
              .fontSize = fontSize,
              .alignment = {0, 1}},
-            {.rect = labelRect(menu),
+            {.rect = {menu.x + pad, bar.y, menuTextWidth, bar.height},
              .str = config.menuText,
              .visible = menuLabel,
              .color = menuColor,
              .fontSize = fontSize,
              .alignment = {0, 1}},
         },
-        .fontName = Typography::MonoFont,
+        .clip = bar,
+        .fontName = Typography::DisplayFont,
+    });
+    const auto toggleIcon = config.toggleExpanded ? ICON_LC_CHEVRON_DOWN : ICON_LC_CHEVRON_UP;
+    const auto menuIcon = impl.menuOpen ? ICON_LC_CHEVRON_DOWN : ICON_LC_CHEVRON_UP;
+    impl.icons.update({
+        .instances = {
+            {.rect = {bar.x + pad, bar.y, iconSize, bar.height},
+             .str = config.tone == StatusTone::Error ? ICON_LC_CIRCLE_ALERT : ICON_LC_TRIANGLE_ALERT,
+             .visible = showMarker && alert,
+             .color = statusColor,
+             .fontSize = iconSize,
+             .alignment = {1, 1}},
+            {.rect = {toggle.right() - pad - iconSize, bar.y, iconSize, bar.height},
+             .str = toggleLabel ? toggleIcon : ICON_LC_SQUARE_TERMINAL,
+             .visible = toggleOn,
+             .color = toggleColor,
+             .fontSize = iconSize,
+             .alignment = {1, 1}},
+            {.rect = {menu.right() - pad - iconSize, bar.y, iconSize, bar.height},
+             .str = menuLabel ? menuIcon : ICON_LC_LAYOUT_TEMPLATE,
+             .visible = menuOn,
+             .color = menuColor,
+             .fontSize = iconSize,
+             .alignment = {1, 1}},
+        },
+        .clip = bar,
+        .fontName = Typography::IconFont,
+        .maxCharacters = 4,
     });
 
     layoutChild(ctx, impl.bar, bar);
-    layoutChild(ctx, impl.pill, bar);
+    layoutChild(ctx, impl.controls, bar);
     layoutChild(ctx, impl.dot, bar);
-    layoutChild(ctx, impl.caret, bar);
     layoutChild(ctx, impl.labels, bar);
+    layoutChild(ctx, impl.icons, bar);
     const auto anchor = menuOn && impl.menuOpen ? std::optional{menu} : std::nullopt;
     if (impl.menuAnchor != anchor) {
         impl.menuAnchor = anchor;
@@ -290,10 +270,13 @@ bool StatusBar::mouseEvent(const MouseEvent& event) {
     const auto& point = event.position;
     const bool inside = frame().contains(point.x, point.y);
     const bool overMenu = inside && impl->menuRect.contains(point.x, point.y);
+    const bool overToggle = inside && impl->config.onToggle && impl->toggleRect.contains(point.x, point.y);
     if (event.type == MouseEventType::Move || event.type == MouseEventType::Leave || event.type == MouseEventType::Cancel) {
-        const bool hovered = event.type == MouseEventType::Move && overMenu;
-        if (hovered != impl->menuHovered) {
-            impl->menuHovered = hovered;
+        const bool menuHovered = event.type == MouseEventType::Move && overMenu;
+        const bool toggleHovered = event.type == MouseEventType::Move && overToggle;
+        if (menuHovered != impl->menuHovered || toggleHovered != impl->toggleHovered) {
+            impl->menuHovered = menuHovered;
+            impl->toggleHovered = toggleHovered;
             invalidate(Dirty::Layout);
         }
     }
@@ -305,7 +288,7 @@ bool StatusBar::mouseEvent(const MouseEvent& event) {
         invalidate(Dirty::Layout);
         return true;
     }
-    if (impl->config.onToggle && impl->toggleRect.contains(point.x, point.y)) {
+    if (overToggle) {
         impl->config.onToggle();
         return true;
     }

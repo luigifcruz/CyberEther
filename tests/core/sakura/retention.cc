@@ -560,7 +560,7 @@ TEST_CASE("Log views settle and repaint when output is appended", "[core][sakura
 TEST_CASE("Status bars settle and repaint on status changes", "[core][sakura][retention]") {
     Scene scene;
     Sakura::StatusBar bar;
-    Place place(bar, {0.0f, 100.0f, 400.0f, 24.0f});
+    Place place(bar, {0.0f, 100.0f, 400.0f, 28.0f});
     Frames frames(place, kScreen, scene.context());
     std::string status = "Ready";
     Sakura::StatusTone tone = Sakura::StatusTone::Info;
@@ -575,11 +575,15 @@ TEST_CASE("Status bars settle and repaint on status changes", "[core][sakura][re
     };
     REQUIRE(frames.settle(update));
     CHECK(Retains(frames, update));
-    CHECK(QuietMoves(frames, update, {{20.0f, 110.0f}, {380.0f, 110.0f}}, [&](const MouseEvent& e) {
+    CHECK(QuietMoves(frames, update, {{20.0f, 110.0f}, {180.0f, 110.0f}}, [&](const MouseEvent& e) {
         return place.send(e);
     }));
+    CheckHoverRepaintsOnce(frames, place, update, {380.0f, 110.0f}, {180.0f, 110.0f});
+    CheckLeaveRepaintsOnce(frames, place, update, {380.0f, 110.0f});
+    CHECK(Texts(bar, "Console").at(0).color == frames.ctx.color("tile_header_text"));
 
     status = "Running";
+    tone = Sakura::StatusTone::Success;
     CHECK(RepaintOnly(frames.run(update)));
     CHECK(Retains(frames, update));
 
@@ -589,6 +593,7 @@ TEST_CASE("Status bars settle and repaint on status changes", "[core][sakura][re
 
     expanded = true;
     CHECK(RepaintOnly(frames.run(update)));
+    CHECK(Texts(bar, "Console").at(0).color == frames.ctx.color("text_primary"));
     CHECK(Retains(frames, update));
 }
 
@@ -1887,7 +1892,7 @@ TEST_CASE("Editor templates stay quiet when idle and close when the choices disa
     REQUIRE(frames.settle(update));
     const auto labels = Texts(editor, "Templates");
     REQUIRE(labels.size() == 1);
-    CHECK(labels.front().color == frames.ctx.color("text_secondary"));
+    CHECK(labels.front().color == frames.ctx.color("tile_header_text"));
     const auto button = labels.front().rect;
     CHECK(button.bottom() == slot.rect.bottom());
     CHECK(button.x > slot.rect.x + slot.rect.width * 0.5f);
@@ -1906,7 +1911,7 @@ TEST_CASE("Editor templates stay quiet when idle and close when the choices disa
     CHECK(background("card"));
     config.status = "Edited";
     CHECK(RepaintOnly(frames.run(update)));
-    CHECK(background("editor_status_info"));
+    CHECK(background("card"));
     config.status.clear();
     CHECK(RepaintOnly(frames.run(update)));
     CHECK(background("card"));
@@ -1978,6 +1983,11 @@ TEST_CASE("Expanding a code editor console repaints without restructuring", "[co
     CHECK(expanded.repainted);
     REQUIRE(frames.settle(update));
     CHECK(Retains(frames, update));
+    const auto panel = Peek::Frame(*Find<Sakura::TextView>(view).at(0));
+    const auto code = Peek::Frame(*Find<Sakura::TextEditor>(view).at(0));
+    const Extent2D<F32> grip{panel.x + panel.width * 0.5f, (panel.y + code.bottom()) * 0.5f};
+    CheckHoverRepaintsOnce(frames, place, update, grip, {grip.x, panel.y + 4.0f});
+    CheckLeaveRepaintsOnce(frames, place, update, grip);
     CHECK(frames.restructures == 0);
 }
 

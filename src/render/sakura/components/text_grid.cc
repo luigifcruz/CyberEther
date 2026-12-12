@@ -965,6 +965,11 @@ struct TextGrid::Impl {
         const F32 range = contentHeightPixels() - rect.height;
         return range > kScrollRangeEpsilon ? range : 0.0f;
     }
+    bool followsBottom() const {
+        return config.stickToBottom && !config.editable &&
+               (storedMetrics.viewportHeight <= 0.0f ||
+                currentScrollY + 1.0f >= storedMetrics.contentHeight - storedMetrics.viewportHeight);
+    }
     F32 maxLineAdvancePixels() const {
         F32 widest = contentMinWidthPixels();
         if (config.wrap != Wrap::None) {
@@ -2875,6 +2880,10 @@ struct TextGrid::Impl {
         });
     }
 
+    F32 caretBoundaryX(U64 row) const {
+        return screenXFromContent(contentXAtColumn(visualRows[row], cursor.column)) - lineScrollX(cursor.line);
+    }
+
     void updateCaret(const FrameGeometry& frame) {
         const bool blinkOn = std::fmod(now - blinkBase, kCursorBlinkPeriod) < kCursorBlinkOnDuration;
         lastBlinkOn = blinkOn;
@@ -2882,8 +2891,7 @@ struct TextGrid::Impl {
         const F32 cursorWidth = std::max(1.0f, std::round(fontSizePixels * kCursorWidthFontRatio));
         const F32 cursorTop = rowTopPixels(cursorRow);
         const F32 cursorHeight = rowHeightPixels(cursorRow);
-        const F32 boundaryX = screenXFromContent(contentXAtColumn(visualRows[cursorRow], cursor.column)) -
-                              lineScrollX(cursor.line);
+        const F32 boundaryX = caretBoundaryX(cursorRow);
         const U64 cursorRegion = regionOf(cursor.line);
         const U64 cursorGroup = cursorRegion < regionGroup.size() ? regionGroup[cursorRegion] : kNoRegion;
         const std::optional<Rect> clip = cursorGroup < frame.groupClips.size()
@@ -2965,8 +2973,6 @@ void TextGrid::update(Config config) {
                                  impl->config.maxLines != config.maxLines ||
                                  impl->config.editable != config.editable ||
                                  impl->config.lineNumbers != config.lineNumbers;
-    const bool wasAtBottom = impl->rect.height <= 0.0f ||
-                             impl->currentScrollY + 1.0f >= impl->maxScrollYPixels();
     impl->config = std::move(config);
     impl->fontSizePixels = impl->config.fontSize;
 
@@ -2992,7 +2998,7 @@ void TextGrid::update(Config config) {
             ++impl->contentRevision;
             impl->clampPosition(impl->cursor);
             impl->clampPosition(impl->selectionAnchor);
-            impl->stickToBottomPending = impl->config.stickToBottom && wasAtBottom;
+            impl->stickToBottomPending = impl->followsBottom();
         }
     }
 
@@ -3124,6 +3130,18 @@ F32 TextGrid::naturalWidth() const {
 }
 
 void TextGrid::layout(const Context& ctx) {
+    if (impl->config.editable && impl->hasFocus() && frame().height < impl->rect.height) {
+        const U64 row = impl->visualRowForPosition(impl->cursor);
+        const F32 top = impl->rowTopPixels(row) - impl->rect.y;
+        const F32 x = impl->caretBoundaryX(row);
+        if (x >= impl->textClipLeftPixels() && x <= impl->textClipRightPixels() &&
+            top < impl->rect.height && top + impl->rowHeightPixels(row) > frame().height) {
+            impl->cursorFollowPending = true;
+        }
+    }
+    if (impl->rect.width != frame().width || impl->rect.height != frame().height) {
+        impl->stickToBottomPending = impl->followsBottom();
+    }
     impl->rect = frame();
     impl->clip = std::optional<Rect>(Intersect(frame(), clip()));
     impl->surfaceHeight = static_cast<F32>(ctx.framebufferSize.y);
