@@ -214,6 +214,8 @@ std::vector<F32> HistoryAfterDownstreamFailure(const Registry::ModuleRegistratio
     std::unordered_set<std::string> failed;
     REQUIRE(runtime.compute({"filter", "resampler"}, skipped, stalled, failed) == Result::SUCCESS);
 
+    std::fill_n(signalCpu.data<F32>(), samples, -1.0f);
+    REQUIRE(signal.copyFrom(signalCpu) == Result::SUCCESS);
     if (failDownstream) {
         REQUIRE(filtered.setAttribute("sampleRate", F32{0.0f}) == Result::SUCCESS);
     }
