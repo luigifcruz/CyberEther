@@ -192,7 +192,8 @@ TEST_CASE("OverlapAdd - Trailing Batch Metadata",
 
     for (const auto& impl : implementations) {
         DYNAMIC_SECTION("Device: " << impl.device
-                        << " Runtime: " << impl.runtime) {
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             TestContext ctx("overlap_add", impl.device,
                             impl.runtime, impl.provider);
 
@@ -219,7 +220,8 @@ TEST_CASE("OverlapAdd - Trailing Batch Metadata",
             ctx.setInput("buffer", buffer);
             ctx.setInput("overlap", overlap);
 
-            REQUIRE(ctx.run() == Result::SUCCESS);
+            REQUIRE(ctx.start() == Result::SUCCESS);
+            REQUIRE(ctx.compute() == Result::SUCCESS);
             const auto& output = ctx.output("buffer");
             REQUIRE(output.shape() == Shape{8, 2});
             REQUIRE(output.hasAttribute("batchAxis"));
@@ -230,6 +232,17 @@ TEST_CASE("OverlapAdd - Trailing Batch Metadata",
                 REQUIRE(output.at<F32>(sample, 0) == 1.0f);
                 REQUIRE(output.at<F32>(sample, 1) ==
                         (sample < overlap.shape(0) ? 11.0f : 1.0f));
+            }
+
+            for (U64 sample = 0; sample < overlap.shape(0); ++sample) {
+                overlap.at<F32>(sample, 0) = 0.0f;
+                overlap.at<F32>(sample, 1) = 0.0f;
+            }
+            REQUIRE(ctx.compute() == Result::SUCCESS);
+            for (U64 sample = 0; sample < output.shape(0); ++sample) {
+                REQUIRE(output.at<F32>(sample, 0) ==
+                        (sample < overlap.shape(0) ? 21.0f : 1.0f));
+                REQUIRE(output.at<F32>(sample, 1) == 1.0f);
             }
         }
     }

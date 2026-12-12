@@ -65,13 +65,12 @@ struct PhaseCorrectionImplSamurai : public PhaseCorrectionImpl,
                                     public SamuraiRuntimeContext<D>,
                                     public Scheduler::Context {
  public:
-    using Handle = typename SamuraiRuntimeContext<D>::Handle;
-
     Result validate() final;
     Result create() final;
     Result reconfigure() final;
     Result computeInitialize() override;
-    Result computeSubmit(const Handle& handle) override;
+    void computePlan(Samurai::Plan& plan) const override;
+    void computeCommit() override;
     Result computeDeinitialize() override;
 
  private:
@@ -183,10 +182,10 @@ Result PhaseCorrectionImplSamurai<D>::computeInitialize() {
 }
 
 template<DeviceType D>
-Result PhaseCorrectionImplSamurai<D>::computeSubmit(const Handle& handle) {
+void PhaseCorrectionImplSamurai<D>::computePlan(Samurai::Plan& plan) const {
     const U64 elementCount = output.size();
     if (elementCount == 0) {
-        return Result::SUCCESS;
+        return;
     }
 
     const PhaseCorrectionScalars scalars{input.offset(), batchStart};
@@ -195,12 +194,12 @@ Result PhaseCorrectionImplSamurai<D>::computeSubmit(const Handle& handle) {
         1,
         1,
     };
-    JST_CHECK(this->scheduleKernel(kPhaseCorrectionKernelName, handle, grid,
-                                   {&input, &increments, &output},
-                                   &scalars, sizeof(scalars)));
-    batchStart += batchCount;
+    plan.dispatch(kPhaseCorrectionKernelName, grid, {&input, &increments, &output}, scalars);
+}
 
-    return Result::SUCCESS;
+template<DeviceType D>
+void PhaseCorrectionImplSamurai<D>::computeCommit() {
+    batchStart += batchCount;
 }
 
 template<DeviceType D>

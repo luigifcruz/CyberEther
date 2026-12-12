@@ -110,12 +110,11 @@ struct OverlapAddImplSamurai : public OverlapAddImpl,
                                public SamuraiRuntimeContext<D>,
                                public Scheduler::Context {
  public:
-    using Handle = typename SamuraiRuntimeContext<D>::Handle;
-
     Result validate() final;
     Result create() final;
     Result computeInitialize() override;
-    Result computeSubmit(const Handle& handle) override;
+    void computePlan(Samurai::Plan& plan) const override;
+    void computeCommit() override;
     Result computeDeinitialize() override;
 
  private:
@@ -232,11 +231,11 @@ Result OverlapAddImplSamurai<D>::computeInitialize() {
 }
 
 template<DeviceType D>
-Result OverlapAddImplSamurai<D>::computeSubmit(const Handle& handle) {
+void OverlapAddImplSamurai<D>::computePlan(Samurai::Plan& plan) const {
     const U64 totalBuf = inputBuffer.size();
     const U64 totalPrev = previousOverlap.size();
     if (totalBuf == 0) {
-        return Result::SUCCESS;
+        return;
     }
 
     const OverlapAddScalars addScalars{
@@ -250,25 +249,26 @@ Result OverlapAddImplSamurai<D>::computeSubmit(const Handle& handle) {
         1,
         1,
     };
-    JST_CHECK(this->scheduleKernel(kAddKernelName, handle, addGrid,
-                                   {&inputBuffer, &inputOverlap, &previousOverlap, &output},
-                                   &addScalars, sizeof(addScalars)));
+    plan.dispatch(kAddKernelName,
+                  addGrid,
+                  {&inputBuffer, &inputOverlap, &previousOverlap, &output},
+                  addScalars);
 
     if (totalPrev > 0) {
+        plan.barrier();
         const OverlapSaveScalars saveScalars{inputOverlap.offset()};
         const Extent3D<U64> saveGrid = {
             (totalPrev + kThreadsPerBlock - 1) / kThreadsPerBlock,
             1,
             1,
         };
-        JST_CHECK(this->scheduleKernel(kSaveKernelName, handle, saveGrid,
-                                       {&inputOverlap, &previousOverlap},
-                                       &saveScalars, sizeof(saveScalars)));
+        plan.dispatch(kSaveKernelName, saveGrid, {&inputOverlap, &previousOverlap}, saveScalars);
     }
+}
 
+template<DeviceType D>
+void OverlapAddImplSamurai<D>::computeCommit() {
     firstRun = false;
-
-    return Result::SUCCESS;
 }
 
 template<DeviceType D>

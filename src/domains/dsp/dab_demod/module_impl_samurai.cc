@@ -98,12 +98,10 @@ struct DabDemodImplSamurai : public DabDemodImpl,
                              public SamuraiRuntimeContext<D>,
                              public Scheduler::Context {
  public:
-    using Handle = typename SamuraiRuntimeContext<D>::Handle;
-
     Result validate() final;
     Result create() final;
     Result computeInitialize() override;
-    Result computeSubmit(const Handle& handle) override;
+    void computePlan(Samurai::Plan& plan) const override;
     Result computeDeinitialize() override;
 
  private:
@@ -170,13 +168,12 @@ Result DabDemodImplSamurai<D>::computeInitialize() {
 }
 
 template<DeviceType D>
-Result DabDemodImplSamurai<D>::computeSubmit(const Handle& handle) {
+void DabDemodImplSamurai<D>::computePlan(Samurai::Plan& plan) const {
     const DabDemodScalars scalars{spectra.offset()};
     const Extent3D<U64> grid = {blockCount, 1, 1};
-    JST_CHECK(this->scheduleKernel(kDifferenceKernelName, handle, grid, {&spectra, &symbols, &partials},
-                                   &scalars, sizeof(scalars)));
-
-    return this->scheduleKernel(kScaleKernelName, handle, grid, {&symbols, &partials});
+    plan.dispatch(kDifferenceKernelName, grid, {&spectra, &symbols, &partials}, scalars);
+    plan.barrier();
+    plan.dispatch(kScaleKernelName, grid, {&symbols, &partials});
 }
 
 template<DeviceType D>

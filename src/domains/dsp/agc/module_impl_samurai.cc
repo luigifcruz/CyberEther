@@ -292,13 +292,11 @@ struct AgcImplSamurai : public AgcImpl,
                         public SamuraiRuntimeContext<D>,
                         public Scheduler::Context {
  public:
-    using Handle = typename SamuraiRuntimeContext<D>::Handle;
-
     Result validate() final;
     Result create() final;
     Result reconfigure() final;
     Result computeInitialize() override;
-    Result computeSubmit(const Handle& handle) override;
+    void computePlan(Samurai::Plan& plan) const override;
     Result computeDeinitialize() override;
 
  private:
@@ -455,10 +453,10 @@ Result AgcImplSamurai<D>::computeInitialize() {
 }
 
 template<DeviceType D>
-Result AgcImplSamurai<D>::computeSubmit(const Handle& handle) {
+void AgcImplSamurai<D>::computePlan(Samurai::Plan& plan) const {
     const U64 totalN = output.size();
     if (totalN == 0) {
-        return Result::SUCCESS;
+        return;
     }
 
     const U64 tileCount = 1 + (sampleCount - 1) / tileSize;
@@ -481,9 +479,8 @@ Result AgcImplSamurai<D>::computeSubmit(const Handle& handle) {
         fMaxGain,
     };
     const Extent3D<U64> rmsGrid = {totalTiles, 1, 1};
-    JST_CHECK(this->scheduleKernel(kTileRmsKernelName, handle, rmsGrid,
-                                   {&input, &rawGains},
-                                   &rmsScalars, sizeof(rmsScalars)));
+    plan.dispatch(kTileRmsKernelName, rmsGrid, {&input, &rawGains}, rmsScalars);
+    plan.barrier();
 
     const SmoothScalars smoothScalars{
         tileCount,
@@ -497,9 +494,8 @@ Result AgcImplSamurai<D>::computeSubmit(const Handle& handle) {
         1,
         1,
     };
-    JST_CHECK(this->scheduleKernel(kSmoothKernelName, handle, smoothGrid,
-                                   {&rawGains, &smoothGains},
-                                   &smoothScalars, sizeof(smoothScalars)));
+    plan.dispatch(kSmoothKernelName, smoothGrid, {&rawGains, &smoothGains}, smoothScalars);
+    plan.barrier();
 
     const ApplyScalars applyScalars{
         input.offset(),
@@ -511,9 +507,7 @@ Result AgcImplSamurai<D>::computeSubmit(const Handle& handle) {
         1,
         1,
     };
-    return this->scheduleKernel(kApplyKernelName, handle, applyGrid,
-                                {&input, &smoothGains, &output},
-                                &applyScalars, sizeof(applyScalars));
+    plan.dispatch(kApplyKernelName, applyGrid, {&input, &smoothGains, &output}, applyScalars);
 }
 
 template<DeviceType D>

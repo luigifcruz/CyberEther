@@ -267,12 +267,10 @@ struct SoftDemapperImplSamurai : public SoftDemapperImpl,
                                  public SamuraiRuntimeContext<D>,
                                  public Scheduler::Context {
  public:
-    using Handle = typename SamuraiRuntimeContext<D>::Handle;
-
     Result validate() final;
     Result create() final;
     Result computeInitialize() override;
-    Result computeSubmit(const Handle& handle) override;
+    void computePlan(Samurai::Plan& plan) const override;
     Result computeDeinitialize() override;
 
  private:
@@ -388,7 +386,7 @@ Result SoftDemapperImplSamurai<D>::computeInitialize() {
 }
 
 template<DeviceType D>
-Result SoftDemapperImplSamurai<D>::computeSubmit(const Handle& handle) {
+void SoftDemapperImplSamurai<D>::computePlan(Samurai::Plan& plan) const {
     const Tensor& reliabilityTensor = hasReliability ? reliability : unusedReliability;
     const U32 cellsOffset = static_cast<U32>(cells.offset());
     const U32 reliabilityOffset = hasReliability ? static_cast<U32>(reliability.offset()) : 0u;
@@ -402,10 +400,11 @@ Result SoftDemapperImplSamurai<D>::computeSubmit(const Handle& handle) {
         cellsOffset,
         reliabilityOffset,
     };
-    JST_CHECK(this->scheduleKernel(kStatisticsKernelName, handle, {batchCount, 1, 1},
-                                   {&cells, &reliabilityTensor, &constellationTensor,
-                                    &meanReliabilityTensor, &noiseTensor},
-                                   &statisticsScalars, sizeof(statisticsScalars)));
+    plan.dispatch(kStatisticsKernelName,
+                  {batchCount, 1, 1},
+                  {&cells, &reliabilityTensor, &constellationTensor, &meanReliabilityTensor, &noiseTensor},
+                  statisticsScalars);
+    plan.barrier();
 
     const SoftDemapperLlrScalars llrScalars{
         static_cast<U32>(cells.size()),
@@ -421,10 +420,10 @@ Result SoftDemapperImplSamurai<D>::computeSubmit(const Handle& handle) {
         1,
     };
 
-    return this->scheduleKernel(kLlrKernelName, handle, grid,
-                                {&cells, &reliabilityTensor, &constellationTensor,
-                                 &meanReliabilityTensor, &noiseTensor, &llrs},
-                                &llrScalars, sizeof(llrScalars));
+    plan.dispatch(kLlrKernelName,
+                  grid,
+                  {&cells, &reliabilityTensor, &constellationTensor, &meanReliabilityTensor, &noiseTensor, &llrs},
+                  llrScalars);
 }
 
 template<DeviceType D>
