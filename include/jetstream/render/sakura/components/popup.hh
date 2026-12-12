@@ -11,6 +11,7 @@ namespace Jetstream::Sakura {
 enum class PopupPlacement {
     Below,
     BelowEnd,
+    AboveEnd,
     Point,
     Side,
     Tooltip,

@@ -40,7 +40,24 @@ std::string PythonToString(PyObject* object) {
     return result;
 }
 
-std::string TakePythonError(PyObject* globals) {
+std::optional<U64> SourceCoordinate(PyObject* location, Py_ssize_t index) {
+    auto* item = PySequence_GetItem(location, index);
+    if (!item) {
+        DiscardPythonError();
+        return std::nullopt;
+    }
+    const I64 value = PyLong_AsLongLong(item);
+    Py_DecRef(item);
+    if (value < 1) {
+        if (value == -1) {
+            DiscardPythonError();
+        }
+        return std::nullopt;
+    }
+    return static_cast<U64>(value);
+}
+
+std::string TakePythonError(PyObject* globals, Runtime::Context::Diagnostic& diagnostic) {
     PyObject* type = nullptr;
     PyObject* value = nullptr;
     PyObject* traceback = nullptr;
@@ -51,6 +68,21 @@ std::string TakePythonError(PyObject* globals) {
     }
 
     PyErr_NormalizeException(&type, &value, &traceback);
+
+    if (globals && value && traceback) {
+        auto* locate = PyDict_GetItemString(globals, "_jetstream_exception_location");
+        if (locate && PyCallable_Check(locate)) {
+            if (auto* location = PyObject_CallFunctionObjArgs(locate, value, traceback)) {
+                diagnostic.line = SourceCoordinate(location, 0);
+                if (diagnostic.line) {
+                    diagnostic.column = SourceCoordinate(location, 1);
+                }
+                Py_DecRef(location);
+            } else {
+                DiscardPythonError();
+            }
+        }
+    }
 
     if (globals && type && traceback) {
         auto* formatter = PyDict_GetItemString(globals, "_jetstream_format_exception");
@@ -102,13 +134,13 @@ std::string TakePythonError(PyObject* globals) {
 
 void Bridge::setInfo(const std::string& text) {
     std::lock_guard<std::mutex> lock(statusMutex);
-    healthy = true;
-    status = text;
+    currentStatus = {.status = text};
 }
 
 void Bridge::setError(const std::string& text, std::string details) {
+    Runtime::Context::Diagnostic diagnostic{.healthy = false, .status = text};
     if (details.empty() && Py_IsLoaded()) {
-        details = TakePythonError(globals);
+        details = TakePythonError(globals, diagnostic);
     }
     if (details.empty()) {
         details = JST_LOG_LAST_ERROR();
@@ -126,9 +158,8 @@ void Bridge::setError(const std::string& text, std::string details) {
     bool repeated = false;
     {
         std::lock_guard<std::mutex> lock(statusMutex);
-        repeated = !healthy && status == text;
-        healthy = false;
-        status = text;
+        repeated = !currentStatus.healthy && currentStatus.status == text;
+        currentStatus = std::move(diagnostic);
     }
 
     if (!repeated && !details.empty()) {

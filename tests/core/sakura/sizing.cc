@@ -630,6 +630,59 @@ TEST_CASE("Log views and consoles size their height naturally, fixed, or filling
     CHECK(consoleHost.measureOf(scene.ctx, {300.0f, kInfinite}) == Extent2D<F32>{300.0f, 0.0f});
 }
 
+TEST_CASE("The editor console fits wrapped output until the user sets its height", "[core][sakura][code-editor][sizing]") {
+    Scene scene;
+    Sakura::CodeEditor editor;
+    Sakura::CodeEditor::Config config{
+        .value = "print('hello')",
+        .consoleOutput = {"Gain initialized to 2.0 for the first channel."},
+        .height = 0.0f,
+        .consoleVisible = true,
+    };
+    Host host(editor);
+    const auto layout = [&](F32 width) {
+        editor.update(config);
+        host.place(scene.ctx, {0.0f, 0.0f, width, 300.0f});
+    };
+    layout(500.0f);
+    const auto toggle = Texts(editor, "Console").at(0).rect;
+    REQUIRE(host.click(toggle.x, toggle.y));
+    layout(500.0f);
+    CHECK(Texts(editor, ICON_LC_CHEVRON_DOWN).size() == 1);
+    CHECK(Texts(editor, "Console").at(0).rect == toggle);
+    auto& output = *Find<Sakura::TextView>(editor).at(0);
+    const auto& grid = *Find<Sakura::TextGrid>(output).at(0);
+    const auto single = Peek::Frame(output);
+    CHECK(single.height >= grid.metrics().contentHeight);
+    CHECK(single.height < 2.0f * grid.metrics().contentHeight);
+    const F32 natural = host.measureOf(scene.ctx, {500.0f, kInfinite}).y;
+
+    layout(190.0f);
+    const auto wrapped = Peek::Frame(output);
+    CHECK(wrapped.height > single.height);
+    CHECK(wrapped.height >= grid.metrics().contentHeight);
+    CHECK(host.measureOf(scene.ctx, {190.0f, kInfinite}).y > natural);
+
+    config.consoleOutput.assign(50, "sample");
+    layout(500.0f);
+    const auto log = Peek::Frame(output);
+    CHECK(log.height > wrapped.height);
+    CHECK(log.height < grid.metrics().contentHeight);
+    CHECK(grid.metrics().scrollY > 0.0f);
+
+    const F32 y = log.y - 4.0f;
+    REQUIRE(host.send(Mouse(MouseEventType::Click, 250.0f, y)));
+    REQUIRE(host.send(Mouse(MouseEventType::Move, 250.0f, y + 30.0f)));
+    REQUIRE(host.send(Mouse(MouseEventType::Release, 250.0f, y + 30.0f)));
+    config.consoleOutput = {"done"};
+    layout(500.0f);
+    CHECK(Peek::Frame(output).height == log.height - 30.0f);
+    REQUIRE(host.click(toggle.x, toggle.y));
+    layout(500.0f);
+    CHECK_FALSE(output.visible());
+    CHECK(Texts(editor, ICON_LC_CHEVRON_UP).size() == 1);
+}
+
 TEST_CASE("Filling code editors and text inputs take the available height", "[core][sakura][sizing]") {
     Scene scene;
     Sakura::CodeEditor editor;

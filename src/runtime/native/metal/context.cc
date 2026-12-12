@@ -258,10 +258,19 @@ Result NativeMetalRuntimeContext::createKernelFromSamurai(const std::string& nam
                                                           const std::string& source,
                                                           const Samurai::SpecMap& specs,
                                                           Samurai::Artifact& artifact) {
+    Samurai::Diagnostic diagnostic;
+    return createKernelFromSamurai(name, source, specs, artifact, diagnostic);
+}
+
+Result NativeMetalRuntimeContext::createKernelFromSamurai(const std::string& name,
+                                                          const std::string& source,
+                                                          const Samurai::SpecMap& specs,
+                                                          Samurai::Artifact& artifact,
+                                                          Samurai::Diagnostic& diagnostic) {
     Samurai::Options options;
     options.target = Samurai::Target::MSL;
 
-    JST_CHECK(Samurai::Compile(source, specs, options, artifact));
+    JST_CHECK(Samurai::Compile(source, specs, options, artifact, diagnostic));
 
     if (artifact.usesPointerMemory) {
         JST_ERROR("[RUNTIME_CONTEXT_NATIVE_METAL] Pointer-memory kernels are not supported on Metal for '{}'.", name);

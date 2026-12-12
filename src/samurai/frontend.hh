@@ -11,7 +11,8 @@ namespace Jetstream::detail::samurai {
 Result CompileToIR(const std::string& source,
                    const Samurai::SpecMap& specs,
                    bool optimize,
-                   KernelIR& ir);
+                   KernelIR& ir,
+                   Samurai::Diagnostic& diagnostic);
 
 }  // namespace Jetstream::detail::samurai
 

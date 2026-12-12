@@ -5,6 +5,7 @@
 #include <jetstream/render/sakura/components/text.hh>
 
 #include "../context.hh"
+#include "../detail/helpers.hh"
 #include "../metrics.hh"
 
 #include <algorithm>
@@ -127,9 +128,10 @@ void Button::layout(const Context& ctx) {
     const auto textColor = WithAlpha(ctx.color(impl->textKey()), alpha);
 
     const bool chrome = config.chrome && !impl->textual();
+    const Rect surface = Inset(bounds, Px(ctx, config.backgroundInset));
     impl->frame.setVisible(!chrome);
     impl->frame.update({
-        .instances = {{.rect = bounds, .visible = !impl->textual() && !bounds.empty(),
+        .instances = {{.rect = surface, .visible = !impl->textual() && !surface.empty(),
                        .backgroundColor = WithAlpha(ctx.color(background), alpha)}},
         .clip = bounds,
         .cornerRadius = Px(ctx, config.rounding),
@@ -139,7 +141,7 @@ void Button::layout(const Context& ctx) {
     });
     impl->card.setVisible(chrome);
     impl->card.update({
-        .rects = {bounds},
+        .rects = {surface},
         .clip = clip(),
         .cornerRadius = Px(ctx, config.rounding),
         .borderWidth = Px(ctx, 1.0f),

@@ -32,6 +32,7 @@ struct TextEditor : public Component {
         bool monospace = true;
         bool lineNumbers = true;
         bool showActiveLine = false;
+        std::optional<U64> errorLine;
         TextGrid::Wrap wrap = TextGrid::Wrap::None;
         bool scrollPastEnd = true;
         std::optional<Padding> padding;
@@ -43,6 +44,8 @@ struct TextEditor : public Component {
         std::string selectionColorKey = "editor_selection";
         std::string selectionMatchColorKey = "editor_selection_match";
         std::string activeLineColorKey = "editor_active_line";
+        std::string errorLineColorKey = "banner_error_bg";
+        std::string errorLineNumberColorKey = "callout_error";
         std::string cursorColorKey = "editor_cursor";
         std::string scrollbarTrackColorKey = "editor_scrollbar_track";
         std::string scrollbarThumbColorKey = "editor_scrollbar_thumb";

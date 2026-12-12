@@ -213,6 +213,18 @@ inline bool Labeled(Jetstream::Sakura::Component& root, const std::string& label
     });
 }
 
+inline std::vector<Jetstream::Sakura::Label::Instance> Texts(Jetstream::Sakura::Component& root, const std::string& str) {
+    std::vector<Jetstream::Sakura::Label::Instance> found;
+    for (auto* label : Find<Jetstream::Sakura::Label>(root)) {
+        for (const auto& instance : label->config().instances) {
+            if (instance.visible && instance.str == str) {
+                found.push_back(instance);
+            }
+        }
+    }
+    return found;
+}
+
 inline Jetstream::Sakura::Text* ShownText(Jetstream::Sakura::Component& root, const std::string& str) {
     for (auto* text : Find<Jetstream::Sakura::Text>(root)) {
         if (text->config().str == str) {

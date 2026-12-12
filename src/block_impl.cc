@@ -10,6 +10,17 @@
 
 namespace Jetstream {
 
+namespace {
+
+Runtime::Context::Diagnostic RuntimeDiagnostic(const std::shared_ptr<Module>& module) {
+    if (!module || !module->context() || !module->context()->runtime()) {
+        return {};
+    }
+    return module->context()->runtime()->diagnostic();
+}
+
+}  // namespace
+
 Result Block::Impl::validate() {
     return Result::SUCCESS;
 }
@@ -84,6 +95,13 @@ Result Block::Impl::moduleCreate(const std::string name,
     // Create module.
 
     const auto& blockModuleName = jst::fmt::format("{}-{}", _name, name);
+    _failedModuleDiagnostics.erase(name);
+    const auto retainDiagnostic = [&]() {
+        auto diagnostic = RuntimeDiagnostic(module);
+        if (!diagnostic.healthy) {
+            _failedModuleDiagnostics.emplace(name, std::move(diagnostic));
+        }
+    };
     const auto createResult = module->create(blockModuleName, *config, clonedInputs, render());
     if (createResult != Result::SUCCESS && createResult != Result::RELOAD) {
         if (createResult == Result::INCOMPLETE) {
@@ -92,6 +110,7 @@ Result Block::Impl::moduleCreate(const std::string name,
             return createResult;
         }
 
+        retainDiagnostic();
         if (createResult != Result::ERROR) {
             const auto destroyResult = module->destroy();
             if (destroyResult != Result::SUCCESS && destroyResult != Result::RELOAD) {
@@ -105,6 +124,7 @@ Result Block::Impl::moduleCreate(const std::string name,
 
     const auto addResult = scheduler()->add(module);
     if (addResult != Result::SUCCESS && addResult != Result::RELOAD) {
+        retainDiagnostic();
         const auto destroyResult = module->destroy();
         if (destroyResult != Result::SUCCESS && destroyResult != Result::RELOAD) {
             JST_ERROR("[BLOCK] Failed to clean up module '{}' after scheduler add failure inside block '{}'.", name, _name);
@@ -203,6 +223,16 @@ std::shared_ptr<Module> Block::Impl::moduleHandle(const std::string& name) {
         return nullptr;
     }
     return _modules.at(name).module;
+}
+
+Runtime::Context::Diagnostic Block::Impl::moduleDiagnostic(const std::string& name) const {
+    if (const auto entry = _modules.find(name); entry != _modules.end()) {
+        return RuntimeDiagnostic(entry->second.module);
+    }
+    if (const auto failed = _failedModuleDiagnostics.find(name); failed != _failedModuleDiagnostics.end()) {
+        return failed->second;
+    }
+    return {};
 }
 
 const Parser::Map& Block::Impl::notices() const {

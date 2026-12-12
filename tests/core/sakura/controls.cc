@@ -4,9 +4,11 @@
 #include "fonts.hh"
 #include "component_harness.hh"
 
+#include <jetstream/render/sakura/clipboard.hh>
 #include <jetstream/render/sakura/components/assistant_pill.hh>
 #include <jetstream/render/sakura/components/box.hh>
 #include <jetstream/render/sakura/components/button.hh>
+#include <jetstream/render/sakura/components/code_editor.hh>
 #include <jetstream/render/sakura/components/combo.hh>
 #include <jetstream/render/sakura/components/progress_bar.hh>
 #include <jetstream/render/sakura/components/label.hh>
@@ -19,6 +21,7 @@
 #include <jetstream/render/sakura/components/text.hh>
 #include <jetstream/render/sakura/components/text_grid.hh>
 #include <jetstream/render/sakura/components/text_input.hh>
+#include <jetstream/render/sakura/components/text_view.hh>
 #include <jetstream/render/sakura/typography.hh>
 #include <jetstream/render/tools/icons_lucide.hh>
 
@@ -192,6 +195,21 @@ TEST_CASE("Button measure wraps the label in padding unless a size is given",
     CHECK(measure({.size = {120.0f, 40.0f}}) == Extent2D<F32>{240.0f, 80.0f});
 }
 
+TEST_CASE("Button background insets scale without shrinking the click target", "[core][sakura][controls]") {
+    Scene scene;
+    scene.ctx.pixelRatio = 2.0f;
+    Sakura::Button button;
+    bool clicked = false;
+    button.update({.str = "Copy", .backgroundInset = 1.5f, .onClick = [&] { clicked = true; }});
+    Host host(button);
+    host.place(scene.ctx, {10.0f, 20.0f, 100.0f, 50.0f});
+
+    const auto& surface = Direct<Sakura::Box>(button).at(0)->config().instances.at(0);
+    CHECK(surface.rect == Rect{13.0f, 23.0f, 94.0f, 44.0f});
+    CHECK(host.click(11.0f, 21.0f));
+    CHECK(clicked);
+}
+
 TEST_CASE("Squeezed buttons clip their caption and disabled buttons fade it", "[core][sakura][controls]") {
     const Scene scene;
     Sakura::Button button;
@@ -215,20 +233,204 @@ TEST_CASE("Squeezed buttons clip their caption and disabled buttons fade it", "[
     CHECK(Find<Sakura::Text>(button).at(0)->config().opacity == 1.0f);
 }
 
-TEST_CASE("Long status messages end before the toggle pill", "[core][sakura][controls]") {
+TEST_CASE("The status menu and console remain usable alongside a long diagnostic", "[core][sakura][controls]") {
+    Scene scene;
+    auto ctx = scene.context();
+    ctx.pixelRatio = 2.0f;
+    Sakura::StatusBar bar;
+    bool toggled = false;
+    bar.update({
+        .status = "Line 2:3: Unknown form. Check the kernel before submitting again.",
+        .tone = Sakura::StatusTone::Error,
+        .toggleText = "Console",
+        .menuText = "Templates",
+        .menuOptions = {"Gain"},
+        .fontSize = Sakura::Typography::FontSize * ctx.pixelRatio,
+        .onToggle = [&] { toggled = true; },
+    });
+    LayerSlot slot;
+    slot.hold(bar, {0.0f, 300.0f, 760.0f, 56.0f});
+    LayerHost host({&slot});
+    host.place(ctx, kScreen);
+    const auto& message = Find<Sakura::Label>(bar).at(0)->config().instances.at(0);
+    REQUIRE(message.visible);
+    CHECK(message.str.starts_with("Line 2:3:"));
+    CHECK(message.str.ends_with("..."));
+    CHECK(message.color == ctx.color("callout_error"));
+    CHECK(Texts(bar, ICON_LC_CIRCLE_ALERT).at(0).color == message.color);
+    CHECK(Texts(bar, ICON_LC_CHEVRON_UP).size() == 2);
+    const auto console = Texts(bar, "Console").at(0).rect;
+    const auto menu = Texts(bar, "Templates").at(0).rect;
+    CHECK(message.rect.right() < console.x);
+    CHECK(console.right() < menu.x);
+    REQUIRE(host.click(console.x, console.y));
+    CHECK(toggled);
+    CHECK(Texts(host.popups, "Gain").empty());
+
+    slot.hold(bar, {0.0f, 300.0f, 460.0f, 56.0f});
+    host.place(ctx, kScreen);
+    CHECK(Texts(bar, "Templates").empty());
+    CHECK(Texts(bar, "Console").size() == 1);
+    CHECK(Texts(bar, ICON_LC_LAYOUT_TEMPLATE).size() == 1);
+
+    slot.hold(bar, {0.0f, 300.0f, 320.0f, 56.0f});
+    host.place(ctx, kScreen);
+    CHECK(Texts(bar, "Console").empty());
+    CHECK(Texts(bar, "Templates").empty());
+    const auto terminal = Texts(bar, ICON_LC_SQUARE_TERMINAL).at(0).rect;
+    const auto templates = Texts(bar, ICON_LC_LAYOUT_TEMPLATE).at(0).rect;
+    const auto& compact = Find<Sakura::Label>(bar).at(0)->config().instances.at(0);
+    REQUIRE(compact.visible);
+    CHECK(compact.str.starts_with("Line"));
+    CHECK(compact.rect.right() < terminal.x);
+    CHECK(terminal.right() < templates.x);
+    toggled = false;
+    REQUIRE(host.click(terminal.x + terminal.width * 0.5f, terminal.y + terminal.height * 0.5f));
+    CHECK(toggled);
+    REQUIRE(host.click(templates.x + templates.width * 0.5f, templates.y + templates.height * 0.5f));
+    host.place(ctx, kScreen);
+    CHECK(Texts(host.popups, "Gain").size() == 1);
+}
+
+TEST_CASE("A narrowed status bar keeps the console accessible before hiding the message", "[core][sakura][controls]") {
     const Scene scene;
     Sakura::StatusBar bar;
     const std::string status = "Invalid YAML. Fix the document before applying changes.";
     bar.update({.id = "status", .status = status, .toggleText = "Console", .onToggle = [] {}});
     Host host(bar);
-    host.place(scene.ctx, {0.0f, 0.0f, 200.0f, 24.0f});
+    host.place(scene.ctx, {0.0f, 0.0f, 200.0f, 28.0f});
 
     const auto& message = Find<Sakura::Label>(bar).at(0)->config().instances.at(0);
     CHECK(message.str != status);
     CHECK(message.str.ends_with("..."));
 
-    host.place(scene.ctx, {0.0f, 0.0f, 90.0f, 24.0f});
+    host.place(scene.ctx, {0.0f, 0.0f, 90.0f, 28.0f});
+    CHECK(Texts(bar, "Console").empty());
+    CHECK(Find<Sakura::Label>(bar).at(0)->config().instances.at(0).visible);
+
+    host.place(scene.ctx, {0.0f, 0.0f, 54.0f, 28.0f});
     CHECK_FALSE(Find<Sakura::Label>(bar).at(0)->config().instances.at(0).visible);
+    CHECK(Texts(bar, ICON_LC_SQUARE_TERMINAL).size() == 1);
+}
+
+TEST_CASE("Console header actions copy the full output and restore the split", "[core][sakura][controls][code-editor]") {
+    Scene scene;
+    const auto ctx = scene.context();
+    Sakura::CodeEditor editor;
+    const std::string line(120, 'x');
+    Sakura::CodeEditor::Config config{
+        .value = "print('hello')",
+        .consoleOutput = {line, "  indented", "", "done"},
+        .consoleVisible = true,
+    };
+    editor.update(config);
+    Host host(editor);
+    const auto layout = [&] { host.place(ctx, {10.0f, 20.0f, 320.0f, 300.0f}); };
+    layout();
+    const auto toggle = Texts(editor, "Console").at(0).rect.center();
+    REQUIRE(host.click(toggle.x, toggle.y));
+    layout();
+    auto& console = *Find<Sakura::TextView>(editor).at(0);
+    const auto panel = Peek::Frame(console);
+    const auto& metrics = Find<Sakura::TextGrid>(console).at(0)->metrics();
+    CHECK(metrics.padding.left == metrics.padding.right);
+    CHECK(metrics.padding.top > 0.0f);
+    CHECK(metrics.padding.top == metrics.padding.bottom);
+    const auto icon = Texts(editor, ICON_LC_TERMINAL).at(0).rect;
+    CHECK(icon.bottom() <= panel.y);
+    const auto button = [&](const char* glyph) {
+        const auto* action = LabeledButton(editor, glyph);
+        REQUIRE(action);
+        const auto center = Peek::Frame(*action).center();
+        CHECK(Sakura::Access::cursor(host, center) == SurfaceCursor::Hand);
+        return center;
+    };
+    const auto copy = button(ICON_LC_COPY);
+    const auto maximize = button(ICON_LC_MAXIMIZE_2);
+    CHECK(copy.x < maximize.x);
+    CHECK(copy.y == icon.center().y);
+    CHECK(icon.center().x - panel.x == panel.right() - maximize.x);
+    CHECK(Sakura::Access::cursor(host, {panel.center().x, copy.y}) == SurfaceCursor::ResizeNS);
+    auto& copyButton = *LabeledButton(editor, ICON_LC_COPY);
+    const auto target = Peek::Frame(copyButton);
+    host.send(Mouse(MouseEventType::Move, copy.x, target.y));
+    layout();
+    const auto& hover = Direct<Sakura::Box>(copyButton).at(0)->config().instances.at(0);
+    CHECK(hover.backgroundColor == ctx.color("chrome_button_hover"));
+    CHECK(Find<Sakura::Text>(copyButton).at(0)->config().colorKey == "tile_button_hover");
+    CHECK(hover.rect.y > target.y);
+    CHECK(hover.rect.bottom() < target.bottom());
+    CHECK(hover.rect.center() == copy);
+    REQUIRE(host.click(copy.x, target.y));
+    layout();
+    CHECK(Sakura::GetClipboardText(&scene.window) == line + "\n  indented\n\ndone");
+    CHECK(LabeledButton(editor, ICON_LC_CHECK));
+    config.consoleOutput.back() = "updated";
+    editor.update(config);
+    layout();
+    CHECK(LabeledButton(editor, ICON_LC_COPY));
+    CHECK(Sakura::GetClipboardText(&scene.window) == line + "\n  indented\n\ndone");
+    REQUIRE(host.click(copy.x, copy.y));
+    layout();
+    CHECK(LabeledButton(editor, ICON_LC_CHECK));
+    host.send(Mouse(MouseEventType::Move, maximize.x, maximize.y));
+    layout();
+    CHECK(LabeledButton(editor, ICON_LC_COPY));
+    REQUIRE(host.click(maximize.x, maximize.y));
+    layout();
+    CHECK(Peek::Frame(console).height > panel.height);
+    CHECK(Texts(editor, "Console").at(0).rect.center() == toggle);
+    const auto restore = button(ICON_LC_MINIMIZE_2);
+    REQUIRE(host.click(restore.x, restore.y));
+    layout();
+    CHECK(Peek::Frame(console) == panel);
+    CHECK(LabeledButton(editor, ICON_LC_MAXIMIZE_2));
+}
+
+TEST_CASE("Restoring a live console follows new output and remeasures the editor",
+          "[core][sakura][controls][code-editor]") {
+    const Scene scene;
+    Sakura::CodeEditor editor;
+    Extent2D<F32> overflow{};
+    Sakura::CodeEditor::Config config{
+        .value = std::string(120, 'x'),
+        .consoleOutput = std::vector<std::string>(50, "output"),
+        .consoleVisible = true,
+        .onContentOverflow = [&](Extent2D<F32> value) { overflow = value; },
+    };
+    editor.update(config);
+    Host host(editor);
+    const auto layout = [&](F32 width) { host.place(scene.ctx, {0.0f, 0.0f, width, 300.0f}); };
+    layout(320.0f);
+    const auto toggle = Texts(editor, "Console").at(0).rect.center();
+    REQUIRE(host.click(toggle.x, toggle.y));
+    layout(320.0f);
+    auto& console = *Find<Sakura::TextView>(editor).at(0);
+    const auto& metrics = Find<Sakura::TextGrid>(console).at(0)->metrics();
+    REQUIRE(metrics.scrollY > 0.0f);
+    const F32 original = overflow.x;
+    REQUIRE(original > 0.0f);
+
+    const auto click = [&](const char* glyph) {
+        const auto* button = LabeledButton(editor, glyph);
+        REQUIRE(button);
+        const auto center = Peek::Frame(*button).center();
+        REQUIRE(host.click(center.x, center.y));
+    };
+    click(ICON_LC_MAXIMIZE_2);
+    layout(320.0f);
+    CHECK(overflow == Extent2D<F32>{0.0f, 0.0f});
+    layout(260.0f);
+    CHECK(overflow == Extent2D<F32>{0.0f, 0.0f});
+    click(ICON_LC_MINIMIZE_2);
+    layout(260.0f);
+    CHECK(overflow.x > original);
+    CHECK(metrics.scrollY == Catch::Approx(metrics.contentHeight - metrics.viewportHeight));
+
+    config.consoleOutput.push_back("latest");
+    editor.update(config);
+    layout(260.0f);
+    CHECK(metrics.scrollY == Catch::Approx(metrics.contentHeight - metrics.viewportHeight));
 }
 
 TEST_CASE("Navigation items fill the width and select on click", "[core][sakura][controls]") {

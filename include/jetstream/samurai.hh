@@ -37,6 +37,13 @@ class JETSTREAM_API Samurai {
         bool useCache = true;
     };
 
+    struct Diagnostic {
+        // One-based source coordinates, or zero for errors outside the source.
+        U64 line = 0;
+        U64 column = 0;
+        std::string message;
+    };
+
     struct ParamLayout {
         std::string name;
         DataType dataType = DataType::None;
@@ -79,10 +86,20 @@ class JETSTREAM_API Samurai {
                    const SpecMap& specs,
                    const Options& options,
                    Artifact& artifact);
+    Result compile(const std::string& source,
+                   const SpecMap& specs,
+                   const Options& options,
+                   Artifact& artifact,
+                   Diagnostic& diagnostic);
     Result compileFile(const std::string& path,
                        const SpecMap& specs,
                        const Options& options,
                        Artifact& artifact);
+    Result compileFile(const std::string& path,
+                       const SpecMap& specs,
+                       const Options& options,
+                       Artifact& artifact,
+                       Diagnostic& diagnostic);
     Result clearCache();
     CacheStats cacheStats() const;
 
@@ -90,10 +107,20 @@ class JETSTREAM_API Samurai {
                           const SpecMap& specs,
                           const Options& options,
                           Artifact& artifact);
+    static Result Compile(const std::string& source,
+                          const SpecMap& specs,
+                          const Options& options,
+                          Artifact& artifact,
+                          Diagnostic& diagnostic);
     static Result CompileFile(const std::string& path,
                               const SpecMap& specs,
                               const Options& options,
                               Artifact& artifact);
+    static Result CompileFile(const std::string& path,
+                              const SpecMap& specs,
+                              const Options& options,
+                              Artifact& artifact,
+                              Diagnostic& diagnostic);
     static Result ClearCache();
     static CacheStats GetCacheStats();
 

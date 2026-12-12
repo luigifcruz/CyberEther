@@ -119,6 +119,11 @@ inline bool IsFloat(const ValueType dt) {
     return dt == ValueType::F32 || dt == ValueType::F64;
 }
 
+inline bool IsVector(const ValueType dt) {
+    return dt == ValueType::F32x2 || dt == ValueType::F32x4 ||
+           dt == ValueType::U32x2 || dt == ValueType::U32x4;
+}
+
 inline bool IsSignedInt(const ValueType dt) {
     return dt == ValueType::I8 || dt == ValueType::I16 ||
            dt == ValueType::I32 || dt == ValueType::I64;

@@ -11,6 +11,72 @@ namespace {
 
 constexpr U64 kMaxSamuraiPorts = 64;
 
+constexpr const char* kGainTemplate = R"samurai((kernel gain
+  (workgroup 256)
+  (spec (IN0_N U64) (IN0_T Type) (N U64) (T Type))
+  (params (input (Buf IN0_T)) (output (MutBuf T)))
+  (let ((i gid.x) (gain 2.0f))
+    (when (and (< i IN0_N) (< i N))
+      (store output i (cast T (* (cast CF32 (load input i)) gain)))))))samurai";
+
+constexpr const char* kMagnitudeTemplate = R"samurai((kernel magnitude
+  (workgroup 256)
+  (spec (IN0_N U64) (IN0_T Type) (IN0_IS_COMPLEX Bool) (N U64) (T Type))
+  (params (input (Buf IN0_T)) (output (MutBuf T)))
+  (let ((i gid.x))
+    (when (and (< i IN0_N) (< i N))
+      (when-const (== IN0_IS_COMPLEX 1)
+        (store output i (cast T (abs (load input i)))))
+      (when-const (== IN0_IS_COMPLEX 0)
+        (store output i (cast T (abs (cast F32 (load input i))))))))))samurai";
+
+constexpr const char* kMovingAverageTemplate = R"samurai((kernel moving_average
+  (workgroup 256)
+  (spec (IN0_N U64) (IN0_T Type) (N U64) (T Type))
+  (params (input (Buf IN0_T)) (output (MutBuf T)))
+  (let ((i gid.x))
+    (when (and (< i IN0_N) (< i N))
+      (let ((previous (- (max i 1u64) 1u64))
+            (a (cast CF32 (load input previous)))
+            (b (cast CF32 (load input i))))
+        (store output i (cast T (* 0.5f (+ a b)))))))))samurai";
+
+constexpr const char* kToneTemplate = R"samurai((kernel tone
+  (workgroup 256)
+  (spec (N U64) (T Type))
+  (params (output (MutBuf T)))
+  (let ((i gid.x) (cycles 4.0f))
+    (when (< i N)
+      (let ((phase (/ (* 6.2831853f cycles (cast F32 i)) (cast F32 N))))
+        (store output i (cast T (cos phase))))))))samurai";
+
+constexpr const char* kReferenceToneTemplate = R"samurai((kernel tone
+  (workgroup 256)
+  (spec (IN0_T Type) (N U64) (T Type))
+  (params (reference (Buf IN0_T)) (output (MutBuf T)))
+  (let ((i gid.x) (cycles 4.0f))
+    (when (< i N)
+      (let ((phase (/ (* 6.2831853f cycles (cast F32 i)) (cast F32 N))))
+        (store output i (cast T (cos phase))))))))samurai";
+
+Parser::Sequence Templates(U64 inputs, U64 outputs) {
+    if (outputs != 1) {
+        return {};
+    }
+    if (inputs == 0) {
+        return {Parser::Map{{"label", "Tone Generator"}, {"code", kToneTemplate}}};
+    }
+    if (inputs == 1) {
+        return {
+            Parser::Map{{"label", "Gain"}, {"code", kGainTemplate}},
+            Parser::Map{{"label", "Magnitude"}, {"code", kMagnitudeTemplate}},
+            Parser::Map{{"label", "Moving Average"}, {"code", kMovingAverageTemplate}},
+            Parser::Map{{"label", "Tone Generator"}, {"code", kReferenceToneTemplate}},
+        };
+    }
+    return {};
+}
+
 template<typename Config>
 void NormalizeOutputSpecs(Config& config) {
     config.outputTensorSpecs.resize(std::min(config.outputCount, kMaxSamuraiPorts));
@@ -91,14 +157,6 @@ Result SamuraiImpl::define() {
                                         "Mutable output buffer written by the kernel."));
     }
 
-    JST_CHECK(defineInterfaceConfig("source",
-                                    "Source",
-                                    "Where the Samurai kernel source comes from.",
-                                    {{"type", "dropdown"}, {"options", Parser::Sequence{
-                                        Parser::Map{{"label", "Code Editor"}, {"value", "editor"}},
-                                        Parser::Map{{"label", "File"}, {"value", "file"}},
-                                    }}}));
-
     if (config.source == "file") {
         JST_CHECK(defineInterfaceConfig("file",
                                         "File",
@@ -108,7 +166,9 @@ Result SamuraiImpl::define() {
         JST_CHECK(defineInterfaceConfig("code",
                                         "Code",
                                         "Samurai S-expression GPU kernel source.",
-                                        {{"type", "samurai"}}));
+                                        {{"type", "samurai"},
+                                         {"starter", Samurai{}.code},
+                                         {"templates", Templates(interfaceInputCount, interfaceOutputCount)}}));
     }
 
     JST_CHECK(defineInterfaceConfig("inputCount",
@@ -131,6 +191,14 @@ Result SamuraiImpl::define() {
                                          {"source", "outputTensorSpecs"},
                                          {"showDevice", false}}));
     }
+
+    JST_CHECK(defineInterfaceMetric("samuraiDiagnostic",
+                                    "Samurai Diagnostic",
+                                    "Source location and message from the last kernel submission.",
+                                    {{"type", "samurai-diagnostic"}, {"visibility", "internal"}},
+        [this]() -> std::any {
+            return moduleDiagnostic("samurai");
+        }));
 
     return Result::SUCCESS;
 }

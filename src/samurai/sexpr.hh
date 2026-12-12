@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-#include "jetstream/types.hh"
+#include "jetstream/samurai.hh"
 
 namespace Jetstream::detail::samurai {
 
@@ -17,8 +17,8 @@ struct SExpr {
     Kind kind = Kind::Atom;
     std::string atom;
     std::vector<SExpr> list;
-    int line = 1;
-    int col = 1;
+    U64 line = 1;
+    U64 col = 1;
 
     bool isAtom() const { return kind == Kind::Atom; }
     bool isList() const { return kind == Kind::List; }
@@ -26,13 +26,10 @@ struct SExpr {
     bool isHead(const char* s) const {
         return kind == Kind::List && !list.empty() && list[0].isAtom(s);
     }
-
-    std::string loc() const {
-        return "line " + std::to_string(line) + ":" + std::to_string(col);
-    }
 };
 
-Result ParseSExprs(const std::string& source, std::vector<SExpr>& forms);
+Result SourceError(Samurai::Diagnostic& diagnostic, const SExpr& expr, std::string message);
+Result ParseSExprs(const std::string& source, std::vector<SExpr>& forms, Samurai::Diagnostic& diagnostic);
 
 }  // namespace Jetstream::detail::samurai
 
