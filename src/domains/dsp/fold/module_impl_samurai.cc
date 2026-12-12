@@ -100,13 +100,11 @@ struct FoldImplSamurai : public FoldImpl,
                          public SamuraiRuntimeContext<D>,
                          public Scheduler::Context {
  public:
-    using Handle = typename SamuraiRuntimeContext<D>::Handle;
-
     Result validate() final;
     Result create() final;
     Result reconfigure() final;
     Result computeInitialize() override;
-    Result computeSubmit(const Handle& handle) override;
+    void computePlan(Samurai::Plan& plan) const override;
     Result computeDeinitialize() override;
 
  private:
@@ -223,10 +221,10 @@ Result FoldImplSamurai<D>::computeInitialize() {
 }
 
 template<DeviceType D>
-Result FoldImplSamurai<D>::computeSubmit(const Handle& handle) {
+void FoldImplSamurai<D>::computePlan(Samurai::Plan& plan) const {
     const U64 elementCount = output.size();
     if (elementCount == 0) {
-        return Result::SUCCESS;
+        return;
     }
 
     const FoldScalars scalars{
@@ -238,9 +236,7 @@ Result FoldImplSamurai<D>::computeSubmit(const Handle& handle) {
         1,
         1,
     };
-    return this->scheduleKernel(kFoldKernelName, handle, grid,
-                                {&input, &channelOffsetsTensor, &output},
-                                &scalars, sizeof(scalars));
+    plan.dispatch(kFoldKernelName, grid, {&input, &channelOffsetsTensor, &output}, scalars);
 }
 
 template<DeviceType D>

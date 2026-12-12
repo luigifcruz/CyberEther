@@ -55,12 +55,10 @@ struct MultiplyImplSamurai : public MultiplyImpl,
                              public SamuraiRuntimeContext<D>,
                              public Scheduler::Context {
  public:
-    using Handle = typename SamuraiRuntimeContext<D>::Handle;
-
     Result validate() final;
     Result create() final;
     Result computeInitialize() override;
-    Result computeSubmit(const Handle& handle) override;
+    void computePlan(Samurai::Plan& plan) const override;
     Result computeDeinitialize() override;
 
  private:
@@ -127,10 +125,10 @@ Result MultiplyImplSamurai<D>::computeInitialize() {
 }
 
 template<DeviceType D>
-Result MultiplyImplSamurai<D>::computeSubmit(const Handle& handle) {
+void MultiplyImplSamurai<D>::computePlan(Samurai::Plan& plan) const {
     const U64 elementCount = c.size();
     if (elementCount == 0) {
-        return Result::SUCCESS;
+        return;
     }
 
     const MultiplyScalars scalars{a.offset(), b.offset()};
@@ -139,8 +137,7 @@ Result MultiplyImplSamurai<D>::computeSubmit(const Handle& handle) {
         1,
         1,
     };
-    return this->scheduleKernel(kMultiplyKernelName, handle, grid, {&a, &b, &c},
-                                &scalars, sizeof(scalars));
+    plan.dispatch(kMultiplyKernelName, grid, {&a, &b, &c}, scalars);
 }
 
 template<DeviceType D>

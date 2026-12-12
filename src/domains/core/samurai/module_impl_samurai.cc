@@ -116,12 +116,10 @@ struct SamuraiImplSamurai : public SamuraiImpl,
                             public SamuraiRuntimeContext<D>,
                             public Scheduler::Context {
  public:
-    using Handle = typename SamuraiRuntimeContext<D>::Handle;
-
     Result create() final;
 
     Result computeInitialize() override;
-    Result computeSubmit(const Handle& handle) override;
+    void computePlan(Jetstream::Samurai::Plan& plan) const override;
     Result computeDeinitialize() override;
 
  private:
@@ -187,12 +185,12 @@ Result SamuraiImplSamurai<D>::computeInitialize() {
 }
 
 template<DeviceType D>
-Result SamuraiImplSamurai<D>::computeSubmit(const Handle& handle) {
+void SamuraiImplSamurai<D>::computePlan(Jetstream::Samurai::Plan& plan) const {
     if (launchGrid.x == 0 || launchGrid.y == 0 || launchGrid.z == 0) {
-        return Result::SUCCESS;
+        return;
     }
 
-    return this->scheduleKernel(kSamuraiKernelName, handle, launchGrid, bufferPointers);
+    plan.dispatch(kSamuraiKernelName, launchGrid, bufferPointers);
 }
 
 template<DeviceType D>
