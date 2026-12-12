@@ -39,17 +39,17 @@ struct SignalViewWaterfall {
         U32 version;
     };
 
-    void configure(const Config& config);
-    Result create(const std::shared_ptr<Render::Window>& window,
-                  Tensor& bins,
-                  const std::string& colormap);
-    void attach(Render::Surface::Config& surface) const;
-    void layout(const Render::ScissorRect& scissor,
-                F32 panelScaleX,
-                F32 panelScaleY,
-                F32 panelOffsetY);
-    Result update(const WaterfallFrame& frame);
-    Result present(const SurfaceInteractionState& interaction, const std::string& colormap);
+    JETSTREAM_API void configure(const Config& config);
+    JETSTREAM_API Result create(const std::shared_ptr<Render::Window>& window,
+                                Tensor& bins,
+                                const std::string& colormap);
+    JETSTREAM_API void attach(Render::Surface::Config& surface) const;
+    JETSTREAM_API void layout(const Render::ScissorRect& scissor,
+                              F32 panelScaleX,
+                              F32 panelScaleY,
+                              F32 panelOffsetY);
+    JETSTREAM_API Result update(const WaterfallFrame& frame);
+    JETSTREAM_API Result present(const SurfaceInteractionState& interaction, const std::string& colormap);
 
     Config config;
     Uniforms uniforms{};
