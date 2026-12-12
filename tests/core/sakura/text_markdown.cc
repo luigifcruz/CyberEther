@@ -836,7 +836,7 @@ TEST_CASE("Tables stretch their columns across the laid out width but measure at
     CHECK(markdown.naturalWidth() == Catch::Approx(156.0f));
 }
 
-TEST_CASE("Tables draw a rounded outer frame over a header fill rounded only at the top",
+TEST_CASE("Tables draw a rounded outer frame around a header fill rounded only at the top",
           "[core][sakura][markdown]") {
     const auto ctx = MakeContext();
     TextMarkdown markdown;
@@ -862,11 +862,46 @@ TEST_CASE("Tables draw a rounded outer frame over a header fill rounded only at 
     const Jetstream::Rect outer = frame->config().instances[0].rect;
     const Jetstream::Rect header = fill->config().instances[0].rect;
     CHECK(fill->config().instances[0].corners == (Sakura::Box::TopLeft | Sakura::Box::TopRight));
-    CHECK(header.x == Catch::Approx(outer.x));
-    CHECK(header.y == Catch::Approx(outer.y));
-    CHECK(header.width == Catch::Approx(outer.width));
+    const F32 border = frame->config().borderWidth;
+    CHECK(header.x == Catch::Approx(outer.x + border));
+    CHECK(header.y == Catch::Approx(outer.y + border));
+    CHECK(header.width == Catch::Approx(outer.width - 2.0f * border));
     CHECK(header.bottom() < outer.bottom());
     CHECK(outer.width > 250.0f);
+}
+
+TEST_CASE("Large tables draw every column rule", "[core][sakura][markdown]") {
+    std::string value = "|";
+    std::string delimiter = "|";
+    for (U64 column = 0; column < 10; ++column) {
+        value += " h |";
+        delimiter += "---|";
+    }
+    value += "\n" + delimiter + "\n";
+    for (U64 row = 0; row < 30; ++row) {
+        value += "|";
+        for (U64 column = 0; column < 10; ++column) {
+            value += " x |";
+        }
+        value += "\n";
+    }
+    TextMarkdown markdown;
+    Host host(markdown);
+    markdown.update({.id = "large", .value = value, .fontSize = 15.0f});
+    host.place(MakeContext(), {0.0f, 0.0f, 800.0f, 2000.0f});
+
+    const Sakura::Box* rules = nullptr;
+    for (const auto* box : Find<Sakura::Box>(markdown)) {
+        if (!rules || box->config().instances.size() > rules->config().instances.size()) {
+            rules = box;
+        }
+    }
+    REQUIRE(rules);
+    U64 vertical = 0;
+    for (const auto& instance : rules->config().instances) {
+        vertical += instance.rect.height > instance.rect.width ? 1 : 0;
+    }
+    CHECK(vertical == 9 * 31);
 }
 
 TEST_CASE("Measuring after layout leaves the live table geometry in place", "[core][sakura][markdown]") {
