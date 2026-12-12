@@ -152,8 +152,7 @@ Runtime::Context::Diagnostic Bridge::diagnostic() const {
 
     {
         std::lock_guard<std::mutex> lock(statusMutex);
-        current.healthy = healthy;
-        current.status = status;
+        current = currentStatus;
     }
 
     {
@@ -402,7 +401,7 @@ Result Bridge::run() {
 
     {
         std::lock_guard<std::mutex> lock(statusMutex);
-        if (!healthy && status == kComputeErrorStatus) {
+        if (!currentStatus.healthy && currentStatus.status == kComputeErrorStatus) {
             return Result::SKIP;
         }
     }
@@ -434,7 +433,7 @@ Result Bridge::run() {
         bool alreadyReportingComputeError = false;
         {
             std::lock_guard<std::mutex> lock(statusMutex);
-            alreadyReportingComputeError = !healthy && status == kComputeErrorStatus;
+            alreadyReportingComputeError = !currentStatus.healthy && currentStatus.status == kComputeErrorStatus;
         }
 
         if (!alreadyReportingComputeError) {

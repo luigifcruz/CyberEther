@@ -215,6 +215,46 @@ TEST_CASE("Squeezed buttons clip their caption and disabled buttons fade it", "[
     CHECK(Find<Sakura::Text>(button).at(0)->config().opacity == 1.0f);
 }
 
+TEST_CASE("The status menu and console remain usable alongside a long diagnostic", "[core][sakura][controls]") {
+    Scene scene;
+    auto ctx = scene.context();
+    ctx.pixelRatio = 2.0f;
+    Sakura::StatusBar bar;
+    bool toggled = false;
+    bar.update({
+        .status = "Line 2:3: Unknown form. Check the kernel before submitting again.",
+        .tone = Sakura::StatusTone::Error,
+        .toggleText = "Console",
+        .menuText = "Templates",
+        .menuOptions = {"Gain"},
+        .fontSize = Sakura::Typography::FontSize * ctx.pixelRatio,
+        .onToggle = [&] { toggled = true; },
+    });
+    LayerSlot slot;
+    slot.hold(bar, {0.0f, 300.0f, 760.0f, 48.0f});
+    LayerHost host({&slot});
+    host.place(ctx, kScreen);
+    const auto& message = Find<Sakura::Label>(bar).at(0)->config().instances.at(0);
+    REQUIRE(message.visible);
+    CHECK(message.str.starts_with("Line 2:3:"));
+    CHECK(message.str.ends_with("..."));
+    const auto console = Texts(bar, "Console").at(0).rect;
+    const auto menu = Texts(bar, "Templates").at(0).rect;
+    CHECK(message.rect.right() < console.x);
+    CHECK(console.right() < menu.x);
+    REQUIRE(host.click(console.x, console.y));
+    CHECK(toggled);
+    CHECK(Texts(host.popups, "Gain").empty());
+
+    slot.hold(bar, {0.0f, 300.0f, 320.0f, 48.0f});
+    host.place(ctx, kScreen);
+    CHECK(Texts(bar, "Templates").empty());
+    CHECK(Texts(bar, "Console").size() == 1);
+    REQUIRE(host.click(slot.rect.right() - 20.0f, slot.rect.y + 24.0f));
+    host.place(ctx, kScreen);
+    CHECK(Texts(host.popups, "Gain").size() == 1);
+}
+
 TEST_CASE("Long status messages end before the toggle pill", "[core][sakura][controls]") {
     const Scene scene;
     Sakura::StatusBar bar;

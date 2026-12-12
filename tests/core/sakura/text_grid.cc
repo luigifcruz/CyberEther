@@ -3,6 +3,7 @@
 #include <catch2/generators/catch_generators.hpp>
 
 #include <jetstream/render/sakura/components/box.hh>
+#include <jetstream/render/sakura/components/code_editor.hh>
 #include <jetstream/render/sakura/components/label.hh>
 #include <jetstream/render/sakura/components/scroll_area.hh>
 #include <jetstream/render/sakura/components/text_grid.hh>
@@ -105,6 +106,49 @@ TEST_CASE("Text line metrics rescale cached row heights and gaps when the font s
         grid.update(config);
         CHECK(host.measureOf(ctx, {300.0f * scale, 600.0f * scale}).y == Catch::Approx(originalHeight * scale));
     }
+}
+
+TEST_CASE("A new compiler error reveals its line without moving the caret",
+          "[core][sakura][text-grid][cursor][samurai]") {
+    MonoFontWindow window;
+    auto ctx = MakeContext();
+    ctx.render = &window;
+    ctx.palette = DistinctPalette();
+    Sakura::CodeEditor editor;
+    Host host(editor);
+    Sakura::CodeEditor::Config config{
+        .id = "compiler-diagnostic",
+        .value = "(kernel k\n\n\n\n\n\n\n\n\n\n  (unknown))",
+        .language = Sakura::CodeEditor::Language::Samurai,
+    };
+    const auto place = [&] {
+        editor.update(config);
+        host.place(ctx, {0.0f, 0.0f, 400.0f, 110.0f});
+    };
+    const auto markedNumber = [&]() -> std::string {
+        for (const auto* label : Find<Sakura::Label>(editor)) {
+            for (const auto& item : label->config().instances) {
+                if (item.visible && item.color == ctx.color("callout_error")) {
+                    return item.str;
+                }
+            }
+        }
+        return {};
+    };
+    place();
+    const auto grids = Find<TextGrid>(editor);
+    REQUIRE(grids.size() == 1);
+    const auto caret = grids.front()->cursor();
+    config.errorLine = 10;
+    place();
+    CHECK(markedNumber() == "11");
+    CHECK(grids.front()->cursor() == caret);
+    config.errorLine = 0;
+    place();
+    CHECK(markedNumber() == "1");
+    config.errorLine.reset();
+    place();
+    CHECK(markedNumber().empty());
 }
 
 TEST_CASE("Vertical cursor moves stay on short wrapped rows", "[core][sakura][text-grid][cursor]") {

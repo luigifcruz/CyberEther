@@ -108,10 +108,20 @@ Result SamuraiRuntimeContext<DeviceType::CUDA>::createKernel(const std::string& 
                                                              const std::string& source,
                                                              const Samurai::SpecMap& specs,
                                                              Samurai::Artifact& artifact) {
+    Samurai::Diagnostic diagnostic;
+    return createKernel(name, source, specs, artifact, diagnostic);
+}
+
+Result SamuraiRuntimeContext<DeviceType::CUDA>::createKernel(const std::string& name,
+                                                             const std::string& source,
+                                                             const Samurai::SpecMap& specs,
+                                                             Samurai::Artifact& artifact,
+                                                             Samurai::Diagnostic& diagnostic) {
+    diagnostic = {};
     JST_CHECK(CheckKernelAbsent(pimpl->kernels, name));
 
     Samurai::Artifact compiled;
-    JST_CHECK(createKernelFromSamurai(name, source, specs, compiled));
+    JST_CHECK(createKernelFromSamurai(name, source, specs, compiled, diagnostic));
     JST_CHECK(RegisterKernel(pimpl->kernels, name, compiled));
     artifact = std::move(compiled);
 
@@ -193,10 +203,20 @@ Result SamuraiRuntimeContext<DeviceType::Vulkan>::createKernel(const std::string
                                                                const std::string& source,
                                                                const Samurai::SpecMap& specs,
                                                                Samurai::Artifact& artifact) {
+    Samurai::Diagnostic diagnostic;
+    return createKernel(name, source, specs, artifact, diagnostic);
+}
+
+Result SamuraiRuntimeContext<DeviceType::Vulkan>::createKernel(const std::string& name,
+                                                               const std::string& source,
+                                                               const Samurai::SpecMap& specs,
+                                                               Samurai::Artifact& artifact,
+                                                               Samurai::Diagnostic& diagnostic) {
+    diagnostic = {};
     JST_CHECK(CheckKernelAbsent(pimpl->kernels, name));
 
     Samurai::Artifact compiled;
-    JST_CHECK(createKernelFromSamurai(name, source, specs, compiled));
+    JST_CHECK(createKernelFromSamurai(name, source, specs, compiled, diagnostic));
     JST_CHECK(RegisterKernel(pimpl->kernels, name, compiled));
     artifact = std::move(compiled);
 
@@ -283,10 +303,20 @@ Result SamuraiRuntimeContext<DeviceType::Metal>::createKernel(const std::string&
                                                               const std::string& source,
                                                               const Samurai::SpecMap& specs,
                                                               Samurai::Artifact& artifact) {
+    Samurai::Diagnostic diagnostic;
+    return createKernel(name, source, specs, artifact, diagnostic);
+}
+
+Result SamuraiRuntimeContext<DeviceType::Metal>::createKernel(const std::string& name,
+                                                              const std::string& source,
+                                                              const Samurai::SpecMap& specs,
+                                                              Samurai::Artifact& artifact,
+                                                              Samurai::Diagnostic& diagnostic) {
+    diagnostic = {};
     JST_CHECK(CheckKernelAbsent(pimpl->kernels, name));
 
     Samurai::Artifact compiled;
-    JST_CHECK(createKernelFromSamurai(name, source, specs, compiled));
+    JST_CHECK(createKernelFromSamurai(name, source, specs, compiled, diagnostic));
     JST_CHECK(RegisterKernel(pimpl->kernels, name, compiled));
     artifact = std::move(compiled);
 

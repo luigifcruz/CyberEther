@@ -32,7 +32,7 @@ constexpr F32 kConsoleMaxHeightRatio = 0.55f;
 
 bool SameEditorConfig(const CodeEditor::Config& a, const CodeEditor::Config& b) {
     return a.id == b.id && a.value == b.value && a.fontSize == b.fontSize && a.lineNumbers == b.lineNumbers &&
-           a.showActiveLine == b.showActiveLine && a.lineWrapping == b.lineWrapping &&
+           a.showActiveLine == b.showActiveLine && a.errorLine == b.errorLine && a.lineWrapping == b.lineWrapping &&
            a.scrollPastEnd == b.scrollPastEnd && a.language == b.language &&
            a.padding == b.padding && a.rounding == b.rounding && a.backgroundColorKey == b.backgroundColorKey &&
            a.fontName == b.fontName;
@@ -112,7 +112,9 @@ struct CodeEditor::Impl {
 
     bool consoleVisible() const { return config.consoleVisible; }
     bool consoleExpanded() const { return consoleVisible() && !consoleCollapsed; }
-    bool statusVisible() const { return !config.status.empty() || consoleVisible(); }
+    bool statusVisible() const {
+        return config.alwaysShowStatusBar || !config.status.empty() || consoleVisible() || !config.templates.empty();
+    }
 
     F32 statusBarHeightPixels() const { return statusVisible() ? barHeightPixels() : 0.0f; }
     F32 statusBarTopPixels() const { return std::max(viewRect.y, viewRect.bottom() - statusBarHeightPixels()); }
@@ -184,6 +186,7 @@ struct CodeEditor::Impl {
             .monospace = IsMonospaceFont(config.fontName),
             .lineNumbers = config.lineNumbers,
             .showActiveLine = config.showActiveLine,
+            .errorLine = config.errorLine,
             .wrap = config.language == Language::Markdown                    ? TextGrid::Wrap::Word
                     : !config.lineWrapping                                   ? TextGrid::Wrap::None
                     : config.language == Language::Plain                     ? TextGrid::Wrap::Word
@@ -375,11 +378,18 @@ void CodeEditor::layout(const Context& ctx) {
         .tone = config.statusTone,
         .toggleText = impl->statusConsoleToggleText(),
         .toggleExpanded = !impl->consoleCollapsed,
+        .menuText = config.templates.empty() ? "" : "Templates",
+        .menuOptions = config.templates,
         .fontSize = fontSizePixels,
         .cornerRadius = config.rounding * pixelRatio,
         .onToggle = [this]() {
             impl->consoleCollapsed = !impl->consoleCollapsed;
             invalidate(Dirty::Layout);
+        },
+        .onSelect = [this](U64 index) {
+            if (impl->config.onTemplateSelect) {
+                impl->config.onTemplateSelect(index);
+            }
         },
     });
 

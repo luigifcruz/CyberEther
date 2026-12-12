@@ -207,6 +207,12 @@ Json DiagnosticJson(const Runtime::Context::Diagnostic& diagnostic) {
         {"status", diagnostic.status},
         {"console", Json(std::vector<std::string>(console.begin() + first, console.end()))},
     };
+    if (diagnostic.line) {
+        value["line"] = *diagnostic.line;
+    }
+    if (diagnostic.column) {
+        value["column"] = *diagnostic.column;
+    }
     if (first > 0) {
         value["console_lines"] = console.size();
     }

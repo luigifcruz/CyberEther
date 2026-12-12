@@ -464,6 +464,9 @@ TEST_CASE("Python module reports invalid source without failing flowgraph execut
     const auto diagnostic = module->context()->runtime()->diagnostic();
     REQUIRE_FALSE(diagnostic.healthy);
     REQUIRE(diagnostic.status == "Source error.");
+    CHECK(diagnostic.line == 2);
+    REQUIRE(diagnostic.column.has_value());
+    CHECK(*diagnostic.column > 0);
     REQUIRE_FALSE(diagnostic.console.empty());
 
     bool sawSyntaxError = false;
@@ -532,6 +535,8 @@ TEST_CASE("Python module reports runtime exceptions without failing flowgraph ex
     const auto diagnostic = module->context()->runtime()->diagnostic();
     REQUIRE_FALSE(diagnostic.healthy);
     REQUIRE(diagnostic.status == "Compute error.");
+    CHECK(diagnostic.line == 3);
+    CHECK_FALSE(diagnostic.column);
     REQUIRE_FALSE(diagnostic.console.empty());
     int printCount = 0;
     bool sawError = false;
@@ -550,6 +555,7 @@ TEST_CASE("Python module reports runtime exceptions without failing flowgraph ex
     REQUIRE(skippedModules.contains("python_runtime_error"));
 
     const auto retryDiagnostic = module->context()->runtime()->diagnostic();
+    CHECK(retryDiagnostic.line == diagnostic.line);
     int retryPrintCount = 0;
     for (const auto& line : retryDiagnostic.console) {
         retryPrintCount += line.find("before boom") != std::string::npos ? 1 : 0;

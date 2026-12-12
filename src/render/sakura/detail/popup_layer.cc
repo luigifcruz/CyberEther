@@ -40,12 +40,17 @@ Rect Place(const Context& ctx, const PopupRequest& request, F32 width, F32 heigh
             }
             break;
         case PopupPlacement::BelowEnd:
+        case PopupPlacement::AboveEnd: {
+            const F32 above = anchor.y - height - Px(ctx, kPopupGap);
+            const F32 below = anchor.bottom() + Px(ctx, kPopupGap);
             rect.x = anchor.right() - width;
-            rect.y = anchor.bottom() + Px(ctx, kPopupGap);
-            if (rect.bottom() > bounds.bottom() && anchor.y - height - Px(ctx, kPopupGap) >= bounds.y) {
-                rect.y = anchor.y - height - Px(ctx, kPopupGap);
+            if (request.placement == PopupPlacement::AboveEnd) {
+                rect.y = above < bounds.y && below + height <= bounds.bottom() ? below : above;
+            } else {
+                rect.y = below + height > bounds.bottom() && above >= bounds.y ? above : below;
             }
             break;
+        }
         case PopupPlacement::Point:
             if (rect.right() > bounds.right()) {
                 rect.x = anchor.x - width;

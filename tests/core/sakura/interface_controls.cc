@@ -740,12 +740,21 @@ TEST_CASE("Samurai config field carries block diagnostics, switches languages cl
     const auto samuraiAlive = Sakura::Access::alive(*samuraiEditors.front());
     CHECK(hasColoredToken("kernel", "editor_keyword"));
     CHECK(hasColoredToken("main", "editor_function"));
+    const auto bars = SakuraTest::Find<Sakura::StatusBar>(*samuraiEditors.front());
+    REQUIRE(bars.size() == 1);
+    const auto bar = SakuraTest::Peek::Frame(*bars.front());
+    CHECK_FALSE(bar.empty());
+    CHECK(bar.bottom() == SakuraTest::Peek::Frame(*samuraiEditors.front()).bottom());
+    CHECK(SakuraTest::Texts(*bars.front(), "Templates").empty());
 
     updateField("python", "def g(): pass");
     CHECK(samuraiAlive.expired());
     const auto pythonEditorsAgain = SakuraTest::Find<Sakura::CodeEditor>(field.component());
     REQUIRE(pythonEditorsAgain.size() == 1);
     CHECK(hasColoredToken("def", "editor_keyword"));
+    const auto pythonBars = SakuraTest::Find<Sakura::StatusBar>(*pythonEditorsAgain.front());
+    REQUIRE(pythonBars.size() == 1);
+    CHECK(SakuraTest::Peek::Frame(*pythonBars.front()) == bar);
 
     SakuraTest::Typist typist;
     typist.ctx.render = &window;
@@ -777,6 +786,103 @@ TEST_CASE("Samurai config field carries block diagnostics, switches languages cl
     typist.press(KeyCode::Enter, KeyModifiers{.control = true});
     REQUIRE(applied.size() == 1);
     CHECK(Parser::Get<std::string>(applied.back(), "code") == "(kernel updated (workgroup 32 1 1))");
+}
+
+TEST_CASE("Code templates appear on starter or blank code and stay hidden after edits and submission",
+          "[core][sakura][interface][python][samurai]") {
+    SakuraTest::Typist typist;
+    typist.ctx.palette = SakuraTest::DistinctPalette();
+    const std::string language = GENERATE("python", "samurai");
+    CAPTURE(language);
+    const std::string source = language == "python" ? "def compute(ctx):\n    missing()" : "(kernel old\n  (missing))";
+    const std::string replacement = language == "python" ? "def compute(ctx):\n    ctx.outputs[0][...] = ctx.inputs[0] * 2"
+                                                        : "(kernel gain (workgroup 32))";
+    std::optional<std::string> draft;
+    std::vector<Parser::Map> applied;
+    FlowgraphConfigFieldConfig config{
+        .id = language + "-code",
+        .name = "code",
+        .format = {{"type", language},
+                   {"starter", source},
+                   {"templates", Parser::Sequence{Parser::Map{{"label", "Gain"}, {"code", replacement}}}}},
+        .status = "Line 2:3: Unknown form.",
+        .statusTone = Sakura::StatusTone::Error,
+        .errorLine = 1,
+        .values = {{"code", source}},
+        .onApply = [&](Parser::Map patch, bool, Sakura::Callback<void(Result)>) {
+            applied.push_back(std::move(patch));
+        },
+        .onDraft = [&](std::optional<std::string> text, std::string base) {
+            CHECK(base == source);
+            draft = std::move(text);
+        },
+    };
+    FlowgraphConfigFieldInstance field;
+    field.update(config);
+    SakuraTest::LayerSlot slot;
+    slot.hold(field.component(), {0.0f, 0.0f, 450.0f, 200.0f});
+    SakuraTest::LayerHost host({&slot});
+    typist.root = &host;
+    typist.place = [&] { host.place(typist.ctx, SakuraTest::kScreen); };
+    const auto highlighted = [&] {
+        for (const auto* box : SakuraTest::Find<Sakura::Box>(field.component())) {
+            for (const auto& item : box->config().instances) {
+                if (item.visible && item.backgroundColor == typist.ctx.color("banner_error_bg")) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    typist.frame();
+    CHECK(highlighted());
+    CHECK(SakuraTest::Find<Sakura::NodeCombo>(field.component()).empty());
+    const auto bars = SakuraTest::Find<Sakura::StatusBar>(field.component());
+    REQUIRE(bars.size() == 1);
+    const auto showDraft = [&](const std::string& text) {
+        config.draft = text;
+        field.update(config);
+        typist.frame();
+    };
+    CHECK(SakuraTest::Texts(*bars.front(), "Templates").size() == 1);
+    showDraft(source + "x");
+    CHECK(SakuraTest::Texts(*bars.front(), "Templates").empty());
+    CHECK_FALSE(highlighted());
+    showDraft("");
+    const auto buttons = SakuraTest::Texts(*bars.front(), "Templates");
+    REQUIRE(buttons.size() == 1);
+    const auto button = buttons.front().rect;
+    REQUIRE(host.click(button.x + button.width * 0.5f, button.y + button.height * 0.5f));
+    typist.frame();
+    const auto entries = SakuraTest::Texts(host.popups, "Gain");
+    REQUIRE(entries.size() == 1);
+    const auto entry = entries.front().rect;
+    CHECK(entry.bottom() < button.y);
+    REQUIRE(host.click(entry.x + entry.width * 0.5f, entry.y + entry.height * 0.5f));
+    REQUIRE(draft == replacement);
+    showDraft(*draft);
+    CHECK(SakuraTest::Texts(host.popups, "Gain").empty());
+    CHECK(SakuraTest::Texts(*bars.front(), "Templates").empty());
+    CHECK(applied.empty());
+    CHECK_FALSE(highlighted());
+    const auto editors = SakuraTest::Find<Sakura::TextEditor>(field.component());
+    REQUIRE(editors.size() == 1);
+    const auto bounds = SakuraTest::Peek::Frame(*editors.front());
+    REQUIRE(host.click(bounds.x + 12.0f, bounds.y + 12.0f));
+    typist.press(KeyCode::Enter, KeyModifiers{.control = true});
+    REQUIRE(applied.size() == 1);
+    CHECK(Parser::Get<std::string>(applied.front(), "code") == replacement);
+
+    config.values = applied.front();
+    config.draft.reset();
+    config.consoleOutput = {config.status};
+    config.consoleVisible = true;
+    field.update(config);
+    typist.frame();
+    CHECK(SakuraTest::Texts(*bars.front(), "Templates").empty());
+    CHECK(SakuraTest::Texts(*bars.front(), "Console").size() == 1);
+    showDraft("  \n");
+    CHECK(SakuraTest::Texts(*bars.front(), "Templates").size() == 1);
 }
 
 TEST_CASE("Tensor edits preserve the device when the picker is hidden",

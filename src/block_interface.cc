@@ -39,7 +39,7 @@ Result ValidateInterfaceFormat(const Parser::Map& format, const bool metric, con
         (metric && visibility != "internal" && type != "label" && type != "progressbar" && type != "table")) {
         return invalid("unsupported type '" + type + "'.");
     }
-    for (const auto* key : {"unit", "step_config", "source", "item_label"}) {
+    for (const auto* key : {"unit", "step_config", "source", "item_label", "starter"}) {
         std::string value;
         if (format.contains(key) && Parser::Deserialize(format, key, value) != Result::SUCCESS) {
             return invalid(std::string("'") + key + "' must be a string.");
@@ -99,6 +99,20 @@ Result ValidateInterfaceFormat(const Parser::Map& format, const bool metric, con
             !std::isfinite(minimum) || !std::isfinite(maximum) || minimum > maximum ||
             (valueType == "uint" && (minimum < 0.0f || std::trunc(minimum) != minimum || std::trunc(maximum) != maximum))) {
             return invalid("invalid range bounds.");
+        }
+    }
+    if ((type == "python" || type == "samurai") && format.contains("templates")) {
+        std::vector<Parser::Map> templates;
+        if (Parser::Deserialize(format, "templates", templates) != Result::SUCCESS) {
+            return invalid("'templates' must be a sequence of code templates.");
+        }
+        for (const auto& entry : templates) {
+            std::string label;
+            std::string code;
+            if (!entry.contains("label") || Parser::Deserialize(entry, "label", label) != Result::SUCCESS || label.empty() ||
+                !entry.contains("code") || Parser::Deserialize(entry, "code", code) != Result::SUCCESS || code.empty()) {
+                return invalid("each template requires a nonempty string label and code.");
+            }
         }
     }
     if (type == "tensor-config") {

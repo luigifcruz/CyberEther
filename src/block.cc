@@ -26,6 +26,7 @@ Result Block::create(const std::string& name,
     JST_ASSERT(context != nullptr, "[BLOCK] Cannot create block '{}' without a context.", name);
 
     impl->_diagnostic.clear();
+    impl->_failedModuleDiagnostics.clear();
 
     // Set implementation variables.
 

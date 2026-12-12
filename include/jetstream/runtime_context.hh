@@ -1,6 +1,7 @@
 #ifndef JETSTREAM_RUNTIME_CONTEXT_HH
 #define JETSTREAM_RUNTIME_CONTEXT_HH
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -14,6 +15,8 @@ struct JETSTREAM_API Runtime::Context {
         bool healthy = true;
         std::string status;
         std::vector<std::string> console;
+        std::optional<U64> line;
+        std::optional<U64> column;
     };
 
     virtual ~Context() = default;

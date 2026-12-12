@@ -65,18 +65,6 @@ constexpr F32 kControl = 29.0f;
 constexpr F32 kStopMark = 9.0f;
 constexpr F32 kComposerWidth = 400.0f;
 
-std::vector<Sakura::Label::Instance> Texts(Sakura::Component& root, const std::string& str) {
-    std::vector<Sakura::Label::Instance> found;
-    for (auto* label : Find<Sakura::Label>(root)) {
-        for (const auto& instance : label->config().instances) {
-            if (instance.visible && instance.str == str) {
-                found.push_back(instance);
-            }
-        }
-    }
-    return found;
-}
-
 bool Shows(Sakura::Component& root, const std::string& str) {
     return !Texts(root, str).empty();
 }

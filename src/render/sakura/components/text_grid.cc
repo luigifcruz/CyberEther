@@ -160,6 +160,8 @@ struct TextGrid::Impl {
         ColorRGBA<F32> selection = {0.3f, 0.4f, 0.6f, 0.5f};
         ColorRGBA<F32> selectionMatch = {0.3f, 0.4f, 0.6f, 0.3f};
         ColorRGBA<F32> activeLine = {1.0f, 1.0f, 1.0f, 0.04f};
+        ColorRGBA<F32> errorLine;
+        ColorRGBA<F32> errorLineNumber;
         ColorRGBA<F32> cursor = {1.0f, 1.0f, 1.0f, 1.0f};
         std::vector<ColorRGBA<F32>> styleColors;
         std::vector<ColorRGBA<F32>> styleBackgrounds;
@@ -322,6 +324,7 @@ struct TextGrid::Impl {
     bool bottomReserved = false;
     bool liveLayout = false;
     bool cursorFollowPending = false;
+    bool revealError = false;
     TextGrid* owner = nullptr;
     bool offered = false;
     bool selectAllOnOffer = false;
@@ -1037,6 +1040,8 @@ struct TextGrid::Impl {
         theme.selection = ctx.color(config.selectionColorKey);
         theme.selectionMatch = ctx.color(config.selectionMatchColorKey);
         theme.activeLine = ctx.color(config.activeLineColorKey);
+        theme.errorLine = ctx.color(config.errorLineColorKey);
+        theme.errorLineNumber = ctx.color(config.errorLineNumberColorKey);
         theme.cursor = ctx.color(config.cursorColorKey);
 
         theme.styleColors.clear();
@@ -2702,7 +2707,7 @@ struct TextGrid::Impl {
             .rect = {frame.rect.x, ctx.top, lineNumberRightPixels(), ctx.height},
             .str = jst::fmt::format("{}", ctx.row.line + 1),
             .visible = true,
-            .color = theme.lineNumber,
+            .color = config.errorLine == ctx.row.line ? theme.errorLineNumber : theme.lineNumber,
             .fontSize = contentFontSize(),
             .alignment = {2, 1},
         });
@@ -2836,13 +2841,23 @@ struct TextGrid::Impl {
         const U64 cursorRow = visualRowForPosition(cursor);
         const F32 activeTop = rowTopPixels(cursorRow);
         const F32 activeHeight = rowHeightPixels(cursorRow);
+        std::vector<Box::Instance> highlights = {{
+            .rect = {frame.rect.x, activeTop, frame.rect.width, activeHeight},
+            .visible = frame.visible && config.showActiveLine && hasFocus() && !hasSelection() &&
+                       activeTop + activeHeight > frame.rect.y && activeTop < frame.rect.bottom(),
+            .backgroundColor = theme.activeLine,
+        }};
+        if (config.errorLine && *config.errorLine < lines.size()) {
+            const F32 top = sourceLineTop(*config.errorLine);
+            const F32 height = sourceLineHeight(*config.errorLine);
+            highlights.push_back({
+                .rect = {frame.rect.x, top, frame.rect.width, height},
+                .visible = frame.visible && top + height > frame.rect.y && top < frame.rect.bottom(),
+                .backgroundColor = theme.errorLine,
+            });
+        }
         activeLineBox.update({
-            .instances = {{
-                .rect = {frame.rect.x, activeTop, frame.rect.width, activeHeight},
-                .visible = frame.visible && config.showActiveLine && hasFocus() && !hasSelection() &&
-                            activeTop + activeHeight > frame.rect.y && activeTop < frame.rect.bottom(),
-                .backgroundColor = theme.activeLine,
-            }},
+            .instances = std::move(highlights),
             .clip = frame.clip,
         });
 
@@ -2916,6 +2931,9 @@ void TextGrid::update(Config config) {
         invalidate(Dirty::Layout);
     }
     const bool valueChanged = impl->config.value != config.value;
+    if (valueChanged || impl->config.errorLine != config.errorLine) {
+        impl->revealError = config.errorLine.has_value();
+    }
     const bool regionsChanged = impl->config.scrollRegions != config.scrollRegions;
     const bool metricsChanged = impl->config.fontSize != config.fontSize ||
                                 impl->config.fontScale != config.fontScale ||
@@ -3130,6 +3148,16 @@ void TextGrid::layout(const Context& ctx) {
         impl->cursorFollowPending = false;
         impl->ensureCursorVisible();
         impl->cursorFollowPending = false;
+    }
+    if (impl->revealError && impl->config.errorLine && !frame().empty()) {
+        impl->revealError = false;
+        const U64 line = *impl->config.errorLine;
+        if (line < impl->lines.size()) {
+            const F32 top = impl->sourceLineTop(line);
+            if (top < frame().y || top + impl->sourceLineHeight(line) > frame().bottom()) {
+                impl->scrollToLine(line, 0);
+            }
+        }
     }
     if (impl->stickToBottomPending) {
         impl->currentScrollY = impl->maxScrollYPixels();
