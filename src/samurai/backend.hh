@@ -26,6 +26,8 @@ class Backend {
                          Samurai::Artifact& artifact) = 0;
 };
 
+Result LowerIR(KernelIR& ir, const Samurai::Options& options, Samurai::Artifact& artifact);
+
 }  // namespace Jetstream::detail::samurai
 
 #endif  // JETSTREAM_SAMURAI_BACKEND_HH

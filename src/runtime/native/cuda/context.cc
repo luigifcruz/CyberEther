@@ -223,6 +223,10 @@ Result NativeCudaRuntimeContext::computeSubmit(const cudaStream_t&) {
     return Result::SUCCESS;
 }
 
+Result NativeCudaRuntimeContext::submitPlan(const cudaStream_t&) {
+    return Result::ERROR;
+}
+
 Result NativeCudaRuntimeContext::computeDeinitialize() {
     return Result::SUCCESS;
 }

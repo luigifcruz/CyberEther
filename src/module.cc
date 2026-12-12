@@ -336,7 +336,11 @@ void Module::timing(const Timing& timing) {
     impl->_timing.publish(timing);
 }
 
-void Module::recordCycle(const F32& elapsedMs, const bool& skipped) {
+void Module::recordCycle(const F32& elapsedMs,
+                         const bool& skipped,
+                         const bool& fused,
+                         const std::string& partner,
+                         const bool& included) {
     constexpr F64 RateWindowSeconds = 1.0;
 
     auto timing = impl->_timing.get();
@@ -356,6 +360,15 @@ void Module::recordCycle(const F32& elapsedMs, const bool& skipped) {
     }
 
     timing.cycles += 1;
+    if (fused) {
+        if (!timing.fusedCycles) {
+            timing.fusionPartner = partner;
+        } else if (timing.fusionPartner != partner) {
+            timing.fusionPartner.clear();
+        }
+        ++timing.fusedCycles;
+        timing.includedCycles += included;
+    }
     timing.computeTime += elapsedMs;
     timing.lastComputeTime = elapsedMs;
     timing.lastCycle = now;

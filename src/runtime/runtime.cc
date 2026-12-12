@@ -5,6 +5,8 @@
 #include "jetstream/scheduler_context.hh"
 #include "jetstream/runtime_context.hh"
 
+#include <algorithm>
+
 namespace Jetstream {
 
 #ifdef JETSTREAM_BACKEND_CPU_AVAILABLE
@@ -108,6 +110,12 @@ Result Runtime::destroy() {
     return impl->destroy();
 }
 
+Runtime::Context::Plan* Runtime::Context::preparePlan() {
+    return nullptr;
+}
+
+void Runtime::Context::computeCommit() {}
+
 Runtime::Context::Diagnostic Runtime::Context::diagnostic() const {
     return {};
 }
@@ -132,6 +140,92 @@ Result Runtime::compute(const std::vector<std::string>& modules,
     }
 
     return result;
+}
+
+Runtime::Impl::Execution Runtime::Impl::Sequence::next(U64& index) {
+    Execution execution{.module = modules.at(names[index]).get()};
+    if (cursor == steps.size()) {
+        steps.clear();
+        cursor = 0;
+
+        // Collect consecutive eligible plans.
+
+        for (U64 i = index; i < names.size(); ++i) {
+            const auto& name = names[i];
+            const auto it = modules.find(name);
+            if (it == modules.end() || skipped.contains(name) || stalled.contains(name) ||
+                hasSkippedInputs(it->second, skipped, stalled) ||
+                std::find(names.begin() + index, names.begin() + i, name) != names.begin() + i) {
+                break;
+            }
+            auto* plan = it->second->context()->runtime()->preparePlan();
+            if (!plan || !plan->size()) {
+                break;
+            }
+            for (U64 j = 0; j < plan->size(); ++j) {
+                steps.push_back({plan, j});
+            }
+        }
+    }
+    if (steps.empty()) {
+        return execution;
+    }
+
+    // Attribute each launch to its first dispatch.
+
+    auto* owner = steps[cursor].plan;
+    execution.planned = true;
+    execution.fused = steps[cursor].index != 0;
+    while (cursor < steps.size() && steps[cursor].plan == owner) {
+        const auto count = owner->prepare(std::span(steps).subspan(cursor));
+        execution.fused |= count > 1;
+        for (U64 i = cursor + 1; i < cursor + count; ++i) {
+            if (steps[i].index == 0) {
+                execution.partners.push_back(modules.at(names[index + 1 + execution.partners.size()]).get());
+            }
+        }
+        cursor += count;
+    }
+
+    // Keep partially covered modules for the next launch.
+
+    execution.included = execution.partners.size();
+    if (cursor < steps.size() && steps[cursor].index != 0) {
+        --execution.included;
+    }
+    index += execution.included;
+    return execution;
+}
+
+void Runtime::Impl::Execution::fail(std::unordered_set<std::string>& failed) const {
+    failed.insert(module->name());
+    for (const auto* partner : partners) {
+        failed.insert(partner->name());
+    }
+}
+
+void Runtime::Impl::Execution::commit() const {
+    if (!planned) {
+        return;
+    }
+    module->context()->runtime()->computeCommit();
+    for (U64 i = 0; i < included; ++i) {
+        partners[i]->context()->runtime()->computeCommit();
+    }
+}
+
+void Runtime::Impl::Execution::record(F32 elapsedMs, bool skipped) const {
+    std::string names;
+    for (const auto* partner : partners) {
+        if (!names.empty()) {
+            names += ", ";
+        }
+        names += partner->name();
+    }
+    module->recordCycle(elapsedMs, skipped, fused, names);
+    for (U64 i = 0; i < included; ++i) {
+        partners[i]->recordCycle(0.0f, false, true, module->name(), true);
+    }
 }
 
 bool Runtime::Impl::hasSkippedInputs(const std::shared_ptr<Module>& module,

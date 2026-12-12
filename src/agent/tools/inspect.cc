@@ -227,6 +227,13 @@ Json TimingJson(const Module::Timing& timing) {
     if (timing.skippedCycles > 0) {
         value["skipped_cycles"] = timing.skippedCycles;
     }
+    if (timing.fusedCycles > 0) {
+        value["fused_cycles"] = timing.fusedCycles;
+        value["included_cycles"] = timing.includedCycles;
+        if (!timing.fusionPartner.empty()) {
+            value["fusion_partner"] = timing.fusionPartner;
+        }
+    }
     if (timing.cycles == 0) {
         return value;
     }

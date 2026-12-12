@@ -420,6 +420,10 @@ Result NativeMetalRuntimeContext::computeSubmit(MTL::CommandBuffer* const&) {
     return Result::SUCCESS;
 }
 
+Result NativeMetalRuntimeContext::submitPlan(MTL::CommandBuffer* const&) {
+    return Result::ERROR;
+}
+
 Result NativeMetalRuntimeContext::computeDeinitialize() {
     return Result::SUCCESS;
 }

@@ -51,16 +51,6 @@ struct NativeVulkanRuntime : public Runtime::Impl {
         return ctx->computeInitialize();
     }
 
-    static inline Result submitModule(const std::shared_ptr<Module>& module,
-                                      const VkCommandBuffer& cmd) {
-        auto ctx = getRuntimeContext(module);
-        if (!ctx) {
-            JST_ERROR("[RUNTIME_IMPL_NATIVE_VULKAN] Module is missing NativeVulkanRuntimeContext.");
-            return Result::ERROR;
-        }
-        return ctx->computeSubmit(cmd);
-    }
-
     static inline Result deinitializeModule(const std::shared_ptr<Module>& module) {
         auto ctx = getRuntimeContext(module);
         if (!ctx) {
@@ -352,14 +342,16 @@ Result NativeVulkanRuntime::compute(const std::vector<std::string>& modules,
     }
 
     const auto& targetNames = modules.empty() ? moduleNames : modules;
-    std::vector<std::string> executedModules;
+    std::vector<std::pair<std::string, Execution>> executedModules;
+    Sequence sequence{modulesMap, targetNames, skippedModules, stalledModules};
     std::vector<U32> executedQueries;
     U32 nextQuery = 0;
 
     const auto t0 = std::chrono::steady_clock::now();
     Result moduleResult = Result::SUCCESS;
 
-    for (const auto& name : targetNames) {
+    for (U64 index = 0; index < targetNames.size(); ++index) {
+        const auto& name = targetNames[index];
         if (!modulesMap.contains(name)) {
             failedModules.insert(name);
             JST_ERROR("[RUNTIME_IMPL_NATIVE_VULKAN] Context for module '{}' not found.", name);
@@ -379,17 +371,23 @@ Result NativeVulkanRuntime::compute(const std::vector<std::string>& modules,
             continue;
         }
 
-        if (auto ctx = getRuntimeContext(module)) {
-            pendingTouchedContexts.push_back(std::move(ctx));
+        const auto context = getRuntimeContext(module);
+        if (!context) {
+            JST_ERROR("[RUNTIME_IMPL_NATIVE_VULKAN] Module is missing NativeVulkanRuntimeContext.");
+            failedModules.insert(name);
+            moduleResult = Result::ERROR;
+            break;
         }
+        pendingTouchedContexts.push_back(context);
 
+        auto execution = sequence.next(index);
         const U32 startQuery = nextQuery;
         const bool timed = queryPool != VK_NULL_HANDLE && startQuery + 1 < queryCount;
         if (timed) {
             vkCmdWriteTimestamp(commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, queryPool, startQuery);
         }
 
-        const auto result = submitModule(module, commandBuffer);
+        const auto result = execution.submit(context, commandBuffer);
 
         if (timed) {
             vkCmdWriteTimestamp(commandBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queryPool, startQuery + 1);
@@ -402,12 +400,12 @@ Result NativeVulkanRuntime::compute(const std::vector<std::string>& modules,
         }
 
         if (result != Result::SUCCESS && result != Result::RELOAD && result != Result::SKIP) {
-            failedModules.insert(name);
+            execution.fail(failedModules);
             moduleResult = result;
             break;
         }
 
-        executedModules.push_back(name);
+        executedModules.emplace_back(name, std::move(execution));
         executedQueries.push_back(timed ? startQuery : kUntimed);
         if (result == Result::SKIP) {
             skippedModules.insert(name);
@@ -464,6 +462,16 @@ Result NativeVulkanRuntime::compute(const std::vector<std::string>& modules,
 
     resetPendingTouchedContexts();
 
+    if (moduleResult != Result::SUCCESS) {
+        return moduleResult;
+    }
+
+    // Commit completed plans.
+
+    for (const auto& entry : executedModules) {
+        entry.second.commit();
+    }
+
     // Register timings.
 
     std::vector<U64> timestamps;
@@ -483,17 +491,17 @@ Result NativeVulkanRuntime::compute(const std::vector<std::string>& modules,
     const F32 fallbackMs = executedModules.empty() ? 0.0f : (wallMs / static_cast<F32>(executedModules.size()));
 
     for (std::size_t i = 0; i < executedModules.size(); ++i) {
-        const auto& name = executedModules[i];
+        const auto& [name, execution] = executedModules[i];
         const U32 startQuery = executedQueries[i];
         F32 elapsedMs = fallbackMs;
         if (startQuery != kUntimed && startQuery + 1 < timestamps.size()) {
             const U64 ticks = (timestamps[startQuery + 1] - timestamps[startQuery]) & timestampMask;
             elapsedMs = static_cast<F32>(static_cast<F64>(ticks) * timestampPeriod / kNanosecondsPerMillisecond);
         }
-        modulesMap.at(name)->recordCycle(elapsedMs, skippedModules.contains(name));
+        execution.record(elapsedMs, skippedModules.contains(name));
     }
 
-    return moduleResult;
+    return Result::SUCCESS;
 }
 
 std::shared_ptr<Runtime::Impl> NativeVulkanRuntimeFactory() {

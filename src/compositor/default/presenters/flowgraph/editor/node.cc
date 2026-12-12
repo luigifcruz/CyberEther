@@ -63,6 +63,7 @@ void FlowgraphNodePresenter::buildTiming(FlowgraphNode::BlockData& block,
                                          const Flowgraph::View::BlockData& blockData) const {
     F32 totalTime = 0.0f;
     U64 maxCycles = 0;
+    bool hasOwnTiming = false;
 
     for (const auto& metric : blockData.metrics) {
         if (Parser::Get<std::string>(metric.format, "type") != "timing" ||
@@ -82,13 +83,31 @@ void FlowgraphNodePresenter::buildTiming(FlowgraphNode::BlockData& block,
             : timing.computeTime / static_cast<F32>(timing.cycles);
         const auto& label = metric.label.empty() ? metric.name : metric.label;
 
-        block.timing.push_back(jst::fmt::format("{} ({}/{}/{}): {:.2f} ms",
+        std::string duration;
+        if (timing.cycles && timing.includedCycles == timing.cycles) {
+            duration = timing.fusionPartner.empty()
+                ? "included in fused launches"
+                : jst::fmt::format("included in {}", timing.fusionPartner);
+        } else {
+            duration = jst::fmt::format("{:.2f} ms", averageComputeTime);
+            if (timing.fusedCycles) {
+                if (timing.fusedCycles < timing.cycles || timing.includedCycles) {
+                    duration += jst::fmt::format(" (fused {}/{})", timing.fusedCycles, timing.cycles);
+                } else if (timing.fusionPartner.empty()) {
+                    duration += " (fused)";
+                } else {
+                    duration += jst::fmt::format(" (fused with {})", timing.fusionPartner);
+                }
+            }
+            totalTime += averageComputeTime;
+            hasOwnTiming = true;
+        }
+        block.timing.push_back(jst::fmt::format("{} ({}/{}/{}): {}",
                                                 label,
                                                 timing.backend,
                                                 timing.device,
                                                 timing.runtime,
-                                                averageComputeTime));
-        totalTime += averageComputeTime;
+                                                duration));
         maxCycles = std::max(maxCycles, timing.cycles);
     }
 
@@ -99,7 +118,8 @@ void FlowgraphNodePresenter::buildTiming(FlowgraphNode::BlockData& block,
     const std::string cyclesStr = (maxCycles > 1000)
         ? jst::fmt::format("{:.1f}k", maxCycles / 1000.0f)
         : jst::fmt::format("{}", maxCycles);
-    block.timing.push_back(jst::fmt::format("= {:.2f} ms ({})", totalTime, cyclesStr));
+    block.timing.push_back(hasOwnTiming ? jst::fmt::format("= {:.2f} ms ({})", totalTime, cyclesStr)
+                                        : jst::fmt::format("= included ({})", cyclesStr));
 }
 
 FlowgraphNode::BlockData FlowgraphNodePresenter::build(const std::string& flowgraphId,
