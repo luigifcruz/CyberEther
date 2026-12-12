@@ -100,6 +100,7 @@ Sakura::ModalLayer::Config ModalView::layer() {
         .closeButton = config.content != ModalContent::Feedback && config.content != ModalContent::RemoteQr &&
                        config.content != ModalContent::Onboarding && config.content != ModalContent::FlowgraphInfo &&
                        config.content != ModalContent::CrashReport &&
+                       config.content != ModalContent::Dependencies &&
                        config.content != ModalContent::MissingPlugins &&
                        config.content != ModalContent::PluginUpdates &&
                        config.content != ModalContent::PlanNotice,
@@ -156,7 +157,7 @@ Extent2D<F32> ModalView::modalSize() const {
         return Extent2D<F32>{460.0f, 0.0f};
     }
     if (config.content == ModalContent::Dependencies) {
-        return Extent2D<F32>{760.0f, 0.0f};
+        return Extent2D<F32>{DependencyReviewView::Width, 0.0f};
     }
     if (config.content == ModalContent::Onboarding) {
         return OnboardingView::Size();

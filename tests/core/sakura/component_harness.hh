@@ -10,6 +10,7 @@
 #include <jetstream/render/sakura/components/image.hh>
 #include <jetstream/render/sakura/components/label.hh>
 #include <jetstream/render/sakura/components/layer.hh>
+#include <jetstream/render/sakura/components/pill_button.hh>
 #include <jetstream/render/sakura/components/polyline.hh>
 #include <jetstream/render/sakura/components/text.hh>
 
@@ -238,6 +239,15 @@ inline Jetstream::Sakura::Div* Owner(Jetstream::Sakura::Component& root, const s
         }
     }
     return found;
+}
+
+inline Jetstream::Sakura::PillButton* Pill(Jetstream::Sakura::Component& root, const std::string& label) {
+    for (auto* pill : Find<Jetstream::Sakura::PillButton>(root)) {
+        if (Labeled(*pill, label)) {
+            return pill;
+        }
+    }
+    return nullptr;
 }
 
 inline std::vector<Jetstream::Sakura::Label*> TableColumns(Jetstream::Sakura::Component& table) {

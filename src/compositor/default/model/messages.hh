@@ -533,6 +533,15 @@ struct MailInstallPythonDependencies {
     U64 generation = 0;
 };
 
+struct MailDependencyConsoleInput {
+    using Input = std::variant<Sakura::Terminal::Grid,
+                               MailTerminalInput::Scroll,
+                               MailTerminalInput::ScrollTo,
+                               Sakura::Terminal::Selection>;
+
+    Input input;
+};
+
 struct MailSaveFlowgraphPath {
     std::string flowgraph;
     std::string path;
@@ -970,6 +979,7 @@ struct Mail final : TaggedBox<MailInlineBytes,
                           MailSetPluginUpdatePolicy,
                           MailOpenPythonEnvironmentCache,
                           MailInstallPythonDependencies,
+                          MailDependencyConsoleInput,
                           MailSaveFlowgraphPath,
                           MailBrowseConfigPath,
                           MailFilePickerNavigate,
