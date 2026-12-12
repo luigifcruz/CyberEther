@@ -282,9 +282,20 @@ struct FilterHistoryScalars {
     U32 pad;
 };
 
-struct FilterShiftScalars {
-    U64 remaining;
+struct FilterFrame {
+    FilterProduceScalars produce;
+    FilterHistoryScalars history;
+    const Tensor* historyIn;
+    const Tensor* historyOut;
+    const Tensor* pending;
+    F64 nextTime;
+    U64 pendingCount;
+    bool emit;
 };
+
+U64 BlocksFor(const U64 count) {
+    return count / kThreadsPerBlock + (count % kThreadsPerBlock != 0);
+}
 
 }  // namespace
 
@@ -299,7 +310,9 @@ struct FilterImplSamurai : public FilterImpl,
     Result create() final;
     Result reconfigure() final;
     Result computeInitialize() override;
+    void computePlan(Samurai::Plan& commands) const override;
     Result computeSubmit(const Handle& handle) override;
+    void computeCommit() override;
     Result computeDeinitialize() override;
 
  private:
@@ -324,6 +337,8 @@ struct FilterImplSamurai : public FilterImpl,
     Samurai::SpecMap shiftSpecs;
 
     Result uploadCenterTables();
+    FilterFrame nextFrame() const;
+    void advance(const FilterFrame& frame);
 };
 
 template<DeviceType D>
@@ -350,9 +365,7 @@ Result FilterImplSamurai<D>::validate() {
         candidatePlan.outputLaneCount * candidatePlan.outputPerLane,
         candidatePlan.outputLaneCount * candidatePlan.historyLength,
     });
-    const U64 blockCount = maxElements / kThreadsPerBlock +
-                           (maxElements % kThreadsPerBlock != 0);
-    if (blockCount > this->maxGridSize().x) {
+    if (BlocksFor(maxElements) > this->maxGridSize().x) {
         JST_ERROR("[MODULE_FILTER_SAMURAI] Geometry exceeds device grid limit.");
         return Result::ERROR;
     }
@@ -545,97 +558,86 @@ Result FilterImplSamurai<D>::computeInitialize() {
 }
 
 template<DeviceType D>
-Result FilterImplSamurai<D>::computeSubmit(const Handle& handle) {
+FilterFrame FilterImplSamurai<D>::nextFrame() const {
     U64 produced = 0;
     F64 updatedTime = 0.0;
     computeStepRange(nextTime, produced, updatedTime);
-
     const U64 newCount = pendingCount + produced;
+    const bool emit = newCount >= plan.outputPerLane;
+    return {
+        .produce = {nextTime, input.offset(), sampleOffset, produced, pendingCount, firstRun ? 1u : 0u, 0u},
+        .history = {input.offset(), sampleOffset, firstRun ? 1u : 0u, 0u},
+        .historyIn = historyParity ? &historyB : &historyA,
+        .historyOut = historyParity ? &historyA : &historyB,
+        .pending = pendingParity ? &pendingB : &pendingA,
+        .nextTime = updatedTime,
+        .pendingCount = emit ? newCount - plan.outputPerLane : newCount,
+        .emit = emit,
+    };
+}
 
-    Tensor& historyIn = historyParity ? historyB : historyA;
-    Tensor& historyOut = historyParity ? historyA : historyB;
-    Tensor& pendingCurrent = pendingParity ? pendingB : pendingA;
-    Tensor& pendingNext = pendingParity ? pendingA : pendingB;
-
-    if (produced > 0) {
-        const U64 totalProduce = plan.outputLaneCount * produced;
-        const FilterProduceScalars scalars{
-            nextTime,
-            input.offset(),
-            sampleOffset,
-            produced,
-            pendingCount,
-            firstRun ? 1u : 0u,
-            0u,
-        };
-        const Extent3D<U64> produceGrid = {
-            (totalProduce + kThreadsPerBlock - 1) / kThreadsPerBlock,
-            1,
-            1,
-        };
-        JST_CHECK(this->scheduleKernel(kProduceKernelName, handle, produceGrid,
-                                       {&input, &historyIn, &prototypeTensor,
-                                        &shiftTensor, &phaseTableTensor, &pendingCurrent},
-                                       &scalars, sizeof(scalars)));
+template<DeviceType D>
+void FilterImplSamurai<D>::computePlan(Samurai::Plan& commands) const {
+    const auto frame = nextFrame();
+    if (!frame.emit) {
+        return;
     }
 
-    const U64 totalHistory = plan.outputLaneCount * plan.historyLength;
-    if (totalHistory > 0) {
-        const FilterHistoryScalars historyScalars{
-            input.offset(),
-            sampleOffset,
-            firstRun ? 1u : 0u,
-            0u,
-        };
-        const Extent3D<U64> historyGrid = {
-            (totalHistory + kThreadsPerBlock - 1) / kThreadsPerBlock,
-            1,
-            1,
-        };
-        JST_CHECK(this->scheduleKernel(kHistoryKernelName, handle, historyGrid,
-                                       {&input, &historyIn, &phaseTableTensor, &historyOut},
-                                       &historyScalars, sizeof(historyScalars)));
+    commands.dispatch(kProduceKernelName,
+                      {BlocksFor(plan.outputLaneCount * frame.produce.produced), 1, 1},
+                      {&input, frame.historyIn, &prototypeTensor, &shiftTensor, &phaseTableTensor, frame.pending},
+                      frame.produce);
+    commands.dispatch(kHistoryKernelName,
+                      {BlocksFor(frame.historyOut->size()), 1, 1},
+                      {&input, frame.historyIn, &phaseTableTensor, frame.historyOut},
+                      frame.history);
+    commands.barrier();
+    commands.dispatch(kEmitKernelName, {BlocksFor(output.size()), 1, 1}, {frame.pending, &output});
+    if (frame.pendingCount > 0) {
+        commands.dispatch(kShiftKernelName,
+                          {BlocksFor(plan.outputLaneCount * frame.pendingCount), 1, 1},
+                          {frame.pending, pendingParity ? &pendingA : &pendingB},
+                          frame.pendingCount);
     }
+}
 
+template<DeviceType D>
+Result FilterImplSamurai<D>::computeSubmit(const Handle& handle) {
+    const auto frame = nextFrame();
+    if (frame.produce.produced > 0) {
+        JST_CHECK(this->scheduleKernel(kProduceKernelName,
+                                       handle,
+                                       {BlocksFor(plan.outputLaneCount * frame.produce.produced), 1, 1},
+                                       {&input, frame.historyIn, &prototypeTensor, &shiftTensor, &phaseTableTensor, frame.pending},
+                                       &frame.produce,
+                                       sizeof(frame.produce)));
+    }
+    JST_CHECK(this->scheduleKernel(kHistoryKernelName,
+                                   handle,
+                                   {BlocksFor(frame.historyOut->size()), 1, 1},
+                                   {&input, frame.historyIn, &phaseTableTensor, frame.historyOut},
+                                   &frame.history,
+                                   sizeof(frame.history)));
+    advance(frame);
+
+    return Result::SKIP;
+}
+
+template<DeviceType D>
+void FilterImplSamurai<D>::advance(const FilterFrame& frame) {
     firstRun = false;
     historyParity = !historyParity;
-    nextTime = updatedTime;
+    nextTime = frame.nextTime;
     sampleOffset += plan.streamLength;
-
-    if (newCount < plan.outputPerLane) {
-        pendingCount = newCount;
-        return Result::SKIP;
-    }
-
-    const U64 totalOutput = output.size();
-    if (totalOutput > 0) {
-        const Extent3D<U64> emitGrid = {
-            (totalOutput + kThreadsPerBlock - 1) / kThreadsPerBlock,
-            1,
-            1,
-        };
-        JST_CHECK(this->scheduleKernel(kEmitKernelName, handle, emitGrid,
-                                       {&pendingCurrent, &output}));
-    }
-
-    const U64 remaining = newCount - plan.outputPerLane;
-    if (remaining > 0) {
-        const U64 totalRemaining = plan.outputLaneCount * remaining;
-        const FilterShiftScalars shiftScalars{remaining};
-        const Extent3D<U64> shiftGrid = {
-            (totalRemaining + kThreadsPerBlock - 1) / kThreadsPerBlock,
-            1,
-            1,
-        };
-        JST_CHECK(this->scheduleKernel(kShiftKernelName, handle, shiftGrid,
-                                       {&pendingCurrent, &pendingNext},
-                                       &shiftScalars, sizeof(shiftScalars)));
+    pendingCount = frame.pendingCount;
+    if (frame.emit && pendingCount > 0) {
         pendingParity = !pendingParity;
     }
+}
 
-    pendingCount = remaining;
-
-    return Result::SUCCESS;
+template<DeviceType D>
+void FilterImplSamurai<D>::computeCommit() {
+    advance(nextFrame());
 }
 
 template<DeviceType D>
