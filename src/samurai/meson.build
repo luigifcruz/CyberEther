@@ -8,6 +8,7 @@ if cfg_lst.get('JETSTREAM_BACKEND_CUDA_AVAILABLE', false) or cfg_lst.get('JETSTR
     src_lst += files([
         'samurai.cc',
         'sexpr.cc',
+        'semantics.cc',
         'frontend.cc',
         'legalize.cc',
         'optimizer.cc',

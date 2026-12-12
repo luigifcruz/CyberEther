@@ -2,8 +2,6 @@
 #include <jetstream/detail/block_impl.hh>
 
 #include <jetstream/domains/core/python/module.hh>
-#include <jetstream/module_context.hh>
-#include <jetstream/runtime_context.hh>
 
 #include <algorithm>
 #include <any>
@@ -13,6 +11,67 @@ namespace Jetstream::Blocks {
 namespace {
 
 constexpr U64 kMaxPythonPorts = 64;
+
+constexpr const char* kGainTemplate = R"PY(def compute(ctx):
+    gain = 2.0
+    ctx.outputs[0][...] = ctx.inputs[0] * gain)PY";
+
+constexpr const char* kMagnitudeTemplate = R"PY(def compute(ctx):
+    x = ctx.inputs[0]
+    if x.dtype.kind == "i":
+        x = x.astype(float)
+    ctx.outputs[0][...] = abs(x))PY";
+
+constexpr const char* kMovingAverageTemplate = R"PY(def compute(ctx):
+    axis = ctx.input_attrs[0].get("sampleAxis", -1)
+    x = ctx.inputs[0].swapaxes(axis, -1)
+    y = ctx.outputs[0].swapaxes(axis, -1)
+    y[..., :1] = x[..., :1]
+    y[..., 1:] = 0.5 * x[..., :-1] + 0.5 * x[..., 1:])PY";
+
+constexpr const char* kToneTemplate = R"PY(import numpy as np
+
+def compute(ctx):
+    cycles = 4.0
+    axis = ctx.output_attrs[0].get("sampleAxis", -1)
+    out = ctx.outputs[0].swapaxes(axis, -1)
+    n = out.shape[-1]
+    phase = 2 * np.pi * cycles * np.arange(n) / n
+    out[...] = np.cos(phase))PY";
+
+constexpr const char* kPassAttributesTemplate = R"PY(def compute(ctx):
+    ctx.outputs[0][...] = ctx.inputs[0]
+    for key, value in ctx.input_attrs[0].items():
+        if key not in ("sampleAxis", "batchAxis", "channelAxis"):
+            ctx.output_attrs[0][key] = value)PY";
+
+constexpr const char* kEnvironmentTemplate = R"PY(def compute(ctx):
+    gain = ctx.env.get("station", {}).get("gain", 1.0)
+    out = ctx.outputs[0]
+    out[...] = ctx.inputs[0] * gain
+    samples = out.astype(float) if out.dtype.kind == "i" else out
+    status = ctx.env.setdefault("status", {})
+    status["peak"] = float(abs(samples).max()))PY";
+
+Parser::Sequence Templates(U64 inputs, U64 outputs) {
+    if (outputs != 1) {
+        return {};
+    }
+    if (inputs == 0) {
+        return {Parser::Map{{"label", "Tone Generator"}, {"code", kToneTemplate}}};
+    }
+    if (inputs == 1) {
+        return {
+            Parser::Map{{"label", "Gain"}, {"code", kGainTemplate}},
+            Parser::Map{{"label", "Magnitude"}, {"code", kMagnitudeTemplate}},
+            Parser::Map{{"label", "Moving Average"}, {"code", kMovingAverageTemplate}},
+            Parser::Map{{"label", "Tone Generator"}, {"code", kToneTemplate}},
+            Parser::Map{{"label", "Pass Attributes"}, {"code", kPassAttributesTemplate}},
+            Parser::Map{{"label", "Environment"}, {"code", kEnvironmentTemplate}},
+        };
+    }
+    return {};
+}
 
 template<typename Config>
 void NormalizeOutputSpecs(Config& config) {
@@ -121,7 +180,9 @@ Result PythonImpl::define() {
         JST_CHECK(defineInterfaceConfig("code",
                                         "Code",
                                         "Python source defining compute(ctx).",
-                                        {{"type", "python"}}));
+                                        {{"type", "python"},
+                                         {"starter", Python{}.code},
+                                         {"templates", Templates(interfaceInputCount, interfaceOutputCount)}}));
     }
     JST_CHECK(defineInterfaceConfig("inputCount",
                                     "Input Count",
@@ -146,14 +207,9 @@ Result PythonImpl::define() {
                                     "Python Diagnostic",
                                     "Console output from the Python runtime context.",
                                     {{"type", "python-diagnostic"}, {"visibility", "internal"}},
-                                    [this]() -> std::any {
-        const auto module = moduleHandle("python");
-        if (!module || !module->context() || !module->context()->runtime()) {
-            return Runtime::Context::Diagnostic{};
-        }
-
-        return module->context()->runtime()->diagnostic();
-    }));
+        [this]() -> std::any {
+            return moduleDiagnostic("python");
+        }));
 
     return Result::SUCCESS;
 }

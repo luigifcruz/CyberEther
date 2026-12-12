@@ -13,8 +13,14 @@ struct FlowgraphConfigCodeField {
     Sakura::Component& component();
 
  private:
+    Result parseFormat();
+
     Config config;
     std::string parsedEncoded;
+    Parser::Map parsedFormat;
+    std::string starter;
+    std::vector<std::string> templateLabels;
+    std::vector<std::string> templateSources;
     Sakura::NodeField frame;
     Sakura::CodeEditor editor;
 };

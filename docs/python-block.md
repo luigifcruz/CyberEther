@@ -25,14 +25,18 @@ Your script defines a `compute(ctx)` function. On every cycle, CyberEther passes
 
 ## Quick Start
 
-Add a **Python** block to your flowgraph (make sure you have a [Python runtime configured](/docs/python-runtime#choosing-a-python-runtime)), set **Input Count** to `1` and **Output Count** to `1`, and write a `compute(ctx)` function:
+Add a **Python** block to your flowgraph (make sure you have a [Python runtime configured](/docs/python-runtime#choosing-a-python-runtime)). Connect one input and set **Output 0** to match its shape and device. Choose **Templates** > **Gain** at the bottom right of the inline editor, or write a `compute(ctx)` function:
 
 ```python
 def compute(ctx):
     ctx.outputs[0][...] = ctx.inputs[0] * 2.0
 ```
 
-Your code compiles immediately before its first compute cycle once the flowgraph is scheduled, and `compute(ctx)` runs once per cycle after that. Editing code inline reloads the script in place. Changing the input or output counts recreates the block.
+Choosing a template loads a draft. The **Templates** menu disappears when you choose a template or edit the starter code. Clear the editor to bring it back.
+
+Press **Cmd/Ctrl + Enter** in the editor to run the draft. The script reloads in place and `compute(ctx)` runs once per cycle. Changing the input or output counts recreates the block.
+
+With one input and one output, the menu offers **Gain**, **Magnitude**, **Moving Average**, **Tone Generator**, **Pass Attributes**, and **Environment**. With zero inputs and one output, only **Tone Generator** appears. It generates four cycles along the sample axis, or the last axis if none is declared.
 
 ### Loading From an External File
 

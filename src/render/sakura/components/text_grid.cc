@@ -160,6 +160,8 @@ struct TextGrid::Impl {
         ColorRGBA<F32> selection = {0.3f, 0.4f, 0.6f, 0.5f};
         ColorRGBA<F32> selectionMatch = {0.3f, 0.4f, 0.6f, 0.3f};
         ColorRGBA<F32> activeLine = {1.0f, 1.0f, 1.0f, 0.04f};
+        ColorRGBA<F32> errorLine;
+        ColorRGBA<F32> errorLineNumber;
         ColorRGBA<F32> cursor = {1.0f, 1.0f, 1.0f, 1.0f};
         std::vector<ColorRGBA<F32>> styleColors;
         std::vector<ColorRGBA<F32>> styleBackgrounds;
@@ -322,6 +324,7 @@ struct TextGrid::Impl {
     bool bottomReserved = false;
     bool liveLayout = false;
     bool cursorFollowPending = false;
+    bool revealError = false;
     TextGrid* owner = nullptr;
     bool offered = false;
     bool selectAllOnOffer = false;
@@ -962,6 +965,11 @@ struct TextGrid::Impl {
         const F32 range = contentHeightPixels() - rect.height;
         return range > kScrollRangeEpsilon ? range : 0.0f;
     }
+    bool followsBottom() const {
+        return config.stickToBottom && !config.editable &&
+               (storedMetrics.viewportHeight <= 0.0f ||
+                currentScrollY + 1.0f >= storedMetrics.contentHeight - storedMetrics.viewportHeight);
+    }
     F32 maxLineAdvancePixels() const {
         F32 widest = contentMinWidthPixels();
         if (config.wrap != Wrap::None) {
@@ -1037,6 +1045,8 @@ struct TextGrid::Impl {
         theme.selection = ctx.color(config.selectionColorKey);
         theme.selectionMatch = ctx.color(config.selectionMatchColorKey);
         theme.activeLine = ctx.color(config.activeLineColorKey);
+        theme.errorLine = ctx.color(config.errorLineColorKey);
+        theme.errorLineNumber = ctx.color(config.errorLineNumberColorKey);
         theme.cursor = ctx.color(config.cursorColorKey);
 
         theme.styleColors.clear();
@@ -2702,7 +2712,7 @@ struct TextGrid::Impl {
             .rect = {frame.rect.x, ctx.top, lineNumberRightPixels(), ctx.height},
             .str = jst::fmt::format("{}", ctx.row.line + 1),
             .visible = true,
-            .color = theme.lineNumber,
+            .color = config.errorLine == ctx.row.line ? theme.errorLineNumber : theme.lineNumber,
             .fontSize = contentFontSize(),
             .alignment = {2, 1},
         });
@@ -2836,13 +2846,23 @@ struct TextGrid::Impl {
         const U64 cursorRow = visualRowForPosition(cursor);
         const F32 activeTop = rowTopPixels(cursorRow);
         const F32 activeHeight = rowHeightPixels(cursorRow);
+        std::vector<Box::Instance> highlights = {{
+            .rect = {frame.rect.x, activeTop, frame.rect.width, activeHeight},
+            .visible = frame.visible && config.showActiveLine && hasFocus() && !hasSelection() &&
+                       activeTop + activeHeight > frame.rect.y && activeTop < frame.rect.bottom(),
+            .backgroundColor = theme.activeLine,
+        }};
+        if (config.errorLine && *config.errorLine < lines.size()) {
+            const F32 top = sourceLineTop(*config.errorLine);
+            const F32 height = sourceLineHeight(*config.errorLine);
+            highlights.push_back({
+                .rect = {frame.rect.x, top, frame.rect.width, height},
+                .visible = frame.visible && top + height > frame.rect.y && top < frame.rect.bottom(),
+                .backgroundColor = theme.errorLine,
+            });
+        }
         activeLineBox.update({
-            .instances = {{
-                .rect = {frame.rect.x, activeTop, frame.rect.width, activeHeight},
-                .visible = frame.visible && config.showActiveLine && hasFocus() && !hasSelection() &&
-                            activeTop + activeHeight > frame.rect.y && activeTop < frame.rect.bottom(),
-                .backgroundColor = theme.activeLine,
-            }},
+            .instances = std::move(highlights),
             .clip = frame.clip,
         });
 
@@ -2860,6 +2880,10 @@ struct TextGrid::Impl {
         });
     }
 
+    F32 caretBoundaryX(U64 row) const {
+        return screenXFromContent(contentXAtColumn(visualRows[row], cursor.column)) - lineScrollX(cursor.line);
+    }
+
     void updateCaret(const FrameGeometry& frame) {
         const bool blinkOn = std::fmod(now - blinkBase, kCursorBlinkPeriod) < kCursorBlinkOnDuration;
         lastBlinkOn = blinkOn;
@@ -2867,8 +2891,7 @@ struct TextGrid::Impl {
         const F32 cursorWidth = std::max(1.0f, std::round(fontSizePixels * kCursorWidthFontRatio));
         const F32 cursorTop = rowTopPixels(cursorRow);
         const F32 cursorHeight = rowHeightPixels(cursorRow);
-        const F32 boundaryX = screenXFromContent(contentXAtColumn(visualRows[cursorRow], cursor.column)) -
-                              lineScrollX(cursor.line);
+        const F32 boundaryX = caretBoundaryX(cursorRow);
         const U64 cursorRegion = regionOf(cursor.line);
         const U64 cursorGroup = cursorRegion < regionGroup.size() ? regionGroup[cursorRegion] : kNoRegion;
         const std::optional<Rect> clip = cursorGroup < frame.groupClips.size()
@@ -2916,6 +2939,9 @@ void TextGrid::update(Config config) {
         invalidate(Dirty::Layout);
     }
     const bool valueChanged = impl->config.value != config.value;
+    if (valueChanged || impl->config.errorLine != config.errorLine) {
+        impl->revealError = config.errorLine.has_value();
+    }
     const bool regionsChanged = impl->config.scrollRegions != config.scrollRegions;
     const bool metricsChanged = impl->config.fontSize != config.fontSize ||
                                 impl->config.fontScale != config.fontScale ||
@@ -2947,8 +2973,6 @@ void TextGrid::update(Config config) {
                                  impl->config.maxLines != config.maxLines ||
                                  impl->config.editable != config.editable ||
                                  impl->config.lineNumbers != config.lineNumbers;
-    const bool wasAtBottom = impl->rect.height <= 0.0f ||
-                             impl->currentScrollY + 1.0f >= impl->maxScrollYPixels();
     impl->config = std::move(config);
     impl->fontSizePixels = impl->config.fontSize;
 
@@ -2974,7 +2998,7 @@ void TextGrid::update(Config config) {
             ++impl->contentRevision;
             impl->clampPosition(impl->cursor);
             impl->clampPosition(impl->selectionAnchor);
-            impl->stickToBottomPending = impl->config.stickToBottom && wasAtBottom;
+            impl->stickToBottomPending = impl->followsBottom();
         }
     }
 
@@ -3106,6 +3130,18 @@ F32 TextGrid::naturalWidth() const {
 }
 
 void TextGrid::layout(const Context& ctx) {
+    if (impl->config.editable && impl->hasFocus() && frame().height < impl->rect.height) {
+        const U64 row = impl->visualRowForPosition(impl->cursor);
+        const F32 top = impl->rowTopPixels(row) - impl->rect.y;
+        const F32 x = impl->caretBoundaryX(row);
+        if (x >= impl->textClipLeftPixels() && x <= impl->textClipRightPixels() &&
+            top < impl->rect.height && top + impl->rowHeightPixels(row) > frame().height) {
+            impl->cursorFollowPending = true;
+        }
+    }
+    if (impl->rect.width != frame().width || impl->rect.height != frame().height) {
+        impl->stickToBottomPending = impl->followsBottom();
+    }
     impl->rect = frame();
     impl->clip = std::optional<Rect>(Intersect(frame(), clip()));
     impl->surfaceHeight = static_cast<F32>(ctx.framebufferSize.y);
@@ -3130,6 +3166,16 @@ void TextGrid::layout(const Context& ctx) {
         impl->cursorFollowPending = false;
         impl->ensureCursorVisible();
         impl->cursorFollowPending = false;
+    }
+    if (impl->revealError && impl->config.errorLine && !frame().empty()) {
+        impl->revealError = false;
+        const U64 line = *impl->config.errorLine;
+        if (line < impl->lines.size()) {
+            const F32 top = impl->sourceLineTop(line);
+            if (top < frame().y || top + impl->sourceLineHeight(line) > frame().bottom()) {
+                impl->scrollToLine(line, 0);
+            }
+        }
     }
     if (impl->stickToBottomPending) {
         impl->currentScrollY = impl->maxScrollYPixels();

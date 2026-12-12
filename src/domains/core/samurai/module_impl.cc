@@ -190,7 +190,7 @@ Result SamuraiImpl::validate() {
     }
 
     if (config.source == "editor") {
-        if (Text::IsBlank(config.code)) {
+        if (Text::IsBlank(config.code) && kernelSource.empty()) {
             JST_ERROR("[MODULE_SAMURAI] Code cannot be empty.");
             return Result::ERROR;
         }
@@ -342,6 +342,7 @@ Result SamuraiImpl::create() {
 }
 
 Result SamuraiImpl::destroy() {
+    kernelSource.clear();
     inputTensors.clear();
     outputTensors.clear();
 
@@ -349,7 +350,17 @@ Result SamuraiImpl::destroy() {
 }
 
 Result SamuraiImpl::reconfigure() {
-    return Result::RECREATE;
+    const auto& config = *candidate();
+    if (source != "editor" ||
+        config.source != source ||
+        config.file != file ||
+        config.inputCount != inputCount ||
+        config.outputCount != outputCount ||
+        config.outputTensorSpecs != outputTensorSpecs) {
+        return Result::RECREATE;
+    }
+
+    return Result::SUCCESS;
 }
 
 }  // namespace Jetstream::Modules

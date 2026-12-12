@@ -73,8 +73,7 @@ struct Bridge {
     // Status (Health) [bridge/status.cc]
     //
 
-    bool healthy = true;
-    std::string status;
+    Runtime::Context::Diagnostic currentStatus;
     mutable std::mutex statusMutex;
 
     void setInfo(const std::string& text);

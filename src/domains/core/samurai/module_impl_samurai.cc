@@ -13,6 +13,25 @@ namespace Jetstream::Modules {
 namespace {
 
 constexpr const char* kSamuraiKernelName = "samurai_kernel";
+constexpr const char* kReplacementKernelName = "samurai_replacement";
+constexpr const char* kComputeErrorStatus = "Compute error.";
+
+Runtime::Context::Diagnostic KernelDiagnostic(const Jetstream::Samurai::Diagnostic& error, bool running) {
+    Runtime::Context::Diagnostic result;
+    result.healthy = false;
+    result.status = error.message;
+    if (error.line > 0) {
+        result.line = error.line;
+        if (error.column > 0) {
+            result.column = error.column;
+        }
+    }
+    if (running) {
+        result.console.emplace_back("Running the previous kernel.");
+    }
+    result.console.push_back(error.message);
+    return result;
+}
 
 void AddSpecs(Jetstream::Samurai::SpecMap& specs,
               const std::string& prefix,
@@ -119,13 +138,20 @@ struct SamuraiImplSamurai : public SamuraiImpl,
     using Handle = typename SamuraiRuntimeContext<D>::Handle;
 
     Result create() final;
+    Result reconfigure() final;
+    Runtime::Context::Diagnostic diagnostic() const final;
 
     Result computeInitialize() override;
     Result computeSubmit(const Handle& handle) override;
     Result computeDeinitialize() override;
 
  private:
-    bool kernelCreated = false;
+    Result loadKernel(const std::string& source, Jetstream::Samurai::Diagnostic& diagnostic);
+    void publishKernelStatus();
+
+    std::string activeKernel;
+    bool kernelSubmitted = false;
+    Tools::Snapshot<Runtime::Context::Diagnostic> kernelDiagnostic;
     Jetstream::Samurai::SpecMap specs;
     std::vector<const Tensor*> bufferPointers;
     Extent3D<U64> launchGrid = {1, 1, 1};
@@ -135,6 +161,7 @@ template<DeviceType D>
 Result SamuraiImplSamurai<D>::create() {
     JST_CHECK(SamuraiImpl::create());
 
+    kernelDiagnostic.publish({});
     specs.clear();
     bufferPointers.clear();
     bufferPointers.reserve(inputTensors.size() + outputTensors.size());
@@ -161,10 +188,41 @@ Result SamuraiImplSamurai<D>::create() {
 }
 
 template<DeviceType D>
+Runtime::Context::Diagnostic SamuraiImplSamurai<D>::diagnostic() const {
+    return kernelDiagnostic.get();
+}
+
+template<DeviceType D>
+void SamuraiImplSamurai<D>::publishKernelStatus() {
+    if (source == "editor" && code != kernelSource) {
+        return;
+    }
+    kernelDiagnostic.publish({.status = kernelSubmitted ? "Running." : "Ready."});
+}
+
+template<DeviceType D>
 Result SamuraiImplSamurai<D>::computeInitialize() {
+    Jetstream::Samurai::Diagnostic error;
+    const auto result = loadKernel(kernelSource, error);
+    if (result == Result::ERROR && !error.message.empty()) {
+        kernelDiagnostic.publish(KernelDiagnostic(error, false));
+    } else if (result == Result::SUCCESS) {
+        publishKernelStatus();
+    }
+    return result;
+}
+
+template<DeviceType D>
+Result SamuraiImplSamurai<D>::loadKernel(const std::string& source, Jetstream::Samurai::Diagnostic& diagnostic) {
+    const std::string next = activeKernel == kSamuraiKernelName ? kReplacementKernelName : kSamuraiKernelName;
     Jetstream::Samurai::Artifact artifact;
-    JST_CHECK(this->createKernel(kSamuraiKernelName, kernelSource, specs, artifact));
-    kernelCreated = true;
+    const auto creation = this->createKernel(next, source, specs, artifact, diagnostic);
+    if (creation != Result::SUCCESS) {
+        if (diagnostic.message.empty()) {
+            diagnostic.message = JST_LOG_LAST_ERROR();
+        }
+        return creation;
+    }
 
     std::vector<DataType> inputDtypes;
     inputDtypes.reserve(inputTensors.size());
@@ -182,8 +240,56 @@ Result SamuraiImplSamurai<D>::computeInitialize() {
                                  ? outputTensors[0].size()
                                  : (!inputTensors.empty() ? inputTensors[0].size() : 0);
 
-    return ValidateArtifact(artifact, inputDtypes, outputDtypes, elementCount,
-                            this->maxGridSize(), launchGrid);
+    Extent3D<U64> grid;
+    const auto validation = ValidateArtifact(artifact,
+                                             inputDtypes,
+                                             outputDtypes,
+                                             elementCount,
+                                             this->maxGridSize(),
+                                             grid);
+    if (validation != Result::SUCCESS) {
+        const auto message = JST_LOG_LAST_ERROR();
+        JST_CHECK(this->destroyKernel(next));
+        diagnostic.message = message;
+        return validation;
+    }
+    if (!activeKernel.empty()) {
+        const auto result = this->destroyKernel(activeKernel);
+        if (result != Result::SUCCESS) {
+            JST_CHECK(this->destroyKernel(next));
+            return result;
+        }
+    }
+    activeKernel = next;
+    launchGrid = grid;
+    kernelSubmitted = false;
+
+    return Result::SUCCESS;
+}
+
+template<DeviceType D>
+Result SamuraiImplSamurai<D>::reconfigure() {
+    JST_CHECK(SamuraiImpl::reconfigure());
+    if (activeKernel.empty()) {
+        return Result::RECREATE;
+    }
+
+    const auto& config = *candidate();
+    if (validatedKernelSource != kernelSource) {
+        Jetstream::Samurai::Diagnostic error;
+        const auto result = loadKernel(validatedKernelSource, error);
+        if (result == Result::ERROR && !error.message.empty()) {
+            kernelDiagnostic.publish(KernelDiagnostic(error, true));
+            code = config.code;
+            return Result::SUCCESS;
+        }
+        JST_CHECK(result);
+        kernelSource = validatedKernelSource;
+    }
+    code = config.code;
+    publishKernelStatus();
+
+    return Result::SUCCESS;
 }
 
 template<DeviceType D>
@@ -192,14 +298,24 @@ Result SamuraiImplSamurai<D>::computeSubmit(const Handle& handle) {
         return Result::SUCCESS;
     }
 
-    return this->scheduleKernel(kSamuraiKernelName, handle, launchGrid, bufferPointers);
+    const auto result = this->scheduleKernel(activeKernel, handle, launchGrid, bufferPointers);
+    if (result == Result::ERROR) {
+        kernelSubmitted = false;
+        if (kernelDiagnostic.get().healthy) {
+            kernelDiagnostic.publish({.healthy = false, .status = kComputeErrorStatus, .console = {JST_LOG_LAST_ERROR()}});
+        }
+    } else if (result == Result::SUCCESS && !kernelSubmitted) {
+        kernelSubmitted = true;
+        publishKernelStatus();
+    }
+    return result;
 }
 
 template<DeviceType D>
 Result SamuraiImplSamurai<D>::computeDeinitialize() {
-    if (kernelCreated) {
-        JST_CHECK(this->destroyKernel(kSamuraiKernelName));
-        kernelCreated = false;
+    if (!activeKernel.empty()) {
+        JST_CHECK(this->destroyKernel(activeKernel));
+        activeKernel.clear();
     }
 
     return Result::SUCCESS;

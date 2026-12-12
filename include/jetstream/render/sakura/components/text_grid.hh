@@ -88,6 +88,7 @@ struct TextGrid : public Component {
         bool monospace = true;
         bool lineNumbers = false;
         bool showActiveLine = true;
+        std::optional<U64> errorLine;
         bool stickToBottom = false;
         bool scrollbar = true;
         Extent2D<F32> scrollbarInset = {0.0f, 0.0f};
@@ -112,6 +113,8 @@ struct TextGrid : public Component {
         std::string selectionColorKey = "editor_selection";
         std::string selectionMatchColorKey = "editor_selection_match";
         std::string activeLineColorKey = "editor_active_line";
+        std::string errorLineColorKey = "banner_error_bg";
+        std::string errorLineNumberColorKey = "callout_error";
         std::string cursorColorKey = "editor_cursor";
         std::string scrollbarTrackColorKey = "editor_scrollbar_track";
         std::string scrollbarThumbColorKey = "editor_scrollbar_thumb";

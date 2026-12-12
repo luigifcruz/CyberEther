@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include <algorithm>
 #include <any>
 #include <atomic>
 #include <chrono>
@@ -25,6 +26,12 @@
 using namespace Jetstream;
 
 namespace {
+
+std::vector<Parser::Map> Templates(const Flowgraph::View::BlockData& block) {
+    const auto field = std::ranges::find(block.interfaceConfigs, "code", &Flowgraph::View::InterfaceEntry::name);
+    REQUIRE(field != block.interfaceConfigs.end());
+    return Parser::Get<std::vector<Parser::Map>>(field->format, "templates");
+}
 
 bool OptionalPythonRuntimeUnavailableForBlock() {
     const auto& error = JST_LOG_LAST_ERROR();
@@ -166,6 +173,89 @@ TEST_CASE_METHOD(FlowgraphFixture,
     REQUIRE(block.interfaceInputs.at(1).name == "input1");
     REQUIRE(block.interfaceOutputs.at(0).name == "output0");
     REQUIRE(block.interfaceOutputs.at(2).name == "output2");
+    CHECK(Templates(block).empty());
+}
+
+TEST_CASE_METHOD(FlowgraphFixture,
+                 "Python templates run with the configured ports and sample axis",
+                 "[modules][python][block][templates]") {
+    Blocks::Python source;
+    source.inputCount = 0;
+    source.outputTensorSpecs = {{.shape = "[8, 2]", .axes = "[S, C]"}};
+    source.code = R"PY(def compute(ctx):
+    ctx.outputs[0][::2] = -2.0
+    ctx.outputs[0][1::2] = 4.0
+    ctx.output_attrs[0]["station"] = "demo")PY";
+    REQUIRE(flowgraph->blockCreate("source", source, {}, DeviceType::CPU, RuntimeType::PYTHON) == Result::SUCCESS);
+    if (viewBlock("source").state == Block::State::Errored && OptionalPythonRuntimeUnavailableForBlock()) {
+        SKIP("Optional Python runtime is unavailable.");
+    }
+    const auto generators = Templates(viewBlock("source"));
+    REQUIRE(generators.size() == 1);
+    REQUIRE(Parser::Get<std::string>(generators.front(), "label") == "Tone Generator");
+
+    Blocks::Python config;
+    config.outputTensorSpecs = source.outputTensorSpecs;
+    TensorMap inputs;
+    inputs["input0"].requested("source", "output0");
+    REQUIRE(flowgraph->blockCreate("script", config, inputs, DeviceType::CPU, RuntimeType::PYTHON) == Result::SUCCESS);
+    const auto templates = Templates(viewBlock("script"));
+    REQUIRE(templates.size() == 6);
+    const auto run = [&]<typename T>(const std::string& label, T first, T second) {
+        CAPTURE(label);
+        const auto entry = std::ranges::find_if(templates, [&](const auto& item) {
+            return Parser::Get<std::string>(item, "label") == label;
+        });
+        REQUIRE(entry != templates.end());
+        const auto code = Parser::Get<std::string>(*entry, "code");
+        bool recreated = false;
+        REQUIRE(flowgraph->blockReconfigure("script", {{"code", code}}, recreated) == Result::SUCCESS);
+        CHECK_FALSE(recreated);
+        REQUIRE(flowgraph->compute() == Result::SUCCESS);
+        const auto block = viewBlock("script");
+        REQUIRE(block.state == Block::State::Created);
+        REQUIRE(std::any_cast<Runtime::Context::Diagnostic>(block.metrics.front().value).healthy);
+        const auto& output = block.outputs.at("output0").tensor;
+        REQUIRE(output.dtype() == TypeToDataType<T>());
+        CHECK(output.at<T>(0, 0) == first);
+        CHECK(output.at<T>(1, 0) == second);
+    };
+    run("Gain", -4.0f, 8.0f);
+    run("Magnitude", 2.0f, 4.0f);
+    run("Moving Average", -2.0f, 1.0f);
+    run("Tone Generator", 1.0f, -1.0f);
+    run("Pass Attributes", -2.0f, 4.0f);
+    const auto output = viewBlock("script").outputs.at("output0").tensor;
+    CHECK(std::any_cast<std::string>(output.attribute("station")) == "demo");
+    REQUIRE(flowgraph->environment().set("station", {{"gain", 3.0}}) == Result::SUCCESS);
+    run("Environment", -6.0f, 12.0f);
+    Parser::Map status;
+    REQUIRE(flowgraph->environment().get("status", status) == Result::SUCCESS);
+    CHECK(Parser::Get<F64>(status, "peak") == 12.0);
+
+    const auto tone = Parser::Get<std::string>(generators.front(), "code");
+    REQUIRE(flowgraph->blockReconfigure("source", {{"code", tone}}) == Result::SUCCESS);
+    REQUIRE(flowgraph->compute() == Result::SUCCESS);
+    const auto generated = viewBlock("source").outputs.at("output0").tensor;
+    CHECK(generated.at<F32>(0, 0) == 1.0f);
+    CHECK(generated.at<F32>(1, 0) == -1.0f);
+
+    source.outputTensorSpecs.front().dtype = "I16";
+    source.code = R"PY(def compute(ctx):
+    ctx.outputs[0][::2] = -32768
+    ctx.outputs[0][1::2] = -1)PY";
+    Parser::Map integerSource;
+    REQUIRE(source.serialize(integerSource) == Result::SUCCESS);
+    REQUIRE(flowgraph->blockReconfigure("source", integerSource) == Result::SUCCESS);
+    run("Magnitude", 32768.0f, 1.0f);
+
+    Parser::Map integerOutput;
+    REQUIRE(Parser::Serialize(integerOutput, "outputTensorSpecs", source.outputTensorSpecs) == Result::SUCCESS);
+    REQUIRE(flowgraph->blockReconfigure("script", integerOutput) == Result::SUCCESS);
+    REQUIRE(flowgraph->environment().set("station", {{"gain", 1.0}}) == Result::SUCCESS);
+    run("Environment", I16{-32768}, I16{-1});
+    REQUIRE(flowgraph->environment().get("status", status) == Result::SUCCESS);
+    CHECK(Parser::Get<F64>(status, "peak") == 32768.0);
 }
 
 TEST_CASE_METHOD(FlowgraphFixture,
@@ -517,6 +607,8 @@ TEST_CASE_METHOD(FlowgraphFixture,
         REQUIRE(diagnostic.status == "Source error.");
         REQUIRE_FALSE(diagnostic.console.empty());
         if (fileSyntaxError) {
+            CHECK(diagnostic.line == 1);
+            CHECK(diagnostic.column == 13);
             REQUIRE(std::any_of(diagnostic.console.begin(), diagnostic.console.end(), [](const auto& line) {
                 return line.find("bad.py") != std::string::npos;
             }));
@@ -533,6 +625,10 @@ TEST_CASE_METHOD(FlowgraphFixture,
     }) == Result::SUCCESS);
     REQUIRE(flowgraph->compute() == Result::SUCCESS);
     REQUIRE(viewBlock("python_unavailable").outputs.at("output0").tensor.at<F32>(0) == 7.0f);
+    const auto recovered = std::any_cast<Runtime::Context::Diagnostic>(viewBlock("python_unavailable").metrics.front().value);
+    CHECK(recovered.healthy);
+    CHECK_FALSE(recovered.line);
+    CHECK_FALSE(recovered.column);
     REQUIRE(flowgraph->blockDestroy("python_unavailable", false) == Result::SUCCESS);
 }
 

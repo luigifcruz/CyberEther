@@ -12,6 +12,7 @@
 #include "jetstream/block_interface.hh"
 #include "jetstream/module_surface.hh"
 #include "jetstream/registry.hh"
+#include "jetstream/runtime_context.hh"
 
 namespace Jetstream {
 
@@ -119,6 +120,7 @@ struct JETSTREAM_API Block::Impl {
                                 const std::string& moduleKey,
                                 const std::string& blockKey);
     std::shared_ptr<Module> moduleHandle(const std::string& name);
+    Runtime::Context::Diagnostic moduleDiagnostic(const std::string& name) const;
 
     template<typename T>
     std::optional<T> moduleReadout(const std::string& module, const std::string& key) {
@@ -181,6 +183,7 @@ struct JETSTREAM_API Block::Impl {
     };
     std::unordered_map<std::string, ModuleEntry> _modules;
     std::vector<std::string> _moduleOrder;
+    std::unordered_map<std::string, Runtime::Context::Diagnostic> _failedModuleDiagnostics;
 
     // Configuration
 

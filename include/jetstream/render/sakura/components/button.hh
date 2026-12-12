@@ -34,6 +34,7 @@ struct Button : public Component {
         std::string hoveredTextColorKey;
         F32 textScale = 1.0f;
         F32 rounding = 8.0f;
+        F32 backgroundInset = 0.0f;
         Extent2D<F32> padding = {12.0f, 5.0f};
         F32 textAlign = 0.5f;
         Callback<void()> onClick;

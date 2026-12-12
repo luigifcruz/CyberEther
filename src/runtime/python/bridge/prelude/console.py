@@ -103,6 +103,21 @@ def _jetstream_format_exception(exc_type, exc_value, exc_traceback):
     ).rstrip("\n")
 
 
+def _jetstream_exception_location(exc_value, exc_traceback):
+    filename = globals().get("_jetstream_source_filename")
+    if not filename:
+        return 0, 0
+    if isinstance(exc_value, SyntaxError) and exc_value.filename == filename:
+        return exc_value.lineno or 0, exc_value.offset or 0
+    line = 0
+    while exc_traceback is not None:
+        frame = exc_traceback.tb_frame
+        if frame.f_globals is globals() and frame.f_code.co_filename == filename:
+            line = exc_traceback.tb_lineno
+        exc_traceback = exc_traceback.tb_next
+    return line, 0
+
+
 def _jetstream_install_thread_excepthook():
     previous = getattr(_jetstream_threading, "excepthook", None)
     if previous is None or getattr(previous, "_jetstream_console_excepthook", False):

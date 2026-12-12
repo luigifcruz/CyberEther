@@ -93,7 +93,7 @@ struct HealthFixtureBlock : Block::Impl, DynamicConfig<HealthFixtureConfig> {
         JST_CHECK(defineInterfaceConfig("code", "Code", "Long code field.", {{"type", "text"}}));
         const Parser::Map format = {{"type", "python-diagnostic"}, {"visibility", "internal"}};
         return defineInterfaceMetric("health", "Health", "Console output.", format, []() -> std::any {
-            return Runtime::Context::Diagnostic{false, "stalled", {"first line", "last line"}};
+            return Runtime::Context::Diagnostic{false, "stalled", {"first line", "last line"}, 2, 7};
         });
     }
 };
@@ -1177,11 +1177,15 @@ TEST_CASE("Block inspection can omit only the config", "[agent][tools][inspect]"
         CHECK(health["metrics"][0]["value"]["healthy"] == false);
         CHECK(health["metrics"][0]["value"]["status"] == "stalled");
         CHECK(health["metrics"][0]["value"]["console"] == nlohmann::json::array({"first line", "last line"}));
+        CHECK(health["metrics"][0]["value"]["line"] == 2);
+        CHECK(health["metrics"][0]["value"]["column"] == 7);
 
         const auto python = nlohmann::json::parse(
             ExecuteTool(graph, "inspect_block", InspectBlockArgs("python", false).dump()).content);
         CHECK(python["metrics"][0]["name"] == "pythonDiagnostic");
         CHECK(python["metrics"][0]["value"].contains("console"));
+        CHECK_FALSE(python["metrics"][0]["value"].contains("line"));
+        CHECK_FALSE(python["metrics"][0]["value"].contains("column"));
 
         const auto broken = nlohmann::json::parse(
             ExecuteTool(graph, "inspect_block", InspectBlockArgs("broken", false).dump()).content);

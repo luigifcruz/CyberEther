@@ -1,5 +1,7 @@
 #include "config.hh"
 
+#include "jetstream/render/sakura/toast.hh"
+
 #include <algorithm>
 #include <optional>
 
@@ -67,20 +69,34 @@ std::vector<FlowgraphConfigFieldConfig> BuildFlowgraphConfigFields(
             .values = block.config,
         };
         const auto type = Parser::Get<std::string>(entry.format, "type");
-        if (type == "python" || type == "python-console") {
+        if (type == "python" || type == "python-console" || type == "samurai") {
+            const auto diagnosticType = type == "samurai" ? "samurai-diagnostic" : "python-diagnostic";
             for (const auto& metric : block.metrics) {
-                if (Parser::Get<std::string>(metric.format, "type") != "python-diagnostic" ||
+                if (Parser::Get<std::string>(metric.format, "type") != diagnosticType ||
                     Parser::Get<std::string>(metric.format, "visibility") != "internal") {
                     continue;
                 }
                 if (const auto* diagnostic = std::any_cast<Runtime::Context::Diagnostic>(&metric.value)) {
-                    field.status = diagnostic->status;
+                    field.status = Sakura::CleanUserMessage(diagnostic->status);
                     field.statusTone = diagnostic->healthy ? Sakura::StatusTone::Success
                                                           : Sakura::StatusTone::Error;
+                    if (!diagnostic->healthy && diagnostic->line.value_or(0) > 0) {
+                        const U64 line = *diagnostic->line;
+                        field.errorLine = line - 1;
+                        field.status = diagnostic->column.value_or(0) > 0
+                                           ? jst::fmt::format("Line {}:{}: {}", line, *diagnostic->column, field.status)
+                                           : jst::fmt::format("Line {}: {}", line, field.status);
+                    }
                     field.consoleOutput = diagnostic->console;
                     field.consoleVisible = !field.consoleOutput.empty();
                 }
                 break;
+            }
+            if (field.status.empty() && !block.diagnostic.empty()) {
+                field.status = "Not running.";
+                field.statusTone = Sakura::StatusTone::Error;
+                field.consoleOutput = {block.diagnostic};
+                field.consoleVisible = true;
             }
         } else if (type == "playback" || type == "recording" || type == "audio" || type == "squelch") {
             const std::string stateType = type + "-state";
@@ -94,13 +110,6 @@ std::vector<FlowgraphConfigFieldConfig> BuildFlowgraphConfigFields(
                 }
                 break;
             }
-        }
-        if ((type == "python" || type == "python-console" || type == "samurai") &&
-            field.status.empty() && !block.diagnostic.empty()) {
-            field.status = "Not running.";
-            field.statusTone = Sakura::StatusTone::Error;
-            field.consoleOutput = {block.diagnostic};
-            field.consoleVisible = true;
         }
         fields.push_back(std::move(field));
     }
