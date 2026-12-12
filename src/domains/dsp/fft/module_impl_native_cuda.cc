@@ -155,7 +155,7 @@ enum class LayoutMode : I32 {
     ScatterSpectrum = 4,
 };
 
-Result CheckCufft(const cufftResult status, const std::string_view operation) {
+Result CheckCufft(const cufftResult status, const std::string_view operation, const Result failure = Result::ERROR) {
     if (status == CUFFT_SUCCESS) {
         return Result::SUCCESS;
     }
@@ -163,7 +163,8 @@ Result CheckCufft(const cufftResult status, const std::string_view operation) {
     JST_ERROR("[MODULE_FFT_NATIVE_CUDA] {} failed: {}",
               operation,
               cufftGetErrorString(status));
-    return Result::ERROR;
+
+    return failure;
 }
 
 }  // namespace
@@ -430,24 +431,26 @@ Result FftImplNativeCuda::computeSubmit(const cudaStream_t& stream) {
         auto* inputData = reinterpret_cast<cufftComplex*>(
             const_cast<std::uint8_t*>(inputBase + input.offsetBytes()));
         auto* transformOutput = reinterpret_cast<cufftComplex*>(outputData);
-        return CheckCufft(cufftExecC2C(plan, inputData, transformOutput, direction), "cufftExecC2C");
+        return CheckCufft(cufftExecC2C(plan, inputData, transformOutput, direction),
+                          "cufftExecC2C",
+                          Result::DEVICE_ERROR);
     }
 
     if (useDirectR2C) {
         auto* inputData = reinterpret_cast<cufftReal*>(
             const_cast<std::uint8_t*>(inputBase + input.offsetBytes()));
-        return CheckCufft(cufftExecR2C(
-                              plan,
-                              inputData,
-                              reinterpret_cast<cufftComplex*>(outputData)),
-                          "cufftExecR2C");
+        return CheckCufft(cufftExecR2C(plan, inputData, reinterpret_cast<cufftComplex*>(outputData)),
+                          "cufftExecR2C",
+                          Result::DEVICE_ERROR);
     }
 
     if (useOutputC2C) {
         JST_CHECK(scheduleLayout(stream, inputBase, outputData, LayoutMode::Gather));
         const I32 direction = forward ? CUFFT_FORWARD : CUFFT_INVERSE;
         auto* transformData = reinterpret_cast<cufftComplex*>(outputData);
-        return CheckCufft(cufftExecC2C(plan, transformData, transformData, direction), "cufftExecC2C");
+        return CheckCufft(cufftExecC2C(plan, transformData, transformData, direction),
+                          "cufftExecC2C",
+                          Result::DEVICE_ERROR);
     }
 
     if (useDirectR2R) {
@@ -462,12 +465,16 @@ Result FftImplNativeCuda::computeSubmit(const cudaStream_t& stream) {
             JST_CHECK(scheduleLayout(stream, inputData, spectrumData, LayoutMode::UnpackReal));
             return CheckCufft(cufftExecC2R(plan,
                                            reinterpret_cast<cufftComplex*>(spectrumData),
-                                           reinterpret_cast<cufftReal*>(outputData)), "cufftExecC2R");
+                                           reinterpret_cast<cufftReal*>(outputData)),
+                              "cufftExecC2R",
+                              Result::DEVICE_ERROR);
         }
 
         JST_CHECK(CheckCufft(cufftExecR2C(plan,
                                           reinterpret_cast<cufftReal*>(inputData),
-                                          reinterpret_cast<cufftComplex*>(spectrumData)), "cufftExecR2C"));
+                                          reinterpret_cast<cufftComplex*>(spectrumData)),
+                             "cufftExecR2C",
+                             Result::DEVICE_ERROR));
         return scheduleLayout(stream, spectrumData, outputData, LayoutMode::PackReal);
     }
 
@@ -482,10 +489,9 @@ Result FftImplNativeCuda::computeSubmit(const cudaStream_t& stream) {
     if (transformType == TransformType::C2C) {
         const I32 direction = forward ? CUFFT_FORWARD : CUFFT_INVERSE;
         auto* transformData = reinterpret_cast<cufftComplex*>(stagingData);
-        JST_CHECK(CheckCufft(cufftExecC2C(plan,
-                                          transformData,
-                                          transformData,
-                                          direction), "cufftExecC2C"));
+        JST_CHECK(CheckCufft(cufftExecC2C(plan, transformData, transformData, direction),
+                             "cufftExecC2C",
+                             Result::DEVICE_ERROR));
         return scheduleLayout(stream, stagingData, outputData, LayoutMode::Scatter);
     }
 
@@ -499,13 +505,17 @@ Result FftImplNativeCuda::computeSubmit(const cudaStream_t& stream) {
         JST_CHECK(scheduleLayout(stream, stagingData, spectrumData, LayoutMode::UnpackReal));
         JST_CHECK(CheckCufft(cufftExecC2R(plan,
                                           reinterpret_cast<cufftComplex*>(spectrumData),
-                                          reinterpret_cast<cufftReal*>(stagingData)), "cufftExecC2R"));
+                                          reinterpret_cast<cufftReal*>(stagingData)),
+                             "cufftExecC2R",
+                             Result::DEVICE_ERROR));
         return scheduleLayout(stream, stagingData, outputData, LayoutMode::Scatter);
     }
 
     JST_CHECK(CheckCufft(cufftExecR2C(plan,
                                       reinterpret_cast<cufftReal*>(stagingData),
-                                      reinterpret_cast<cufftComplex*>(spectrumData)), "cufftExecR2C"));
+                                      reinterpret_cast<cufftComplex*>(spectrumData)),
+                         "cufftExecR2C",
+                         Result::DEVICE_ERROR));
 
     if (transformType == TransformType::R2C) {
         return scheduleLayout(stream,

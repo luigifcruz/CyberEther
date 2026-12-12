@@ -139,7 +139,7 @@ Result Runtime::compute(const std::vector<std::string>& modules,
         failedModules.clear();
     }
 
-    return result;
+    return result == Result::DEVICE_ERROR ? Result::ERROR : result;
 }
 
 Runtime::Impl::Execution Runtime::Impl::Sequence::next(U64& index) {

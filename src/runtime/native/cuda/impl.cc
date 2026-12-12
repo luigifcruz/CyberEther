@@ -270,7 +270,7 @@ Result NativeCudaRuntime::compute(const std::vector<std::string>& modules,
         JST_ERROR("[RUNTIME_IMPL_NATIVE_CUDA] Runtime execution failed: {}", err);
     });
 
-    if (moduleResult != Result::SUCCESS) {
+    if (moduleResult == Result::DEVICE_ERROR) {
         return moduleResult;
     }
 
@@ -294,7 +294,7 @@ Result NativeCudaRuntime::compute(const std::vector<std::string>& modules,
         execution.record(elapsedMs, skippedModules.contains(name));
     }
 
-    return Result::SUCCESS;
+    return moduleResult;
 }
 
 std::shared_ptr<Runtime::Impl> NativeCudaRuntimeFactory() {

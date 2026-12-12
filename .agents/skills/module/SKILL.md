@@ -245,7 +245,7 @@ Prefer a **compute plan** when kernel dispatches describe the whole frame. Do no
 - Build specs in `create()` and create kernels in `computeInitialize()`. In `void computePlan(Samurai::Plan& plan) const`, describe this frame's kernels, grids, bindings and scalars in order. **Planning is side-effect free:** the runtime can inspect several plans before submitting any of them.
 - `plan.dispatch(name, grid, {&input, &output}, scalars)` copies the scalar value or trivially copyable struct. Pass it directly, without `&` or `sizeof`, or omit it when there are no scalars. The plan keeps tensor pointers, so use member tensors whose storage and layouts stay valid through submission.
 - Put `plan.barrier()` between passes when the next pass needs results from other workgroups. It keeps the launches separate without waiting on the host. See `CheckTransform` in `tests/core/samurai/fusion.cc`.
-- Advance local state in `void computeCommit() override`. The runtime commits each nonempty plan once after the whole segment succeeds on the GPU, including fully fused modules. Skipped or stalled modules do not commit. In `tests/core/samurai/fusion.cc`, `CheckTransform` checks that `PlannedStage` increments its counter once for two passes.
+- Advance local state in `void computeCommit() override`. After successful GPU completion the runtime commits each completed nonempty plan once, including fully fused modules, even if a later module rejected the frame. Failed, skipped, and stalled modules do not commit. In `tests/core/samurai/fusion.cc`, `CheckTransform` checks that `PlannedStage` increments its counter once for two passes.
 - **An empty plan selects `computeSubmit(const Handle& handle)`.** Use it for ordered copies, host effects such as publishing control attributes needed later in the same frame, or work that can return `SKIP`, `YIELD` or `TIMEOUT`. Decide before the first dispatch: a nonempty plan replaces `computeSubmit` even with `JETSTREAM_SAMURAI_FUSION=0`. For a plan-only port the inherited submit hook returns `SUCCESS` without doing work.
 
 Below is `src/domains/core/multiply/module_impl_samurai.cc` with `validate()` omitted. In the same domain, `arithmetic` selects one of two kernels and `samurai` passes a dynamic list of buffer pointers.
@@ -532,7 +532,8 @@ The tag uses the type the code registers, not the folder it happens to sit in. W
   - `SUCCESS`: a new frame;
   - `SKIP`: nothing to emit this cycle;
   - `YIELD`/`TIMEOUT`: not ready;
-  - `ERROR`: failure.
+  - `ERROR`: module failure, including host validation and library setup errors;
+  - `DEVICE_ERROR`: GPU submission or execution failed. Propagate `scheduleKernel()` results with `JST_CHECK` or return them directly. Native CUDA modules return `DEVICE_ERROR` when a direct library execution call such as `cufftExecC2C` fails.
 
   Never block on external timing. Sources read on a background thread into a ring buffer.
 - **`reconfigure()`** applies cheap edits in place and returns `SUCCESS`, or returns `Result::RECREATE`. When in doubt, recreate.

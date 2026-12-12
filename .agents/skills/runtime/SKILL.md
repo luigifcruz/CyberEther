@@ -80,7 +80,7 @@ Every runtime's `compute()` shares the same per-module logic:
    - `YIELD`/`TIMEOUT` go into `stalledModules`;
    - `SKIP` goes into `skippedModules`, after the module is counted as executed;
    - `SUCCESS`/`RELOAD` count as progress;
-   - anything else goes into `failedModules` and is returned.
+   - anything else goes into `failedModules` and is returned. `Runtime::compute()` translates `DEVICE_ERROR` to `ERROR` for the scheduler.
 
 Synchronous runtimes measure wall-clock time around `computeSubmit()` and call `module->recordCycle(...)` right away. There is no device wait.
 
@@ -93,10 +93,12 @@ Use the provider-neutral helpers in `Runtime::Impl`. A runtime segment is one ca
 1. **Collect in order.** Construct `Sequence sequence{modulesMap, targetNames, skippedModules, stalledModules}` once per segment. After the eligibility checks, `auto execution = sequence.next(index)` asks consecutive eligible contexts for `preparePlan()`. A missing, skipped, stalled or repeated module, a blocked input, or a null or empty plan ends the run.
 2. **Prepare before timing.** `Sequence` flattens the plans into `Runtime::Context::Plan::Step` entries. It passes the remaining span to the first step's `plan->prepare(steps)`, which returns the number of consecutive steps consumed by one launch (at least one). `next` advances `index` over fully covered partners. A partially covered module keeps its remaining dispatches for its own execution.
 3. **Submit once.** `execution.submit(context, handle)` calls `submitPlan(handle)` for a nonempty plan or `computeSubmit(handle)` otherwise. Keep the `Execution` with its timing markers. On a submission error, `execution.fail(failedModules)` marks the owner and its partners.
-4. **Wait, then commit.** Wait once after all submissions and check for errors. A submission or device failure prevents commits for the entire segment. On success, call `execution.commit()` for each completed execution. It calls `computeCommit()` once per nonempty plan, including fully covered partners. Imperative, skipped and stalled modules do not commit.
+4. **Wait, then commit.** Wait once for submitted work and check for errors. A GPU submission or execution failure prevents commits and timing updates for the entire segment. If a module rejects a frame, stop submitting modules, finish the earlier GPU work, then commit and time it before returning the module error. Call `execution.commit()` for each completed execution. It calls `computeCommit()` once per nonempty plan, including fully covered partners. Imperative, failed, skipped, and stalled modules do not commit.
 5. **Record once.** Call `execution.record(elapsedMs, skippedModules.contains(name))`. The first module owns the shared GPU time. Fully covered partners record an included cycle with zero additional time. A partially covered partner owns the time for its remaining launches. Each module counts the cycle once.
 
 Time each execution with CUDA events, Vulkan timestamp queries, or `GPUStartTime()`/`GPUEndTime()` on its Metal command buffer. Vulkan drains a pending prior submission before reuse. Metal waits on the last committed buffer and checks every committed buffer.
+
+GPU submit hooks propagate `Result::DEVICE_ERROR` for failed launches and library execution calls, even when the stream can still synchronize. The CUDA context returns it for `cuLaunchKernel` failures. Native modules return it for failures such as `cufftExecC2C`. Host validation and library setup failures return `Result::ERROR`.
 
 ### Context
 
@@ -220,7 +222,7 @@ Set `JETSTREAM_SAMURAI_FUSION=0` before creating contexts to run the same plans 
 
 - [ ] `Runtime::Impl` subclass with `create`, `destroy`, `compute`, a factory, and the switch in `runtime.cc`.
 - [ ] `compute` follows the shared per-module logic. Synchronous runtimes time each call.
-- [ ] GPU runtimes use `Sequence` and `Execution`, time each submission, wait once and commit plans only after the segment succeeds. Fused partners count once.
+- [ ] GPU runtimes use `Sequence` and `Execution`, wait once and commit and time completed work after GPU success, even on a later module error. Fused partners count once.
 - [ ] GPU submit hooks use typed handles. The kernel registry errors on unknown names.
 - [ ] No cast to another runtime's context. Providers are `<Provider>RuntimeContext<D>` over the native context.
 - [ ] Tags, locals and members match the siblings.

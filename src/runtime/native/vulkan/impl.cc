@@ -355,9 +355,8 @@ Result NativeVulkanRuntime::compute(const std::vector<std::string>& modules,
         if (!modulesMap.contains(name)) {
             failedModules.insert(name);
             JST_ERROR("[RUNTIME_IMPL_NATIVE_VULKAN] Context for module '{}' not found.", name);
-            vkEndCommandBuffer(commandBuffer);
-            resetPendingTouchedContexts();
-            return Result::ERROR;
+            moduleResult = Result::ERROR;
+            break;
         }
 
         const auto& module = modulesMap.at(name);
@@ -412,6 +411,11 @@ Result NativeVulkanRuntime::compute(const std::vector<std::string>& modules,
         }
     }
 
+    if (moduleResult == Result::DEVICE_ERROR) {
+        resetPendingTouchedContexts();
+        return moduleResult;
+    }
+
     // Ensure GPU compute and transfer writes are visible to subsequent host reads / transfers.
     VkMemoryBarrier hostBarrier{};
     hostBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
@@ -462,10 +466,6 @@ Result NativeVulkanRuntime::compute(const std::vector<std::string>& modules,
 
     resetPendingTouchedContexts();
 
-    if (moduleResult != Result::SUCCESS) {
-        return moduleResult;
-    }
-
     // Commit completed plans.
 
     for (const auto& entry : executedModules) {
@@ -501,7 +501,7 @@ Result NativeVulkanRuntime::compute(const std::vector<std::string>& modules,
         execution.record(elapsedMs, skippedModules.contains(name));
     }
 
-    return Result::SUCCESS;
+    return moduleResult;
 }
 
 std::shared_ptr<Runtime::Impl> NativeVulkanRuntimeFactory() {

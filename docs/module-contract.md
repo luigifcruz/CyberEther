@@ -126,7 +126,7 @@ void computePlan(Samurai::Plan& plan) const override {
 
 - **Planning is side-effect free.** The runtime can inspect several consecutive plans before launching any work. Use member tensors whose storage and layouts stay valid through submission. Scalar structs are copied when `dispatch()` is called. Use `plan.barrier()` between phases that require a grid-wide synchronization point.
 - **An empty plan selects `computeSubmit(handle)`.** Use this path for ordered copies, host side effects, control attributes needed by later modules, or work that can return `SKIP`, `YIELD` or `TIMEOUT`. It runs in order, once, and ends the current run of plans. A nonempty plan replaces the submit hook, including when fusion is disabled.
-- **The runtime calls `computeCommit()` once per nonempty plan after the segment completes successfully on the GPU.** For example, a module can plan a write at its current history index and advance that index in `computeCommit()`. Skipped or stalled modules don't commit. A submission failure prevents commits for the whole segment. Release kernels in `computeDeinitialize()` as usual.
+- **The runtime calls `computeCommit()` once per completed nonempty plan after the GPU finishes successfully.** For example, a module can write at its current history index and advance that index in `computeCommit()`. If a later module rejects the frame, the runtime still commits and times earlier completed work before returning the error. Failed, skipped, and stalled modules don't commit. A GPU submission or execution failure prevents both commits and timing updates for the whole segment. Release kernels in `computeDeinitialize()` as usual.
 
 ### Automatic Samurai fusion
 
@@ -150,6 +150,9 @@ Use `Samurai::GetFusionStats()` to read process-wide totals for launches, indepe
 | `YIELD` | Not ready yet. Inputs stay unread, dependent modules wait, and the scheduler retries on a later cycle while the rest of the graph continues. |
 | `TIMEOUT` | Equivalent to `YIELD`. Sources return `TIMEOUT` from `hasPendingCompute()` when no full batch is ready. |
 | `ERROR` | Runtime failure. Marks the owning block **Errored** (with the last log line as diagnostic) and recreates downstream blocks as **Incomplete**, while unrelated branches keep running. |
+| `DEVICE_ERROR` | GPU submission or execution failed. The runtime suppresses commits and timing updates for this segment and reports `ERROR` to the scheduler. |
+
+Propagate `scheduleKernel()` results with `JST_CHECK` or return them directly. A CUDA launch can fail even when the stream later synchronizes successfully. Native CUDA modules that call a GPU library directly must return `Result::DEVICE_ERROR` when an execution call such as `cufftExecC2C` fails. Use `Result::ERROR` for host validation and library setup failures such as `cufftSetStream`.
 
 ### Four Rules of the Scheduler
 

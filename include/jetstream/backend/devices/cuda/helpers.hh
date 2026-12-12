@@ -17,16 +17,20 @@
 
 #include "jetstream/types.hh"
 
-#ifndef JST_CUDA_CHECK
-#define JST_CUDA_CHECK(x, callback) { \
+#ifndef JST_CUDA_CHECK_RESULT
+#define JST_CUDA_CHECK_RESULT(x, failure, callback) { \
     CUresult val = static_cast<CUresult>((x)); \
     if (val != CUDA_SUCCESS) { \
         const char* err = nullptr; \
         cuGetErrorString(val, &err); \
         callback(); \
-        return Result::ERROR; \
+        return (failure); \
     } \
 }
+#endif  // JST_CUDA_CHECK_RESULT
+
+#ifndef JST_CUDA_CHECK
+#define JST_CUDA_CHECK(x, callback) JST_CUDA_CHECK_RESULT((x), Result::ERROR, (callback))
 #endif  // JST_CUDA_CHECK
 
 #ifndef JST_CUDA_CHECK_THROW

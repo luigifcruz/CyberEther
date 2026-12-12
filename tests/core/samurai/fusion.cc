@@ -252,7 +252,7 @@ struct FusionStage : Module::Impl, DynamicConfig<FusionConfig>, SamuraiRuntimeCo
                 U64 offset;
                 U32 bias;
             } scalars{offset, bias};
-            plan.dispatch("consume", {kGroups, 1, 1}, {&input, &output}, scalars);
+            plan.dispatch("consume", {groups, 1, 1}, {&input, &output}, scalars);
             return;
         }
         plan.dispatch("produce", {groups, 1, 1}, {invalid ? &missing : &output}, bias);
@@ -457,15 +457,19 @@ void CheckExecution() {
 
             first->invalid = false;
             second->outcome = Result::ERROR;
+            const auto producerCycles = producer->timing().cycles;
+            const auto consumerCycles = consumer->timing().cycles;
             REQUIRE(runtime.compute({"producer", "consumer", "final"}, skipped, stalled, failed) == Result::ERROR);
             CHECK(failed == std::unordered_set<std::string>{"consumer"});
-            CHECK(first->calls == completed);
+            CHECK(first->calls == completed + 1);
+            CHECK(producer->timing().cycles == producerCycles + 1);
+            CHECK(consumer->timing().cycles == consumerCycles);
             CHECK(second->submissions == 1);
             CHECK(third->calls == 1);
 
             second->outcome = Result::SKIP;
             REQUIRE(runtime.compute({"producer", "consumer"}, skipped, stalled, failed) == Result::SUCCESS);
-            CHECK(first->calls == completed + 1);
+            CHECK(first->calls == completed + 2);
             CHECK(second->submissions == 2);
             CHECK(skipped.contains("consumer"));
             CHECK(second->calls == 4);
@@ -486,6 +490,55 @@ void CheckExecution() {
             CHECK(third->calls == 2);
             for (U64 i = 0; i < kCount; ++i) {
                 CHECK(third->hostOutput.template at<U32>(i) == i + first->bias + second->bias + third->bias);
+            }
+
+            third->outcome = Result::ERROR;
+            ++first->bias;
+            const auto included = consumer->timing().includedCycles;
+            REQUIRE(runtime.compute({"producer", "consumer", "final"}, skipped, stalled, failed) == Result::ERROR);
+            CHECK(failed == std::unordered_set<std::string>{"final"});
+            CHECK(first->calls == completed + 4);
+            CHECK(second->calls == 6);
+            CHECK(third->calls == 2);
+            CHECK(consumer->timing().includedCycles == included + (enabled ? 1 : 0));
+            CHECK(consumer->timing().cycles == consumerCycles + 2);
+            CHECK(finalStage->timing().cycles == 2);
+            CHECK(second->hostOutput.template at<U32>(0) == first->bias + second->bias);
+
+            const auto checkDeviceFailure = [&] {
+                CAPTURE(third->outcome, third->groups);
+                const auto cycles = producer->timing().cycles;
+                const auto partnerCycles = consumer->timing().cycles;
+                const auto finalCycles = finalStage->timing().cycles;
+                const auto calls = first->calls;
+                const auto partnerCalls = second->calls;
+                const auto finalCalls = third->calls;
+                REQUIRE(runtime.compute({"producer", "consumer", "final"}, skipped, stalled, failed) == Result::ERROR);
+                CHECK(failed == std::unordered_set<std::string>{"final"});
+                CHECK(producer->timing().cycles == cycles);
+                CHECK(consumer->timing().cycles == partnerCycles);
+                CHECK(finalStage->timing().cycles == finalCycles);
+                CHECK(first->calls == calls);
+                CHECK(second->calls == partnerCalls);
+                CHECK(third->calls == finalCalls);
+
+                third->outcome = Result::SUCCESS;
+                third->groups = kGroups;
+                REQUIRE(runtime.compute({"producer", "consumer", "final"}, skipped, stalled, failed) == Result::SUCCESS);
+                CHECK(failed.empty());
+                CHECK(producer->timing().cycles == cycles + 1);
+                CHECK(consumer->timing().cycles == partnerCycles + 1);
+                CHECK(finalStage->timing().cycles == finalCycles + 1);
+                CHECK(first->calls == calls + 1);
+                CHECK(second->calls == partnerCalls + 1);
+                CHECK(third->calls == finalCalls + 1);
+            };
+
+            third->outcome = Result::DEVICE_ERROR;
+            checkDeviceFailure();
+            if constexpr (D == DeviceType::CUDA) {
+                third->groups = third->maxGridSize().x + 1;
+                checkDeviceFailure();
             }
 
             REQUIRE(runtime.destroy() == Result::SUCCESS);

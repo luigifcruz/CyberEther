@@ -264,14 +264,12 @@ Result NativeMetalRuntime::compute(const std::vector<std::string>& modules,
                           entry.name,
                           error ? error->localizedDescription()->utf8String() : "unknown error");
                 entry.execution.fail(failedModules);
-                if (moduleResult == Result::SUCCESS) {
-                    moduleResult = Result::ERROR;
-                }
+                moduleResult = Result::DEVICE_ERROR;
             }
         }
     }
 
-    if (moduleResult != Result::SUCCESS) {
+    if (moduleResult == Result::DEVICE_ERROR) {
         return moduleResult;
     }
 
@@ -291,7 +289,7 @@ Result NativeMetalRuntime::compute(const std::vector<std::string>& modules,
         entry.execution.record(elapsedMs, skippedModules.contains(entry.name));
     }
 
-    return Result::SUCCESS;
+    return moduleResult;
 }
 
 std::shared_ptr<Runtime::Impl> NativeMetalRuntimeFactory() {
