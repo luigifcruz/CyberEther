@@ -5,7 +5,6 @@
 #include <jetstream/tools/numeric.hh>
 
 #include <algorithm>
-#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -189,8 +188,6 @@ struct SignalViewImplSamurai : public SignalViewImpl,
                                public SamuraiRuntimeContext<D>,
                                public Scheduler::Context {
  public:
-    using Handle = typename SamuraiRuntimeContext<D>::Handle;
-
     Result validate() final;
     Result create() final;
 
@@ -198,7 +195,8 @@ struct SignalViewImplSamurai : public SignalViewImpl,
     Result presentCapture() override;
     Result presentSubmit() override;
     Result computeInitialize() override;
-    Result computeSubmit(const Handle& handle) override;
+    void computePlan(Samurai::Plan& plan) const override;
+    void computeCommit() override;
     Result computeDeinitialize() override;
 
     Buffer::Config renderStateBufferConfig() const override;
@@ -357,15 +355,14 @@ Result SignalViewImplSamurai<D>::computeInitialize() {
 }
 
 template<DeviceType D>
-Result SignalViewImplSamurai<D>::computeSubmit(const Handle& handle) {
+void SignalViewImplSamurai<D>::computePlan(Samurai::Plan& plan) const {
     if (numberOfElements == 0 || numberOfBatches == 0) {
-        return Result::SUCCESS;
+        return;
     }
 
     const U64 inputOffset = input.offset();
-    bool updateMaxHold = false;
     if (lineplotEnabled) {
-        updateMaxHold =
+        const bool updateMaxHold =
             maxHold && detail::LineplotMaxHoldReady(maxHoldWarmupBlocks, lineplotAveraging);
         const LineplotScalars scalars{
             inputOffset,
@@ -379,19 +376,38 @@ Result SignalViewImplSamurai<D>::computeSubmit(const Handle& handle) {
             lineplotAveragingInitialized ? 1u : 0u,
             (densityEnabled || amplitudeScale == "log") ? 1u : 0u,
         };
-        const Extent3D<U64> grid = {lineplotGridSize, 1, 1};
-        JST_CHECK(this->scheduleKernel(kLineplotKernelName, handle, grid,
-                                       {&input, &signalPoints, &lineplotAveragingBuffer, &maxHoldPoints},
-                                       &scalars, offsetof(LineplotScalars, linearAmplitude) + sizeof(U32)));
-        lineplotAveragingInitialized = true;
+        const Extent3D<U64> lineplotGrid = {lineplotGridSize, 1, 1};
+        plan.dispatch(kLineplotKernelName,
+                      lineplotGrid,
+                      {&input, &signalPoints, &lineplotAveragingBuffer, &maxHoldPoints},
+                      scalars);
     }
+
+    const auto copyHistory = [&](const Tensor& bins,
+                                 const WaterfallWritePlan& writePlan,
+                                 const U64 height,
+                                 const U64 gridSize) {
+        const HistoryCopyScalars scalars{
+            inputOffset,
+            numberOfElements,
+            inputElementStride,
+            inputBatchStride,
+            writePlan.rowCount,
+            height,
+            writePlan.sourceRow,
+            writePlan.destinationRow,
+        };
+        const Extent3D<U64> historyGrid = {gridSize, 1, 1};
+        plan.dispatch(kHistoryCopyKernelName, historyGrid, {&input, &bins}, scalars);
+    };
 
     if (waterfallEnabled) {
         const auto averagePlan = PlanWaterfallAveraging(waterfallAveragingCount,
-                                                        numberOfBatches, waterfallAveraging);
-        const auto plan = PlanWaterfallWrite(waterfallHistory.writeIndex,
-                                             averagePlan.rowCount,
-                                             waterfallHeight);
+                                                        numberOfBatches,
+                                                        waterfallAveraging);
+        const auto writePlan = PlanWaterfallWrite(waterfallHistory.writeIndex,
+                                                  averagePlan.rowCount,
+                                                  waterfallHeight);
         if (waterfallAveraging > 1) {
             const WaterfallAverageScalars scalars{
                 inputOffset,
@@ -400,7 +416,7 @@ Result SignalViewImplSamurai<D>::computeSubmit(const Handle& handle) {
                 inputElementStride,
                 inputBatchStride,
                 waterfallHeight,
-                plan.sourceRow,
+                writePlan.sourceRow,
                 waterfallHistory.writeIndex,
                 waterfallAveraging,
                 waterfallAveragingCount,
@@ -411,59 +427,46 @@ Result SignalViewImplSamurai<D>::computeSubmit(const Handle& handle) {
                 1,
                 1,
             };
-            JST_CHECK(this->scheduleKernel(kWaterfallAverageKernelName, handle, waterfallGrid,
-                                           {&input, &waterfallBins, &waterfallAveragingBuffer},
-                                           &scalars, sizeof(scalars)));
+            plan.dispatch(kWaterfallAverageKernelName,
+                          waterfallGrid,
+                          {&input, &waterfallBins, &waterfallAveragingBuffer},
+                          scalars);
         } else {
-            const HistoryCopyScalars scalars{
-                inputOffset,
-                numberOfElements,
-                inputElementStride,
-                inputBatchStride,
-                plan.rowCount,
-                waterfallHeight,
-                plan.sourceRow,
-                plan.destinationRow,
-            };
-            const Extent3D<U64> waterfallGrid = {waterfallGridSize, 1, 1};
-            JST_CHECK(this->scheduleKernel(kHistoryCopyKernelName, handle, waterfallGrid,
-                                           {&input, &waterfallBins},
-                                           &scalars, sizeof(scalars)));
+            copyHistory(waterfallBins, writePlan, waterfallHeight, waterfallGridSize);
         }
+    }
+
+    if (densityEnabled) {
+        const U64 height = detail::kDensityHistoryRows;
+        const auto writePlan = PlanWaterfallWrite(densityHistory.writeIndex, numberOfBatches, height);
+        copyHistory(densityBins, writePlan, height, densityGridSize);
+    }
+}
+
+template<DeviceType D>
+void SignalViewImplSamurai<D>::computeCommit() {
+    if (lineplotEnabled) {
+        lineplotAveragingInitialized = true;
+        updateSignalPointsFlag = true;
+        if (maxHold && detail::LineplotMaxHoldReady(maxHoldWarmupBlocks, lineplotAveraging)) {
+            updateHoldPointsFlag = true;
+        }
+        if (maxHold && maxHoldWarmupBlocks < lineplotAveraging) {
+            ++maxHoldWarmupBlocks;
+        }
+    }
+
+    if (waterfallEnabled) {
+        const auto averagePlan = PlanWaterfallAveraging(waterfallAveragingCount,
+                                                        numberOfBatches,
+                                                        waterfallAveraging);
         waterfallAveragingCount = averagePlan.pendingRows;
         waterfallHistory.advance(averagePlan.rowCount, waterfallHeight);
     }
 
     if (densityEnabled) {
-        const U64 height = detail::kDensityHistoryRows;
-        const auto plan = PlanWaterfallWrite(densityHistory.writeIndex, numberOfBatches, height);
-        const HistoryCopyScalars scalars{
-            inputOffset,
-            numberOfElements,
-            inputElementStride,
-            inputBatchStride,
-            plan.rowCount,
-            height,
-            plan.sourceRow,
-            plan.destinationRow,
-        };
-        const Extent3D<U64> densityGrid = {densityGridSize, 1, 1};
-        JST_CHECK(this->scheduleKernel(kHistoryCopyKernelName, handle, densityGrid,
-                                       {&input, &densityBins},
-                                       &scalars, sizeof(scalars)));
-        densityHistory.advance(numberOfBatches, height);
+        densityHistory.advance(numberOfBatches, detail::kDensityHistoryRows);
     }
-
-    if (lineplotEnabled && maxHold && maxHoldWarmupBlocks < lineplotAveraging) {
-        ++maxHoldWarmupBlocks;
-    }
-
-    if (lineplotEnabled) {
-        updateSignalPointsFlag = true;
-        if (updateMaxHold) { updateHoldPointsFlag = true; }
-    }
-
-    return Result::SUCCESS;
 }
 
 template<DeviceType D>
