@@ -354,39 +354,65 @@ TEST_CASE("Rational Resampler - Chains before sample rate is published",
 
 TEST_CASE("Rational Resampler - Preserves metadata and validates edits without changing state",
           "[modules][rational_resampler][metadata][reconfigure]") {
-    Tensor input;
-    REQUIRE(input.create(DeviceType::CPU, DataType::F32, {125}) == Result::SUCCESS);
-    REQUIRE(input.setAttribute("sampleAxis", Index{0}) == Result::SUCCESS);
-    REQUIRE(input.setAttribute("sampleRate", F32{250000}) == Result::SUCCESS);
-    REQUIRE(input.setAttribute("frequency", F32{100000000}) == Result::SUCCESS);
-    std::fill_n(input.data<F32>(), input.size(), 1.0f);
+    constexpr F32 kSampleRate = 250000.0f;
+    constexpr F32 kOutputRate = 48000.0f;
+    constexpr F32 kFrequency = 100000000.0f;
     Modules::RationalResampler config;
     config.interpolation = 24;
     config.decimation = 125;
-    TestContext ctx("rational_resampler", DeviceType::CPU, RuntimeType::NATIVE, "generic");
-    ctx.setConfig(config);
-    ctx.setInput("buffer", input);
-    REQUIRE(ctx.start() == Result::SUCCESS);
-    REQUIRE(ctx.compute() == Result::SUCCESS);
-    const auto& output = ctx.output("buffer");
-    REQUIRE(output.shape() == Shape{24});
-    REQUIRE(std::any_cast<F32>(output.attribute("sampleRate")) == 48000.0f);
-    REQUIRE(std::any_cast<F32>(output.attribute("frequency")) == 100000000.0f);
-    REQUIRE(input.setAttribute("sampleRate", F32{500000}) == Result::SUCCESS);
-    REQUIRE(ctx.compute() == Result::SUCCESS);
-    REQUIRE(std::any_cast<F32>(output.attribute("sampleRate")) == 96000.0f);
-    auto changed = config;
-    changed.interpolation = 3;
-    changed.decimation = 2;
-    REQUIRE(ctx.reconfigure(changed, true) == Result::SUCCESS);
-    REQUIRE(ctx.compute() == Result::SUCCESS);
-    REQUIRE(ctx.output("buffer").shape() == Shape{24});
-    REQUIRE(ctx.reconfigure(changed) == Result::RECREATE);
-    changed.decimation = 0;
-    REQUIRE(ctx.reconfigure(changed, true) == Result::ERROR);
-    REQUIRE(ctx.compute() == Result::SUCCESS);
-    REQUIRE(ctx.output("buffer").shape() == Shape{24});
-    REQUIRE(ctx.stop() == Result::SUCCESS);
+    TypedTensor<F32> samples(DeviceType::CPU, {config.decimation});
+    std::fill_n(samples.data(), samples.size(), 1.0f);
+
+    const auto implementations = Registry::ListAvailableModules("rational_resampler");
+    REQUIRE(!implementations.empty());
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            Tensor input;
+            const Buffer::Config shared{.residency = Residency::Shared};
+            REQUIRE(input.create(impl.device, DataType::F32, samples.shape(), shared) == Result::SUCCESS);
+            REQUIRE(input.copyFrom(samples) == Result::SUCCESS);
+            REQUIRE(input.setAttribute("sampleAxis", Index{0}) == Result::SUCCESS);
+            REQUIRE(input.setAttribute("sampleRate", kSampleRate) == Result::SUCCESS);
+            REQUIRE(input.setAttribute("frequency", kFrequency) == Result::SUCCESS);
+
+            TestContext ctx("rational_resampler", impl.device, impl.runtime, impl.provider);
+            ctx.setConfig(config);
+            ctx.setInput("buffer", input);
+            REQUIRE(ctx.start() == Result::SUCCESS);
+            REQUIRE(ctx.compute() == Result::SUCCESS);
+            const auto& output = ctx.output("buffer");
+            REQUIRE(output.shape() == Shape{config.interpolation});
+            REQUIRE(std::any_cast<F32>(output.attribute("sampleRate")) == kOutputRate);
+            REQUIRE(std::any_cast<F32>(output.attribute("frequency")) == kFrequency);
+
+            REQUIRE(input.setAttribute("sampleRate", 2 * kSampleRate) == Result::SUCCESS);
+            REQUIRE(ctx.compute() == Result::SUCCESS);
+            REQUIRE(std::any_cast<F32>(output.attribute("sampleRate")) == 2 * kOutputRate);
+            REQUIRE(input.removeAttribute("sampleRate") == Result::SUCCESS);
+            REQUIRE(ctx.compute() == Result::SUCCESS);
+            REQUIRE_FALSE(output.hasAttribute("sampleRate"));
+            REQUIRE(input.setAttribute("sampleRate", F32{0}) == Result::SUCCESS);
+            REQUIRE(ctx.compute() == Result::ERROR);
+            REQUIRE(input.setAttribute("sampleRate", kSampleRate) == Result::SUCCESS);
+            REQUIRE(ctx.compute() == Result::SUCCESS);
+            REQUIRE(std::any_cast<F32>(output.attribute("sampleRate")) == kOutputRate);
+
+            auto changed = config;
+            changed.interpolation = 3;
+            changed.decimation = 2;
+            REQUIRE(ctx.reconfigure(changed, true) == Result::SUCCESS);
+            REQUIRE(ctx.compute() == Result::SUCCESS);
+            REQUIRE(output.shape() == Shape{config.interpolation});
+            REQUIRE(ctx.reconfigure(changed) == Result::RECREATE);
+            changed.decimation = 0;
+            REQUIRE(ctx.reconfigure(changed, true) == Result::ERROR);
+            REQUIRE(ctx.compute() == Result::SUCCESS);
+            REQUIRE(output.shape() == Shape{config.interpolation});
+            REQUIRE(ctx.stop() == Result::SUCCESS);
+        }
+    }
 }
 
 TEST_CASE("Rational Resampler - Validates configuration before allocation",

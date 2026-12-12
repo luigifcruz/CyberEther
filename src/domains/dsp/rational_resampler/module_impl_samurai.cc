@@ -214,9 +214,21 @@ struct HistoryScalars {
     U32 pad;
 };
 
-struct ShiftScalars {
-    U64 remaining;
+struct ResamplerFrame {
+    ProduceScalars produce;
+    HistoryScalars history;
+    const Tensor* historyIn;
+    const Tensor* historyOut;
+    const Tensor* pending;
+    const Tensor* pendingNext;
+    U64 nextTime;
+    U64 pendingCount;
+    bool emit;
 };
+
+U64 BlocksFor(const U64 count) {
+    return count / kThreadsPerBlock + (count % kThreadsPerBlock != 0);
+}
 
 }  // namespace
 
@@ -230,7 +242,9 @@ struct RationalResamplerImplSamurai : public RationalResamplerImpl,
     Result validate() final;
     Result create() final;
     Result computeInitialize() override;
+    void computePlan(Samurai::Plan& commands) const override;
     Result computeSubmit(const Handle& handle) override;
+    void computeCommit() override;
     Result computeDeinitialize() override;
 
  private:
@@ -251,6 +265,9 @@ struct RationalResamplerImplSamurai : public RationalResamplerImpl,
     Samurai::SpecMap historySpecs;
     Samurai::SpecMap emitSpecs;
     Samurai::SpecMap shiftSpecs;
+
+    ResamplerFrame nextFrame() const;
+    void advance(const ResamplerFrame& frame);
 };
 
 template<DeviceType D>
@@ -274,8 +291,7 @@ Result RationalResamplerImplSamurai<D>::validate() {
         p.laneCount * p.outputPerLane,
         p.laneCount * (p.phaseLength - 1),
     });
-    const U64 blockCount = maxElem / kThreadsPerBlock + (maxElem % kThreadsPerBlock != 0);
-    if (blockCount > this->maxGridSize().x) {
+    if (BlocksFor(maxElem) > this->maxGridSize().x) {
         JST_ERROR("[MODULE_RATIONAL_RESAMPLER_SAMURAI] Geometry exceeds device grid limit.");
         return Result::ERROR;
     }
@@ -441,96 +457,103 @@ Result RationalResamplerImplSamurai<D>::computeInitialize() {
 }
 
 template<DeviceType D>
-Result RationalResamplerImplSamurai<D>::computeSubmit(const Handle& handle) {
-    JST_CHECK(updateSampleRate());
-
+ResamplerFrame RationalResamplerImplSamurai<D>::nextFrame() const {
     const U64 totalDuration = plan.batchCount * plan.duration;
     const U64 produced = nextTime < totalDuration
         ? ((totalDuration - 1 - nextTime) / plan.decimation + 1)
         : 0;
-    const U64 newNextTime = nextTime + produced * plan.decimation - totalDuration;
     const U64 newCount = pendingCount + produced;
+    const bool emit = newCount >= plan.outputPerLane;
+    return {
+        .produce = {input.offset(), nextTime, produced, pendingCount, firstRun ? 1u : 0u, 0u},
+        .history = {input.offset(), firstRun ? 1u : 0u, 0u},
+        .historyIn = historyParity ? &historyB : &historyA,
+        .historyOut = historyParity ? &historyA : &historyB,
+        .pending = pendingParity ? &pendingB : &pendingA,
+        .pendingNext = pendingParity ? &pendingA : &pendingB,
+        .nextTime = nextTime + produced * plan.decimation - totalDuration,
+        .pendingCount = emit ? newCount - plan.outputPerLane : newCount,
+        .emit = emit,
+    };
+}
 
-    Tensor& histIn = historyParity ? historyB : historyA;
-    Tensor& histOut = historyParity ? historyA : historyB;
-    Tensor& pendCur = pendingParity ? pendingB : pendingA;
-    Tensor& pendAlt = pendingParity ? pendingA : pendingB;
-
-    if (produced > 0) {
-        const U64 totalProd = plan.laneCount * produced;
-        const ProduceScalars scalars{
-            input.offset(),
-            nextTime,
-            produced,
-            pendingCount,
-            firstRun ? 1u : 0u,
-            0u,
-        };
-        const Extent3D<U64> prodGrid = {
-            (totalProd + kThreadsPerBlock - 1) / kThreadsPerBlock,
-            1,
-            1,
-        };
-        JST_CHECK(this->scheduleKernel(kProduceKernelName, handle, prodGrid,
-                                       {&input, &histIn, &coefficients, &pendCur},
-                                       &scalars, sizeof(scalars)));
+template<DeviceType D>
+void RationalResamplerImplSamurai<D>::computePlan(Samurai::Plan& commands) const {
+    const auto frame = nextFrame();
+    if (!frame.emit || !sampleRateCurrent()) {
+        return;
     }
 
-    const U64 totalHist = plan.laneCount * (plan.phaseLength - 1);
-    if (totalHist > 0) {
-        const HistoryScalars histScalars{
-            input.offset(),
-            firstRun ? 1u : 0u,
-            0u,
-        };
-        const Extent3D<U64> histGrid = {
-            (totalHist + kThreadsPerBlock - 1) / kThreadsPerBlock,
-            1,
-            1,
-        };
-        JST_CHECK(this->scheduleKernel(kHistoryKernelName, handle, histGrid,
-                                       {&input, &histIn, &histOut},
-                                       &histScalars, sizeof(histScalars)));
+    commands.dispatch(kProduceKernelName,
+                      {BlocksFor(plan.laneCount * frame.produce.produced), 1, 1},
+                      {&input, frame.historyIn, &coefficients, frame.pending},
+                      frame.produce);
+    commands.dispatch(kHistoryKernelName,
+                      {BlocksFor(frame.historyOut->size()), 1, 1},
+                      {&input, frame.historyIn, frame.historyOut},
+                      frame.history);
+    commands.barrier();
+    commands.dispatch(kEmitKernelName, {BlocksFor(output.size()), 1, 1}, {frame.pending, &output});
+    if (frame.pendingCount > 0) {
+        commands.dispatch(kShiftKernelName,
+                          {BlocksFor(plan.laneCount * frame.pendingCount), 1, 1},
+                          {frame.pending, frame.pendingNext},
+                          frame.pendingCount);
     }
+}
 
+template<DeviceType D>
+Result RationalResamplerImplSamurai<D>::computeSubmit(const Handle& handle) {
+    JST_CHECK(updateSampleRate());
+
+    const auto frame = nextFrame();
+    if (frame.produce.produced > 0) {
+        JST_CHECK(this->scheduleKernel(kProduceKernelName,
+                                       handle,
+                                       {BlocksFor(plan.laneCount * frame.produce.produced), 1, 1},
+                                       {&input, frame.historyIn, &coefficients, frame.pending},
+                                       &frame.produce,
+                                       sizeof(frame.produce)));
+    }
+    JST_CHECK(this->scheduleKernel(kHistoryKernelName,
+                                   handle,
+                                   {BlocksFor(frame.historyOut->size()), 1, 1},
+                                   {&input, frame.historyIn, frame.historyOut},
+                                   &frame.history,
+                                   sizeof(frame.history)));
+    if (frame.emit) {
+        JST_CHECK(this->scheduleKernel(kEmitKernelName,
+                                       handle,
+                                       {BlocksFor(output.size()), 1, 1},
+                                       {frame.pending, &output}));
+        if (frame.pendingCount > 0) {
+            JST_CHECK(this->scheduleKernel(kShiftKernelName,
+                                           handle,
+                                           {BlocksFor(plan.laneCount * frame.pendingCount), 1, 1},
+                                           {frame.pending, frame.pendingNext},
+                                           &frame.pendingCount,
+                                           sizeof(frame.pendingCount)));
+        }
+    }
+    advance(frame);
+
+    return frame.emit ? Result::SUCCESS : Result::SKIP;
+}
+
+template<DeviceType D>
+void RationalResamplerImplSamurai<D>::advance(const ResamplerFrame& frame) {
     firstRun = false;
     historyParity = !historyParity;
-    nextTime = newNextTime;
-
-    if (newCount < plan.outputPerLane) {
-        pendingCount = newCount;
-        return Result::SKIP;
-    }
-
-    const U64 totalOut = output.size();
-    if (totalOut > 0) {
-        const Extent3D<U64> emitGrid = {
-            (totalOut + kThreadsPerBlock - 1) / kThreadsPerBlock,
-            1,
-            1,
-        };
-        JST_CHECK(this->scheduleKernel(kEmitKernelName, handle, emitGrid,
-                                       {&pendCur, &output}));
-    }
-
-    const U64 remaining = newCount - plan.outputPerLane;
-    if (remaining > 0) {
-        const U64 totalRem = plan.laneCount * remaining;
-        const ShiftScalars shiftScalars{remaining};
-        const Extent3D<U64> shiftGrid = {
-            (totalRem + kThreadsPerBlock - 1) / kThreadsPerBlock,
-            1,
-            1,
-        };
-        JST_CHECK(this->scheduleKernel(kShiftKernelName, handle, shiftGrid,
-                                       {&pendCur, &pendAlt},
-                                       &shiftScalars, sizeof(shiftScalars)));
+    nextTime = frame.nextTime;
+    pendingCount = frame.pendingCount;
+    if (frame.emit && pendingCount > 0) {
         pendingParity = !pendingParity;
     }
+}
 
-    pendingCount = remaining;
-
-    return Result::SUCCESS;
+template<DeviceType D>
+void RationalResamplerImplSamurai<D>::computeCommit() {
+    advance(nextFrame());
 }
 
 template<DeviceType D>

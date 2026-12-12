@@ -15,6 +15,7 @@ struct RationalResamplerImpl : public Module::Impl,
     Result reconfigure() override;
 
  protected:
+    bool sampleRateCurrent() const;
     Result updateSampleRate();
 
     struct Plan {
