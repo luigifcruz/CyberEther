@@ -81,6 +81,7 @@ class JETSTREAM_API PseudoTerminal {
     Result start(const Config& config);
     void stop();
     bool running() const;
+    std::optional<I32> exitCode();
 
     Result read(std::string& output, U64 limit);
     Result write(std::string_view data);
@@ -429,6 +430,12 @@ JETSTREAM_API Result RunProcess(const std::string& executable,
                                 U64 timeoutMilliseconds = 0,
                                 bool combineOutput = false,
                                 std::function<void(std::string_view)> onOutput = {});
+
+JETSTREAM_API Result RunTerminalProcess(const std::string& executable,
+                                        const std::vector<std::string>& arguments,
+                                        std::string& output,
+                                        U64 timeoutMilliseconds = 0,
+                                        std::function<void(std::string_view)> onOutput = {});
 
 //
 // Dynamic Library

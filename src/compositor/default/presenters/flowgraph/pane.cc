@@ -32,6 +32,7 @@ FlowgraphPane::Config FlowgraphPanePresenter::build(const std::string& flowgraph
         .dependencyReviewAvailable = hasDependencyReview(flowgraph),
         .dependencyReviewTone = dependencyReviewTone(),
         .dependencyReviewMessage = dependencyReviewMessage(),
+        .dependencyReviewAction = dependencyReviewAction(),
         .onFocus = [enqueue, flowgraphId]() {
             enqueue(MailFocusFlowgraph{flowgraphId});
         },
@@ -130,6 +131,18 @@ std::string FlowgraphPanePresenter::dependencyReviewMessage() const {
             return "Python dependencies are blocked by policy.";
         default:
             return "Python dependencies need approval.";
+    }
+}
+
+std::string FlowgraphPanePresenter::dependencyReviewAction() const {
+    switch (context.state.runtime.dependencyRequest.state) {
+        case PythonDependencyRequestState::Installing:
+            return "View";
+        case PythonDependencyRequestState::Failed:
+        case PythonDependencyRequestState::Denied:
+            return "Details";
+        default:
+            return "Review";
     }
 }
 

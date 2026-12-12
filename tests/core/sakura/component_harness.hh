@@ -10,6 +10,7 @@
 #include <jetstream/render/sakura/components/image.hh>
 #include <jetstream/render/sakura/components/label.hh>
 #include <jetstream/render/sakura/components/layer.hh>
+#include <jetstream/render/sakura/components/pill_button.hh>
 #include <jetstream/render/sakura/components/polyline.hh>
 #include <jetstream/render/sakura/components/text.hh>
 
@@ -238,6 +239,41 @@ inline Jetstream::Sakura::Div* Owner(Jetstream::Sakura::Component& root, const s
         }
     }
     return found;
+}
+
+inline Jetstream::Sakura::PillButton* Pill(Jetstream::Sakura::Component& root, const std::string& label) {
+    for (auto* pill : Find<Jetstream::Sakura::PillButton>(root)) {
+        if (Labeled(*pill, label)) {
+            return pill;
+        }
+    }
+    return nullptr;
+}
+
+inline std::vector<Jetstream::Sakura::Label*> TableColumns(Jetstream::Sakura::Component& table) {
+    auto labels = Direct<Jetstream::Sakura::Label>(table);
+    if (!labels.empty()) {
+        labels.pop_back();
+    }
+    return labels;
+}
+
+inline Jetstream::Sakura::Label* TableHeader(Jetstream::Sakura::Component& table) {
+    const auto labels = Direct<Jetstream::Sakura::Label>(table);
+    return labels.empty() ? nullptr : labels.back();
+}
+
+inline std::optional<Rect> TableCell(Jetstream::Sakura::Component& table, U64 column, const std::string& str) {
+    const auto columns = TableColumns(table);
+    if (column >= columns.size()) {
+        return std::nullopt;
+    }
+    for (const auto& instance : columns[column]->config().instances) {
+        if (instance.str == str) {
+            return instance.rect;
+        }
+    }
+    return std::nullopt;
 }
 
 struct Probe : Jetstream::Sakura::Component {

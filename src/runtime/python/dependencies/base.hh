@@ -56,7 +56,8 @@ struct PythonDependencyEnvironment {
 JETSTREAM_API Result PreparePythonDependencyEnvironment(const std::vector<std::string>& requirements,
                                                         bool installIfMissing,
                                                         PythonDependencyEnvironment& environment,
-                                                        std::function<void(std::string_view)> onOutput = {});
+                                                        std::function<void(std::string_view)> onOutput = {},
+                                                        bool useTerminal = false);
 
 }  // namespace Jetstream
 

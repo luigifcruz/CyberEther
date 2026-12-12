@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "compositor/default/actions/layout.hh"
+#include "compositor/default/actions/dependencies.hh"
 #include "compositor/default/actions/terminal.hh"
 #include "compositor/default/actions/workbench.hh"
 #include "compositor/default/support/terminal.hh"
@@ -169,6 +170,35 @@ TEST_CASE("Terminal sessions render shell output through the emulator", kTags) {
 
     session.text("exit\r");
     CHECK(PollUntil(session, [&] { return !session.running(); }));
+}
+
+TEST_CASE("Terminal sessions show fed output without a process", kTags) {
+    if (!TerminalSession::Supported()) {
+        SKIP("The integrated terminal is not available in this build.");
+    }
+    TerminalSession session;
+    REQUIRE(session.open({}) == Result::SUCCESS);
+    CHECK_FALSE(session.running());
+
+    session.feed("Collecting six\n   \x1b[38;5;237mbar\x1b[0m 0.0 MB");
+    session.feed("\r\x1b[2K   \x1b[31mdone\x1b[0m 5.5 MB\r\n");
+    session.feed("Installation completed.\n");
+    session.poll();
+
+    const auto& lines = session.screen().lines;
+    REQUIRE(lines.size() >= 3);
+    CHECK(RowText(lines[0]).find("Collecting six") == 0);
+    CHECK(RowText(lines[1]).find("   done 5.5 MB") == 0);
+    CHECK(RowText(lines[1]).find("bar") == std::string::npos);
+    CHECK(RowText(lines[2]).find("Installation completed.") == 0);
+
+    bool colored = false;
+    for (const auto& span : lines[1].spans) {
+        if (span.text == "done" && span.color.r > 0.5f && span.color.g < 0.5f) {
+            colored = true;
+        }
+    }
+    CHECK(colored);
 }
 
 TEST_CASE("Terminal sessions follow cursor moves that change no cells", kTags) {
@@ -1711,4 +1741,27 @@ TEST_CASE("Terminal sessions ignore a large background block that does not touch
                "i=$((i+1)); done; printf '\\033[0m'; IFS= read -r step\r");
     REQUIRE(PollUntil(framed, [&] { return framed.screen().fill != framed.screen().background; }));
     CHECK(framed.screen().fill.b > 0.9f);
+}
+
+TEST_CASE("The dependency console keeps at least as many columns as the pip pseudo terminal",
+          "[core][compositor][terminal]") {
+    if (!TerminalSession::Supported()) {
+        SKIP("The integrated terminal is not available in this build.");
+    }
+    DefaultCompositorState state;
+    DefaultCompositorCallbacks callbacks;
+    DependencyActions actions{state, callbacks};
+    state.runtime.dependencyRequest = {.generation = 1, .state = PythonDependencyRequestState::Installing,
+                                       .output = "Collecting scipy\r\n"};
+    actions.reconcile();
+    REQUIRE(actions.console.session != nullptr);
+
+    const U16 pip = Platform::PseudoTerminal::Config{}.columns;
+    REQUIRE(actions.handle(MailDependencyConsoleInput{.input = Sakura::Terminal::Grid{
+                .columns = 40, .rows = 12, .cellWidth = 8.0f, .cellHeight = 16.0f}}) == Result::SUCCESS);
+    CHECK(actions.console.session->screen().columns == pip);
+
+    REQUIRE(actions.handle(MailDependencyConsoleInput{.input = Sakura::Terminal::Grid{
+                .columns = 120, .rows = 12, .cellWidth = 8.0f, .cellHeight = 16.0f}}) == Result::SUCCESS);
+    CHECK(actions.console.session->screen().columns == 120);
 }

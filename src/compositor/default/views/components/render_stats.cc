@@ -61,7 +61,7 @@ void RenderStatsView::update(Config config) {
     });
 
     const F32 budget = period > 0.0f ? stats.workPeak / period : 0.0f;
-    fill(timing, timingMetrics, {{
+    populate(timing, {
         {"Smooth", jst::fmt::format("{:.1f}%", stats.smoothness * 100.0f)},
         {"Idle", jst::fmt::format("{:.0f}%", stats.idle * 100.0f)},
         {"Work", jst::fmt::format("{:.2f} ms", stats.workAverage)},
@@ -69,8 +69,8 @@ void RenderStatsView::update(Config config) {
         {"Leaves", jst::fmt::format("{}", stats.leaves)},
         {"Buffers", jst::fmt::format("{}", stats.buffers)},
         {"Uploads", jst::fmt::format("{}/s", Bytes(stats.uploadRate))},
-    }});
-    fill(drawing, drawingMetrics, {{
+    });
+    populate(drawing, {
         {"Missed", jst::fmt::format("{}", stats.missedFrames)},
         {"Budget", jst::fmt::format("{:.0f}%", budget * 100.0f)},
         {"Peak", jst::fmt::format("{:.2f} ms", stats.workPeak)},
@@ -78,7 +78,7 @@ void RenderStatsView::update(Config config) {
         {"Draws", jst::fmt::format("{}", stats.draws)},
         {"Memory", Bytes(static_cast<F64>(stats.bufferBytes))},
         {"Rebuilds", jst::fmt::format("{}", stats.rebuilds)},
-    }});
+    });
     tables.update({
         .axis = Sakura::Stack::Axis::Horizontal,
         .spacing = TableGap,
@@ -119,7 +119,7 @@ void RenderStatsView::updateRemote(const Instance::Remote::Stats& remote) {
         .ellipsis = true,
     });
 
-    fill(remoteTable, remoteMetrics, {{
+    populate(remoteTable, {
         {"Rate", jst::fmt::format("{:.0f} / {:.0f} FPS", remote.frameRate, remote.targetRate)},
         {"Size", jst::fmt::format("{}x{}", remote.size.x, remote.size.y)},
         {"Input", Input(remote)},
@@ -127,23 +127,14 @@ void RenderStatsView::updateRemote(const Instance::Remote::Stats& remote) {
         {"Bitrate", Bits(remote.bitrate)},
         {"Keyframe", Bytes(static_cast<F64>(remote.keyframeBytes))},
         {"RTT", remote.roundTrip ? jst::fmt::format("{:.0f} ms", *remote.roundTrip) : std::string("--")},
-    }}, RemoteLabelWidth);
+    }, RemoteLabelWidth);
 }
 
-template<std::size_t Count>
-void RenderStatsView::fill(Sakura::Table& table, std::array<Metric, Count>& metrics,
-                           const std::array<std::pair<const char*, std::string>, Count>& entries,
-                           F32 labelWidth) {
-    std::vector<std::vector<Sakura::Component*>> rows;
-    rows.reserve(Count);
-    for (std::size_t i = 0; i < Count; ++i) {
-        metrics[i].label.update({.str = entries[i].first});
-        metrics[i].value.update({.str = entries[i].second, .align = Sakura::Text::Align::Right});
-        rows.push_back({&metrics[i].label, &metrics[i].value});
-    }
+void RenderStatsView::populate(Sakura::Table& table, std::vector<std::vector<std::string>> rows, F32 labelWidth) {
     table.update({
         .columns = {"", ""},
-        .cellRows = std::move(rows),
+        .rows = std::move(rows),
+        .alignment = {Sakura::Table::Align::Left, Sakura::Table::Align::Right},
         .fixedColumnWidths = {labelWidth},
         .showHeaders = false,
     });

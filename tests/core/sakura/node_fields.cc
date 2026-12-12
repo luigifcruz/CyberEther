@@ -25,7 +25,7 @@
 #include <jetstream/render/sakura/components/node/range_input.hh>
 #include <jetstream/render/sakura/components/node/stream_scope.hh>
 #include <jetstream/render/sakura/components/node/surface.hh>
-#include <jetstream/render/sakura/components/node/table.hh>
+#include <jetstream/render/sakura/components/table.hh>
 #include <jetstream/render/sakura/components/node/text_input.hh>
 #include <jetstream/render/sakura/components/node/uint_input.hh>
 #include <jetstream/render/sakura/components/text_grid.hh>
@@ -2082,21 +2082,21 @@ TEST_CASE("Node progress bars and tables measure to fixed row heights", kTags) {
     bar.update({.id = "progress", .value = 1.5f, .overlay = "150%"});
     CHECK(MeasureOf(ctx, bar, {200.0f, kInfinite}) == Extent2D<F32>{200.0f, 25.0f});
 
-    Sakura::NodeTable table;
+    Sakura::Table table;
     Host host(table);
     table.update({.id = "table"});
     CHECK(host.measureOf(ctx, {300.0f, kInfinite}) == Extent2D<F32>{300.0f, 0.0f});
     table.update({.id = "table", .columns = {"Key", "Value"}, .rows = {{"rate", "2 MHz"}, {"gain"}}});
-    CHECK(host.measureOf(ctx, {300.0f, kInfinite}) == Extent2D<F32>{300.0f, 69.0f});
-    host.place(ctx, {0.0f, 0.0f, 300.0f, 69.0f});
+    CHECK(host.measureOf(ctx, {300.0f, kInfinite}) == Extent2D<F32>{300.0f, 75.0f});
+    host.place(ctx, {0.0f, 0.0f, 300.0f, 75.0f});
     table.update({.id = "table", .columns = {"Key", "Value"}, .rows = {{"rate", "2 MHz"}, {"gain"}},
                   .showHeaders = false});
-    CHECK(host.measureOf(ctx, {300.0f, kInfinite}) == Extent2D<F32>{300.0f, 46.0f});
+    CHECK(host.measureOf(ctx, {300.0f, kInfinite}) == Extent2D<F32>{300.0f, 50.0f});
 
     ctx.pixelRatio = 2.0f;
     CHECK(MeasureOf(ctx, bar, {200.0f, kInfinite}) == Extent2D<F32>{200.0f, 50.0f});
-    CHECK(host.measureOf(ctx, {300.0f, kInfinite}) == Extent2D<F32>{300.0f, 92.0f});
-    host.place(ctx, {0.0f, 0.0f, 300.0f, 92.0f});
+    CHECK(host.measureOf(ctx, {300.0f, kInfinite}) == Extent2D<F32>{300.0f, 100.0f});
+    host.place(ctx, {0.0f, 0.0f, 300.0f, 100.0f});
 }
 
 TEST_CASE("Node tables cap their height at the visible row count", kTags) {
@@ -2107,23 +2107,23 @@ TEST_CASE("Node tables cap their height at the visible row count", kTags) {
         rows.push_back({jst::fmt::format("row{}", i), jst::fmt::format("{}", i * 10)});
     }
 
-    Sakura::NodeTable table;
+    Sakura::Table table;
     Host host(table);
-    table.update({.id = "table", .columns = {"Key", "Value"}, .rows = rows, .visibleRows = 12});
-    CHECK(host.measureOf(ctx, {300.0f, kInfinite}) == Extent2D<F32>{300.0f, 299.0f});
-    host.place(ctx, {0.0f, 0.0f, 300.0f, 299.0f});
+    table.update({.id = "table", .columns = {"Key", "Value"}, .rows = rows, .maxRows = 12});
+    CHECK(host.measureOf(ctx, {300.0f, kInfinite}) == Extent2D<F32>{300.0f, 325.0f});
+    host.place(ctx, {0.0f, 0.0f, 300.0f, 325.0f});
 
     table.update({.id = "table", .columns = {"Key", "Value"}, .rows = rows});
-    CHECK(host.measureOf(ctx, {300.0f, kInfinite}) == Extent2D<F32>{300.0f, 851.0f});
-    table.update({.id = "table", .columns = {"Key", "Value"}, .rows = rows, .visibleRows = 40});
-    CHECK(host.measureOf(ctx, {300.0f, kInfinite}) == Extent2D<F32>{300.0f, 851.0f});
-    table.update({.id = "table", .columns = {"Key", "Value"}, .rows = rows, .showHeaders = false, .visibleRows = 12});
-    CHECK(host.measureOf(ctx, {300.0f, kInfinite}) == Extent2D<F32>{300.0f, 276.0f});
+    CHECK(host.measureOf(ctx, {300.0f, kInfinite}) == Extent2D<F32>{300.0f, 925.0f});
+    table.update({.id = "table", .columns = {"Key", "Value"}, .rows = rows, .maxRows = 40});
+    CHECK(host.measureOf(ctx, {300.0f, kInfinite}) == Extent2D<F32>{300.0f, 925.0f});
+    table.update({.id = "table", .columns = {"Key", "Value"}, .rows = rows, .maxRows = 12, .showHeaders = false});
+    CHECK(host.measureOf(ctx, {300.0f, kInfinite}) == Extent2D<F32>{300.0f, 300.0f});
 
     ctx.pixelRatio = 2.0f;
-    table.update({.id = "table", .columns = {"Key", "Value"}, .rows = rows, .visibleRows = 12});
-    CHECK(host.measureOf(ctx, {300.0f, kInfinite}) == Extent2D<F32>{300.0f, 598.0f});
-    host.place(ctx, {0.0f, 0.0f, 300.0f, 598.0f});
+    table.update({.id = "table", .columns = {"Key", "Value"}, .rows = rows, .maxRows = 12});
+    CHECK(host.measureOf(ctx, {300.0f, kInfinite}) == Extent2D<F32>{300.0f, 650.0f});
+    host.place(ctx, {0.0f, 0.0f, 300.0f, 650.0f});
 }
 
 TEST_CASE("Node surfaces report their size and scale their minimum height", kTags) {
@@ -2572,7 +2572,7 @@ TEST_CASE("Node progress bars settle and repaint only when their value, overlay 
 
 TEST_CASE("Node tables settle, repaint only for cell and row changes and restructure once for a new column",
           kRetentionTags) {
-    Sakura::NodeTable table;
+    Sakura::Table table;
     Bench bench(table, {10.0f, 10.0f, 300.0f, 120.0f});
     std::vector<std::string> columns = {"Key", "Value"};
     std::vector<std::vector<std::string>> rows = {{"rate", "2 MHz"}, {"gain", "10 dB"}};
@@ -2594,27 +2594,28 @@ TEST_CASE("Node tables settle, repaint only for cell and row changes and restruc
 
 TEST_CASE("Node tables scroll rows under a fixed header and leave the wheel alone when they fit",
           kRetentionTags) {
-    Sakura::NodeTable table;
-    Bench bench(table, {10.0f, 10.0f, 300.0f, 299.0f});
+    Sakura::Table table;
+    Bench bench(table, {10.0f, 10.0f, 300.0f, 325.0f});
     std::vector<std::vector<std::string>> rows;
     for (U64 i = 0; i < 36; ++i) {
         rows.push_back({jst::fmt::format("row{}", i), jst::fmt::format("{}", i * 10)});
     }
     const auto update = [&] {
-        table.update({.id = "table", .columns = {"Key", "Value"}, .rows = rows, .visibleRows = 12});
+        table.update({.id = "table", .columns = {"Key", "Value"}, .rows = rows, .maxRows = 12});
     };
     REQUIRE(bench.settle(update));
 
-    const auto labels = Find<Sakura::Label>(table);
-    REQUIRE(labels.size() == 4);
-    const auto* header = labels[0];
-    const auto* keys = labels[2];
-    REQUIRE(header->config().instances.size() == 1);
+    const auto* header = TableHeader(table);
+    const auto columns = TableColumns(table);
+    REQUIRE(header != nullptr);
+    REQUIRE(columns.size() == 2);
+    const auto* keys = columns[0];
+    REQUIRE(header->config().instances.size() == 2);
     CHECK(header->config().instances[0].str == "Key");
     const Rect headerRect = header->config().instances[0].rect;
     REQUIRE_FALSE(keys->config().instances.empty());
     CHECK(keys->config().instances.front().str == "row0");
-    CHECK(keys->config().instances.size() <= 13);
+    CHECK(keys->config().instances.size() <= 14);
     REQUIRE(keys->config().clip.has_value());
     CHECK(keys->config().clip->y >= headerRect.y + headerRect.height - 1.0f);
 
@@ -2641,7 +2642,7 @@ TEST_CASE("Node tables scroll rows under a fixed header and leave the wheel alon
 
     std::string id = "other";
     const auto renamed = [&] {
-        table.update({.id = id, .columns = {"Key", "Value"}, .rows = rows, .visibleRows = 12});
+        table.update({.id = id, .columns = {"Key", "Value"}, .rows = rows, .maxRows = 12});
     };
     REQUIRE(bench.frames.settle(renamed));
     CHECK(keys->config().instances.front().str == "row0");
@@ -2652,36 +2653,24 @@ TEST_CASE("Node tables scroll rows under a fixed header and leave the wheel alon
     CHECK_FALSE(bench.sender()(Wheel(100.0f, 40.0f, -3.0f)));
 }
 
-TEST_CASE("Node tables without a visible row count never scroll", kRetentionTags) {
-    Sakura::NodeTable table;
-    Bench bench(table, {10.0f, 10.0f, 300.0f, 120.0f});
+TEST_CASE("Node tables that fit their frame never scroll", kRetentionTags) {
     std::vector<std::vector<std::string>> rows;
-    for (U64 i = 0; i < 36; ++i) {
+    for (U64 i = 0; i < 16; ++i) {
         rows.push_back({jst::fmt::format("row{}", i), jst::fmt::format("{}", i * 10)});
     }
-    const auto update = [&] {
-        table.update({.id = "table", .columns = {"Key", "Value"}, .rows = rows});
-    };
-    REQUIRE(bench.settle(update));
-    CHECK_FALSE(bench.sender()(Wheel(100.0f, 80.0f, -3.0f)));
-    REQUIRE(bench.frames.settle(update));
-    CHECK(Find<Sakura::Label>(table)[2]->config().instances.front().str == "row0");
-
-    Sakura::NodeTable roomy;
+    Sakura::Table roomy;
     Bench roomyBench(roomy, {10.0f, 10.0f, 300.0f, 460.0f});
     const auto roomyUpdate = [&] {
-        roomy.update({.id = "roomy", .columns = {"Key", "Value"},
-                      .rows = std::vector<std::vector<std::string>>(rows.begin(), rows.begin() + 16),
-                      .visibleRows = 12});
+        roomy.update({.id = "roomy", .columns = {"Key", "Value"}, .rows = rows, .maxRows = 20});
     };
     REQUIRE(roomyBench.settle(roomyUpdate));
     CHECK_FALSE(roomyBench.sender()(Wheel(100.0f, 200.0f, -3.0f)));
-    CHECK(Find<Sakura::Label>(roomy)[2]->config().instances.size() == 16);
+    CHECK(TableColumns(roomy)[0]->config().instances.size() == 16);
 
-    Sakura::NodeTable empty;
+    Sakura::Table empty;
     Bench emptyBench(empty, {10.0f, 10.0f, 300.0f, 120.0f});
     const auto emptyUpdate = [&] {
-        empty.update({.id = "empty", .rows = std::vector<std::vector<std::string>>(36), .visibleRows = 12});
+        empty.update({.id = "empty", .rows = std::vector<std::vector<std::string>>(36), .maxRows = 12});
     };
     REQUIRE(emptyBench.settle(emptyUpdate));
     CHECK_FALSE(emptyBench.sender()(Wheel(100.0f, 80.0f, -3.0f)));

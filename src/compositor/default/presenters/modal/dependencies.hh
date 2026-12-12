@@ -4,6 +4,7 @@
 #include "../context.hh"
 
 #include "../../model/messages.hh"
+#include "../../support/terminal.hh"
 #include "../../views/modal/dependencies.hh"
 
 #include <memory>
