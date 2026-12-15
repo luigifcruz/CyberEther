@@ -1070,12 +1070,10 @@ bool Terminal::keyEvent(const KeyEvent& event) {
             return true;
         }
     }
-    if (modifiers.super || (modifiers.control && event.key == KeyCode::GraveAccent)) {
+    if (modifiers.super || (modifiers.control && event.key == KeyCode::GraveAccent) || !impl->config.onKey) {
         return false;
     }
-    if (impl->config.onKey) {
-        impl->config.onKey(event);
-    }
+    impl->config.onKey(event);
     if (std::find(impl->heldKeys.begin(), impl->heldKeys.end(), event.key) == impl->heldKeys.end()) {
         impl->heldKeys.push_back(event.key);
     }
@@ -1085,7 +1083,7 @@ bool Terminal::keyEvent(const KeyEvent& event) {
 }
 
 bool Terminal::textEvent(const TextEvent& event) {
-    if (impl->findField.focused()) {
+    if (impl->findField.focused() || !impl->config.onText) {
         return false;
     }
     const char32_t codepoint = event.codepoint;
@@ -1094,9 +1092,7 @@ bool Terminal::textEvent(const TextEvent& event) {
         (impl->config.altSendsEscape && modifiers.alt && !modifiers.control)) {
         return true;
     }
-    if (impl->config.onText) {
-        impl->config.onText(Unicode::Encode(static_cast<U32>(codepoint)), modifiers);
-    }
+    impl->config.onText(Unicode::Encode(static_cast<U32>(codepoint)), modifiers);
     return true;
 }
 
@@ -1117,7 +1113,7 @@ void Terminal::focusChanged(bool focused) {
 }
 
 bool Terminal::editsText() const {
-    return true;
+    return static_cast<bool>(impl->config.onKey) || static_cast<bool>(impl->config.onText);
 }
 
 bool Terminal::focusesOnClick() const {

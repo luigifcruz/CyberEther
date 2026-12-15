@@ -560,7 +560,7 @@ TEST_CASE("Log views settle and repaint when output is appended", "[core][sakura
 TEST_CASE("Status bars settle and repaint on status changes", "[core][sakura][retention]") {
     Scene scene;
     Sakura::StatusBar bar;
-    Place place(bar, {0.0f, 100.0f, 400.0f, 24.0f});
+    Place place(bar, {0.0f, 100.0f, 400.0f, 28.0f});
     Frames frames(place, kScreen, scene.context());
     std::string status = "Ready";
     Sakura::StatusTone tone = Sakura::StatusTone::Info;
@@ -575,11 +575,15 @@ TEST_CASE("Status bars settle and repaint on status changes", "[core][sakura][re
     };
     REQUIRE(frames.settle(update));
     CHECK(Retains(frames, update));
-    CHECK(QuietMoves(frames, update, {{20.0f, 110.0f}, {380.0f, 110.0f}}, [&](const MouseEvent& e) {
+    CHECK(QuietMoves(frames, update, {{20.0f, 110.0f}, {180.0f, 110.0f}}, [&](const MouseEvent& e) {
         return place.send(e);
     }));
+    CheckHoverRepaintsOnce(frames, place, update, {380.0f, 110.0f}, {180.0f, 110.0f});
+    CheckLeaveRepaintsOnce(frames, place, update, {380.0f, 110.0f});
+    CHECK(Texts(bar, "Console").at(0).color == frames.ctx.color("tile_header_text"));
 
     status = "Running";
+    tone = Sakura::StatusTone::Success;
     CHECK(RepaintOnly(frames.run(update)));
     CHECK(Retains(frames, update));
 
@@ -589,6 +593,7 @@ TEST_CASE("Status bars settle and repaint on status changes", "[core][sakura][re
 
     expanded = true;
     CHECK(RepaintOnly(frames.run(update)));
+    CHECK(Texts(bar, "Console").at(0).color == frames.ctx.color("text_primary"));
     CHECK(Retains(frames, update));
 }
 
@@ -1874,6 +1879,66 @@ TEST_CASE("Code editor views settle under identical updates", "[core][sakura][re
     CHECK(frames.restructures == 0);
 }
 
+TEST_CASE("Editor templates stay quiet when idle and close when the choices disappear",
+          "[core][sakura][code-editor][retention]") {
+    Scene scene;
+    Sakura::CodeEditor editor;
+    Sakura::CodeEditor::Config config{.templates = {"Gain", "Moving Average"}};
+    LayerSlot slot;
+    slot.hold(editor, {20.0f, 40.0f, 400.0f, 200.0f});
+    LayerHost host({&slot});
+    Frames frames(host, kScreen, scene.context());
+    const auto update = [&] { editor.update(config); };
+    REQUIRE(frames.settle(update));
+    const auto labels = Texts(editor, "Templates");
+    REQUIRE(labels.size() == 1);
+    CHECK(labels.front().color == frames.ctx.color("tile_header_text"));
+    const auto button = labels.front().rect;
+    CHECK(button.bottom() == slot.rect.bottom());
+    CHECK(button.x > slot.rect.x + slot.rect.width * 0.5f);
+    const auto& bar = *Find<Sakura::StatusBar>(editor).at(0);
+    const auto bounds = Peek::Frame(bar);
+    const auto background = [&](const std::string& colorKey) {
+        for (const auto* box : Find<Sakura::Box>(editor)) {
+            for (const auto& item : box->config().instances) {
+                if (item.visible && item.rect == bounds && item.backgroundColor == frames.ctx.color(colorKey)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    CHECK(background("card"));
+    config.status = "Edited";
+    CHECK(RepaintOnly(frames.run(update)));
+    CHECK(background("card"));
+    config.status.clear();
+    CHECK(RepaintOnly(frames.run(update)));
+    CHECK(background("card"));
+    const F32 x = button.x + button.width * 0.5f;
+    const F32 y = button.y + button.height * 0.5f;
+    CheckHoverRepaintsOnce(frames, host, update, {x, y}, {slot.rect.x, y});
+
+    Press(host, frames, x, y);
+    Release(host, frames, x, y);
+    REQUIRE(frames.settle(update));
+    REQUIRE(Texts(host.popups, "Moving Average").size() == 1);
+    CHECK(Retains(frames, update));
+    const auto restructures = frames.restructures;
+    REQUIRE(host.click(x, y));
+    CHECK(RepaintOnly(frames.run(update)));
+    CHECK(Texts(host.popups, "Moving Average").empty());
+    REQUIRE(host.click(x, y));
+    CHECK(RepaintOnly(frames.run(update)));
+    CHECK(Texts(host.popups, "Moving Average").size() == 1);
+    config.templates.clear();
+    REQUIRE(frames.settle(update));
+    CHECK(Texts(host.popups, "Moving Average").empty());
+    CHECK(Texts(editor, "Templates").empty());
+    CHECK(Peek::Frame(*Find<Sakura::TextEditor>(editor).at(0)).bottom() == slot.rect.bottom());
+    CHECK(frames.restructures == restructures);
+}
+
 TEST_CASE("Code editors draw their text with the configured font", "[core][sakura][code-editor]") {
     Scene scene;
     Sakura::CodeEditor view;
@@ -1918,6 +1983,11 @@ TEST_CASE("Expanding a code editor console repaints without restructuring", "[co
     CHECK(expanded.repainted);
     REQUIRE(frames.settle(update));
     CHECK(Retains(frames, update));
+    const auto panel = Peek::Frame(*Find<Sakura::TextView>(view).at(0));
+    const auto code = Peek::Frame(*Find<Sakura::TextEditor>(view).at(0));
+    const Extent2D<F32> grip{panel.x + panel.width * 0.5f, (panel.y + code.bottom()) * 0.5f};
+    CheckHoverRepaintsOnce(frames, place, update, grip, {grip.x, panel.y + 4.0f});
+    CheckLeaveRepaintsOnce(frames, place, update, grip);
     CHECK(frames.restructures == 0);
 }
 

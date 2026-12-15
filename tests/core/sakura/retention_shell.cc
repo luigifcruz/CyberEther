@@ -28,7 +28,7 @@
 #include <jetstream/render/sakura/components/node/path_input.hh>
 #include <jetstream/render/sakura/components/node/progress_bar.hh>
 #include <jetstream/render/sakura/components/node/range_input.hh>
-#include <jetstream/render/sakura/components/node/table.hh>
+#include <jetstream/render/sakura/components/table.hh>
 #include <jetstream/render/sakura/components/node/text_input.hh>
 #include <jetstream/render/sakura/components/node/uint_input.hh>
 #include <jetstream/render/sakura/components/overlay.hh>
@@ -1579,7 +1579,7 @@ TEST_CASE("A node field panel with node inputs updated every frame stays clean",
     Sakura::NodeInputRow shape;
     Sakura::NodeLabel status;
     Sakura::NodeProgressBar progress;
-    Sakura::NodeTable table;
+    Sakura::Table table;
     Sakura::NodeField gainField;
     Sakura::NodeField stepField;
     Sakura::NodeField enabledField;

@@ -11,6 +11,12 @@
 namespace Jetstream::Sakura {
 
 struct Table : public Component {
+    enum class Align : U8 {
+        Left,
+        Center,
+        Right,
+    };
+
     struct Node {
         std::string id;
         std::string label;
@@ -24,13 +30,15 @@ struct Table : public Component {
     using Nodes = std::vector<Node>;
 
     struct Config {
+        std::string id;
         std::vector<std::string> columns;
         std::vector<std::vector<std::string>> rows;
-        std::vector<std::vector<Component*>> cellRows;
         std::vector<Node> nodes;
+        std::vector<Align> alignment;
         std::vector<F32> fixedColumnWidths;
         Extent2D<F32> size = {Fill, 0.0f};
         F32 maxHeight = 0.0f;
+        U64 maxRows = 0;
         bool showHeaders = true;
         bool wrapped = false;
         bool resizable = false;
@@ -50,8 +58,6 @@ struct Table : public Component {
     std::optional<SurfaceCursor> cursorAt(const Extent2D<F32>& point) const override;
 
  private:
-    void rebuild();
-
     struct Impl;
     std::unique_ptr<Impl> impl;
 };

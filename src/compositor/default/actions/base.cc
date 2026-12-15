@@ -89,7 +89,7 @@ DefaultActions::DefaultActions(DefaultCompositorState& state, DefaultCompositorC
     maps = std::make_shared<MapsActions>(state, callbacks);
     filePicker = std::make_shared<FilePickerActions>(state, callbacks);
     flowgraph = std::make_shared<FlowgraphActions>(state, callbacks);
-    dependencies = std::make_shared<DependencyActions>(callbacks);
+    dependencies = std::make_shared<DependencyActions>(state, callbacks);
     history = std::make_shared<HistoryActions>(state, callbacks);
     layouts = std::make_shared<LayoutActions>(state.flowgraph);
     liveMarkdown = std::make_shared<LiveMarkdownActions>(state.flowgraph);
@@ -222,6 +222,10 @@ void DefaultActions::reconcilePlugins() {
 
 void DefaultActions::shutdownPlugins() {
     plugins->shutdown();
+}
+
+void DefaultActions::reconcileDependencies() {
+    dependencies->reconcile();
 }
 
 void DefaultActions::reconcileTerminals() {

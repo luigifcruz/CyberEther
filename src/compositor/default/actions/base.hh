@@ -57,6 +57,7 @@ class DefaultActions {
     void shutdownGallery();
     void reconcilePlugins();
     void shutdownPlugins();
+    void reconcileDependencies();
     void reconcileTerminals();
     void shutdownTerminals();
 

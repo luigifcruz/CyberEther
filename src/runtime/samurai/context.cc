@@ -311,12 +311,13 @@ struct ComputePlan : Runtime::Context::Plan, Samurai::Plan {
     Result create(const std::string& name,
                   const std::string& source,
                   const Samurai::SpecMap& specs,
-                  Samurai::Artifact& artifact) {
+                  Samurai::Artifact& artifact,
+                  Samurai::Diagnostic& diagnostic) {
         if (kernels.contains(name)) {
             JST_ERROR("[RUNTIME_CONTEXT_SAMURAI] Kernel name '{}' already exists.", name);
             return Result::ERROR;
         }
-        JST_CHECK(context.createKernelFromSamurai(name, source, specs, artifact));
+        JST_CHECK(context.createKernelFromSamurai(name, source, specs, artifact, diagnostic));
         kernels.try_emplace(name, name, artifact);
 
         return Result::SUCCESS;
@@ -546,7 +547,17 @@ Result SamuraiRuntimeContext<DeviceType::CUDA>::createKernel(const std::string& 
                                                              const std::string& source,
                                                              const Samurai::SpecMap& specs,
                                                              Samurai::Artifact& artifact) {
-    return pimpl->create(name, source, specs, artifact);
+    Samurai::Diagnostic diagnostic;
+    return createKernel(name, source, specs, artifact, diagnostic);
+}
+
+Result SamuraiRuntimeContext<DeviceType::CUDA>::createKernel(const std::string& name,
+                                                             const std::string& source,
+                                                             const Samurai::SpecMap& specs,
+                                                             Samurai::Artifact& artifact,
+                                                             Samurai::Diagnostic& diagnostic) {
+    diagnostic = {};
+    return pimpl->create(name, source, specs, artifact, diagnostic);
 }
 
 Result SamuraiRuntimeContext<DeviceType::CUDA>::scheduleKernel(const std::string& name,
@@ -607,7 +618,17 @@ Result SamuraiRuntimeContext<DeviceType::Vulkan>::createKernel(const std::string
                                                                const std::string& source,
                                                                const Samurai::SpecMap& specs,
                                                                Samurai::Artifact& artifact) {
-    return pimpl->create(name, source, specs, artifact);
+    Samurai::Diagnostic diagnostic;
+    return createKernel(name, source, specs, artifact, diagnostic);
+}
+
+Result SamuraiRuntimeContext<DeviceType::Vulkan>::createKernel(const std::string& name,
+                                                               const std::string& source,
+                                                               const Samurai::SpecMap& specs,
+                                                               Samurai::Artifact& artifact,
+                                                               Samurai::Diagnostic& diagnostic) {
+    diagnostic = {};
+    return pimpl->create(name, source, specs, artifact, diagnostic);
 }
 
 Result SamuraiRuntimeContext<DeviceType::Vulkan>::scheduleKernel(const std::string& name,
@@ -674,7 +695,17 @@ Result SamuraiRuntimeContext<DeviceType::Metal>::createKernel(const std::string&
                                                               const std::string& source,
                                                               const Samurai::SpecMap& specs,
                                                               Samurai::Artifact& artifact) {
-    return pimpl->create(name, source, specs, artifact);
+    Samurai::Diagnostic diagnostic;
+    return createKernel(name, source, specs, artifact, diagnostic);
+}
+
+Result SamuraiRuntimeContext<DeviceType::Metal>::createKernel(const std::string& name,
+                                                              const std::string& source,
+                                                              const Samurai::SpecMap& specs,
+                                                              Samurai::Artifact& artifact,
+                                                              Samurai::Diagnostic& diagnostic) {
+    diagnostic = {};
+    return pimpl->create(name, source, specs, artifact, diagnostic);
 }
 
 Result SamuraiRuntimeContext<DeviceType::Metal>::scheduleKernel(const std::string& name,

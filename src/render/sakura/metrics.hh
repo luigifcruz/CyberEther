@@ -96,8 +96,10 @@ inline ColorRGBA<F32> RimColor(ColorRGBA<F32> fill) {
     const F32 luma = 0.2126f * fill.r + 0.7152f * fill.g + 0.0722f * fill.b;
     const F32 gain = luma < kRimPivot ? kRimGain : kRimShade;
     const F32 lift = luma < kRimPivot ? kRimLift : 0.0f;
-    return {std::min(fill.r * gain + lift, 1.0f), std::min(fill.g * gain + lift, 1.0f),
-            std::min(fill.b * gain + lift, 1.0f), fill.a};
+    const auto channel = [gain, lift](F32 value) {
+        return std::min(std::fma(value, gain, lift), 1.0f);
+    };
+    return {channel(fill.r), channel(fill.g), channel(fill.b), fill.a};
 }
 
 inline ColorRGBA<F32> BlendOver(ColorRGBA<F32> base, ColorRGBA<F32> over) {

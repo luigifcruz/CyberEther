@@ -180,6 +180,7 @@ Result DefaultCompositor::create() {
 
     // Restore runtime preferences.
 
+    SetPythonDependencyTerminal(TerminalSession::Supported());
     state.runtime.pythonPath = settings.runtime.python.path;
     state.runtime.dependencyPolicy = settings.runtime.dependencyPolicy;
     if (state.runtime.dependencyPolicy != "prompt" &&
@@ -342,6 +343,7 @@ Result DefaultCompositor::poll() {
     actions.refreshConfigDrafts();
     actions.refreshMetrics();
     actions.reconcileAgent();
+    actions.reconcileDependencies();
     actions.reconcileTerminals();
     actions.reconcileMaps();
     updateFeedbackState();

@@ -2,20 +2,29 @@
 #define JETSTREAM_COMPOSITOR_IMPL_DEFAULT_VIEWS_MODAL_DEPENDENCIES_HH
 
 #include "../components/callout.hh"
-#include "../components/modal_header.hh"
 #include "jetstream/render/sakura/base.hh"
 #include "jetstream/render/tools/icons_lucide.hh"
 
-#include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
 namespace Jetstream {
 
 struct DependencyReviewView {
+    static constexpr F32 Width = 760.0f;
+    static constexpr F32 ButtonHeight = 34.0f;
+    static constexpr F32 RequesterWidth = 190.0f;
+    static constexpr F32 ContentHeight = 260.0f;
+    static constexpr F32 ConsoleInset = 6.0f;
+    static constexpr F32 ConsolePadding = 8.0f;
+    static constexpr F32 ConsoleBorder = 1.5f;
+    static constexpr F32 ConsoleShadowSoftness = 4.0f;
+    static constexpr F32 ConsoleShadowDrop = 1.0f;
+    static constexpr const char* ConsoleFill = "pill_field_bg";
+
     enum class State {
         Review,      // Waiting for the user's decision.
         Denied,      // Installation is disabled by policy.
@@ -37,47 +46,41 @@ struct DependencyReviewView {
         bool installEnabled = false;
         std::string output;
         std::string message;
+        std::optional<Sakura::Terminal::Config> terminal;
         Sakura::Callback<void()> onInstall;
+        Sakura::Callback<void()> onClose;
     };
 
     void update(Config config);
     Sakura::Component& component();
 
  private:
-    bool denied() const;
-    bool installing() const;
-    bool installed() const;
-    bool failed() const;
-    bool reviewLayout() const;
-    bool hasStatus() const;
     bool showConsole() const;
-    bool showInstallButton() const;
+    bool showTable() const;
+    bool showAction() const;
     U64 packageCount() const;
     std::string packageNoun() const;
-    std::string installLabel() const;
+    std::string pronoun() const;
+    std::string descriptionText() const;
     std::string consoleText() const;
-    std::string statusLine() const;
-    Callout::Tone statusTone() const;
-
-    struct DependencyCells {
-        Sakura::Text requirement;
-        Sakura::Text requestedBy;
-    };
+    std::string closeLabel() const;
+    std::string actionLabel() const;
 
     Config config;
-    ModalHeader header;
-    Sakura::Text overviewText;
-    Callout thirdPartyCallout;
-    std::vector<std::unique_ptr<DependencyCells>> dependencyCells;
-    Sakura::Table dependencyTable;
-    Sakura::Spacer emptySpacingTop;
-    Sakura::Spacer emptySpacingBottom;
-    Sakura::Text emptyText;
+    Sakura::Text icon;
+    Sakura::Text title;
+    Sakura::Stack titleRow;
+    Sakura::Text description;
+    Sakura::Stack header;
+    Sakura::Table table;
     Callout staleCallout;
-    Callout statusCallout;
     Sakura::LogView console;
-    Sakura::Divider installDivider;
-    Sakura::Button installButton;
+    Sakura::Terminal terminal;
+    Sakura::Div consoleCard;
+    Sakura::Spacer footerSpacer;
+    Sakura::PillButton close;
+    Sakura::PillButton action;
+    Sakura::Stack footer;
     Sakura::Stack stack;
     Sakura::Panel panel;
 };

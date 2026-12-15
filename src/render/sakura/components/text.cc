@@ -171,53 +171,20 @@ struct Text::Impl {
 
     void build(const Context& ctx, F32 width) {
         lines.clear();
-        const auto trimmed = [](std::string value) {
-            while (!value.empty() && value.back() == ' ') {
-                value.pop_back();
+        if (config.wrapped && std::isfinite(width)) {
+            const auto measure = [&](const std::string& value) {
+                return shape(value, ctx).width;
+            };
+            for (const auto& line : TextMetrics::Wrap(config.str, width, measure)) {
+                lines.push_back(shape(line, ctx));
             }
-            return value;
-        };
+            return;
+        }
         const std::string& str = config.str;
         U64 start = 0;
         while (true) {
             const U64 end = std::min<U64>(str.find('\n', start), str.size());
-            const std::string paragraph = str.substr(start, end - start);
-            if (!config.wrapped || !std::isfinite(width)) {
-                lines.push_back(elide(paragraph, ctx, width));
-            } else {
-                const auto fits = [&](const std::string& value) {
-                    return shape(trimmed(value), ctx).width <= width;
-                };
-                std::string current;
-                U64 cursor = 0;
-                while (cursor < paragraph.size()) {
-                    const U64 space = paragraph.find(' ', cursor);
-                    const U64 wordEnd = space == std::string::npos ? paragraph.size() : space + 1;
-                    const std::string word = paragraph.substr(cursor, wordEnd - cursor);
-                    cursor = wordEnd;
-                    if (!current.empty() && !fits(current + word)) {
-                        lines.push_back(shape(trimmed(current), ctx));
-                        current.clear();
-                    }
-                    if (!current.empty() || fits(word)) {
-                        current += word;
-                        continue;
-                    }
-                    U64 index = 0;
-                    while (index < word.size()) {
-                        const U8 lead = static_cast<U8>(word[index]);
-                        const U64 length = lead < 0x80 ? 1 : (lead >> 5) == 0x6 ? 2 : (lead >> 4) == 0xE ? 3 : 4;
-                        const std::string glyph = word.substr(index, length);
-                        if (!current.empty() && !fits(current + glyph)) {
-                            lines.push_back(shape(trimmed(current), ctx));
-                            current.clear();
-                        }
-                        current += glyph;
-                        index += length;
-                    }
-                }
-                lines.push_back(shape(trimmed(current), ctx));
-            }
+            lines.push_back(elide(str.substr(start, end - start), ctx, width));
             if (end >= str.size()) {
                 break;
             }

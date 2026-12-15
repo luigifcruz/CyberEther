@@ -79,15 +79,6 @@ std::vector<Sakura::Component*> Actions(Sakura::Component& root) {
     return actions;
 }
 
-Sakura::PillButton* Pill(Sakura::Component& root, const std::string& label) {
-    for (auto* pill : Find<Sakura::PillButton>(root)) {
-        if (Labeled(*pill, label)) {
-            return pill;
-        }
-    }
-    return nullptr;
-}
-
 Extent2D<F32> Center(const Sakura::Component& component) {
     const Jetstream::Rect frame = Peek::Frame(component);
     return {frame.x + frame.width * 0.5f, frame.y + frame.height * 0.5f};
@@ -4735,7 +4726,8 @@ TEST_CASE("Dependency review installs approved requests through the presenter", 
     const auto show = [&] {
         const auto config = DependencyReviewModalPresenter(mailbox.context()).build();
         view.update(config);
-        rig.show({.content = &view.component(), .size = Extent2D<F32>{760.0f, 0.0f}});
+        rig.show({.content = &view.component(), .size = Extent2D<F32>{DependencyReviewView::Width, 0.0f},
+                  .closeButton = false});
         return config;
     };
 
@@ -4744,17 +4736,40 @@ TEST_CASE("Dependency review installs approved requests through the presenter", 
     CHECK(config.dependencies[0].requestedBy == "fft");
     CHECK(config.installEnabled);
     CHECK(Find<Sakura::Table>(view.component()).size() == 1);
-    auto buttons = Buttons(view.component());
-    REQUIRE(buttons.size() == 1);
-    CHECK(Press(rig.host, *buttons[0]));
+    CHECK(Buttons(view.component()).empty());
+    auto* install = Pill(view.component(), "Install Packages");
+    REQUIRE(install != nullptr);
+    CHECK(Press(rig.host, *install));
     REQUIRE(mailbox.last<MailInstallPythonDependencies>() != nullptr);
     CHECK(mailbox.last<MailInstallPythonDependencies>()->generation == 3);
+
+    auto* later = Pill(view.component(), "Not Now");
+    REQUIRE(later != nullptr);
+    CHECK(Press(rig.host, *later));
+    CHECK(mailbox.last<MailCloseModal>() != nullptr);
+
+    request.state = PythonDependencyRequestState::Installing;
+    config = show();
+    CHECK_FALSE(config.terminal.has_value());
+    request.output = "Collecting numpy\r\n";
+    config = show();
+    CHECK(config.terminal.has_value() == TerminalSession::Supported());
+    if (config.terminal.has_value()) {
+        CHECK(config.terminal->screen == &mailbox.state.runtime.dependencyConsole);
+        CHECK(Find<Sakura::Terminal>(view.component()).size() == 1);
+        CHECK(Find<Sakura::LogView>(view.component()).empty());
+        config.terminal->onResize({.columns = 90, .rows = 18, .cellWidth = 8.0f, .cellHeight = 16.0f});
+        REQUIRE(mailbox.last<MailDependencyConsoleInput>() != nullptr);
+        CHECK(std::get<Sakura::Terminal::Grid>(mailbox.last<MailDependencyConsoleInput>()->input).columns == 90);
+    }
+    request.state = PythonDependencyRequestState::ApprovalRequired;
+    request.output.clear();
 
     mailbox.mails.clear();
     mailbox.state.runtime.dependencyGeneration = 4;
     config = show();
     CHECK(config.stale);
-    Press(rig.host, *Buttons(view.component()).at(0));
+    Press(rig.host, *Pill(view.component(), "Install Packages"));
     CHECK(mailbox.mails.empty());
 }
 
@@ -4765,7 +4780,8 @@ TEST_CASE("Dependency review layout follows the install state", "[core][sakura][
     const auto show = [&](DependencyReviewView::Config config) {
         config.dependencies = {{.requirement = "numpy", .requestedBy = "graph / fft"}};
         view.update(std::move(config));
-        rig.show({.content = &view.component(), .size = Extent2D<F32>{760.0f, 0.0f}});
+        rig.show({.content = &view.component(), .size = Extent2D<F32>{DependencyReviewView::Width, 0.0f},
+                  .closeButton = false});
     };
     const auto tables = [&] {
         return Find<Sakura::Table>(view.component()).size();
@@ -4773,33 +4789,43 @@ TEST_CASE("Dependency review layout follows the install state", "[core][sakura][
     const auto logs = [&] {
         return Find<Sakura::LogView>(view.component()).size();
     };
+    const auto has = [&](const char* label) {
+        return Pill(view.component(), label) != nullptr;
+    };
 
     show({.state = State::Review, .installEnabled = true});
     CHECK(tables() == 1);
     CHECK(logs() == 0);
-    CHECK(Buttons(view.component()).size() == 1);
+    CHECK(has("Not Now"));
+    CHECK(has("Install Package"));
 
     show({.state = State::Installing});
     CHECK(tables() == 0);
     CHECK(logs() == 1);
-    CHECK(Buttons(view.component()).empty());
+    CHECK(has("Close"));
+    CHECK_FALSE(has("Install Package"));
+
+    show({.state = State::Installing, .output = "Collecting numpy", .terminal = Sakura::Terminal::Config{}});
+    CHECK(logs() == 0);
+    CHECK(Find<Sakura::Terminal>(view.component()).size() == 1);
 
     show({.state = State::Installed});
     CHECK(tables() == 0);
-    CHECK(Buttons(view.component()).empty());
+    CHECK(has("Done"));
 
     show({.state = State::Denied});
     CHECK(tables() == 1);
-    CHECK(Buttons(view.component()).empty());
+    CHECK(has("Close"));
+    CHECK_FALSE(has("Install Package"));
 
     show({.state = State::Failed, .approved = true, .installEnabled = true});
     CHECK(tables() == 0);
     CHECK(logs() == 1);
-    CHECK(Buttons(view.component()).size() == 1);
+    CHECK(has("Try Again"));
 
     show({.state = State::Failed, .approved = false, .installEnabled = true});
     CHECK(tables() == 1);
-    CHECK(Buttons(view.component()).size() == 1);
+    CHECK(has("Install Package"));
 
     view.update({.state = State::Review});
     rig.place();

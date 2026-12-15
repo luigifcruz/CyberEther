@@ -1,120 +1,168 @@
 #include "dependencies.hh"
 
+#include <unordered_set>
+
 namespace Jetstream {
 
 void DependencyReviewView::update(Config config) {
-    using Text = Sakura::Text;
-    using Button = Sakura::Button;
-
     this->config = std::move(config);
-    header.update({
-        .title = ICON_LC_PACKAGE " Install Python Dependencies",
-        .description = "Review and install the Python packages requested by blocks.",
+
+    using Text = Sakura::Text;
+
+    icon.update({
+        .str = ICON_LC_PACKAGE,
+        .colorKey = "text_primary",
+        .scale = Sakura::Typography::Scale::Heading,
     });
-    overviewText.update({
-        .str = jst::fmt::format("Blocks declared {} that are not installed yet. "
-                                 "Approving installs them with pip into a shared environment managed by "
-                                 "CyberEther, separate from your system Python. Blocks that depend on them "
-                                 "stay paused until installation completes, then reload automatically.",
-                                 packageNoun()),
+    title.update({
+        .str = "Install Python Dependencies",
+        .font = Text::Font::Display,
+        .scale = Sakura::Typography::Scale::Headline,
+    });
+    titleRow.update({
+        .axis = Sakura::Stack::Axis::Horizontal,
+        .spacing = Sakura::Spacing::Small,
+        .items = {
+            {.child = &icon},
+            {.child = &title},
+        },
+    });
+    description.update({
+        .str = descriptionText(),
         .font = Text::Font::Sans,
         .tone = Text::Tone::Secondary,
         .wrapped = true,
+        .scale = Sakura::Typography::Scale::Lead,
     });
-    thirdPartyCallout.update({
-        .str = "Python packages are third-party code. Only approve dependencies you trust.",
-        .icon = ICON_LC_SHIELD_HALF,
-        .tone = Callout::Tone::Warning,
+    header.update({
+        .spacing = Sakura::Spacing::XSmall,
+        .items = {
+            {.child = &titleRow},
+            {.child = &description},
+        },
     });
-    while (dependencyCells.size() < this->config.dependencies.size()) {
-        dependencyCells.push_back(std::make_unique<DependencyCells>());
+
+    std::vector<std::vector<std::string>> rows;
+    rows.reserve(this->config.dependencies.size());
+    for (const auto& entry : this->config.dependencies) {
+        rows.push_back({entry.requirement, entry.requestedBy.empty() ? "Unknown" : entry.requestedBy});
     }
-    std::vector<std::vector<Sakura::Component*>> cellRows;
-    for (U64 i = 0; i < this->config.dependencies.size(); ++i) {
-        const auto& entry = this->config.dependencies[i];
-        auto& cells = *dependencyCells[i];
-        cells.requirement.update({
-            .str = entry.requirement,
-            .wrapped = true,
-        });
-        const bool attributed = !entry.requestedBy.empty();
-        cells.requestedBy.update({
-            .str = attributed ? entry.requestedBy : "Unknown",
-            .font = Text::Font::Sans,
-            .tone = attributed ? Text::Tone::Secondary : Text::Tone::Disabled,
-        });
-        cellRows.push_back({&cells.requirement, &cells.requestedBy});
-    }
-    dependencyTable.update({
+    table.update({
         .columns = {"Package", "Requested By"},
-        .cellRows = std::move(cellRows),
-        .fixedColumnWidths = {0.0f, 190.0f},
-        .maxHeight = 320.0f,
+        .rows = std::move(rows),
+        .fixedColumnWidths = {0.0f, RequesterWidth},
+        .maxHeight = ContentHeight,
+        .wrapped = true,
     });
-    emptySpacingTop.update({.lines = 2});
-    emptySpacingBottom.update({.lines = 2});
-    emptyText.update({
-        .str = "No dependencies are pending approval.",
-        .font = Text::Font::Sans,
-        .tone = Text::Tone::Disabled,
-        .align = Text::Align::Center,
-    });
+
     staleCallout.update({
         .str = "The dependency list changed. Close this window and review it again.",
         .tone = Callout::Tone::Warning,
     });
-    statusCallout.update({
-        .str = statusLine(),
-        .tone = statusTone(),
-    });
+
     console.update({
         .value = consoleText(),
-        .height = 300.0f,
-        .stickToBottom = installing() || installed(),
+        .height = ContentHeight - 2.0f * ConsoleInset,
+        .padding = ConsolePadding,
+        .stickToBottom = this->config.state != State::Failed,
+        .backgroundColorKey = ConsoleFill,
+        .textColorKey = "text_primary",
     });
-    installDivider.update({});
-    installButton.update({
-        .str = installLabel(),
-        .size = {Sakura::Fill, 40.0f},
-        .variant = Button::Variant::Action,
-        .disabled = !this->config.installEnabled,
+    if (this->config.terminal.has_value()) {
+        auto view = *this->config.terminal;
+        view.size = {Sakura::Fill, ContentHeight - 2.0f * ConsoleInset};
+        view.fontSize = Sakura::Typography::FontSize * Sakura::Typography::ConsoleScale;
+        view.padding = ConsolePadding;
+        terminal.update(std::move(view));
+    } else {
+        terminal.update({});
+    }
+    Sakura::Component* output = &console;
+    if (this->config.terminal.has_value()) {
+        output = &terminal;
+    }
+    consoleCard.update({
+        .content = output,
+        .size = {Sakura::Fill, ContentHeight},
+        .padding = ConsoleInset,
+        .rounding = Sakura::Rounding::Card,
+        .border = true,
+        .borderWidth = ConsoleBorder,
+        .chrome = true,
+        .shadow = true,
+        .shadowSoftness = ConsoleShadowSoftness,
+        .shadowDrop = ConsoleShadowDrop,
+        .colorKey = ConsoleFill,
+        .hoveredColorKey = ConsoleFill,
+    });
+
+    Sakura::PillButton::Config closeButton{
+        .label = closeLabel(),
+        .hoverColorKey = "chrome_button_hover",
+        .height = ButtonHeight,
         .onClick = [this]() {
-            if (this->config.onInstall) {
+            if (this->config.onClose) {
+                this->config.onClose();
+            }
+        },
+    };
+    if (this->config.state == State::Installed) {
+        closeButton.icon = ICON_LC_CHECK;
+        closeButton.colorKey = "action_btn_text";
+        closeButton.backgroundColorKey = "action_btn";
+        closeButton.hoverColorKey = "action_btn_hovered";
+        closeButton.raised = true;
+    } else if (!showAction()) {
+        closeButton.backgroundColorKey = "pill_field_bg";
+        closeButton.hoverColorKey = "pill_hover_bg";
+        closeButton.outlineColorKey = "tile_border";
+        closeButton.raised = true;
+    }
+    close.update(std::move(closeButton));
+    action.update({
+        .icon = this->config.state == State::Failed ? ICON_LC_ROTATE_CW : ICON_LC_DOWNLOAD,
+        .label = actionLabel(),
+        .colorKey = "action_btn_text",
+        .backgroundColorKey = "action_btn",
+        .hoverColorKey = "action_btn_hovered",
+        .raised = true,
+        .disabled = !this->config.installEnabled,
+        .height = ButtonHeight,
+        .onClick = [this]() {
+            if (this->config.installEnabled && this->config.onInstall) {
                 this->config.onInstall();
             }
         },
     });
+    footerSpacer.update({});
+    std::vector<Sakura::Stack::Item> buttons = {
+        {.child = &footerSpacer, .grow = 1.0f},
+        {.child = &close},
+    };
+    if (showAction()) {
+        buttons.push_back({.child = &action});
+    }
+    footer.update({
+        .axis = Sakura::Stack::Axis::Horizontal,
+        .spacing = Sakura::Spacing::Small,
+        .items = std::move(buttons),
+    });
 
     std::vector<Sakura::Stack::Item> items = {{.child = &header}};
-    if (reviewLayout() || denied()) {
-        if (reviewLayout() && !this->config.dependencies.empty()) {
-            items.push_back({.child = &overviewText});
-        }
-        if (this->config.dependencies.empty()) {
-            items.push_back({.child = &emptySpacingTop});
-            items.push_back({.child = &emptyText});
-            items.push_back({.child = &emptySpacingBottom});
-        } else {
-            items.push_back({.child = &dependencyTable});
-        }
+    if (showTable()) {
+        items.push_back({.child = &table});
+    }
+    if (showConsole()) {
+        items.push_back({.child = &consoleCard});
     }
     if (this->config.stale) {
         items.push_back({.child = &staleCallout});
     }
-    if (hasStatus()) {
-        items.push_back({.child = &statusCallout});
-    }
-    if (showConsole()) {
-        items.push_back({.child = &console});
-    }
-    if (showInstallButton()) {
-        if (reviewLayout()) {
-            items.push_back({.child = &thirdPartyCallout});
-        }
-        items.push_back({.child = &installDivider});
-        items.push_back({.child = &installButton});
-    }
-    stack.update({.items = std::move(items)});
+    items.push_back({.child = &footer});
+    stack.update({
+        .spacing = Sakura::Spacing::Large,
+        .items = std::move(items),
+    });
     panel.update({
         .id = "DependencyReview",
         .content = &stack,
@@ -126,28 +174,20 @@ Sakura::Component& DependencyReviewView::component() {
     return panel;
 }
 
-bool DependencyReviewView::denied() const { return config.state == State::Denied; }
-
-bool DependencyReviewView::installing() const { return config.state == State::Installing; }
-
-bool DependencyReviewView::installed() const { return config.state == State::Installed; }
-
-bool DependencyReviewView::failed() const { return config.state == State::Failed; }
-
-bool DependencyReviewView::reviewLayout() const {
-    return config.state == State::Review || (failed() && !config.approved);
-}
-
-bool DependencyReviewView::hasStatus() const {
-    return config.state != State::Review || !config.message.empty();
-}
-
 bool DependencyReviewView::showConsole() const {
-    return installing() || installed() || failed();
+    return config.state == State::Installing || config.state == State::Installed || config.state == State::Failed;
 }
 
-bool DependencyReviewView::showInstallButton() const {
-    return config.state == State::Review || failed();
+bool DependencyReviewView::showTable() const {
+    if (config.dependencies.empty()) {
+        return false;
+    }
+    return config.state == State::Review || config.state == State::Denied ||
+           (config.state == State::Failed && !config.approved);
+}
+
+bool DependencyReviewView::showAction() const {
+    return config.state == State::Review || config.state == State::Failed;
 }
 
 U64 DependencyReviewView::packageCount() const {
@@ -166,55 +206,66 @@ std::string DependencyReviewView::packageNoun() const {
     return jst::fmt::format("{} Python {}", count, count == 1 ? "package" : "packages");
 }
 
-std::string DependencyReviewView::installLabel() const {
-    return failed() && config.approved ? "Retry" : "Install Once";
+std::string DependencyReviewView::pronoun() const {
+    return packageCount() == 1 ? "it" : "them";
+}
+
+std::string DependencyReviewView::descriptionText() const {
+    switch (config.state) {
+        case State::Review:
+            if (config.dependencies.empty()) {
+                return "No dependencies are waiting for approval.";
+            }
+            return jst::fmt::format("Blocks need {0} that {2} not installed yet. CyberEther installs {1} with pip into its "
+                                    "own environment, separate from your system Python. Packages are third-party "
+                                    "code, so only install ones you trust.",
+                                    packageNoun(), pronoun(), packageCount() == 1 ? "is" : "are");
+        case State::Denied:
+            return config.message.empty()
+                       ? jst::fmt::format("Blocks need {}, but installing Python packages is turned off in "
+                                          "Settings.",
+                                          packageNoun())
+                       : config.message;
+        case State::Installing:
+            return jst::fmt::format("Installing {} with pip. This can take a few minutes. Closing this window "
+                                    "does not stop the install.",
+                                    packageNoun());
+        case State::Installed:
+            return jst::fmt::format("Installed {}. Blocks that need {} reload automatically.", packageNoun(),
+                                    pronoun());
+        case State::Failed:
+            return config.approved ? "The install did not finish. Check the output below, then try again."
+                                   : "Preparing the Python environment failed. Check the output below, then try again.";
+    }
+    return "";
 }
 
 std::string DependencyReviewView::consoleText() const {
     if (!config.output.empty()) {
         return config.output;
     }
-    if (failed()) {
+    if (config.state == State::Failed) {
         return config.message.empty() ? "Installation failed." : config.message;
     }
     return "Waiting for pip output...";
 }
 
-std::string DependencyReviewView::statusLine() const {
+std::string DependencyReviewView::closeLabel() const {
     switch (config.state) {
-        case State::Denied:
-            return config.message.empty()
-                       ? "Dependency installation is disabled by policy."
-                       : config.message;
-        case State::Installing:
-            return config.message.empty()
-                       ? jst::fmt::format("Installing {} with pip. This may take a few minutes.", packageNoun())
-                       : config.message;
-        case State::Installed:
-            return config.message.empty() ? jst::fmt::format("Installed {} successfully.", packageNoun())
-                                          : config.message;
-        case State::Failed:
-            return config.approved
-                       ? "Installation failed. Check the output below, then retry."
-                       : "Preparing the environment failed. Check the output below, then "
-                         "review the packages and install again.";
         case State::Review:
-            return config.message;
+            return "Not Now";
+        case State::Installed:
+            return "Done";
+        default:
+            return "Close";
     }
-    return "";
 }
 
-Callout::Tone DependencyReviewView::statusTone() const {
-    switch (config.state) {
-        case State::Denied:
-            return Callout::Tone::Warning;
-        case State::Installed:
-            return Callout::Tone::Success;
-        case State::Failed:
-            return Callout::Tone::Error;
-        default:
-            return Callout::Tone::Info;
+std::string DependencyReviewView::actionLabel() const {
+    if (config.state == State::Failed && config.approved) {
+        return "Try Again";
     }
+    return packageCount() == 1 ? "Install Package" : "Install Packages";
 }
 
 }  // namespace Jetstream

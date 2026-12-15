@@ -31,7 +31,9 @@ def _jetstream_exec_source(source, source_file):
     source = source.decode("utf-8")
     if source_file:
         globals()["__file__"] = source_file
-    exec(compile(source, source_file or "<string>", "exec"), globals())
+    filename = source_file or "<editor>"
+    globals()["_jetstream_source_filename"] = filename
+    exec(compile(source, filename, "exec"), globals())
 
 
 def _jetstream_load_compute(

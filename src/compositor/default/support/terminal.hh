@@ -2,6 +2,7 @@
 #define JETSTREAM_COMPOSITOR_IMPL_DEFAULT_SUPPORT_TERMINAL_HH
 
 #include "jetstream/render/sakura/components/terminal.hh"
+#include "jetstream/render/sakura/palette.hh"
 #include "jetstream/surface.hh"
 #include "jetstream/types.hh"
 
@@ -10,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace Jetstream {
@@ -19,6 +21,8 @@ class TerminalSession {
     struct Theme {
         ColorRGBA<F32> foreground = {0.9f, 0.9f, 0.9f, 1.0f};
         ColorRGBA<F32> background = {0.0f, 0.0f, 0.0f, 1.0f};
+
+        static Theme Resolve(const Sakura::Palette& colors, const std::string& backgroundKey);
 
         bool operator==(const Theme&) const = default;
     };
@@ -43,6 +47,8 @@ class TerminalSession {
     static bool AltSendsEscape();
 
     Result start(const Config& config);
+    Result open(const Theme& theme);
+    void feed(std::string_view data);
     void stop();
     void poll();
 

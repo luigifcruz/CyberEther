@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <optional>
@@ -368,6 +369,136 @@ TEST_CASE("LdpcDecoder - Undecodable rows report failed checks", "[modules][ldpc
             REQUIRE(failedChecks.at<U32>(0) == 0);
             REQUIRE(failedChecks.at<U32>(1) > 0);
             RequireZeroBytes(ctx.output("bits"), 0, kShortInfoBytes);
+        }
+    }
+}
+
+TEST_CASE("LdpcDecoder - Mixed codewords retain exact bits and failed checks across batches",
+          "[modules][ldpc_decoder][64k][failed]") {
+    constexpr U64 kRows = 35;
+    constexpr U64 kPatternRows = 3;
+    constexpr U32 kFirstColumnDegree = 14;
+    const auto implementations = Registry::ListAvailableModules("ldpc_decoder");
+    REQUIRE(!implementations.empty());
+
+    Tensor pattern;
+    REQUIRE(pattern.create(DeviceType::CPU, DataType::F32, {kPatternRows, kLongCodewordBits}) == Result::SUCCESS);
+    FillNoisyZeroCodeword(pattern.data<F32>(), kLongCodewordBits, kRecoverableFlippedBits, 7);
+    std::fill_n(pattern.data<F32>() + kLongCodewordBits, kLongCodewordBits, 0.0f);
+    pattern.at<F32>(1, 0) = kFlippedBitLlr;
+    FillRandomSigns(pattern.data<F32>() + 2 * kLongCodewordBits, kLongCodewordBits, 11);
+
+    Modules::LdpcDecoder config;
+    config.profile = "atsc3_64k_10_15";
+    config.maxIterations = 5;
+    config.scaleFactor = 1.0f;
+
+    TestContext reference("ldpc_decoder", DeviceType::CPU, RuntimeType::NATIVE, "generic");
+    reference.setConfig(config);
+    reference.setInput("llrs", pattern);
+    REQUIRE(reference.run() == Result::SUCCESS);
+    const Tensor& expectedBits = reference.output("bits");
+    const Tensor& expectedChecks = reference.output("failedChecks");
+    REQUIRE(expectedChecks.at<U32>(0) == 0);
+    REQUIRE(expectedChecks.at<U32>(1) == kFirstColumnDegree);
+    REQUIRE(expectedChecks.at<U32>(2) > kFirstColumnDegree);
+
+    Tensor llrs;
+    REQUIRE(llrs.create(DeviceType::CPU, DataType::F32, {kRows, kLongCodewordBits}) == Result::SUCCESS);
+    for (U64 row = 0; row < kRows; ++row) {
+        std::copy_n(pattern.data<F32>() + (row % kPatternRows) * kLongCodewordBits,
+                    kLongCodewordBits,
+                    llrs.data<F32>() + row * kLongCodewordBits);
+    }
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            TestContext ctx("ldpc_decoder", impl.device, impl.runtime, impl.provider);
+            ctx.setConfig(config);
+            ctx.setInput("llrs", llrs);
+            REQUIRE(ctx.run() == Result::SUCCESS);
+
+            const Tensor& bits = ctx.output("bits");
+            const Tensor& failedChecks = ctx.output("failedChecks");
+            REQUIRE(bits.shape() == Shape{kRows, kLongInfoBytes});
+            REQUIRE(failedChecks.shape() == Shape{kRows});
+            for (U64 row = 0; row < kRows; ++row) {
+                INFO(row);
+                const U64 patternRow = row % kPatternRows;
+                const U8* expected = expectedBits.data<U8>() + patternRow * kLongInfoBytes;
+                REQUIRE(failedChecks.at<U32>(row) == expectedChecks.at<U32>(patternRow));
+                REQUIRE(std::equal(expected, expected + kLongInfoBytes, bits.data<U8>() + row * kLongInfoBytes));
+            }
+        }
+    }
+}
+
+TEST_CASE("LdpcDecoder - Ties, erasures and strong signs decode across the check degree boundary",
+          "[modules][ldpc_decoder][64k][offset]") {
+    constexpr U64 kRows = 5;
+    constexpr U64 kIterations = 3;
+    constexpr F32 kLlrStep = 0.25f;
+    constexpr F32 kStrongLlr = 32.0f;
+    const auto implementations = Registry::ListAvailableModules("ldpc_decoder");
+    REQUIRE(!implementations.empty());
+
+    Tensor storage;
+    REQUIRE(storage.create(DeviceType::CPU, DataType::F32, {kRows + 1, kLongCodewordBits}) == Result::SUCCESS);
+    std::fill_n(storage.data<F32>(), storage.size(), kStrongLlr);
+    std::mt19937 generator(71);
+    for (U64 bit = 0; bit < kLongCodewordBits; ++bit) {
+        const F32 sign = (generator() & 1u) ? -1.0f : 1.0f;
+        storage.at<F32>(1, bit) = sign * kLlrStep;
+        storage.at<F32>(2, bit) = sign * kLlrStep * (generator() % 4);
+        storage.at<F32>(3, bit) = sign * kLlrStep * (1 + generator() % 8);
+    }
+    storage.at<F32>(4, 0) = -kStrongLlr;
+    storage.at<F32>(5, kLongCodewordBits - 1) = -(kStrongLlr - kLlrStep);
+
+    Tensor llrs = storage.clone();
+    REQUIRE(llrs.slice({Token(U64{1}, kRows + 1), Token()}) == Result::SUCCESS);
+    REQUIRE(llrs.offset() == kLongCodewordBits);
+
+    for (const auto* profile : {"atsc3_64k_10_15", "atsc3_64k_11_15"}) {
+        Modules::LdpcDecoder config;
+        config.profile = profile;
+        config.maxIterations = kIterations;
+        config.scaleFactor = 1.0f;
+
+        TestContext reference("ldpc_decoder", DeviceType::CPU, RuntimeType::NATIVE, "generic");
+        reference.setConfig(config);
+        reference.setInput("llrs", llrs);
+        REQUIRE(reference.run() == Result::SUCCESS);
+        const Tensor& expectedBits = reference.output("bits");
+        const Tensor& expectedChecks = reference.output("failedChecks");
+        REQUIRE(expectedChecks.at<U32>(0) > 0);
+        REQUIRE(expectedChecks.at<U32>(3) == 0);
+        REQUIRE(expectedChecks.at<U32>(4) == 0);
+
+        for (const auto& impl : implementations) {
+            DYNAMIC_SECTION("Profile: " << profile
+                            << " Device: " << impl.device
+                            << " Runtime: " << impl.runtime
+                            << " Provider: " << impl.provider) {
+                TestContext ctx("ldpc_decoder", impl.device, impl.runtime, impl.provider);
+                ctx.setConfig(config);
+                ctx.setInput("llrs", llrs);
+                REQUIRE(ctx.run() == Result::SUCCESS);
+
+                const Tensor& bits = ctx.output("bits");
+                const Tensor& failedChecks = ctx.output("failedChecks");
+                REQUIRE(bits.shape() == expectedBits.shape());
+                REQUIRE(failedChecks.shape() == Shape{kRows});
+                for (U64 row = 0; row < kRows; ++row) {
+                    INFO(row);
+                    const U64 offset = row * bits.shape(1);
+                    const U8* expected = expectedBits.data<U8>() + offset;
+                    REQUIRE(failedChecks.at<U32>(row) == expectedChecks.at<U32>(row));
+                    REQUIRE(std::equal(expected, expected + bits.shape(1), bits.data<U8>() + offset));
+                }
+            }
         }
     }
 }

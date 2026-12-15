@@ -43,7 +43,7 @@ void main() {
     if (uniforms.filtered != 0 &&
         floor(y - 4.0) == row - 4.0 && floor(y + 4.0) == row + 4.0) {
         int column = clamp(int(floor(inTexcoord.x)), 0, uniforms.width - 1);
-        int wrapped = int(row) % uniforms.height;
+        int wrapped = int(row);
         if (wrapped < 0) {
             wrapped += uniforms.height;
         }

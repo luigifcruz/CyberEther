@@ -186,7 +186,8 @@ Result CreateTemporaryDirectory(const std::filesystem::path& root,
 Result PreparePythonDependencyEnvironment(const std::vector<std::string>& requestedRequirements,
                                           bool installIfMissing,
                                           PythonDependencyEnvironment& environment,
-                                          std::function<void(std::string_view)> onOutput) {
+                                          std::function<void(std::string_view)> onOutput,
+                                          bool useTerminal) {
     if (requestedRequirements.empty()) {
         environment = {};
         return Result::SUCCESS;
@@ -263,19 +264,30 @@ Result PreparePythonDependencyEnvironment(const std::vector<std::string>& reques
     const auto requirementsPath = temporary.path / "requirements.txt";
     JST_CHECK(WriteFile(requirementsPath, requirementsText));
 
-    const std::vector<std::string> arguments = {
+    std::vector<std::string> arguments = {
         "-m", "pip", "install", "--disable-pip-version-check", "--no-input",
         "--ignore-installed", "--target",
         Platform::PathToUtf8(temporarySitePackages), "--requirement",
         Platform::PathToUtf8(requirementsPath),
     };
-    std::string output;
-    if (Platform::RunProcess(program, arguments, output, kInstallTimeoutMilliseconds,
-                             true, std::move(onOutput)) != Result::SUCCESS) {
-        JST_ERROR("[RUNTIME_CONTEXT_PYTHON] pip failed to install Python "
-                  "dependencies.\n{}",
-                  output);
-        return Result::ERROR;
+    if (useTerminal && Platform::PseudoTerminal::Supported()) {
+        std::string output;
+        if (Platform::RunTerminalProcess(program, arguments, output, kInstallTimeoutMilliseconds,
+                                         std::move(onOutput)) != Result::SUCCESS) {
+            JST_ERROR("[RUNTIME_CONTEXT_PYTHON] pip failed to install Python "
+                      "dependencies.");
+            return Result::ERROR;
+        }
+    } else {
+        arguments.insert(arguments.end(), {"--no-color", "--progress-bar", "off"});
+        std::string output;
+        if (Platform::RunProcess(program, arguments, output, kInstallTimeoutMilliseconds,
+                                 true, std::move(onOutput)) != Result::SUCCESS) {
+            JST_ERROR("[RUNTIME_CONTEXT_PYTHON] pip failed to install Python "
+                      "dependencies.\n{}",
+                      output);
+            return Result::ERROR;
+        }
     }
     JST_CHECK(WriteFile(temporary.path / "complete", "1\n"));
 

@@ -249,6 +249,8 @@ struct DefaultCompositorState {
         PythonRuntimeContext::Validation initialPythonValidation;
         PythonDependencyRequest dependencyRequest;
         U64 dependencyGeneration = 0;
+        Sakura::Terminal::Screen dependencyConsole;
+        U64 dependencyConsoleRevision = 0;
     };
 
     struct ModalState {

@@ -8,6 +8,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace Jetstream::Sakura {
 
@@ -25,9 +26,12 @@ struct StatusBar : public Component {
         StatusTone tone = StatusTone::Info;
         std::string toggleText;
         bool toggleExpanded = false;
+        std::string menuText;
+        std::vector<std::string> menuOptions;
         F32 fontSize = Typography::FontSize;
         F32 cornerRadius = 0.0f;
         Callback<void()> onToggle;
+        Callback<void(U64)> onSelect;
 
         bool operator==(const Config&) const = default;
     };

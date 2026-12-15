@@ -52,6 +52,9 @@ constexpr F32 kCodeHeaderScale = 0.9f;
 constexpr F32 kCodeCopyPadEmRatio = 0.6f;
 constexpr F32 kCodeCopyHeightRatio = 1.8f;
 constexpr const char* kCodeHeaderColorKey = "text_secondary";
+constexpr const char* kTableHeaderColorKey = "table_header_fill";
+constexpr const char* kTableOutlineColorKey = "table_outline";
+constexpr const char* kTableDividerColorKey = "table_divider";
 constexpr F32 kDetailsInsetEmRatio = 1.0f;
 constexpr F32 kDetailsPadEmRatio = 0.6f;
 constexpr F32 kHeroEyebrowScale = 1.05f;
@@ -84,7 +87,7 @@ constexpr std::string_view kFootnoteOpen = "[^";
 constexpr std::array<std::string_view, 2> kDetailsTags = {"<details", "</details"};
 constexpr F32 kCalloutPadEmRatio = 0.6f;
 constexpr F32 kCalloutInsetEmRatio = 1.0f;
-constexpr F32 kCalloutRadiusRatio = 0.8f;
+constexpr F32 kBlockRadiusRatio = 8.0f / 15.0f;
 constexpr F32 kCalloutFillAlpha = 0.10f;
 constexpr F32 kCalloutBorderAlpha = 0.35f;
 constexpr F32 kCalloutBorderRatio = 1.5f / 15.0f;
@@ -127,6 +130,7 @@ constexpr const char* kFootnoteColorKey = "text_secondary";
 constexpr const char* kFootnoteBackref = ICON_LC_CORNER_DOWN_LEFT;
 constexpr const char* kMutedColorKey = "text_secondary";
 constexpr U64 kMaxDecorations = 256;
+constexpr U64 kMaxTableRules = 4096;
 constexpr U64 kMaxMarkerCharacters = 8;
 constexpr U64 kMaxHeaderCharacters = 32;
 constexpr U64 kGridLineSegments = 32;
@@ -1862,6 +1866,9 @@ struct TextMarkdown::Impl {
         F32 lineNumberAdvance = 0.0f;
         ColorRGBA<F32> bar;
         ColorRGBA<F32> rule;
+        ColorRGBA<F32> tableHeader;
+        ColorRGBA<F32> tableOutline;
+        ColorRGBA<F32> tableDivider;
         ColorRGBA<F32> marker;
         ColorRGBA<F32> label;
         ColorRGBA<F32> labelHovered;
@@ -1898,7 +1905,7 @@ struct TextMarkdown::Impl {
         std::vector<HitTarget> targets;
 
         bool full() const {
-            return boxes.size() >= kMaxDecorations || tableBoxes.size() >= kMaxDecorations ||
+            return boxes.size() >= kMaxDecorations || tableBoxes.size() >= kMaxTableRules ||
                    tableFills.size() >= kMaxDecorations || tableFrames.size() >= kMaxDecorations ||
                    codeBoxes.size() >= kMaxDecorations || markers.size() >= kMaxDecorations ||
                    headers.size() >= kMaxDecorations;
@@ -2492,6 +2499,9 @@ struct TextMarkdown::Impl {
             .lineNumberAdvance = lineNumberAdvance(),
             .bar = ctx.color(config.lineNumberColorKey),
             .rule = ctx.color(config.gutterSeparatorColorKey),
+            .tableHeader = ctx.color(kTableHeaderColorKey),
+            .tableOutline = ctx.color(kTableOutlineColorKey),
+            .tableDivider = ctx.color(kTableDividerColorKey),
             .marker = ctx.color(config.lineNumberColorKey),
             .label = ctx.color(kCodeHeaderColorKey),
             .labelHovered = ctx.color(config.textColorKey),
@@ -2690,49 +2700,62 @@ struct TextMarkdown::Impl {
         const F32 left = frame.rect.x + frame.bodyPad - frame.scrollX;
         const F32 halfRowPad = frame.body * kTableRowPadRatio * 0.5f;
         const F32 border = std::max(1.0f, frame.body * kTableBorderRatio);
+        const F32 half = border * 0.5f;
         const F32 top = frame.lineTop(table.cell(0, 0).line) - halfRowPad;
         const F32 bottom = tableRowBottom(frame, table, table.rows - 1) + halfRowPad;
-        const F32 visibleTop = frame.clip.has_value() ? std::max(top, frame.clip->y) : top;
-        const F32 visibleBottom = frame.clip.has_value() ? std::min(bottom, frame.clip->bottom()) : bottom;
+        const F32 innerTop = top + half;
+        const F32 innerBottom = bottom - half;
+        const F32 visibleTop = frame.clip.has_value() ? std::max(innerTop, frame.clip->y) : innerTop;
+        const F32 visibleBottom = frame.clip.has_value() ? std::min(innerBottom, frame.clip->bottom()) : innerBottom;
         if (visibleBottom <= visibleTop) {
             return;
         }
         const auto push = [&](Rect rect, const ColorRGBA<F32>& color) {
-            if (pools.tableBoxes.size() < kMaxDecorations) {
+            if (pools.tableBoxes.size() < kMaxTableRules && !rect.empty()) {
                 pools.tableBoxes.push_back({.rect = rect, .visible = frame.on, .backgroundColor = color});
-            }
-        };
-        const auto horizontal = [&](F32 y) {
-            if (y + border * 0.5f >= visibleTop && y - border * 0.5f <= visibleBottom) {
-                push({left, y - border * 0.5f, table.width, border}, frame.rule);
             }
         };
 
         const F32 headerBottom = table.rows > 1 ? frame.lineTop(table.cell(1, 0).line) - halfRowPad : bottom;
         if (pools.tableFills.size() < kMaxDecorations) {
             pools.tableFills.push_back({
-                .rect = {left - border * 0.5f, top - border * 0.5f, table.width + border, headerBottom - top + border * 0.5f},
+                .rect = {left + half, innerTop, table.width - border,
+                         std::max(0.0f, (table.rows > 1 ? headerBottom - half : innerBottom) - innerTop)},
                 .visible = frame.on,
-                .backgroundColor = frame.codeBackground,
+                .backgroundColor = frame.tableHeader,
                 .corners = table.rows > 1 ? static_cast<U8>(Box::TopLeft | Box::TopRight) : Box::AllCorners,
             });
         }
         if (pools.tableFrames.size() < kMaxDecorations) {
             pools.tableFrames.push_back({
-                .rect = Inflate(Rect{left, top, table.width, bottom - top}, border * 0.5f),
+                .rect = Inflate(Rect{left, top, table.width, bottom - top}, half),
                 .visible = frame.on,
                 .backgroundColor = {0.0f, 0.0f, 0.0f, 0.0f},
             });
         }
+        std::vector<F32> stops;
         for (U64 r = 1; r < table.rows; ++r) {
-            const F32 y = frame.lineTop(table.cell(r, 0).line) - halfRowPad;
+            const F32 y = frame.lineTop(table.cell(r, 0).line) - halfRowPad - half;
             if (y > visibleBottom) {
                 break;
             }
-            horizontal(y);
+            if (y + border >= visibleTop) {
+                push({left + half, y, table.width - border, border}, r == 1 ? frame.tableOutline : frame.tableDivider);
+                stops.push_back(y);
+            }
         }
         for (U64 c = 1; c < table.columns; ++c) {
-            push({left + table.columnX[c] - border * 0.5f, visibleTop, border, visibleBottom - visibleTop}, frame.rule);
+            const F32 x = left + table.columnX[c] - half;
+            F32 from = visibleTop;
+            for (const F32 stop : stops) {
+                if (stop > from) {
+                    push({x, from, border, std::min(stop, visibleBottom) - from}, frame.tableDivider);
+                }
+                from = std::max(from, stop + border);
+            }
+            if (visibleBottom > from) {
+                push({x, from, border, visibleBottom - from}, frame.tableDivider);
+            }
         }
     }
 
@@ -2817,7 +2840,7 @@ struct TextMarkdown::Impl {
             calloutChrome[tone].update({
                 .instances = std::move(pools.callouts[tone]),
                 .clip = frame.clip,
-                .cornerRadius = std::max(1.0f, frame.body * kCalloutRadiusRatio),
+                .cornerRadius = std::max(1.0f, frame.body * kBlockRadiusRatio),
                 .borderWidth = std::max(1.0f, std::round(frame.body * kCalloutBorderRatio * 2.0f) * 0.5f),
                 .borderColor = border,
                 .strokeFringe = true,
@@ -2827,30 +2850,30 @@ struct TextMarkdown::Impl {
         codeChrome.update({
             .instances = std::move(pools.codeBoxes),
             .clip = frame.clip,
-            .cornerRadius = std::max(1.0f, frame.body * kCalloutRadiusRatio),
+            .cornerRadius = std::max(1.0f, frame.body * kBlockRadiusRatio),
             .borderWidth = frame.codeBorder,
             .borderColor = frame.codeBlockBorder,
             .strokeFringe = true,
             .capacity = kMaxDecorations,
         });
-        const F32 tableRadius = std::max(1.0f, frame.body * kCalloutRadiusRatio);
+        const F32 tableRadius = std::max(1.0f, frame.body * kBlockRadiusRatio);
         tableFill.update({
             .instances = std::move(pools.tableFills),
             .clip = frame.clip,
-            .cornerRadius = tableRadius,
+            .cornerRadius = std::max(0.0f, tableRadius - std::max(1.0f, frame.body * kTableBorderRatio)),
             .capacity = kMaxDecorations,
         });
         tableChrome.update({
             .instances = std::move(pools.tableBoxes),
             .clip = frame.clip,
-            .capacity = kMaxDecorations,
+            .capacity = kMaxTableRules,
         });
         tableFrame.update({
             .instances = std::move(pools.tableFrames),
             .clip = frame.clip,
             .cornerRadius = tableRadius,
             .borderWidth = std::max(1.0f, frame.body * kTableBorderRatio),
-            .borderColor = frame.rule,
+            .borderColor = frame.tableOutline,
             .strokeFringe = true,
             .capacity = kMaxDecorations,
         });

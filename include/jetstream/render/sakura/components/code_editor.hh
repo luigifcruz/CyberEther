@@ -29,9 +29,11 @@ struct CodeEditor : public Component {
         std::string id;
         std::string value;
         std::vector<std::string> consoleOutput;
+        std::vector<std::string> templates;
         std::string status;
         F32 height = 200.0f;
         StatusTone statusTone = StatusTone::Info;
+        bool alwaysShowStatusBar = false;
         bool consoleVisible = false;
         bool collapsible = false;
         F32 maxAutoHeightWindowRatio = 0.5f;
@@ -40,6 +42,7 @@ struct CodeEditor : public Component {
         bool lineWrapping = false;
         bool scrollPastEnd = true;
         bool showActiveLine = true;
+        std::optional<U64> errorLine;
         std::optional<Padding> padding;
         F32 fontSize = Typography::FontSize;
         std::string fontName = Typography::MonoFont;
@@ -47,6 +50,7 @@ struct CodeEditor : public Component {
         F32 rounding = 0.0f;
         Callback<void(std::string)> onChange;
         Callback<void(std::string)> onSubmit;
+        Callback<void(U64)> onTemplateSelect;
         Callback<void(Extent2D<F32>)> onContentOverflow;
 
         bool operator==(const Config&) const = default;

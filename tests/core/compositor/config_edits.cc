@@ -360,3 +360,56 @@ TEST_CASE("Samurai inline and detached config copies share one draft",
     CHECK(buildInline().draft == "(kernel b (workgroup 64 1 1))");
     CHECK(buildDetached().draft == "(kernel b (workgroup 64 1 1))");
 }
+
+TEST_CASE("Code editors show structured source locations for inline and detached diagnostics",
+          "[core][compositor][config][diagnostic]") {
+    DefaultCompositorState state;
+    for (const std::string language : {"python", "samurai"}) {
+        CAPTURE(language);
+        Flowgraph::View::BlockData block;
+        block.state = Block::State::Created;
+        block.config = {{"code", "first\nsecond"}};
+        block.interfaceConfigs.push_back({.name = "code", .format = {{"type", language}}});
+        Runtime::Context::Diagnostic diagnostic{
+            .healthy = false,
+            .status = "Source error.",
+            .console = {"Error details."},
+            .line = 2,
+            .column = 3,
+        };
+        block.metrics.push_back({
+            .name = language + "Diagnostic",
+            .format = {{"type", language + "-diagnostic"}, {"visibility", "internal"}},
+            .value = diagnostic,
+        });
+        const auto fields = BuildFlowgraphConfigFields("node", block);
+        const auto detached = BuildFlowgraphDetachedConfigFields({}, state.flowgraph, "graph", "source", "tile", block);
+        REQUIRE(fields.size() == 1);
+        REQUIRE(detached.size() == 1);
+        CHECK(fields.front().errorLine == 1);
+        CHECK(detached.front().errorLine == fields.front().errorLine);
+        CHECK(fields.front().status == "Line 2:3: Source error.");
+        CHECK(fields.front().statusTone == Sakura::StatusTone::Error);
+        CHECK(detached.front().consoleVisible);
+        CHECK(detached.front().consoleOutput == diagnostic.console);
+        CHECK(BuildFlowgraphMetrics("node", block).empty());
+
+        block.state = Block::State::Errored;
+        block.diagnostic = "Line 99:2: Misleading fallback.";
+        diagnostic.line = 1;
+        diagnostic.column.reset();
+        block.metrics.front().value = diagnostic;
+        const auto stopped = BuildFlowgraphConfigFields("node", block);
+        REQUIRE(stopped.size() == 1);
+        CHECK(stopped.front().errorLine == 0);
+        CHECK(stopped.front().status == "Line 1: Source error.");
+        CHECK(stopped.front().consoleOutput == diagnostic.console);
+
+        block.metrics.clear();
+        const auto fallback = BuildFlowgraphConfigFields("node", block);
+        REQUIRE(fallback.size() == 1);
+        CHECK_FALSE(fallback.front().errorLine);
+        CHECK(fallback.front().status == "Not running.");
+        CHECK(fallback.front().consoleOutput == std::vector<std::string>{block.diagnostic});
+    }
+}

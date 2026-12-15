@@ -31,14 +31,7 @@ void FlowgraphPane::update(Config config) {
         "Right-click a block for its documentation.",
     };
 
-    const auto [dependencyIcon, dependencyColor] = dependencyGlyph();
-    dependencyPill.update({
-        .icon = dependencyIcon,
-        .iconColorKey = dependencyColor,
-        .placeholder = this->config.dependencyReviewMessage,
-        .size = {0.0f, FlowgraphEditor::PillHeight},
-        .onOpen = this->config.onReviewDependencies,
-    });
+    updateDependencyNotice();
     editor.update(std::move(editorConfig));
 
     // Update detached surface windows.
@@ -153,7 +146,7 @@ void FlowgraphPane::update(Config config) {
     }
     if (this->config.dependencyReviewAvailable) {
         items.push_back({
-            .child = &dependencyPill,
+            .child = &dependencyNotice,
             .anchor = Sakura::Anchor::TopRight,
             .offset = {-FlowgraphEditor::PillMargin, FlowgraphEditor::PillMargin},
         });
@@ -280,6 +273,56 @@ std::pair<const char*, const char*> FlowgraphPane::dependencyGlyph() const {
             break;
     }
     return {ICON_LC_PACKAGE, "info_blue"};
+}
+
+void FlowgraphPane::updateDependencyNotice() {
+    const auto [icon, iconColor] = dependencyGlyph();
+    dependencyIcon.update({
+        .str = icon,
+        .align = Sakura::Text::Align::Right,
+        .colorKey = iconColor,
+    });
+    dependencyMessage.update({
+        .str = config.dependencyReviewMessage,
+        .font = Sakura::Text::Font::Sans,
+        .ellipsis = true,
+    });
+    dependencyButton.update({
+        .label = config.dependencyReviewAction,
+        .backgroundColorKey = "pill_bg",
+        .hoverColorKey = "pill_hover_bg",
+        .outlineColorKey = "tile_border",
+        .raised = true,
+        .height = DependencyButtonHeight,
+        .textSize = DependencyButtonTextSize,
+        .padLeft = DependencyButtonPadding,
+        .padRight = DependencyButtonPadding,
+        .onClick = config.onReviewDependencies,
+    });
+    dependencyRow.update({
+        .axis = Sakura::Stack::Axis::Horizontal,
+        .spacing = Sakura::Spacing::Small,
+        .items = {
+            {.child = &dependencyIcon, .size = DependencyIconSlot},
+            {.child = &dependencyMessage, .shrink = 1.0f},
+            {.child = &dependencyButton},
+        },
+    });
+    dependencyNotice.update({
+        .content = &dependencyRow,
+        .size = {0.0f, FlowgraphEditor::PillHeight},
+        .padding = DependencyNoticeInset,
+        .rounding = FlowgraphEditor::PillHeight * 0.5f,
+        .border = true,
+        .chrome = true,
+        .shadow = true,
+        .shadowSoftness = DependencyNoticeShadowSoftness,
+        .shadowDrop = DependencyNoticeShadowDrop,
+        .colorKey = "pill_field_bg",
+        .hoveredColorKey = "pill_hover_bg",
+        .borderColorKey = "tile_border",
+        .onClick = config.onReviewDependencies,
+    });
 }
 
 }  // namespace Jetstream

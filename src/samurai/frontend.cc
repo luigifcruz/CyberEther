@@ -4,53 +4,99 @@
 #include <cerrno>
 #include <cmath>
 #include <cstdlib>
-#include <cstring>
+#include <limits>
 #include <locale>
 #include <optional>
 #include <sstream>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "jetstream/logger.hh"
 #include "jetstream/macros.hh"
+#include "jetstream/tools/numeric.hh"
 #include "samurai/optimizer.hh"
-#include "samurai/sexpr.hh"
-#include "samurai/types.hh"
+#include "samurai/semantics.hh"
 
 namespace Jetstream::detail::samurai {
 
 namespace {
 
-// Number parsing with std::strto* semantics (base prefixes, leading sign,
-// trailing characters ignored), reporting failure instead of throwing.
+constexpr I64 kMinInteger = std::numeric_limits<I64>::min();
+constexpr I64 kMaxInteger = std::numeric_limits<I64>::max();
+
+using ComptimeInteger = std::variant<I64, U64>;
+
+bool CanAdd(I64 lhs, I64 rhs) {
+    return rhs >= 0 ? lhs <= kMaxInteger - rhs : lhs >= kMinInteger - rhs;
+}
+
+U64 Magnitude(I64 value) {
+    const U64 bits = static_cast<U64>(value);
+    return value < 0 ? U64{0} - bits : bits;
+}
+
 bool ParseSignedLiteral(const std::string& text, I64& out) {
     if (text.empty()) {
         return false;
     }
     errno = 0;
     char* end = nullptr;
-    const long long value = std::strtoll(text.c_str(), &end, 0);
-    if (end == text.c_str() || errno == ERANGE) {
+    const I64 value = std::strtoll(text.c_str(), &end, 0);
+    if (end != text.c_str() + text.size() || errno == ERANGE) {
         return false;
     }
-    out = static_cast<I64>(value);
+    out = value;
     return true;
 }
 
 bool ParseUnsignedLiteral(const std::string& text, U64& out) {
-    if (text.empty()) {
+    if (text.empty() || text.front() == '-') {
         return false;
     }
     errno = 0;
     char* end = nullptr;
-    const unsigned long long value = std::strtoull(text.c_str(), &end, 0);
-    if (end == text.c_str() || errno == ERANGE) {
+    const U64 value = std::strtoull(text.c_str(), &end, 0);
+    if (end != text.c_str() + text.size() || errno == ERANGE) {
         return false;
     }
-    out = static_cast<U64>(value);
+    out = value;
     return true;
+}
+
+bool ParseIntegerLiteral(const std::string& text, ValueType& type, U64& bits) {
+    const auto suffix = text.find_first_of("iu");
+    const auto digits = text.substr(0, suffix);
+    if (suffix == std::string::npos) {
+        type = text.starts_with('-') ? ValueType::I64 : ValueType::U64;
+    } else {
+        const auto tag = text.substr(suffix);
+        if (tag == "i32") {
+            type = ValueType::I32;
+        } else if (tag == "u32") {
+            type = ValueType::U32;
+        } else if (tag == "u64") {
+            type = ValueType::U64;
+        } else if (tag == "u8") {
+            type = ValueType::U8;
+        } else {
+            return false;
+        }
+    }
+    if (IsSignedInt(type)) {
+        I64 value = 0;
+        if (!ParseSignedLiteral(digits, value) || (type == ValueType::I32 && !std::in_range<I32>(value))) {
+            return false;
+        }
+        bits = static_cast<U64>(value);
+        return true;
+    }
+    return ParseUnsignedLiteral(digits, bits) &&
+           (type != ValueType::U32 || std::in_range<U32>(bits)) &&
+           (type != ValueType::U8 || std::in_range<U8>(bits));
 }
 
 bool ParseFloatLiteral(const std::string& text, F64& out) {
@@ -59,13 +105,13 @@ bool ParseFloatLiteral(const std::string& text, F64& out) {
     }
     std::istringstream stream(text);
     stream.imbue(std::locale::classic());
-    double value = 0.0;
+    F64 value = 0.0;
     stream >> value;
     if (stream.fail() || stream.peek() != std::char_traits<char>::eof() ||
         !std::isfinite(value)) {
         return false;
     }
-    out = static_cast<F64>(value);
+    out = value;
     return true;
 }
 
@@ -110,40 +156,13 @@ struct FrontendVal {
     }
 };
 
-struct FnDef {
-    std::string name;
-    std::vector<std::pair<std::string, SExpr>> params;
-    SExpr retType;
-    std::vector<SExpr> body;
-};
-
 class FrontendCompiler {
  public:
-    Result compile(const std::string& source,
-                   const Samurai::SpecMap& specIn,
-                   const bool optimize,
-                   KernelIR& out) {
-        std::vector<SExpr> forms;
-        JST_CHECK(ParseSExprs(source, forms));
-        spec = specIn;
-        fns.clear();
+    FrontendCompiler(const Program& program, const Samurai::SpecMap& specs, Samurai::Diagnostic& diagnostic) :
+        program(program), spec(specs), diagnostic(diagnostic) {}
 
-        const SExpr* kernelForm = nullptr;
-        for (const auto& f : forms) {
-            if (f.isHead("fn")) {
-                JST_CHECK(registerFn(f));
-            } else if (f.isHead("kernel")) {
-                kernelForm = &f;
-            } else {
-                return fail("Unknown top-level form at {}.", f.loc());
-            }
-        }
-        if (!kernelForm) {
-            return fail("No (kernel ...) form found.");
-        }
-        JST_CHECK(compileKernel(*kernelForm, optimize, out));
-
-        return Result::SUCCESS;
+    Result compile(bool optimize, KernelIR& out) {
+        return compileKernel(*program.kernel, optimize, out);
     }
 
  private:
@@ -168,8 +187,9 @@ class FrontendCompiler {
         U32 bufParamIdx = 0;
     };
 
-    Samurai::SpecMap spec;
-    std::unordered_map<std::string, FnDef> fns;
+    const Program& program;
+    const Samurai::SpecMap& spec;
+    Samurai::Diagnostic& diagnostic;
     KernelIR ir;
 
     std::vector<std::unordered_map<std::string, LocalBinding>> scopes;
@@ -177,17 +197,18 @@ class FrontendCompiler {
     std::unordered_map<std::string, BufBinding> bufs;
     std::unordered_map<std::string, std::pair<ValueType, U32>> scalarParamMap;
     std::unordered_map<std::string, I64> comptimeInts;
+    std::unordered_set<const Function*> checkedFunctions;
 
     // Set while probing whether an expression is comptime-known, so the
     // probe does not report errors for expressions that are simply runtime.
     bool quiet = false;
 
     template<typename... Args>
-    Result fail(jst::fmt::format_string<Args...> format, Args&&... args) const {
-        if (!quiet) {
-            JST_ERROR("[SAMURAI] {}", jst::fmt::format(format, std::forward<Args>(args)...));
+    Result fail(const SExpr& expr, jst::fmt::format_string<Args...> format, Args&&... args) const {
+        if (quiet) {
+            return Result::ERROR;
         }
-        return Result::ERROR;
+        return SourceError(diagnostic, expr, jst::fmt::format(format, std::forward<Args>(args)...));
     }
 
     static bool isVarMutatedIn(const SExpr& e, const std::string& name) {
@@ -206,10 +227,10 @@ class FrontendCompiler {
         return false;
     }
 
-    static bool isVarMutatedInRange(const std::vector<SExpr>& list,
-                                    const std::size_t start,
+    static bool isVarMutatedInRange(std::span<const SExpr> list,
+                                    const U64 start,
                                     const std::string& name) {
-        for (std::size_t i = start; i < list.size(); ++i) {
+        for (U64 i = start; i < list.size(); ++i) {
             if (isVarMutatedIn(list[i], name)) {
                 return true;
             }
@@ -236,7 +257,7 @@ class FrontendCompiler {
             case ValueType::F32x2: out = IRType::F32x2; break;
             case ValueType::F32x4: out = IRType::F32x4; break;
             default:
-                return fail("Cannot lower non-scalar type '{}' directly.", ValueTypeName(dt));
+                return fail(*program.kernel, "Cannot lower non-scalar type '{}' directly.", ValueTypeName(dt));
         }
 
         return Result::SUCCESS;
@@ -261,7 +282,7 @@ class FrontendCompiler {
             }
             return toIRScalar(elem.dt, out);
         }
-        return fail("Unsupported buffer element type.");
+        return fail(*program.kernel, "Unsupported buffer element type.");
     }
 
     static U32 complexComponents(const ValueType dt) {
@@ -302,74 +323,42 @@ class FrontendCompiler {
         }
     }
 
-    Result registerFn(const SExpr& f) {
-        if (f.list.size() < 5) {
-            return fail("Invalid (fn ...) at {}.", f.loc());
-        }
-        FnDef def;
-        def.name = f.list[1].atom;
-        for (const auto& p : f.list[2].list) {
-            if (p.list.size() != 2) {
-                return fail("Invalid fn param at {}.", p.loc());
+    Result evalComptimeInt(const SExpr& expr, I64& out) {
+        ComptimeInteger value;
+        JST_CHECK(evalComptimeInt(expr, value));
+        if (const auto* number = std::get_if<U64>(&value)) {
+            if (!std::in_range<I64>(*number)) {
+                return fail(expr, "Compile-time value {} exceeds the I64 range.", *number);
             }
-            def.params.push_back({p.list[0].atom, p.list[1]});
+            out = static_cast<I64>(*number);
+        } else {
+            out = std::get<I64>(value);
         }
-        def.retType = f.list[3];
-        for (std::size_t i = 4; i < f.list.size(); ++i) {
-            def.body.push_back(f.list[i]);
-        }
-        fns[def.name] = std::move(def);
 
         return Result::SUCCESS;
     }
 
-    Result resolveType(const SExpr& expr, Type& out) {
-        if (expr.isAtom()) {
-            const auto it = spec.find(expr.atom);
-            if (it != spec.end()) {
-                ValueType dt;
-                if (!SpecAsValueType(it->second, dt)) {
-                    return fail("Spec '{}' is not a DataType at {}.", expr.atom, expr.loc());
-                }
-                out = Type::Data(dt);
-                return Result::SUCCESS;
-            }
-            ValueType dt;
-            if (ParseValueType(expr.atom, dt)) {
-                out = Type::Data(dt);
-                return Result::SUCCESS;
-            }
-            return fail("Unknown type '{}' at {}.", expr.atom, expr.loc());
+    Result evalSpecElement(const SExpr& expr, U64& out) {
+        const auto& name = expr.list[1].atom;
+        const auto it = spec.find(name);
+        if (it == spec.end()) {
+            return fail(expr, "Unknown spec array '{}'.", name);
         }
-        if ((expr.isHead("Buf") || expr.isHead("MutBuf") ||
-             expr.isHead("Ptr") || expr.isHead("MutPtr")) && expr.list.size() == 2) {
-            Type inner;
-            JST_CHECK(resolveType(expr.list[1], inner));
-            const bool isMut = expr.isHead("MutBuf") || expr.isHead("MutPtr");
-            const bool isBuf = expr.isHead("Buf") || expr.isHead("MutBuf");
-            out = isBuf ? Type::Buf(std::move(inner), isMut) : Type::Ptr(std::move(inner), isMut);
-            return Result::SUCCESS;
+        const auto* array = SpecAsU64Array(it->second);
+        if (!array || expr.list.size() != 3) {
+            return fail(expr, "Expected one index into a U64 spec array '{}'.", name);
         }
-        if (expr.isHead("Complex") && expr.list.size() == 2) {
-            Type inner;
-            JST_CHECK(resolveType(expr.list[1], inner));
-            out = Type::Data(ToComplex(inner.dt));
-            return Result::SUCCESS;
+        I64 index = 0;
+        JST_CHECK(evalComptimeInt(expr.list[2], index));
+        if (index < 0 || static_cast<U64>(index) >= array->size()) {
+            return fail(expr, "Index {} is out of bounds for spec array '{}'.", index, name);
         }
-        if (expr.isHead("Tuple")) {
-            std::vector<Type> ts;
-            for (std::size_t i = 1; i < expr.list.size(); ++i) {
-                Type element;
-                JST_CHECK(resolveType(expr.list[i], element));
-                ts.push_back(std::move(element));
-            }
-            out = Type::Tuple(std::move(ts));
-            return Result::SUCCESS;
-        }
-        return fail("Invalid type expression at {}.", expr.loc());
+        out = (*array)[static_cast<U64>(index)];
+
+        return Result::SUCCESS;
     }
 
-    Result evalComptimeInt(const SExpr& expr, I64& out) {
+    Result evalComptimeInt(const SExpr& expr, ComptimeInteger& out) {
         if (expr.isAtom()) {
             const auto cit = comptimeInts.find(expr.atom);
             if (cit != comptimeInts.end()) {
@@ -377,18 +366,27 @@ class FrontendCompiler {
                 return Result::SUCCESS;
             }
             if (findLocal(expr.atom) != nullptr || scalarParamMap.contains(expr.atom)) {
-                return fail("Runtime variable cannot be evaluated at comptime at {}.", expr.loc());
+                return fail(expr, "Runtime variable cannot be evaluated at compile time.");
             }
             const auto sit = spec.find(expr.atom);
             if (sit != spec.end()) {
-                if (!SpecAsI64(sit->second, out)) {
-                    return fail("Spec '{}' is not an integer at {}.", expr.atom, expr.loc());
+                if (const auto* number = std::get_if<U64>(&sit->second)) {
+                    out = *number;
+                } else {
+                    I64 value = 0;
+                    if (!SpecAsI64(sit->second, value)) {
+                        return fail(expr, "Spec '{}' is not an integer.", expr.atom);
+                    }
+                    out = value;
                 }
                 return Result::SUCCESS;
             }
-            if (!ParseSignedLiteral(expr.atom, out)) {
-                return fail("Cannot evaluate '{}' as a comptime int at {}.", expr.atom, expr.loc());
+            ValueType type;
+            U64 bits = 0;
+            if (!ParseIntegerLiteral(expr.atom, type, bits)) {
+                return fail(expr, "Expected a compile-time integer, got '{}'.", expr.atom);
             }
+            out = IsUnsignedInt(type) ? ComptimeInteger{bits} : ComptimeInteger{static_cast<I64>(bits)};
             return Result::SUCCESS;
         }
         if (expr.isHead("+")) {
@@ -396,6 +394,9 @@ class FrontendCompiler {
             for (std::size_t i = 1; i < expr.list.size(); ++i) {
                 I64 term = 0;
                 JST_CHECK(evalComptimeInt(expr.list[i], term));
+                if (!CanAdd(acc, term)) {
+                    return fail(expr, "Compile-time addition exceeds the I64 range.");
+                }
                 acc += term;
             }
             out = acc;
@@ -405,11 +406,17 @@ class FrontendCompiler {
             I64 lhs = 0;
             JST_CHECK(evalComptimeInt(expr.list[1], lhs));
             if (expr.list.size() == 2) {
+                if (lhs == kMinInteger) {
+                    return fail(expr, "Compile-time negation exceeds the I64 range.");
+                }
                 out = -lhs;
                 return Result::SUCCESS;
             }
             I64 rhs = 0;
             JST_CHECK(evalComptimeInt(expr.list[2], rhs));
+            if ((rhs > 0 && lhs < kMinInteger + rhs) || (rhs < 0 && lhs > kMaxInteger + rhs)) {
+                return fail(expr, "Compile-time subtraction exceeds the I64 range.");
+            }
             out = lhs - rhs;
             return Result::SUCCESS;
         }
@@ -418,44 +425,39 @@ class FrontendCompiler {
             for (std::size_t i = 1; i < expr.list.size(); ++i) {
                 I64 factor = 0;
                 JST_CHECK(evalComptimeInt(expr.list[i], factor));
-                acc *= factor;
+                const bool negative = (acc < 0) != (factor < 0);
+                U64 product = 0;
+                if (!CheckedMultiply(Magnitude(acc), Magnitude(factor), product) ||
+                    product > Magnitude(negative ? kMinInteger : kMaxInteger)) {
+                    return fail(expr, "Compile-time multiplication exceeds the I64 range.");
+                }
+                acc = static_cast<I64>(negative ? U64{0} - product : product);
             }
             out = acc;
             return Result::SUCCESS;
         }
         if (expr.isHead("/") || expr.isHead("%")) {
             const bool isDiv = expr.isHead("/");
-            if (expr.list.size() < 3) {
-                return fail("Expected 2 arguments to comptime '{}' at {}.", isDiv ? "/" : "%", expr.loc());
-            }
             I64 rhs = 0;
             JST_CHECK(evalComptimeInt(expr.list[2], rhs));
             if (rhs == 0) {
-                return fail("Comptime {} by zero at {}.", isDiv ? "division" : "modulo", expr.loc());
+                return fail(expr, "Compile-time {} by zero.", isDiv ? "division" : "modulo");
             }
             I64 lhs = 0;
             JST_CHECK(evalComptimeInt(expr.list[1], lhs));
+            if (lhs == kMinInteger && rhs == -1) {
+                return fail(expr, "Compile-time division exceeds the I64 range.");
+            }
             out = isDiv ? lhs / rhs : lhs % rhs;
             return Result::SUCCESS;
         }
-        if (expr.isHead("at") && expr.list.size() == 3) {
-            const auto sit = spec.find(expr.list[1].atom);
-            if (sit == spec.end()) {
-                return fail("Unknown spec array '{}' at {}.", expr.list[1].atom, expr.loc());
-            }
-            const auto* arr = SpecAsU64Array(sit->second);
-            if (!arr) {
-                return fail("Spec '{}' is not a U64 array at {}.", expr.list[1].atom, expr.loc());
-            }
-            I64 idx = 0;
-            JST_CHECK(evalComptimeInt(expr.list[2], idx));
-            if (idx < 0 || static_cast<U64>(idx) >= arr->size()) {
-                return fail("Index {} is out of bounds for spec array '{}' at {}.", idx, expr.list[1].atom, expr.loc());
-            }
-            out = static_cast<I64>((*arr)[static_cast<std::size_t>(idx)]);
+        if (expr.isHead("at")) {
+            U64 value = 0;
+            JST_CHECK(evalSpecElement(expr, value));
+            out = value;
             return Result::SUCCESS;
         }
-        return fail("Cannot evaluate comptime int at {}.", expr.loc());
+        return fail(expr, "Expected a compile-time integer.");
     }
 
     Result evalComptimeBool(const SExpr& expr, bool& out) {
@@ -471,24 +473,54 @@ class FrontendCompiler {
             const auto sit = spec.find(expr.atom);
             if (sit != spec.end()) {
                 if (!SpecAsBool(sit->second, out)) {
-                    return fail("Spec '{}' is not a bool at {}.", expr.atom, expr.loc());
+                    return fail(expr, "Spec '{}' is not a boolean.", expr.atom);
                 }
                 return Result::SUCCESS;
             }
         }
-        if ((expr.isHead("==") || expr.isHead("!=") || expr.isHead("<") || expr.isHead(">")) &&
-            expr.list.size() >= 3) {
-            I64 lhs = 0;
-            I64 rhs = 0;
-            JST_CHECK(evalComptimeInt(expr.list[1], lhs));
-            JST_CHECK(evalComptimeInt(expr.list[2], rhs));
-            if (expr.isHead("=="))      out = lhs == rhs;
-            else if (expr.isHead("!=")) out = lhs != rhs;
-            else if (expr.isHead("<"))  out = lhs < rhs;
-            else                        out = lhs > rhs;
+        if (expr.isHead("not")) {
+            JST_CHECK(evalComptimeBool(expr.list[1], out));
+            out = !out;
             return Result::SUCCESS;
         }
-        return fail("Cannot evaluate comptime bool at {}.", expr.loc());
+        if (expr.isHead("and") || expr.isHead("or")) {
+            const bool conjunction = expr.isHead("and");
+            out = conjunction;
+            for (U64 i = 1; i < expr.list.size(); ++i) {
+                bool term = false;
+                JST_CHECK(evalComptimeBool(expr.list[i], term));
+                out = conjunction ? out && term : out || term;
+            }
+            return Result::SUCCESS;
+        }
+        if (expr.isHead("==") || expr.isHead("!=") || expr.isHead("<") || expr.isHead(">") ||
+            expr.isHead("<=") || expr.isHead(">=")) {
+            ComptimeInteger lhs;
+            ComptimeInteger rhs;
+            JST_CHECK(evalComptimeInt(expr.list[1], lhs));
+            JST_CHECK(evalComptimeInt(expr.list[2], rhs));
+            const auto compare = [&](auto a, auto b) {
+                if (expr.isHead("==")) {
+                    return std::cmp_equal(a, b);
+                }
+                if (expr.isHead("!=")) {
+                    return std::cmp_not_equal(a, b);
+                }
+                if (expr.isHead("<")) {
+                    return std::cmp_less(a, b);
+                }
+                if (expr.isHead(">")) {
+                    return std::cmp_greater(a, b);
+                }
+                if (expr.isHead("<=")) {
+                    return std::cmp_less_equal(a, b);
+                }
+                return std::cmp_greater_equal(a, b);
+            };
+            out = std::visit(compare, lhs, rhs);
+            return Result::SUCCESS;
+        }
+        return fail(expr, "Expected a compile-time boolean.");
     }
 
     std::optional<I64> tryComptimeInt(const SExpr& expr) {
@@ -504,63 +536,32 @@ class FrontendCompiler {
     }
 
     Result compileKernel(const SExpr& k, const bool optimize, KernelIR& out) {
-        ir = KernelIR{};
-        scopes.clear();
-        arrays.clear();
-        bufs.clear();
-        scalarParamMap.clear();
-        comptimeInts.clear();
-
-        if (k.list.size() < 2 || !k.list[1].isAtom()) {
-            return fail("Invalid (kernel ...) name at {}.", k.loc());
-        }
-
         ir.name = k.list[1].atom;
         for (char& c : ir.name) {
-            if (c == '-') c = '_';
+            if (c == '-') {
+                c = '_';
+            }
         }
 
-        std::size_t idx = 2;
-        if (idx < k.list.size() && (k.list[idx].isHead("block") || k.list[idx].isHead("workgroup"))) {
-            const auto& b = k.list[idx++];
-            if (b.list.size() < 2) {
-                return fail("Expected at least 1 dimension in (workgroup ...) at {}.", b.loc());
-            }
+        if (program.workgroup) {
+            const auto& dimensions = program.workgroup->list;
             U32* dims[] = {&ir.wgX, &ir.wgY, &ir.wgZ};
-            for (std::size_t d = 1; d < b.list.size() && d <= 3; ++d) {
+            for (U64 d = 1; d < dimensions.size(); ++d) {
                 I64 value = 0;
-                JST_CHECK(evalComptimeInt(b.list[d], value));
+                JST_CHECK(evalComptimeInt(dimensions[d], value));
+                if (value <= 0 || value > std::numeric_limits<U32>::max()) {
+                    return fail(dimensions[d], "Workgroup dimension {} must be a positive U32.", value);
+                }
                 *dims[d - 1] = static_cast<U32>(value);
             }
         }
 
-        if (idx < k.list.size() && k.list[idx].isHead("spec")) {
-            const auto& sp = k.list[idx++];
-            for (std::size_t i = 1; i < sp.list.size(); ++i) {
-                if (!sp.list[i].isList() || sp.list[i].list.size() < 2 || !sp.list[i].list[0].isAtom()) {
-                    return fail("Invalid spec declaration at {}.", sp.list[i].loc());
-                }
-                const std::string& name = sp.list[i].list[0].atom;
-                if (!spec.contains(name)) {
-                    return fail("Missing required spec parameter '{}'.", name);
-                }
-            }
-        }
-
-        if (idx < k.list.size() && (k.list[idx].isHead("args") || k.list[idx].isHead("params"))) {
-            const auto& args = k.list[idx++];
+        if (!program.params.empty()) {
             U32 binding = 0;
             U32 pushOffset = 0;
             U32 cudaArg = 0;
 
-            for (std::size_t i = 1; i < args.list.size(); ++i) {
-                const auto& a = args.list[i];
-                if (!a.isList() || a.list.size() < 2 || !a.list[0].isAtom()) {
-                    return fail("Invalid kernel parameter at {}.", a.loc());
-                }
-                const std::string& name = a.list[0].atom;
-                Type t;
-                JST_CHECK(resolveType(a.list[1], t));
+            for (const auto& [name, t] : program.params) {
                 if (t.kind == Type::Kind::Buf) {
                     BufferParam bp;
                     bp.name = name;
@@ -597,7 +598,7 @@ class FrontendCompiler {
                     ir.scalarParams.push_back(sp);
                     scalarParamMap[name] = {t.dt, spIdx};
                 } else {
-                    return fail("Unsupported kernel arg type for '{}'.", name);
+                    return fail(k, "Unsupported kernel argument type for '{}'.", name);
                 }
             }
             ir.totalCudaArgs = cudaArg;
@@ -605,10 +606,24 @@ class FrontendCompiler {
         }
 
         scopes.emplace_back();
-        for (; idx < k.list.size(); ++idx) {
+        for (U64 idx = program.bodyStart; idx < k.list.size(); ++idx) {
             JST_CHECK(compileStatement(k.list[idx], ir.body));
         }
         scopes.pop_back();
+
+        // Inlining checks called functions. Check the others with typed locals in
+        // an isolated IR so their instructions and capabilities never reach the kernel.
+        for (const auto& [name, fn] : program.functions) {
+            if (!checkedFunctions.contains(&fn)) {
+                FrontendCompiler checker(program, spec, diagnostic);
+                checker.bufs = bufs;
+                checker.scalarParamMap = scalarParamMap;
+                checker.arrays = arrays;
+                checker.ir.localVars = ir.localVars;
+                checker.ir.sharedVars = ir.sharedVars;
+                JST_CHECK(checker.checkUnusedFunction(fn));
+            }
+        }
 
         if (optimize) {
             JST_CHECK(OptimizeIR(ir));
@@ -698,20 +713,13 @@ class FrontendCompiler {
                 lb.localVarIds.push_back(id);
             }
         } else {
-            return fail("Cannot bind local '{}' of this type.", name);
+            return fail(*program.kernel, "Cannot bind local '{}' of this type.", name);
         }
 
         return Result::SUCCESS;
     }
 
     Result storeToLocal(Block& blk, const LocalBinding& lb, const FrontendVal& value) {
-        if (lb.type.kind == Type::Kind::Ptr && lb.type.isMut && !value.type.isMut) {
-            return fail("Cannot assign read-only Ptr to mutable MutPtr local.");
-        }
-        if (value.vals.size() < lb.localVarIds.size()) {
-            return fail("Cannot assign a value with {} component(s) to a local with {}.",
-                        value.vals.size(), lb.localVarIds.size());
-        }
         for (std::size_t i = 0; i < lb.localVarIds.size(); ++i) {
             const IRType dstT = ir.localVars[lb.localVarIds[i]].type;
             const ValueId v = emitCast(blk, value.vals[i], dstT);
@@ -763,7 +771,7 @@ class FrontendCompiler {
         return Result::SUCCESS;
     }
 
-    Result evalAtom(const SExpr& expr, Block& blk, FrontendVal& out) {
+    Result evalAtom(const SExpr& expr, Block& blk, FrontendVal& out, ValueType cast = ValueType::Void) {
         const std::string& s = expr.atom;
 
         static const std::unordered_map<std::string, BuiltInKind> kBuiltIns = {
@@ -803,15 +811,18 @@ class FrontendCompiler {
                         return Result::SUCCESS;
                     }
                 }
-                if (fv.type.kind == Type::Kind::Data &&
-                    (fv.type.dt == ValueType::U32x4 || fv.type.dt == ValueType::U32x2 ||
-                     fv.type.dt == ValueType::F32x4 || fv.type.dt == ValueType::F32x2)) {
+                if (IsVector(fv.type.dt)) {
                     U64 lane = 0;
                     if (field == "x") lane = 0;
                     else if (field == "y") lane = 1;
                     else if (field == "z") lane = 2;
                     else if (field == "w") lane = 3;
-                    else return fail("Unknown vector field '{}' at {}.", s, expr.loc());
+                    else {
+                        return fail(expr, "Unknown vector field '{}'.", s);
+                    }
+                    if (lane >= 2 && (fv.type.dt == ValueType::U32x2 || fv.type.dt == ValueType::F32x2)) {
+                        return fail(expr, "Vector field '{}' exceeds the vector width.", s);
+                    }
 
                     const ValueType sc = (fv.type.dt == ValueType::U32x4 || fv.type.dt == ValueType::U32x2)
                                              ? ValueType::U32
@@ -861,7 +872,13 @@ class FrontendCompiler {
                 return Result::SUCCESS;
             }
             if (const auto* d = std::get_if<F64>(&v)) {
-                out = FrontendVal::Scalar(ValueType::F32, emitConstFloat(blk, IRType::F32, *d));
+                // Narrow specs at known F32 destinations before IR creation. An intermediate
+                // F64 constant would require Float64 even on an entirely F32 kernel.
+                if (cast == ValueType::F32) {
+                    out = FrontendVal::Scalar(ValueType::F32, emitConstFloat(blk, IRType::F32, *d));
+                } else {
+                    out = FrontendVal::Scalar(ValueType::F64, emitConstFloat(blk, IRType::F64, *d));
+                }
                 return Result::SUCCESS;
             }
         }
@@ -871,49 +888,18 @@ class FrontendCompiler {
             return evalNumber(expr, blk, out);
         }
 
-        return fail("Unresolved identifier '{}' at {}.", s, expr.loc());
+        return fail(expr, "Unresolved identifier '{}'.", s);
     }
 
     Result evalNumber(const SExpr& expr, Block& blk, FrontendVal& out) {
         const std::string& s = expr.atom;
 
-        struct IntSuffix {
-            const char* suffix;
-            ValueType type;
-            IRType irType;
-            bool isSigned;
-        };
-        static constexpr IntSuffix kIntSuffixes[] = {
-            {"u8",  ValueType::U8,  IRType::U8,  false},
-            {"u64", ValueType::U64, IRType::U64, false},
-            {"u32", ValueType::U32, IRType::U32, false},
-            {"i32", ValueType::I32, IRType::I32, true},
-        };
-        for (const auto& entry : kIntSuffixes) {
-            if (!s.ends_with(entry.suffix)) {
-                continue;
-            }
-            const std::string digits = s.substr(0, s.size() - std::strlen(entry.suffix));
-            U64 bits = 0;
-            if (entry.isSigned) {
-                I64 value = 0;
-                if (!ParseSignedLiteral(digits, value)) {
-                    return fail("Invalid integer literal '{}' at {}.", s, expr.loc());
-                }
-                bits = static_cast<U64>(value);
-            } else if (!ParseUnsignedLiteral(digits, bits)) {
-                return fail("Invalid integer literal '{}' at {}.", s, expr.loc());
-            }
-            out = FrontendVal::Scalar(entry.type, emitConstInt(blk, entry.irType, bits));
-            return Result::SUCCESS;
-        }
-
         const bool isHex = (s.starts_with("0x") || s.starts_with("0X") ||
                             s.starts_with("-0x") || s.starts_with("-0X"));
         if (!isHex && s.ends_with("f")) {
             F64 value = 0.0;
-            if (!ParseFloatLiteral(s.substr(0, s.size() - 1), value)) {
-                return fail("Invalid float literal '{}' at {}.", s, expr.loc());
+            if (!ParseFloatLiteral(s.substr(0, s.size() - 1), value) || !std::isfinite(static_cast<F32>(value))) {
+                return fail(expr, "Invalid float literal '{}'.", s);
             }
             out = FrontendVal::Scalar(ValueType::F32, emitConstFloat(blk, IRType::F32, value));
             return Result::SUCCESS;
@@ -923,24 +909,19 @@ class FrontendCompiler {
                        s.find('E') != std::string::npos)) {
             F64 value = 0.0;
             if (!ParseFloatLiteral(s, value)) {
-                return fail("Invalid float literal '{}' at {}.", s, expr.loc());
+                return fail(expr, "Invalid float literal '{}'.", s);
             }
             out = FrontendVal::Scalar(ValueType::F64, emitConstFloat(blk, IRType::F64, value));
             return Result::SUCCESS;
         }
-        if (s[0] == '-') {
-            I64 value = 0;
-            if (!ParseSignedLiteral(s, value)) {
-                return fail("Invalid integer literal '{}' at {}.", s, expr.loc());
-            }
-            out = FrontendVal::Scalar(ValueType::I64, emitConstInt(blk, IRType::I64, static_cast<U64>(value)));
-            return Result::SUCCESS;
-        }
+        ValueType type;
         U64 value = 0;
-        if (!ParseUnsignedLiteral(s, value)) {
-            return fail("Invalid integer literal '{}' at {}.", s, expr.loc());
+        if (!ParseIntegerLiteral(s, type, value)) {
+            return fail(expr, "Invalid integer literal '{}'.", s);
         }
-        out = FrontendVal::Scalar(ValueType::U64, emitConstInt(blk, IRType::U64, value));
+        IRType irType;
+        JST_CHECK(toIRScalar(type, irType));
+        out = FrontendVal::Scalar(type, emitConstInt(blk, irType, value));
 
         return Result::SUCCESS;
     }
@@ -950,13 +931,13 @@ class FrontendCompiler {
                             Block& blk,
                             ValueId& out) {
         if (atExpr.list.size() < 2 || atExpr.list.size() - 2 != dims.size()) {
-            return fail("Array dimension mismatch at {}.", atExpr.loc());
+            return fail(atExpr, "Array dimension mismatch.");
         }
         ValueId flat = kInvalidValue;
         U32 stride = 1;
         for (int d = static_cast<int>(dims.size()) - 1; d >= 0; --d) {
             FrontendVal idx;
-            JST_CHECK(compileExpr(atExpr.list[2 + static_cast<std::size_t>(d)], blk, idx));
+            JST_CHECK(compileArgument(atExpr, 2 + static_cast<U64>(d), blk, idx));
             ValueId iv = emitCast(blk, idx.vals[0], IRType::U32);
             if (stride != 1) {
                 iv = emitBinary(blk, OpCode::Mul, iv, emitConstInt(blk, IRType::U32, stride), IRType::U32);
@@ -973,7 +954,7 @@ class FrontendCompiler {
                                 const SExpr& atExpr,
                                 std::optional<U64>& out) {
         if (atExpr.list.size() < 2 || atExpr.list.size() - 2 != dims.size()) {
-            return fail("Array dimension mismatch at {}.", atExpr.loc());
+            return fail(atExpr, "Array dimension mismatch.");
         }
         out.reset();
         U64 flat = 0;
@@ -994,7 +975,7 @@ class FrontendCompiler {
     Result findArray(const SExpr& expr, const ArrayBinding*& out) {
         const auto it = arrays.find(expr.list[1].atom);
         if (it == arrays.end()) {
-            return fail("Unknown array '{}' at {}.", expr.list[1].atom, expr.loc());
+            return fail(expr, "Unknown array '{}'.", expr.list[1].atom);
         }
         out = &it->second;
 
@@ -1005,7 +986,7 @@ class FrontendCompiler {
                           const SExpr& expr, U32& out) {
         const U64 slot = flat * comps + c;
         if (slot >= ab.localVarIds.size()) {
-            return fail("Local array index is out of bounds at {}.", expr.loc());
+            return fail(expr, "Local array index is out of bounds.");
         }
         out = ab.localVarIds[static_cast<std::size_t>(slot)];
 
@@ -1014,40 +995,40 @@ class FrontendCompiler {
 
     Result compileStatement(const SExpr& expr, Block& blk) {
         FrontendVal ignored;
-        return compileExpr(expr, blk, ignored);
+        return compileForm(expr, blk, ignored);
+    }
+
+    Result compileExpr(const SExpr& expr, Block& blk, FrontendVal& out, Operand expected = Operand::Value) {
+        JST_CHECK(compileForm(expr, blk, out));
+        return CheckOperand(expr, out.type, expected, diagnostic);
+    }
+
+    Result compileArgument(const SExpr& expr, U64 index, Block& blk, FrontendVal& out, ValueType cast = ValueType::Void) {
+        JST_CHECK(compileForm(expr.list[index], blk, out, cast));
+        return CheckArgument(expr, index, out.type, diagnostic);
     }
 
     Result compileOperands(const SExpr& expr, Block& blk, FrontendVal& a, FrontendVal& b) {
-        if (expr.list.size() < 3) {
-            return fail("Expected 2 arguments to '{}' at {}.", expr.list[0].atom, expr.loc());
-        }
-        JST_CHECK(compileExpr(expr.list[1], blk, a));
-        JST_CHECK(compileExpr(expr.list[2], blk, b));
+        JST_CHECK(compileArgument(expr, 1, blk, a));
+        JST_CHECK(compileArgument(expr, 2, blk, b));
 
         return Result::SUCCESS;
     }
 
     Result compileScalarArg(const SExpr& expr, const std::size_t index, Block& blk,
                             const IRType type, ValueId& out) {
-        if (expr.list.size() <= index) {
-            return fail("Missing argument {} to '{}' at {}.", index, expr.list[0].atom, expr.loc());
-        }
         FrontendVal value;
-        JST_CHECK(compileExpr(expr.list[index], blk, value));
+        JST_CHECK(compileArgument(expr, index, blk, value, irToValueType(type)));
         out = emitCast(blk, value.vals[0], type);
 
         return Result::SUCCESS;
     }
 
-    Result compileExpr(const SExpr& expr, Block& blk, FrontendVal& out) {
+    Result compileForm(const SExpr& expr, Block& blk, FrontendVal& out, ValueType cast = ValueType::Void) {
         out = FrontendVal{};
         if (expr.isAtom()) {
-            return evalAtom(expr, blk, out);
+            return evalAtom(expr, blk, out, cast);
         }
-        if (expr.list.empty()) {
-            return Result::SUCCESS;
-        }
-
         const std::string& head = expr.list[0].atom;
 
         if (head == "shared" || head == "local") {
@@ -1064,8 +1045,8 @@ class FrontendCompiler {
                     JST_CHECK(bindLocal(vname, value, !isVarMutatedInRange(expr.list, 2, vname), blk));
                 } else {
                     const auto& names = binding.list[0].list;
-                    if (names.size() > value.type.tupleElems.size() || names.size() > value.vals.size()) {
-                        return fail("Cannot destructure {} name(s) from this value at {}.", names.size(), binding.loc());
+                    if (names.size() != value.type.tupleElems.size() || names.size() != value.vals.size()) {
+                        return fail(binding, "Cannot destructure {} into {} names.", TypeName(value.type), names.size());
                     }
                     for (std::size_t i = 0; i < names.size(); ++i) {
                         const std::string& vname = names[i].atom;
@@ -1076,17 +1057,27 @@ class FrontendCompiler {
                     }
                 }
             }
-            for (std::size_t i = 2; i < expr.list.size(); ++i) {
-                JST_CHECK(compileExpr(expr.list[i], blk, out));
+            for (U64 i = 2; i + 1 < expr.list.size(); ++i) {
+                JST_CHECK(compileStatement(expr.list[i], blk));
             }
+            JST_CHECK(compileForm(expr.list.back(), blk, out, cast));
             scopes.pop_back();
             return Result::SUCCESS;
         }
 
         if (head == "set!") {
+            const auto& target = expr.list[1];
+            ValueType destination = ValueType::Void;
+            if (target.isAtom()) {
+                if (const auto* local = findLocal(target.atom)) {
+                    destination = local->type.dt;
+                }
+            } else if (const auto it = arrays.find(target.list[1].atom); it != arrays.end()) {
+                destination = it->second.elemDt;
+            }
             FrontendVal value;
-            JST_CHECK(compileExpr(expr.list[2], blk, value));
-            return assignTarget(expr.list[1], value, blk);
+            JST_CHECK(compileArgument(expr, 2, blk, value, destination));
+            return assignTarget(target, value, blk);
         }
 
         if (head == "+=") {
@@ -1094,13 +1085,13 @@ class FrontendCompiler {
             FrontendVal rhs;
             JST_CHECK(compileOperands(expr, blk, cur, rhs));
             FrontendVal sum;
-            JST_CHECK(emitAddVal(cur, rhs, blk, sum));
+            JST_CHECK(emitAddVal(expr, cur, rhs, blk, sum));
             return assignTarget(expr.list[1], sum, blk);
         }
 
         if (head == "when") {
             FrontendVal cond;
-            JST_CHECK(compileExpr(expr.list[1], blk, cond));
+            JST_CHECK(compileArgument(expr, 1, blk, cond));
             Stmt s;
             s.kind = Stmt::Kind::If;
             s.cond = cond.vals[0];
@@ -1124,7 +1115,7 @@ class FrontendCompiler {
 
         if (head == "if") {
             FrontendVal cond;
-            JST_CHECK(compileExpr(expr.list[1], blk, cond));
+            JST_CHECK(compileArgument(expr, 1, blk, cond));
             Stmt s;
             s.kind = Stmt::Kind::If;
             s.cond = cond.vals[0];
@@ -1165,17 +1156,18 @@ class FrontendCompiler {
         }
 
         if (head == "atomic-add") {
-            if (expr.list.size() < 4 || !expr.list[1].isAtom() || !bufs.contains(expr.list[1].atom)) {
-                return fail("Expected (atomic-add mut-buf idx value) at {}.", expr.loc());
+            if (!bufs.contains(expr.list[1].atom)) {
+                return fail(expr, "Expected a buffer in 'atomic-add'.");
             }
             const auto& bb = bufs.at(expr.list[1].atom);
             if (!bb.isMut) {
-                return fail("Cannot atomic-add to read-only buffer '{}' at {}.", expr.list[1].atom, expr.loc());
+                return fail(expr, "Cannot atomic-add to read-only buffer '{}'.", expr.list[1].atom);
             }
+            JST_CHECK(CheckOperand(expr.list[1], bb.elemType, Operand::Number, diagnostic));
             FrontendVal idx;
             FrontendVal value;
-            JST_CHECK(compileExpr(expr.list[2], blk, idx));
-            JST_CHECK(compileExpr(expr.list[3], blk, value));
+            JST_CHECK(compileArgument(expr, 2, blk, idx));
+            JST_CHECK(compileArgument(expr, 3, blk, value, bb.elemType.dt));
             IRType t;
             JST_CHECK(toIRScalar(bb.elemType.dt, t));
             Inst aa{kInvalidValue, OpCode::BufAtomicAdd, t,
@@ -1186,12 +1178,11 @@ class FrontendCompiler {
         }
 
         if (head == "cf32") {
-            FrontendVal re;
-            FrontendVal im;
-            JST_CHECK(compileOperands(expr, blk, re, im));
-            out = FrontendVal::ComplexVal(ValueType::CF32,
-                                          emitCast(blk, re.vals[0], IRType::F32),
-                                          emitCast(blk, im.vals[0], IRType::F32));
+            ValueId re;
+            ValueId im;
+            JST_CHECK(compileScalarArg(expr, 1, blk, IRType::F32, re));
+            JST_CHECK(compileScalarArg(expr, 2, blk, IRType::F32, im));
+            out = FrontendVal::ComplexVal(ValueType::CF32, re, im);
             return Result::SUCCESS;
         }
         if (head == "cf32x2") {
@@ -1206,9 +1197,9 @@ class FrontendCompiler {
             std::vector<ValueId> vs;
             for (std::size_t i = 1; i < expr.list.size(); ++i) {
                 FrontendVal v;
-                JST_CHECK(compileExpr(expr.list[i], blk, v));
+                JST_CHECK(compileArgument(expr, i, blk, v));
                 if (v.vals.size() != 1) {
-                    return fail("Tuple elements must be single-value scalars at {}.", expr.loc());
+                    return fail(expr.list[i], "Tuple elements must be single-value scalars.");
                 }
                 ts.push_back(v.type);
                 vs.push_back(v.vals[0]);
@@ -1219,9 +1210,10 @@ class FrontendCompiler {
 
         if (head == "cast") {
             Type dst;
-            JST_CHECK(resolveType(expr.list[1], dst));
+            JST_CHECK(ResolveType(expr.list[1], spec, dst, diagnostic));
+            JST_CHECK(CheckArgument(expr, 1, dst, diagnostic));
             FrontendVal v;
-            JST_CHECK(compileExpr(expr.list[2], blk, v));
+            JST_CHECK(compileArgument(expr, 2, blk, v, dst.dt));
             if (IsComplex(dst.dt)) {
                 IRType sc;
                 JST_CHECK(toIRScalar(ComplexScalar(dst.dt), sc));
@@ -1243,26 +1235,27 @@ class FrontendCompiler {
 
         if (head == "bitcast") {
             Type dst;
-            JST_CHECK(resolveType(expr.list[1], dst));
+            JST_CHECK(ResolveType(expr.list[1], spec, dst, diagnostic));
+            JST_CHECK(CheckArgument(expr, 1, dst, diagnostic));
             FrontendVal v;
-            JST_CHECK(compileExpr(expr.list[2], blk, v));
+            JST_CHECK(compileArgument(expr, 2, blk, v));
             IRType irt;
             JST_CHECK(toIRScalar(dst.dt, irt));
+            if (IRTypeSize(irt) != IRTypeSize(ir.typeOf(v.vals[0]))) {
+                return fail(expr, "Bitcast requires equal widths, got {} and {}.", TypeName(v.type), TypeName(dst));
+            }
             Inst bc{kInvalidValue, OpCode::Bitcast, irt, {v.vals[0]}};
             out = FrontendVal::Scalar(dst.dt, ir.emit(blk, std::move(bc)));
             return Result::SUCCESS;
         }
 
         if (head == "select") {
-            if (expr.list.size() < 4) {
-                return fail("Expected (select cond a b) at {}.", expr.loc());
-            }
             FrontendVal cond;
             FrontendVal a;
             FrontendVal b;
-            JST_CHECK(compileExpr(expr.list[1], blk, cond));
-            JST_CHECK(compileExpr(expr.list[2], blk, a));
-            JST_CHECK(compileExpr(expr.list[3], blk, b));
+            JST_CHECK(compileArgument(expr, 1, blk, cond));
+            JST_CHECK(compileArgument(expr, 2, blk, a));
+            JST_CHECK(compileArgument(expr, 3, blk, b));
             if (IsComplex(a.type.dt) && a.type.dt == b.type.dt) {
                 IRType sc;
                 JST_CHECK(toIRScalar(ComplexScalar(a.type.dt), sc));
@@ -1271,8 +1264,9 @@ class FrontendCompiler {
                 out = FrontendVal::ComplexVal(a.type.dt, re, im);
                 return Result::SUCCESS;
             }
-            if (a.vals.size() != 1 || b.vals.size() != 1) {
-                return fail("Incompatible multi-component operands in select at {}.", expr.loc());
+            if (a.type != b.type || a.vals.size() != 1 || a.type.kind != Type::Kind::Data) {
+                JST_CHECK(CheckOperand(expr.list[2], a.type, Operand::Number, diagnostic));
+                JST_CHECK(CheckOperand(expr.list[3], b.type, Operand::Number, diagnostic));
             }
             const auto [va, vb] = coercePair(blk, a.vals[0], b.vals[0]);
             const IRType rt = ir.typeOf(va);
@@ -1283,7 +1277,7 @@ class FrontendCompiler {
 
         if (head == "ballot") {
             FrontendVal p;
-            JST_CHECK(compileExpr(expr.list[1], blk, p));
+            JST_CHECK(compileArgument(expr, 1, blk, p));
             Inst b{kInvalidValue, OpCode::Ballot, IRType::U32, {p.vals[0]}};
             out = FrontendVal::Scalar(ValueType::U32, ir.emit(blk, std::move(b)));
             return Result::SUCCESS;
@@ -1291,7 +1285,7 @@ class FrontendCompiler {
 
         if (head == "shfl") {
             FrontendVal v;
-            JST_CHECK(compileExpr(expr.list[1], blk, v));
+            JST_CHECK(compileArgument(expr, 1, blk, v));
             ValueId lane;
             JST_CHECK(compileScalarArg(expr, 2, blk, IRType::U32, lane));
             const IRType vt = ir.typeOf(v.vals[0]);
@@ -1331,33 +1325,26 @@ class FrontendCompiler {
 
         if (head == "isfinite" || head == "not") {
             FrontendVal x;
-            JST_CHECK(compileExpr(expr.list[1], blk, x));
+            JST_CHECK(compileArgument(expr, 1, blk, x));
             const OpCode op = (head == "isfinite") ? OpCode::IsFinite : OpCode::LogNot;
             out = FrontendVal::Scalar(ValueType::Bool, ir.emit(blk, Inst{kInvalidValue, op, IRType::Bool, {x.vals[0]}}));
             return Result::SUCCESS;
         }
 
         if (head == "and" || head == "or") {
-            FrontendVal a;
-            FrontendVal b;
-            JST_CHECK(compileOperands(expr, blk, a, b));
             const OpCode op = (head == "and") ? OpCode::LogAnd : OpCode::LogOr;
-            out = FrontendVal::Scalar(ValueType::Bool, emitBinary(blk, op, a.vals[0], b.vals[0], IRType::Bool));
+            JST_CHECK(compileArgument(expr, 1, blk, out));
+            for (U64 i = 2; i < expr.list.size(); ++i) {
+                FrontendVal term;
+                JST_CHECK(compileArgument(expr, i, blk, term));
+                out.vals[0] = emitBinary(blk, op, out.vals[0], term.vals[0], IRType::Bool);
+            }
             return Result::SUCCESS;
         }
 
         if (head == "sqrt" || head == "rint") {
-            if (expr.list.size() != 2) {
-                return fail("Expected 1 argument to {} at {}.", head, expr.loc());
-            }
             FrontendVal x;
-            JST_CHECK(compileExpr(expr.list[1], blk, x));
-            const bool isFloatVec = (x.type.dt == ValueType::F32x2 || x.type.dt == ValueType::F32x4);
-            const bool validType = (head == "sqrt") ? (IsFloat(x.type.dt) || isFloatVec)
-                                                    : IsFloat(x.type.dt);
-            if (x.vals.size() != 1 || !validType) {
-                return fail("{} requires a floating-point operand at {}.", head, expr.loc());
-            }
+            JST_CHECK(compileArgument(expr, 1, blk, x));
             IRType irt;
             JST_CHECK(toIRScalar(x.type.dt, irt));
             const OpCode op = (head == "sqrt") ? OpCode::Sqrt : OpCode::Rint;
@@ -1369,8 +1356,8 @@ class FrontendCompiler {
             FrontendVal a;
             FrontendVal b;
             JST_CHECK(compileOperands(expr, blk, a, b));
-            if (a.vals.size() != 1 || b.vals.size() != 1) {
-                return fail("Incompatible multi-component operands in {} at {}.", head, expr.loc());
+            if (a.type != b.type && (IsVector(a.type.dt) || IsVector(b.type.dt))) {
+                return fail(expr, "'{}' requires matching vector types, got {} and {}.", head, TypeName(a.type), TypeName(b.type));
             }
             const auto [va, vb] = coercePair(blk, a.vals[0], b.vals[0]);
             const IRType rt = ir.typeOf(va);
@@ -1390,7 +1377,7 @@ class FrontendCompiler {
 
         if (head == "abs") {
             FrontendVal x;
-            JST_CHECK(compileExpr(expr.list[1], blk, x));
+            JST_CHECK(compileArgument(expr, 1, blk, x));
             if (IsComplex(x.type.dt)) {
                 const ValueType sc = ComplexScalar(x.type.dt);
                 const ValueType outDt = IsFloat(sc) ? sc : ValueType::F32;
@@ -1410,7 +1397,7 @@ class FrontendCompiler {
 
         if (head == "norm2") {
             FrontendVal x;
-            JST_CHECK(compileExpr(expr.list[1], blk, x));
+            JST_CHECK(compileArgument(expr, 1, blk, x));
             const ValueType sc = ComplexScalar(x.type.dt);
             IRType irt;
             JST_CHECK(toIRScalar(sc, irt));
@@ -1421,22 +1408,22 @@ class FrontendCompiler {
         }
 
         if (head == "+" || head == "*") {
-            JST_CHECK(compileExpr(expr.list[1], blk, out));
+            JST_CHECK(compileArgument(expr, 1, blk, out));
             for (std::size_t i = 2; i < expr.list.size(); ++i) {
                 FrontendVal term;
-                JST_CHECK(compileExpr(expr.list[i], blk, term));
+                JST_CHECK(compileArgument(expr, i, blk, term));
                 const FrontendVal acc = out;
                 if (head == "+") {
-                    JST_CHECK(emitAddVal(acc, term, blk, out));
+                    JST_CHECK(emitAddVal(expr, acc, term, blk, out));
                 } else {
-                    JST_CHECK(emitMulVal(acc, term, blk, out));
+                    JST_CHECK(emitMulVal(expr, acc, term, blk, out));
                 }
             }
             return Result::SUCCESS;
         }
         if (head == "-") {
             FrontendVal a;
-            JST_CHECK(compileExpr(expr.list[1], blk, a));
+            JST_CHECK(compileArgument(expr, 1, blk, a));
             if (expr.list.size() == 2) {
                 if (IsComplex(a.type.dt)) {
                     IRType sc;
@@ -1452,8 +1439,8 @@ class FrontendCompiler {
                 return Result::SUCCESS;
             }
             FrontendVal b;
-            JST_CHECK(compileExpr(expr.list[2], blk, b));
-            if (IsComplex(a.type.dt) && IsComplex(b.type.dt)) {
+            JST_CHECK(compileArgument(expr, 2, blk, b));
+            if (IsComplex(a.type.dt) && a.type == b.type) {
                 IRType sc;
                 JST_CHECK(toIRScalar(ComplexScalar(a.type.dt), sc));
                 out = FrontendVal::ComplexVal(
@@ -1463,7 +1450,7 @@ class FrontendCompiler {
                 return Result::SUCCESS;
             }
             if (a.vals.size() != 1 || b.vals.size() != 1) {
-                return fail("Incompatible multi-component operands in subtraction at {}.", expr.loc());
+                return fail(expr, "Incompatible operands in subtraction.");
             }
             const auto [va, vb] = coercePair(blk, a.vals[0], b.vals[0]);
             out = FrontendVal::Scalar(irToValueType(ir.typeOf(va)), emitBinary(blk, OpCode::Sub, va, vb, ir.typeOf(va)));
@@ -1473,9 +1460,6 @@ class FrontendCompiler {
             FrontendVal a;
             FrontendVal b;
             JST_CHECK(compileOperands(expr, blk, a, b));
-            if (a.vals.size() != 1 || b.vals.size() != 1) {
-                return fail("Incompatible multi-component operands in '{}' at {}.", head, expr.loc());
-            }
             const auto [va, vb] = coercePair(blk, a.vals[0], b.vals[0]);
             const OpCode op = (head == "/") ? OpCode::Div : OpCode::Mod;
             out = FrontendVal::Scalar(irToValueType(ir.typeOf(va)), emitBinary(blk, op, va, vb, ir.typeOf(va)));
@@ -1496,9 +1480,6 @@ class FrontendCompiler {
             FrontendVal a;
             FrontendVal b;
             JST_CHECK(compileOperands(expr, blk, a, b));
-            if (a.vals.size() != 1 || b.vals.size() != 1) {
-                return fail("Incompatible multi-component operands in '{}' at {}.", head, expr.loc());
-            }
             const auto [va, vb] = coercePair(blk, a.vals[0], b.vals[0]);
             const IRType rt = ir.typeOf(va);
             out = FrontendVal::Scalar(irToValueType(rt), emitBinary(blk, it->second, va, vb, rt));
@@ -1514,32 +1495,26 @@ class FrontendCompiler {
             FrontendVal a;
             FrontendVal b;
             JST_CHECK(compileOperands(expr, blk, a, b));
-            if (a.vals.size() != 1 || b.vals.size() != 1) {
-                return fail("Incompatible multi-component operands in '{}' at {}.", head, expr.loc());
-            }
             const auto [va, vb] = coercePair(blk, a.vals[0], b.vals[0]);
             out = FrontendVal::Scalar(ValueType::Bool, emitBinary(blk, it->second, va, vb, IRType::Bool));
             return Result::SUCCESS;
         }
 
-        if (const auto it = fns.find(head); it != fns.end()) {
+        if (const auto it = program.functions.find(head); it != program.functions.end()) {
             return compileCall(it->second, expr, blk, out);
         }
 
-        return fail("Unknown form '({} ...)' at {}.", head, expr.loc());
+        return fail(expr, "Unknown form '({} ...)'.", head);
     }
 
     Result compileArrayDecl(const SExpr& expr, Block& blk) {
         const std::string& head = expr.list[0].atom;
         const bool isShared = (head == "shared");
-        if (expr.list.size() < 3 || !expr.list[1].isAtom() ||
-            !expr.list[2].isHead("Array") || expr.list[2].list.size() < 3) {
-            return fail("Expected ({} name (Array T D0 ...)) at {}.", head, expr.loc());
-        }
         const std::string& name = expr.list[1].atom;
         const auto& arrTy = expr.list[2];
         Type elemType;
-        JST_CHECK(resolveType(arrTy.list[1], elemType));
+        JST_CHECK(ResolveType(arrTy.list[1], spec, elemType, diagnostic));
+        JST_CHECK(CheckOperand(arrTy.list[1], elemType, Operand::Arithmetic, diagnostic));
         const ValueType elemDt = elemType.dt;
         std::vector<U64> dims;
         U64 total = 1;
@@ -1547,14 +1522,14 @@ class FrontendCompiler {
             I64 dSigned = 0;
             JST_CHECK(evalComptimeInt(arrTy.list[i], dSigned));
             if (dSigned <= 0) {
-                return fail("{} array dimension must be positive at {}.", isShared ? "Shared" : "Local", arrTy.list[i].loc());
+                return fail(arrTy.list[i], "{} array dimension must be positive.", isShared ? "Shared" : "Local");
             }
             const U64 d = static_cast<U64>(dSigned);
             if (isShared && total > 0x7FFFFFFFULL / d) {
-                return fail("Shared array size exceeds 32-bit bound at {}.", expr.loc());
+                return fail(expr, "Shared array size exceeds 32-bit bound.");
             }
             if (!isShared && total > 4096ULL / d) {
-                return fail("Local array exceeds maximum scalarized size (4096) at {}.", expr.loc());
+                return fail(expr, "Local array exceeds maximum scalarized size (4096).");
             }
             dims.push_back(d);
             total *= d;
@@ -1595,9 +1570,6 @@ class FrontendCompiler {
     }
 
     Result compileUnroll(const SExpr& expr, Block& blk) {
-        if (expr.list.size() < 2 || !expr.list[1].isList() || expr.list[1].list.size() < 3) {
-            return fail("Invalid (unroll (var start end [step]) ...) at {}.", expr.loc());
-        }
         const auto& hdr = expr.list[1].list;
         const std::string& var = hdr[0].atom;
         I64 start = 0;
@@ -1609,37 +1581,42 @@ class FrontendCompiler {
             JST_CHECK(evalComptimeInt(hdr[3], step));
         }
         if (step == 0) {
-            return fail("Unroll step cannot be zero at {}.", expr.loc());
+            return fail(expr, "Unroll step cannot be zero.");
         }
         const auto prev = comptimeInts.find(var);
         std::optional<I64> saved;
-        if (prev != comptimeInts.end()) saved = prev->second;
-
-        Result result = Result::SUCCESS;
-        for (I64 v = start; result == Result::SUCCESS && (step > 0 ? (v < end) : (v > end)); v += step) {
-            comptimeInts[var] = v;
-            for (std::size_t i = 2; i < expr.list.size() && result == Result::SUCCESS; ++i) {
-                result = compileStatement(expr.list[i], blk);
-            }
+        if (prev != comptimeInts.end()) {
+            saved = prev->second;
         }
-        if (saved) comptimeInts[var] = *saved;
-        else comptimeInts.erase(var);
 
-        return result;
+        for (I64 v = start; step > 0 ? v < end : v > end;) {
+            comptimeInts[var] = v;
+            for (U64 i = 2; i < expr.list.size(); ++i) {
+                JST_CHECK(compileStatement(expr.list[i], blk));
+            }
+            if (!CanAdd(v, step)) {
+                break;
+            }
+            v += step;
+        }
+        if (saved) {
+            comptimeInts[var] = *saved;
+        } else {
+            comptimeInts.erase(var);
+        }
+
+        return Result::SUCCESS;
     }
 
     Result compileFor(const SExpr& expr, Block& blk) {
-        if (expr.list.size() < 2 || !expr.list[1].isList() || expr.list[1].list.size() < 3) {
-            return fail("Expected (for (var start end) ...) at {}.", expr.loc());
-        }
         const auto& hdr = expr.list[1].list;
         const std::string& var = hdr[0].atom;
         const auto cStart = tryComptimeInt(hdr[1]);
         const auto cEnd = tryComptimeInt(hdr[2]);
         FrontendVal startV;
         FrontendVal endV;
-        JST_CHECK(compileExpr(hdr[1], blk, startV));
-        JST_CHECK(compileExpr(hdr[2], blk, endV));
+        JST_CHECK(compileExpr(hdr[1], blk, startV, Operand::Integer));
+        JST_CHECK(compileExpr(hdr[2], blk, endV, Operand::Integer));
         const bool startFits32 = (startV.type.dt == ValueType::U32) ||
                                  (cStart && *cStart >= 0 && *cStart <= 0xFFFFFFFFLL);
         const bool endFits32 = (endV.type.dt == ValueType::U32) ||
@@ -1667,7 +1644,7 @@ class FrontendCompiler {
                 if (h == "barrier" || h == "return" || h == "for" || h == "unroll" ||
                     h == "shared" || h == "local" || h == "atomic-add" ||
                     h == "shfl" || h == "ballot" || h == "/" || h == "%" ||
-                    fns.contains(h)) {
+                    program.functions.contains(h)) {
                     allowUnroll = false;
                     return;
                 }
@@ -1759,21 +1736,11 @@ class FrontendCompiler {
     }
 
     Result compileArrayLoad(const SExpr& expr, Block& blk, FrontendVal& out) {
-        if (expr.list.size() < 3) {
-            return fail("Expected (at array idx ...) at {}.", expr.loc());
-        }
         const std::string& name = expr.list[1].atom;
-        if (const auto sit = spec.find(name); sit != spec.end()) {
-            const auto* arr = SpecAsU64Array(sit->second);
-            if (!arr) {
-                return fail("Spec '{}' is not a U64 array at {}.", name, expr.loc());
-            }
-            I64 idx = 0;
-            JST_CHECK(evalComptimeInt(expr.list[2], idx));
-            if (idx < 0 || static_cast<U64>(idx) >= arr->size()) {
-                return fail("Index {} is out of bounds for spec array '{}' at {}.", idx, name, expr.loc());
-            }
-            out = FrontendVal::Scalar(ValueType::U64, emitConstInt(blk, IRType::U64, (*arr)[static_cast<std::size_t>(idx)]));
+        if (spec.contains(name)) {
+            U64 value = 0;
+            JST_CHECK(evalSpecElement(expr, value));
+            out = FrontendVal::Scalar(ValueType::U64, emitConstInt(blk, IRType::U64, value));
             return Result::SUCCESS;
         }
         const ArrayBinding* abPtr = nullptr;
@@ -1812,7 +1779,7 @@ class FrontendCompiler {
         std::optional<U64> cFlat;
         JST_CHECK(tryComptimeFlatIndex(ab.dims, expr, cFlat));
         if (!cFlat) {
-            return fail("Local array index must be comptime-known at {}.", expr.loc());
+            return fail(expr, "Local array index must be known at compile time.");
         }
         std::vector<ValueId> vals;
         for (U32 c = 0; c < comps; ++c) {
@@ -1831,12 +1798,9 @@ class FrontendCompiler {
     }
 
     Result compileLoad(const SExpr& expr, Block& blk, FrontendVal& out) {
-        if (expr.list.size() < 3) {
-            return fail("Expected (load buf idx) at {}.", expr.loc());
-        }
         const bool streaming = (expr.list[0].atom == "load-streaming");
         FrontendVal idx;
-        JST_CHECK(compileExpr(expr.list[2], blk, idx));
+        JST_CHECK(compileArgument(expr, 2, blk, idx));
         const ValueId idxU64 = emitCast(blk, idx.vals[0], IRType::U64);
 
         if (expr.list[1].isAtom() && bufs.contains(expr.list[1].atom)) {
@@ -1880,9 +1844,9 @@ class FrontendCompiler {
         }
 
         FrontendVal ptr;
-        JST_CHECK(compileExpr(expr.list[1], blk, ptr));
+        JST_CHECK(compileArgument(expr, 1, blk, ptr));
         if (ptr.type.kind != Type::Kind::Ptr || !ptr.type.elem) {
-            return fail("Expected Buf or Ptr in load at {}.", expr.loc());
+            return fail(expr, "Expected Buf or Ptr in load.");
         }
         const ValueType dt = ptr.type.elem->dt;
         if (dt == ValueType::CF32) {
@@ -1912,20 +1876,20 @@ class FrontendCompiler {
     }
 
     Result compileStore(const SExpr& expr, Block& blk) {
-        if (expr.list.size() < 4) {
-            return fail("Expected (store buf idx value) at {}.", expr.loc());
-        }
         FrontendVal idx;
-        JST_CHECK(compileExpr(expr.list[2], blk, idx));
+        JST_CHECK(compileArgument(expr, 2, blk, idx));
         const ValueId idxU64 = emitCast(blk, idx.vals[0], IRType::U64);
+        const auto buffer = bufs.find(expr.list[1].atom);
         FrontendVal value;
-        JST_CHECK(compileExpr(expr.list[3], blk, value));
+        const auto destination = buffer != bufs.end() ? buffer->second.elemType.dt : ValueType::Void;
+        JST_CHECK(compileArgument(expr, 3, blk, value, destination));
 
-        if (expr.list[1].isAtom() && bufs.contains(expr.list[1].atom)) {
-            const auto& bb = bufs.at(expr.list[1].atom);
+        if (buffer != bufs.end()) {
+            const auto& bb = buffer->second;
             if (!bb.isMut) {
-                return fail("Cannot store to read-only buffer '{}' at {}.", expr.list[1].atom, expr.loc());
+                return fail(expr, "Cannot store to read-only buffer '{}'.", expr.list[1].atom);
             }
+            JST_CHECK(CheckAssignment(expr.list[3], bb.elemType, value.type, diagnostic));
             const ValueType dt = bb.elemType.dt;
             if (dt == ValueType::CF32x2) {
                 Inst mk{kInvalidValue, OpCode::VecMake, IRType::F32x4,
@@ -1961,13 +1925,14 @@ class FrontendCompiler {
         }
 
         FrontendVal ptr;
-        JST_CHECK(compileExpr(expr.list[1], blk, ptr));
+        JST_CHECK(compileArgument(expr, 1, blk, ptr));
         if (ptr.type.kind != Type::Kind::Ptr || !ptr.type.elem) {
-            return fail("Expected Buf or Ptr in store at {}.", expr.loc());
+            return fail(expr, "Expected Buf or Ptr in store.");
         }
         if (!ptr.type.isMut) {
-            return fail("Cannot store through read-only Ptr at {}.", expr.loc());
+            return fail(expr, "Cannot store through read-only Ptr.");
         }
+        JST_CHECK(CheckAssignment(expr.list[3], *ptr.type.elem, value.type, diagnostic));
         const ValueType dt = ptr.type.elem->dt;
         if (dt == ValueType::CF32) {
             const ValueId v2 = ir.emit(blk, Inst{kInvalidValue, OpCode::VecMake, IRType::F32x2,
@@ -1995,31 +1960,76 @@ class FrontendCompiler {
         return Result::SUCCESS;
     }
 
-    Result compileCall(const FnDef& fn, const SExpr& expr, Block& blk, FrontendVal& out) {
-        if (expr.list.size() - 1 != fn.params.size()) {
-            return fail("Argument count mismatch calling '{}' at {}.", fn.name, expr.loc());
+    Result checkUnusedFunction(const Function& fn) {
+        auto& locals = scopes.emplace_back();
+        for (const auto& [name, type] : fn.params) {
+            if (type.kind == Type::Kind::Buf) {
+                bufs[name] = BufBinding{*type.elem, type.isMut};
+            } else if (type.kind == Type::Kind::Tuple) {
+                auto& tuple = locals[name];
+                tuple.type = type;
+                for (const auto& element : type.tupleElems) {
+                    LocalBinding binding;
+                    JST_CHECK(allocLocalBinding(name, element, binding));
+                    if (binding.localVarIds.size() != 1) {
+                        return fail(fn.body.front(), "Tuple elements must be single-value scalars.");
+                    }
+                    tuple.localVarIds.push_back(binding.localVarIds.front());
+                }
+            } else {
+                JST_CHECK(allocLocalBinding(name, type, locals[name]));
+            }
         }
+        FrontendVal result;
+        return compileFunctionBody(fn, ir.body, result);
+    }
+
+    Result compileCall(const Function& fn, const SExpr& expr, Block& blk, FrontendVal& out) {
         std::vector<FrontendVal> argVals;
-        for (std::size_t i = 1; i < expr.list.size(); ++i) {
+        for (U64 i = 0; i < fn.params.size(); ++i) {
             FrontendVal arg;
-            JST_CHECK(compileExpr(expr.list[i], blk, arg));
+            const auto& argument = expr.list[i + 1];
+            const auto& param = fn.params[i];
+            JST_CHECK(compileExpr(argument, blk, arg));
+            if (arg.type != param.type) {
+                return fail(argument,
+                            "Parameter '{}' of '{}' expects {}, got {}.",
+                            param.name,
+                            fn.name,
+                            TypeName(param.type),
+                            TypeName(arg.type));
+            }
             argVals.push_back(std::move(arg));
         }
         scopes.emplace_back();
-        for (std::size_t i = 0; i < fn.params.size(); ++i) {
-            const std::string& pname = fn.params[i].first;
+        for (U64 i = 0; i < fn.params.size(); ++i) {
+            const auto& pname = fn.params[i].name;
             JST_CHECK(bindLocal(pname, argVals[i], !isVarMutatedInRange(fn.body, 0, pname), blk));
         }
-        for (const auto& bodyExpr : fn.body) {
-            JST_CHECK(compileExpr(bodyExpr, blk, out));
-        }
+        JST_CHECK(compileFunctionBody(fn, blk, out));
         scopes.pop_back();
+        checkedFunctions.insert(&fn);
 
         return Result::SUCCESS;
     }
 
-    Result emitAddVal(const FrontendVal& a, const FrontendVal& b, Block& blk, FrontendVal& out) {
-        if (IsComplex(a.type.dt) && IsComplex(b.type.dt)) {
+    Result compileFunctionBody(const Function& fn, Block& blk, FrontendVal& out) {
+        for (const auto& bodyExpr : fn.body) {
+            JST_CHECK(compileForm(bodyExpr, blk, out));
+        }
+        if (out.type != fn.returnType) {
+            return fail(fn.body.back(),
+                        "Function '{}' declares a return type of {}, got {}.",
+                        fn.name,
+                        TypeName(fn.returnType),
+                        TypeName(out.type));
+        }
+
+        return Result::SUCCESS;
+    }
+
+    Result emitAddVal(const SExpr& expr, const FrontendVal& a, const FrontendVal& b, Block& blk, FrontendVal& out) {
+        if (IsComplex(a.type.dt) && a.type == b.type) {
             IRType sc;
             JST_CHECK(toIRScalar(ComplexScalar(a.type.dt), sc));
             out = FrontendVal::ComplexVal(
@@ -2029,7 +2039,7 @@ class FrontendCompiler {
             return Result::SUCCESS;
         }
         if (a.vals.size() != 1 || b.vals.size() != 1) {
-            return fail("Incompatible operands in addition.");
+            return fail(expr, "Incompatible operands in addition.");
         }
         const auto [va, vb] = coercePair(blk, a.vals[0], b.vals[0]);
         out = FrontendVal::Scalar(irToValueType(ir.typeOf(va)), emitBinary(blk, OpCode::Add, va, vb, ir.typeOf(va)));
@@ -2037,8 +2047,11 @@ class FrontendCompiler {
         return Result::SUCCESS;
     }
 
-    Result emitMulVal(const FrontendVal& a, const FrontendVal& b, Block& blk, FrontendVal& out) {
+    Result emitMulVal(const SExpr& expr, const FrontendVal& a, const FrontendVal& b, Block& blk, FrontendVal& out) {
         if (IsComplex(a.type.dt) && IsComplex(b.type.dt)) {
+            if (a.type != b.type) {
+                return fail(expr, "Incompatible complex operands in multiplication.");
+            }
             IRType sc;
             JST_CHECK(toIRScalar(ComplexScalar(a.type.dt), sc));
             const ValueId rr = emitBinary(blk, OpCode::Mul, a.vals[0], b.vals[0], sc);
@@ -2062,7 +2075,7 @@ class FrontendCompiler {
             return Result::SUCCESS;
         }
         if (!IsComplex(a.type.dt) && IsComplex(b.type.dt)) {
-            return emitMulVal(b, a, blk, out);
+            return emitMulVal(expr, b, a, blk, out);
         }
         const auto [va, vb] = coercePair(blk, a.vals[0], b.vals[0]);
         out = FrontendVal::Scalar(irToValueType(ir.typeOf(va)), emitBinary(blk, OpCode::Mul, va, vb, ir.typeOf(va)));
@@ -2074,8 +2087,9 @@ class FrontendCompiler {
         if (target.isAtom()) {
             auto* lb = findLocal(target.atom);
             if (!lb) {
-                return fail("Unknown variable in set!: '{}' at {}.", target.atom, target.loc());
+                return fail(target, "Unknown variable in assignment: '{}'.", target.atom);
             }
+            JST_CHECK(CheckAssignment(target, lb->type, value.type, diagnostic));
             return storeToLocal(blk, *lb, value);
         }
         if (target.isHead("at") && target.list.size() >= 3) {
@@ -2085,10 +2099,7 @@ class FrontendCompiler {
             const U32 comps = complexComponents(ab.elemDt);
             IRType ct;
             JST_CHECK(componentIRType(ab.elemDt, ct));
-            if (value.vals.size() < comps) {
-                return fail("Cannot store a value with {} component(s) into an element with {} at {}.",
-                            value.vals.size(), comps, target.loc());
-            }
+            JST_CHECK(CheckAssignment(target, Type::Data(ab.elemDt), value.type, diagnostic));
             if (ab.isShared) {
                 ValueId flat;
                 JST_CHECK(computeFlatIndex(ab.dims, target, blk, flat));
@@ -2110,7 +2121,7 @@ class FrontendCompiler {
             std::optional<U64> cFlat;
             JST_CHECK(tryComptimeFlatIndex(ab.dims, target, cFlat));
             if (!cFlat) {
-                return fail("Local array store index must be comptime-known at {}.", target.loc());
+                return fail(target, "Local array store index must be known at compile time.");
             }
             for (U32 c = 0; c < comps; ++c) {
                 U32 lvId = 0;
@@ -2121,7 +2132,7 @@ class FrontendCompiler {
             }
             return Result::SUCCESS;
         }
-        return fail("Invalid assignment target at {}.", target.loc());
+        return fail(target, "Invalid assignment target.");
     }
 };
 
@@ -2130,9 +2141,14 @@ class FrontendCompiler {
 Result CompileToIR(const std::string& source,
                    const Samurai::SpecMap& specs,
                    const bool optimize,
-                   KernelIR& ir) {
-    FrontendCompiler compiler;
-    return compiler.compile(source, specs, optimize, ir);
+                   KernelIR& ir,
+                   Samurai::Diagnostic& diagnostic) {
+    std::vector<SExpr> forms;
+    JST_CHECK(ParseSExprs(source, forms, diagnostic));
+    Program program;
+    JST_CHECK(ValidateProgram(forms, specs, program, diagnostic));
+    FrontendCompiler compiler(program, specs, diagnostic);
+    return compiler.compile(optimize, ir);
 }
 
 }  // namespace Jetstream::detail::samurai

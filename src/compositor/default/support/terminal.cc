@@ -556,6 +556,34 @@ struct TerminalSession::Impl {
         return tracking;
     }
 
+    Result create() {
+        if (ghostty_terminal_new(nullptr, &terminal, grid.columns, grid.rows) != GHOSTTY_SUCCESS ||
+            ghostty_render_state_new(nullptr, &renderState) != GHOSTTY_SUCCESS ||
+            ghostty_render_state_row_iterator_new(nullptr, &rowIterator) != GHOSTTY_SUCCESS ||
+            ghostty_render_state_row_cells_new(nullptr, &rowCells) != GHOSTTY_SUCCESS ||
+            ghostty_key_encoder_new(nullptr, &keyEncoder) != GHOSTTY_SUCCESS ||
+            ghostty_key_event_new(nullptr, &keyEvent) != GHOSTTY_SUCCESS ||
+            ghostty_mouse_encoder_new(nullptr, &mouseEncoder) != GHOSTTY_SUCCESS ||
+            ghostty_mouse_event_new(nullptr, &mouseEvent) != GHOSTTY_SUCCESS) {
+            JST_ERROR("[TERMINAL] Failed to create the terminal emulator.");
+            release();
+            return Result::ERROR;
+        }
+
+        (void)ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_USERDATA, this);
+        setCallback(GHOSTTY_TERMINAL_OPT_WRITE_PTY, &Impl::WritePty);
+        setCallback(GHOSTTY_TERMINAL_OPT_TITLE_CHANGED, &Impl::TitleChanged);
+        setCallback(GHOSTTY_TERMINAL_OPT_SIZE, &Impl::Size);
+        setCallback(GHOSTTY_TERMINAL_OPT_DEVICE_ATTRIBUTES, &Impl::DeviceAttributes);
+        setCallback(GHOSTTY_TERMINAL_OPT_COLOR_SCHEME, &Impl::ColorScheme);
+        setCallback(GHOSTTY_TERMINAL_OPT_XTVERSION, &Impl::Version);
+        setCallback(GHOSTTY_TERMINAL_OPT_RENDER_HOLD, &Impl::RenderHold);
+        const size_t scrollback = kScrollbackLines;
+        (void)ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES, &scrollback);
+        applyTheme();
+        return Result::SUCCESS;
+    }
+
     void applyTheme() {
         const GhosttyColorRgb foreground = ToGhostty(palette.foreground);
         const GhosttyColorRgb background = ToGhostty(palette.background);
@@ -1170,31 +1198,7 @@ bool TerminalSession::Supported() {
 Result TerminalSession::start(const Config& config) {
     stop();
     impl->palette = config.theme;
-
-    if (ghostty_terminal_new(nullptr, &impl->terminal, impl->grid.columns, impl->grid.rows) != GHOSTTY_SUCCESS ||
-        ghostty_render_state_new(nullptr, &impl->renderState) != GHOSTTY_SUCCESS ||
-        ghostty_render_state_row_iterator_new(nullptr, &impl->rowIterator) != GHOSTTY_SUCCESS ||
-        ghostty_render_state_row_cells_new(nullptr, &impl->rowCells) != GHOSTTY_SUCCESS ||
-        ghostty_key_encoder_new(nullptr, &impl->keyEncoder) != GHOSTTY_SUCCESS ||
-        ghostty_key_event_new(nullptr, &impl->keyEvent) != GHOSTTY_SUCCESS ||
-        ghostty_mouse_encoder_new(nullptr, &impl->mouseEncoder) != GHOSTTY_SUCCESS ||
-        ghostty_mouse_event_new(nullptr, &impl->mouseEvent) != GHOSTTY_SUCCESS) {
-        JST_ERROR("[TERMINAL] Failed to create the terminal emulator.");
-        impl->release();
-        return Result::ERROR;
-    }
-
-    (void)ghostty_terminal_set(impl->terminal, GHOSTTY_TERMINAL_OPT_USERDATA, impl.get());
-    impl->setCallback(GHOSTTY_TERMINAL_OPT_WRITE_PTY, &Impl::WritePty);
-    impl->setCallback(GHOSTTY_TERMINAL_OPT_TITLE_CHANGED, &Impl::TitleChanged);
-    impl->setCallback(GHOSTTY_TERMINAL_OPT_SIZE, &Impl::Size);
-    impl->setCallback(GHOSTTY_TERMINAL_OPT_DEVICE_ATTRIBUTES, &Impl::DeviceAttributes);
-    impl->setCallback(GHOSTTY_TERMINAL_OPT_COLOR_SCHEME, &Impl::ColorScheme);
-    impl->setCallback(GHOSTTY_TERMINAL_OPT_XTVERSION, &Impl::Version);
-    impl->setCallback(GHOSTTY_TERMINAL_OPT_RENDER_HOLD, &Impl::RenderHold);
-    const size_t scrollback = kScrollbackLines;
-    (void)ghostty_terminal_set(impl->terminal, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES, &scrollback);
-    impl->applyTheme();
+    JST_CHECK(impl->create());
 
     std::string shell = config.program;
     std::vector<std::string> arguments = config.arguments;
@@ -1240,6 +1244,26 @@ Result TerminalSession::start(const Config& config) {
     impl->rebuildAll = true;
     impl->rebuild();
     return Result::SUCCESS;
+}
+
+Result TerminalSession::open(const Theme& theme) {
+    stop();
+    impl->palette = theme;
+    JST_CHECK(impl->create());
+    const GhosttyTerminalModeConfig linefeed{.mode = GHOSTTY_MODE_LINEFEED, .value = true};
+    (void)ghostty_terminal_set(impl->terminal, GHOSTTY_TERMINAL_OPT_MODE, &linefeed);
+    impl->started = true;
+    impl->rebuildAll = true;
+    impl->rebuild();
+    return Result::SUCCESS;
+}
+
+void TerminalSession::feed(std::string_view data) {
+    if (!impl->started || data.empty()) {
+        return;
+    }
+    std::lock_guard lock(impl->mutex);
+    impl->inbox.append(data);
 }
 
 void TerminalSession::stop() {
@@ -1676,6 +1700,13 @@ Result TerminalSession::start(const Config&) {
     return Result::ERROR;
 }
 
+Result TerminalSession::open(const Theme&) {
+    JST_ERROR("[TERMINAL] The integrated terminal is not available in this build.");
+    return Result::ERROR;
+}
+
+void TerminalSession::feed(std::string_view) {}
+
 void TerminalSession::stop() {}
 
 void TerminalSession::poll() {}
@@ -1721,6 +1752,18 @@ void TerminalSession::pointer(const MouseEvent&) {}
 void TerminalSession::focus(bool) {}
 
 #endif
+
+TerminalSession::Theme TerminalSession::Theme::Resolve(const Sakura::Palette& colors, const std::string& backgroundKey) {
+    const Theme fallback;
+    const auto color = [&](const std::string& key, ColorRGBA<F32> value) {
+        const auto entry = colors.find(key);
+        return entry == colors.end() ? value : entry->second;
+    };
+    return {
+        .foreground = color("text_primary", fallback.foreground),
+        .background = color(backgroundKey, fallback.background),
+    };
+}
 
 std::string TerminalSession::EscapePaths(const std::vector<std::string>& paths) {
     static constexpr std::string_view kSafe = "/._-+,:@";

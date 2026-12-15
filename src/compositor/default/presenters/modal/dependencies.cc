@@ -48,8 +48,33 @@ DependencyReviewView::Config DependencyReviewModalPresenter::build() const {
     }
 
     const auto enqueue = context.callbacks.enqueueMail;
+    if (TerminalSession::Supported() && !displayRequest.output.empty()) {
+        const auto send = [enqueue](MailDependencyConsoleInput::Input input) {
+            enqueue(MailDependencyConsoleInput{.input = std::move(input)});
+        };
+        config.terminal = Sakura::Terminal::Config{
+            .id = "DependencyConsole",
+            .screen = &context.state.runtime.dependencyConsole,
+            .revision = context.state.runtime.dependencyConsoleRevision,
+            .onResize = [send](Sakura::Terminal::Grid grid) {
+                send(grid);
+            },
+            .onScroll = [send](I32 rows, Extent2D<F32> position, KeyModifiers modifiers) {
+                send(MailTerminalInput::Scroll{.rows = rows, .position = position, .modifiers = modifiers});
+            },
+            .onScrollTo = [send](U64 row) {
+                send(MailTerminalInput::ScrollTo{.row = row});
+            },
+            .onSelect = [send](Sakura::Terminal::Selection selection) {
+                send(selection);
+            },
+        };
+    }
     config.onInstall = [enqueue, generation = request.generation]() {
         enqueue(MailInstallPythonDependencies{.generation = generation});
+    };
+    config.onClose = [enqueue]() {
+        enqueue(MailCloseModal{});
     };
     return config;
 }

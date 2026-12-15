@@ -132,7 +132,8 @@ JST_CHECK(defineInterfaceConfig("mode", "Mode", "Select a processing mode.", {
 
 | Control Type | Properties and Defaults |
 |---|---|
-| `bool`, `text`, `markdown`, `python`, `python-console`, `samurai` | No extra properties required. |
+| `bool`, `text`, `markdown`, `python-console` | No extra properties required. |
+| `python`, `samurai` | Optional `templates` sequence of maps with nonempty `label` and `code` strings. The menu appears when the editor is blank or matches the optional `starter` string. Selecting a template loads a draft. |
 | `int`, `uint` | Optional `unit` suffix (defaults to `""`). |
 | `float` | Defaults: `unit` `""`, `scale` `1`, `precision` `2`. Optional `step_config` links a step-size config key. Displayed values and steps divide by `scale`, while edits multiply by `scale`. Units are display labels only. |
 | `range` | Defaults: `min` `0`, `max` `1`, `unit` `""`, `value_type` `float`. Setting `value_type` to `uint` changes default `max` to `100`. Bounds govern the slider only, while block and module validation enforces hard limits. |

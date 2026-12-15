@@ -145,6 +145,43 @@ TEST_CASE("Samurai - Default Pass-Through F32", "[modules][samurai][f32]") {
     }
 }
 
+TEST_CASE("Samurai - Three-way boolean truth table", "[modules][samurai][logic]") {
+    constexpr const char* kLogicKernel = R"samurai(
+(kernel logic
+  (workgroup 8 1 1)
+  (params (out (MutBuf U32)))
+  (let ((a (!= (& gid.x 1) 0))
+        (b (!= (& gid.x 2) 0))
+        (c (!= (& gid.x 4) 0)))
+    (store out gid.x (select (and a b c) 2u32 (select (or a b c) 1u32 0u32)))))
+)samurai";
+    const auto implementations = ListUsableSamuraiModules();
+    if (implementations.empty()) {
+        SKIP("No Samurai module implementations are available on this host.");
+    }
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
+            Modules::Samurai config;
+            config.code = kLogicKernel;
+            config.inputCount = 0;
+            config.outputTensorSpecs = {{.shape = "[8]", .dtype = "U32"}};
+            ctx.setConfig(config);
+            REQUIRE(ctx.run() == Result::SUCCESS);
+
+            constexpr U32 kExpected[] = {0, 1, 1, 1, 1, 1, 1, 2};
+            const Tensor& output = ctx.output("output0");
+            REQUIRE(output.size() == std::size(kExpected));
+            for (U64 i = 0; i < output.size(); ++i) {
+                CHECK(output.at<U32>(i) == kExpected[i]);
+            }
+        }
+    }
+}
+
 TEST_CASE("Samurai - Multiple Inputs, Helpers, and Specs", "[modules][samurai][f32]") {
     const auto implementations = ListUsableSamuraiModules();
     if (implementations.empty()) {

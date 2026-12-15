@@ -105,6 +105,16 @@ Result Samurai::compile(const std::string& source,
                         const SpecMap& specs,
                         const Options& options,
                         Artifact& artifact) {
+    Diagnostic diagnostic;
+    return compile(source, specs, options, artifact, diagnostic);
+}
+
+Result Samurai::compile(const std::string& source,
+                        const SpecMap& specs,
+                        const Options& options,
+                        Artifact& artifact,
+                        Diagnostic& diagnostic) {
+    diagnostic = {};
     const U64 hash = ComputeCompileHash(source, specs, options);
 
     if (options.useCache) {
@@ -125,14 +135,18 @@ Result Samurai::compile(const std::string& source,
     }
 
     detail::samurai::KernelIR ir;
-    JST_CHECK(detail::samurai::CompileToIR(source, specs, options.optimize, ir));
+    JST_CHECK(detail::samurai::CompileToIR(source, specs, options.optimize, ir, diagnostic));
 
     Artifact out;
     out.hash = hash;
     if (options.optimize) {
         out.program = detail::samurai::PrepareFusion(ir, options);
     }
-    JST_CHECK(detail::samurai::LowerIR(ir, options, out));
+    const Result result = detail::samurai::LowerIR(ir, options, out);
+    if (result != Result::SUCCESS) {
+        diagnostic.message = JST_LOG_LAST_ERROR();
+        return result;
+    }
 
     if (options.useCache) {
         std::lock_guard<std::mutex> lock(pimpl->mutex);
@@ -160,14 +174,25 @@ Result Samurai::compileFile(const std::string& path,
                             const SpecMap& specs,
                             const Options& options,
                             Artifact& artifact) {
+    Diagnostic diagnostic;
+    return compileFile(path, specs, options, artifact, diagnostic);
+}
+
+Result Samurai::compileFile(const std::string& path,
+                            const SpecMap& specs,
+                            const Options& options,
+                            Artifact& artifact,
+                            Diagnostic& diagnostic) {
     std::ifstream file(path);
     if (!file.is_open()) {
-        JST_ERROR("[SAMURAI] Failed to open kernel file '{}'.", path);
+        diagnostic = {};
+        diagnostic.message = jst::fmt::format("Failed to open kernel file '{}'.", path);
+        JST_ERROR("[SAMURAI] {}", diagnostic.message);
         return Result::ERROR;
     }
     std::ostringstream ss;
     ss << file.rdbuf();
-    return compile(ss.str(), specs, options, artifact);
+    return compile(ss.str(), specs, options, artifact, diagnostic);
 }
 
 Result Samurai::clearCache() {
@@ -196,6 +221,22 @@ Result Samurai::CompileFile(const std::string& path,
                             const Options& options,
                             Artifact& artifact) {
     return DefaultInstance().compileFile(path, specs, options, artifact);
+}
+
+Result Samurai::Compile(const std::string& source,
+                        const SpecMap& specs,
+                        const Options& options,
+                        Artifact& artifact,
+                        Diagnostic& diagnostic) {
+    return DefaultInstance().compile(source, specs, options, artifact, diagnostic);
+}
+
+Result Samurai::CompileFile(const std::string& path,
+                            const SpecMap& specs,
+                            const Options& options,
+                            Artifact& artifact,
+                            Diagnostic& diagnostic) {
+    return DefaultInstance().compileFile(path, specs, options, artifact, diagnostic);
 }
 
 Result Samurai::ClearCache() {

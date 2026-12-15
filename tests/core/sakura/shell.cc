@@ -1478,6 +1478,17 @@ TEST_CASE("Below end popups align to the anchor end and flip above it when there
     CHECK(belowEnd({200.0f, 30.0f, 80.0f, 560.0f}) == Rect{180.0f, 550.0f, 100.0f, 50.0f});
 }
 
+TEST_CASE("Above end popups align to the anchor end and flip below near the top edge",
+          "[core][sakura][shell]") {
+    const auto aboveEnd = [](Rect anchor) {
+        Probe content({100.0f, 50.0f});
+        return PlacePopup(content, {.anchor = anchor, .placement = Sakura::PopupPlacement::AboveEnd});
+    };
+
+    CHECK(aboveEnd({600.0f, 100.0f, 80.0f, 20.0f}) == Rect{580.0f, 44.0f, 100.0f, 50.0f});
+    CHECK(aboveEnd({600.0f, 10.0f, 80.0f, 20.0f}) == Rect{580.0f, 36.0f, 100.0f, 50.0f});
+}
+
 TEST_CASE("HUD offsets shift the HUD away from its anchor", "[core][sakura][shell]") {
     Probe left({100.0f, 40.0f});
     Probe right({100.0f, 40.0f});

@@ -15,10 +15,12 @@
 #include <utility>
 #include <vector>
 
+#include "jetstream/backend/base.hh"
 #include "jetstream/domains/visualization/signal_view/module.hh"
 #include "jetstream/domains/core/range/module.hh"
 #include "jetstream/domains/dsp/amplitude/module.hh"
 #include "jetstream/domains/dsp/decimator/block.hh"
+#include "jetstream/instance.hh"
 #include "jetstream/memory/axis.hh"
 #include "jetstream/registry.hh"
 #include "jetstream/render/base/window.hh"
@@ -259,6 +261,20 @@ U64 ApplyBufferUploads(const std::shared_ptr<Render::Buffer>& buffer, void* dest
     return bytes;
 }
 #endif
+
+bool HeadlessRendererAvailable() {
+    try {
+#if defined(JETSTREAM_RENDER_METAL_AVAILABLE)
+        return Backend::State<DeviceType::Metal>()->isAvailable();
+#elif defined(JETSTREAM_RENDER_VULKAN_AVAILABLE)
+        return Backend::State<DeviceType::Vulkan>()->isAvailable();
+#else
+        return false;
+#endif
+    } catch (Result) {
+        return false;
+    }
+}
 
 std::vector<F32> ReadTensor(const Tensor& tensor,
                             const char* name) {
@@ -2795,6 +2811,73 @@ TEST_CASE("Waterfall history tracks wrapped dirty rows",
     REQUIRE(history.dirtyRows == height);
     dirty = history.dirtyPlan(height);
     REQUIRE(dirty.firstRowCount + dirty.secondRowCount == height);
+}
+
+TEST_CASE("Filtered waterfall preserves history order across the write cursor wrap",
+          "[modules][signal_view][waterfall][regression]") {
+    if (!HeadlessRendererAvailable()) {
+        SKIP("No headless renderer available.");
+    }
+
+    constexpr U32 kWidth = 4;
+    constexpr U32 kPanelHeight = 860;
+    constexpr U64 kRowBytes = kWidth * sizeof(ColorRGBA<U8>);
+    const U64 height = GENERATE(U64{550}, U64{551}, U64{512});
+    CAPTURE(height);
+
+    Instance instance;
+    REQUIRE(instance.create({.headless = true, .size = {kWidth, kPanelHeight}}) == Result::SUCCESS);
+    std::shared_ptr<Render::Window> window;
+    REQUIRE(instance.renderGet(window) == Result::SUCCESS);
+    REQUIRE(window);
+
+    Tensor bins;
+    REQUIRE(bins.create(DeviceType::CPU, DataType::F32, {height, kWidth}) == Result::SUCCESS);
+    std::fill_n(bins.data<F32>(), bins.size(), 0.0f);
+    Modules::SignalViewWaterfall waterfall;
+    waterfall.configure({kWidth, height});
+    REQUIRE(waterfall.create(window, bins, "grayscale") == Result::SUCCESS);
+    REQUIRE(waterfall.filterKernel);
+    waterfall.layout({0, 0, kWidth, kPanelHeight}, 1.0f, 1.0f, 0.0f);
+
+    Render::Surface::Config surfaceConfig;
+    Render::Texture::Config textureConfig;
+    textureConfig.size = {kWidth, kPanelHeight};
+    REQUIRE(window->build(surfaceConfig.framebuffer, textureConfig) == Result::SUCCESS);
+    waterfall.attach(surfaceConfig);
+    std::shared_ptr<Render::Surface> surface;
+    REQUIRE(window->build(surface, surfaceConfig) == Result::SUCCESS);
+    REQUIRE(window->bind(surface) == Result::SUCCESS);
+    REQUIRE(instance.start() == Result::SUCCESS);
+
+    Modules::WaterfallHistory history;
+    U64 written = 0;
+    for (const U64 end : {height, height + height / 2, 2 * height - 1, 2 * height, 2 * height + 1}) {
+        for (; written < end; ++written) {
+            const F32 value = static_cast<F32>(written) / (2 * height);
+            std::fill_n(bins.data<F32>() + history.writeIndex * kWidth, kWidth, value);
+            history.advance(1, height);
+        }
+        CAPTURE(history.writeIndex);
+        REQUIRE(waterfall.update({bins.data<F32>(), history.writeIndex, history.dirtyPlan(height)}) ==
+                Result::SUCCESS);
+        history.clearDirty();
+        REQUIRE(waterfall.present({}, "grayscale") == Result::SUCCESS);
+        REQUIRE(instance.present() == Result::SUCCESS);
+
+        Extent2D<U64> size;
+        std::vector<U8> pixels;
+        REQUIRE(window->capture(surfaceConfig.framebuffer, size, pixels) == Result::SUCCESS);
+        REQUIRE(size == textureConfig.size);
+        REQUIRE(pixels.size() == kPanelHeight * kRowBytes);
+        CHECK(pixels.front() > pixels[(kPanelHeight - 1) * kRowBytes]);
+        for (U64 y = 1; y < kPanelHeight; ++y) {
+            const I32 drop = pixels[(y - 1) * kRowBytes] - pixels[y * kRowBytes];
+            CAPTURE(y, drop);
+            CHECK((drop == 0 || drop == 1));
+        }
+    }
+    REQUIRE(instance.destroy() == Result::SUCCESS);
 }
 
 TEST_CASE("Combined signal view keeps full-resolution traces and waterfall rows",

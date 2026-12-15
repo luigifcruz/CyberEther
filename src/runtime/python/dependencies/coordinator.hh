@@ -30,6 +30,7 @@ struct PythonDependencyRequestEntry {
 
 struct PythonDependencyRequest {
     U64 generation = 0;
+    U64 attempt = 0;
     PythonDependencyRequestState state = PythonDependencyRequestState::None;
     std::vector<PythonDependencyRequestEntry> dependencies;
     std::string output;
@@ -45,6 +46,7 @@ struct PythonDependencyStateSnapshot {
 JETSTREAM_API Result StagePythonDependencies(PythonRuntimeContext* context,
                                              const std::vector<std::string>& requirements);
 JETSTREAM_API Result SetPythonDependencyPolicy(const std::string& value);
+JETSTREAM_API void SetPythonDependencyTerminal(bool enabled);
 JETSTREAM_API Result SetPythonDependencyOrigin(PythonRuntimeContext* context,
                                                const std::string& block,
                                                const std::shared_ptr<Flowgraph::View>& view);

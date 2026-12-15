@@ -6,6 +6,7 @@
 #include <jetstream/types.hh>
 
 #include <algorithm>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -57,6 +58,8 @@ struct TextMetrics {
     }
 
     std::string ellipsize(const std::string& fontName, const std::string& text, F32 fontSize, F32 width);
+    static std::vector<std::string> Wrap(const std::string& text, F32 width,
+                                         const std::function<F32(const std::string&)>& measure);
 
  private:
     static constexpr U64 kWidthCacheCapacity = 256;
