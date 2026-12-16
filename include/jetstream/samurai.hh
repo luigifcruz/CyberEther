@@ -13,7 +13,7 @@
 namespace Jetstream {
 
 namespace detail::samurai {
-struct Program;
+struct Kernel;
 }
 
 class JETSTREAM_API Samurai {
@@ -76,10 +76,10 @@ class JETSTREAM_API Samurai {
         U64 hash = 0;
 
      private:
-        std::shared_ptr<const detail::samurai::Program> program;
+        std::shared_ptr<const detail::samurai::Kernel> program;
 
         friend class Samurai;
-        friend struct detail::samurai::Program;
+        friend struct detail::samurai::Kernel;
     };
 
     struct CacheStats {

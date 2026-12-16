@@ -29,7 +29,7 @@ namespace Jetstream {
 namespace {
 
 using detail::samurai::Fusion;
-using detail::samurai::Program;
+using detail::samurai::Kernel;
 using Buffers = std::vector<const Tensor*>;
 
 constexpr U32 kMaxVariants = 32;
@@ -44,7 +44,7 @@ bool FusionEnabled() {
 
 struct KernelMeta {
     std::string name;
-    std::shared_ptr<const Program> program;
+    std::shared_ptr<const Kernel> program;
     Extent3D<U64> block;
     std::vector<Samurai::ParamLayout> params;
     U32 bufferParamCount = 0;
@@ -52,7 +52,7 @@ struct KernelMeta {
 
     KernelMeta(const std::string& name, const Samurai::Artifact& artifact)
         : name(name),
-          program(Program::FromArtifact(artifact)),
+          program(Kernel::FromArtifact(artifact)),
           block{artifact.workgroupSize.x, artifact.workgroupSize.y, artifact.workgroupSize.z},
           params(artifact.params),
           pushConstantBytes(artifact.pushConstantBytes) {

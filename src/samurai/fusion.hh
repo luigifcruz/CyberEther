@@ -7,13 +7,13 @@
 
 namespace Jetstream::detail::samurai {
 
-struct Program {
+struct Kernel {
     struct Input {
         bool pointwise = false;
         std::vector<U32> zeroOffsets;
     };
 
-    static std::shared_ptr<const Program> FromArtifact(const Samurai::Artifact& artifact) {
+    static std::shared_ptr<const Kernel> FromArtifact(const Samurai::Artifact& artifact) {
         return artifact.program;
     }
 
@@ -32,7 +32,7 @@ struct Fusion {
     static constexpr U32 MaxMappedElements = 32768;
 
     struct Dispatch {
-        std::shared_ptr<const Program> program;
+        std::shared_ptr<const Kernel> program;
         U32 groups;
         std::optional<U32> input;
         std::optional<U32> output;
@@ -44,8 +44,8 @@ struct Fusion {
     bool operator==(const Fusion&) const = default;
 };
 
-std::shared_ptr<const Program> PrepareFusion(const KernelIR& ir, const Samurai::Options& options);
-U32 ScalarBase(U32 bytes, const Program& program);
+std::shared_ptr<const Kernel> PrepareFusion(const KernelIR& ir, const Samurai::Options& options);
+U32 ScalarBase(U32 bytes, const Kernel& program);
 Result CompileFusion(const Fusion& fusion, Samurai::Artifact& artifact);
 
 }  // namespace Jetstream::detail::samurai

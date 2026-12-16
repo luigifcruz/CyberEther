@@ -177,12 +177,12 @@ constexpr const char* kShift = R"samurai(
     (store output gid.x (+ (load input (+ offset gid.x)) shift))))
 )samurai";
 
-std::shared_ptr<const detail::samurai::Program> CompileProgram(const Samurai::Options& options,
-                                                               const char* source,
-                                                               const Samurai::SpecMap& specs = {}) {
+std::shared_ptr<const detail::samurai::Kernel> CompileProgram(const Samurai::Options& options,
+                                                              const char* source,
+                                                              const Samurai::SpecMap& specs = {}) {
     Samurai::Artifact artifact;
     REQUIRE(Samurai::Compile(source, specs, options, artifact) == Result::SUCCESS);
-    auto program = detail::samurai::Program::FromArtifact(artifact);
+    auto program = detail::samurai::Kernel::FromArtifact(artifact);
     REQUIRE(program);
 
     return program;
@@ -759,14 +759,14 @@ TEST_CASE("Samurai preserves outputs and timing across changing dispatches", "[c
 TEST_CASE("Samurai keeps widened byte sums separate on PTX", "[core][samurai][fusion]") {
     using detail::samurai::CompileFusion;
     using detail::samurai::Fusion;
-    using detail::samurai::Program;
+    using detail::samurai::Kernel;
     for (const auto& [target, name] : kTargets) {
         DYNAMIC_SECTION("Target: " << name) {
             const Samurai::Options options{.target = target};
             const auto producer = CompileProgram(options, kProduceByte);
             Samurai::Artifact consumer, combined;
             REQUIRE(Samurai::Compile(kWidenByteSum, {}, options, consumer) == Result::SUCCESS);
-            const Fusion pair{{{producer, 1, {}, 0}, {Program::FromArtifact(consumer), 1, 0, {}}}};
+            const Fusion pair{{{producer, 1, {}, 0}, {Kernel::FromArtifact(consumer), 1, 0, {}}}};
             const auto expected = target == Samurai::Target::PTX ? Result::SKIP : Result::SUCCESS;
             CHECK(CompileFusion(pair, combined) == expected);
         }

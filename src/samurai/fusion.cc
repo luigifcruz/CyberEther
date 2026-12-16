@@ -18,7 +18,7 @@ bool IsIndex(const Inst& instruction) {
 }
 
 struct Analysis {
-    Program& program;
+    Kernel& program;
     std::vector<const Inst*> definitions;
     std::vector<U32> stores;
     std::vector<bool> indirect;
@@ -462,13 +462,13 @@ bool CanForward(const Fusion::Dispatch& from, const Fusion::Dispatch& to) {
 
 }  // namespace
 
-std::shared_ptr<const Program> PrepareFusion(const KernelIR& ir, const Samurai::Options& options) {
+std::shared_ptr<const Kernel> PrepareFusion(const KernelIR& ir, const Samurai::Options& options) {
     if (ir.body.empty() || ir.usesPtrMemory || ir.usesBallot || ir.usesShfl ||
         !ir.wgX || ir.wgY != 1 || ir.wgZ != 1 || ir.nextValueId > kMaxFusionValues ||
         ir.pushConstantBytes > kMaxFusionScalars || ir.bufParams.size() > Fusion::MaxBuffers) {
         return {};
     }
-    auto program = std::make_shared<Program>();
+    auto program = std::make_shared<Kernel>();
     program->ir = ir;
     program->options = options;
     for (const auto& scalar : ir.scalarParams) {
@@ -498,7 +498,7 @@ std::shared_ptr<const Program> PrepareFusion(const KernelIR& ir, const Samurai::
     return program;
 }
 
-U32 ScalarBase(U32 bytes, const Program& program) {
+U32 ScalarBase(U32 bytes, const Kernel& program) {
     return AlignScalarOffset(bytes, program.scalarAlignment);
 }
 
