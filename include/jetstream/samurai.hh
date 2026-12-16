@@ -12,6 +12,10 @@
 
 namespace Jetstream {
 
+namespace detail::samurai {
+struct Kernel;
+}
+
 class JETSTREAM_API Samurai {
  public:
     enum class Target : U8 {
@@ -55,6 +59,8 @@ class JETSTREAM_API Samurai {
         U32 elementAlignment = 0;
     };
 
+    struct Plan;
+
     struct Artifact {
         std::string kernelName;
         Target target = Target::PTX;
@@ -68,12 +74,24 @@ class JETSTREAM_API Samurai {
         bool usesPointerMemory = false;
         std::vector<ParamLayout> params;
         U64 hash = 0;
+
+     private:
+        std::shared_ptr<const detail::samurai::Kernel> program;
+
+        friend class Samurai;
+        friend struct detail::samurai::Kernel;
     };
 
     struct CacheStats {
         U64 hits = 0;
         U64 misses = 0;
         U64 entries = 0;
+    };
+
+    struct FusionStats {
+        U64 launches = 0;
+        U64 horizontal = 0;
+        U64 vertical = 0;
     };
 
     Samurai();
@@ -123,6 +141,7 @@ class JETSTREAM_API Samurai {
                               Diagnostic& diagnostic);
     static Result ClearCache();
     static CacheStats GetCacheStats();
+    static FusionStats GetFusionStats();
 
  private:
     struct Impl;

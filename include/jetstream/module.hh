@@ -33,6 +33,9 @@ class JETSTREAM_API Module {
         std::string backend;
         U64 cycles = 0;
         U64 skippedCycles = 0;
+        U64 fusedCycles = 0;
+        U64 includedCycles = 0;
+        std::string fusionPartner;
         F64 computeTime = 0.0;
         F32 lastComputeTime = 0.0f;
         F64 cyclesPerSecond = 0.0;
@@ -116,7 +119,11 @@ class JETSTREAM_API Module {
 
     Timing timing() const;
     void timing(const Timing& timing);
-    void recordCycle(const F32& elapsedMs, const bool& skipped);
+    void recordCycle(const F32& elapsedMs,
+                     const bool& skipped,
+                     const bool& fused = false,
+                     const std::string& partner = {},
+                     const bool& included = false);
 
     // I/O
 

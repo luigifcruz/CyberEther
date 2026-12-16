@@ -323,12 +323,9 @@ TEST_CASE("Duplicate Module - None preserves input device",
     }
 }
 
-TEST_CASE("Duplicate Module - CUDA preserves non-contiguous views", "[modules][duplicate][CUDA][view]") {
-    const auto implementations = Registry::ListAvailableModules("duplicate", DeviceType::CUDA);
-    if (implementations.empty()) {
-        SUCCEED("CUDA duplicate module is unavailable in this build.");
-        return;
-    }
+TEST_CASE("Duplicate Module - Preserves non-contiguous views", "[modules][duplicate][view]") {
+    const auto implementations = Registry::ListAvailableModules("duplicate");
+    REQUIRE_FALSE(implementations.empty());
 
     for (const auto& impl : implementations) {
         DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
@@ -351,7 +348,10 @@ TEST_CASE("Duplicate Module - CUDA preserves non-contiguous views", "[modules][d
                 }
             }
 
-            Tensor deviceInput(impl.device, cpuInput);
+            Tensor deviceInput;
+            const Buffer::Config shared{.residency = Residency::Shared};
+            REQUIRE(deviceInput.create(impl.device, cpuInput.dtype(), cpuInput.shape(), shared) == Result::SUCCESS);
+            REQUIRE(deviceInput.copyFrom(cpuInput) == Result::SUCCESS);
             Tensor view = deviceInput.clone();
             REQUIRE(view.permute({2, 0, 3, 1}) == Result::SUCCESS);
             REQUIRE_FALSE(view.contiguous());

@@ -79,12 +79,10 @@ struct InvertImplSamurai : public InvertImpl,
                            public SamuraiRuntimeContext<D>,
                            public Scheduler::Context {
  public:
-    using Handle = typename SamuraiRuntimeContext<D>::Handle;
-
     Result validate() final;
     Result create() final;
     Result computeInitialize() override;
-    Result computeSubmit(const Handle& handle) override;
+    void computePlan(Samurai::Plan& plan) const override;
     Result computeDeinitialize() override;
 
  private:
@@ -160,10 +158,10 @@ Result InvertImplSamurai<D>::computeInitialize() {
 }
 
 template<DeviceType D>
-Result InvertImplSamurai<D>::computeSubmit(const Handle& handle) {
+void InvertImplSamurai<D>::computePlan(Samurai::Plan& plan) const {
     const U64 elementCount = output.size();
     if (elementCount == 0) {
-        return Result::SUCCESS;
+        return;
     }
 
     const U64 inputOffset = input.offset();
@@ -172,8 +170,7 @@ Result InvertImplSamurai<D>::computeSubmit(const Handle& handle) {
         1,
         1,
     };
-    return this->scheduleKernel(kInvertKernelName, handle, grid, {&input, &output},
-                                &inputOffset, sizeof(inputOffset));
+    plan.dispatch(kInvertKernelName, grid, {&input, &output}, inputOffset);
 }
 
 template<DeviceType D>

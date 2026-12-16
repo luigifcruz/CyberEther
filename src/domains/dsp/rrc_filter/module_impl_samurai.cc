@@ -181,7 +181,9 @@ struct RrcFilterImplSamurai : public RrcFilterImpl,
     Result validate() final;
     Result create() final;
     Result computeInitialize() override;
+    void computePlan(Samurai::Plan& plan) const override;
     Result computeSubmit(const Handle& handle) override;
+    void computeCommit() override;
     Result computeDeinitialize() override;
 
  private:
@@ -354,19 +356,14 @@ Result RrcFilterImplSamurai<D>::computeInitialize() {
 }
 
 template<DeviceType D>
-Result RrcFilterImplSamurai<D>::computeSubmit(const Handle& handle) {
+void RrcFilterImplSamurai<D>::computePlan(Samurai::Plan& plan) const {
     const U64 totalN = output.size();
-    if (totalN == 0) {
-        return Result::SUCCESS;
+    if (totalN == 0 || input.offset() > std::numeric_limits<U32>::max() - maxInSpan) {
+        return;
     }
 
-    if (input.offset() > std::numeric_limits<U32>::max() - maxInSpan) {
-        JST_ERROR("[MODULE_RRC_FILTER_SAMURAI] Input tensor offset exceeds 32-bit element index range.");
-        return Result::ERROR;
-    }
-    Tensor& histIn = historyParity ? historyAlt : history;
-    Tensor& histOut = historyParity ? history : historyAlt;
-
+    const Tensor& historyIn = historyParity ? historyAlt : history;
+    const Tensor& historyOut = historyParity ? history : historyAlt;
     const RrcScalars scalars{
         input.offset(),
         firstRun ? 1u : 0u,
@@ -377,26 +374,31 @@ Result RrcFilterImplSamurai<D>::computeSubmit(const Handle& handle) {
         1,
         1,
     };
-    JST_CHECK(this->scheduleKernel(kFilterKernelName, handle, filterGrid,
-                                   {&input, &histIn, &coeffs, &output},
-                                   &scalars, sizeof(scalars)));
+    plan.dispatch(kFilterKernelName, filterGrid, {&input, &historyIn, &coeffs, &output}, scalars);
 
-    const U64 totalHist = laneCount * (taps - 1);
-    if (totalHist > 0) {
-        const Extent3D<U64> histGrid = {
-            (totalHist + kThreadsPerBlock - 1) / kThreadsPerBlock,
-            1,
-            1,
-        };
-        JST_CHECK(this->scheduleKernel(kHistoryKernelName, handle, histGrid,
-                                       {&input, &histIn, &histOut},
-                                       &scalars, sizeof(scalars)));
+    const Extent3D<U64> historyGrid = {
+        (historyOut.size() + kThreadsPerBlock - 1) / kThreadsPerBlock,
+        1,
+        1,
+    };
+    plan.dispatch(kHistoryKernelName, historyGrid, {&input, &historyIn, &historyOut}, scalars);
+}
+
+template<DeviceType D>
+Result RrcFilterImplSamurai<D>::computeSubmit(const Handle&) {
+    if (output.size() == 0) {
+        return Result::SUCCESS;
     }
 
+    JST_ERROR("[MODULE_RRC_FILTER_SAMURAI] Input tensor offset exceeds 32-bit element index range.");
+
+    return Result::ERROR;
+}
+
+template<DeviceType D>
+void RrcFilterImplSamurai<D>::computeCommit() {
     firstRun = false;
     historyParity = !historyParity;
-
-    return Result::SUCCESS;
 }
 
 template<DeviceType D>

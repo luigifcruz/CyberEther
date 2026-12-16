@@ -72,10 +72,6 @@ constexpr const char* kTimeGatherKernelSource = R"samurai(
         (store out idx (load ring (+ (* slot ROW_LENGTH) (% idx ROW_LENGTH))))))))
 )samurai";
 
-struct DeinterleaverScalars {
-    U64 offsetIn;
-};
-
 struct DeinterleaverScatterScalars {
     U64 offsetIn;
     U64 cells;
@@ -107,12 +103,11 @@ struct DeinterleaverImplSamurai : public DeinterleaverImpl,
     Result validate() final;
     Result create() final;
     Result computeInitialize() override;
+    void computePlan(Samurai::Plan& plan) const override;
     Result computeSubmit(const Handle& handle) override;
     Result computeDeinitialize() override;
 
  private:
-    Result submitTime(const Handle& handle);
-
     bool kernelCreated = false;
     Tensor permutationTensor;
     Tensor ring;
@@ -198,7 +193,19 @@ Result DeinterleaverImplSamurai<D>::computeInitialize() {
 }
 
 template<DeviceType D>
-Result DeinterleaverImplSamurai<D>::submitTime(const Handle& handle) {
+void DeinterleaverImplSamurai<D>::computePlan(Samurai::Plan& plan) const {
+    if (timeInterleaved) {
+        return;
+    }
+
+    plan.dispatch(kDeinterleaverKernelName,
+                  {GroupsFor(output.size()), 1, 1},
+                  {&input, &permutationTensor, &output},
+                  input.offset());
+}
+
+template<DeviceType D>
+Result DeinterleaverImplSamurai<D>::computeSubmit(const Handle& handle) {
     DeinterleaverTimePlan plan;
     JST_CHECK(planTime(plan));
 
@@ -217,24 +224,6 @@ Result DeinterleaverImplSamurai<D>::submitTime(const Handle& handle) {
     }
 
     return (plan.ready > 0) ? Result::SUCCESS : Result::SKIP;
-}
-
-template<DeviceType D>
-Result DeinterleaverImplSamurai<D>::computeSubmit(const Handle& handle) {
-    if (timeInterleaved) {
-        return submitTime(handle);
-    }
-
-    const DeinterleaverScalars scalars{input.offset()};
-    const Extent3D<U64> grid = {
-        (output.size() + kThreadsPerBlock - 1) / kThreadsPerBlock,
-        1,
-        1,
-    };
-
-    return this->scheduleKernel(kDeinterleaverKernelName, handle, grid,
-                                {&input, &permutationTensor, &output},
-                                &scalars, sizeof(scalars));
 }
 
 template<DeviceType D>

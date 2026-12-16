@@ -1,6 +1,7 @@
 #include "module_impl.hh"
 
 #include <algorithm>
+#include <any>
 #include <cmath>
 #include <limits>
 #include <numeric>
@@ -124,6 +125,21 @@ Result RationalResamplerImpl::create() {
     JST_CHECK(updateSampleRate());
     outputs()["buffer"].produced(name(), "buffer", output);
     return Result::SUCCESS;
+}
+
+bool RationalResamplerImpl::sampleRateCurrent() const {
+    const bool hasInputRate = input.hasAttribute("sampleRate");
+    const bool hasOutputRate = output.hasAttribute("sampleRate");
+    if (!hasInputRate || !hasOutputRate) {
+        return hasInputRate == hasOutputRate;
+    }
+
+    const auto source = input.attribute("sampleRate");
+    const auto published = output.attribute("sampleRate");
+    const auto* inputRate = std::any_cast<F32>(&source);
+    const auto* outputRate = std::any_cast<F32>(&published);
+    return inputRate && outputRate &&
+           ResampledSampleRate(*inputRate, plan.interpolation, plan.decimation) == *outputRate;
 }
 
 Result RationalResamplerImpl::updateSampleRate() {

@@ -74,12 +74,10 @@ struct RemoveIndicesImplSamurai : public RemoveIndicesImpl,
                                   public SamuraiRuntimeContext<D>,
                                   public Scheduler::Context {
  public:
-    using Handle = typename SamuraiRuntimeContext<D>::Handle;
-
     Result validate() final;
     Result create() final;
     Result computeInitialize() override;
-    Result computeSubmit(const Handle& handle) override;
+    void computePlan(Samurai::Plan& plan) const override;
     Result computeDeinitialize() override;
 
  private:
@@ -177,9 +175,9 @@ Result RemoveIndicesImplSamurai<D>::computeInitialize() {
 }
 
 template<DeviceType D>
-Result RemoveIndicesImplSamurai<D>::computeSubmit(const Handle& handle) {
+void RemoveIndicesImplSamurai<D>::computePlan(Samurai::Plan& plan) const {
     if (wordCount == 0) {
-        return Result::SUCCESS;
+        return;
     }
 
     const U64 inputOffsetWords = input.offsetBytes() / CopyWordSize(input);
@@ -188,8 +186,7 @@ Result RemoveIndicesImplSamurai<D>::computeSubmit(const Handle& handle) {
         1,
         1,
     };
-    return this->scheduleKernel(kRemoveIndicesKernelName, handle, grid, {&input, &output, &indicesTensor},
-                                &inputOffsetWords, sizeof(inputOffsetWords));
+    plan.dispatch(kRemoveIndicesKernelName, grid, {&input, &output, &indicesTensor}, inputOffsetWords);
 }
 
 template<DeviceType D>

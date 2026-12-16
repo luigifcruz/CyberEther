@@ -190,13 +190,17 @@ Result NativeCudaRuntime::compute(const std::vector<std::string>& modules,
     JST_CHECK(Backend::State<DeviceType::CUDA>()->activate());
 
     const auto& targetNames = modules.empty() ? moduleNames : modules;
-    std::vector<std::string> executedModules;
+    std::vector<std::pair<std::string, Execution>> executedModules;
+    Sequence sequence{modulesMap, targetNames, skippedModules, stalledModules};
+    Result moduleResult = Result::SUCCESS;
 
-    for (const auto& name : targetNames) {
+    for (U64 index = 0; index < targetNames.size(); ++index) {
+        const auto& name = targetNames[index];
         if (!modulesMap.contains(name)) {
             failedModules.insert(name);
             JST_ERROR("[RUNTIME_IMPL_NATIVE_CUDA] Context for module '{}' not found.", name);
-            return Result::ERROR;
+            moduleResult = Result::ERROR;
+            break;
         }
 
         const auto& module = modulesMap.at(name);
@@ -210,14 +214,15 @@ Result NativeCudaRuntime::compute(const std::vector<std::string>& modules,
             continue;
         }
 
+        auto execution = sequence.next(index);
         auto& [startEvent, endEvent] = eventMap[name];
 
         JST_CUDA_CHECK(cudaEventRecord(startEvent, stream), [&]{
-            failedModules.insert(name);
+            execution.fail(failedModules);
             JST_ERROR("[RUNTIME_IMPL_NATIVE_CUDA] Can't record start event for '{}': {}", name, err);
         });
 
-        const auto result = getRuntimeContext(module)->computeSubmit(stream);
+        const auto result = execution.submit(getRuntimeContext(module), stream);
 
         if (result == Result::YIELD || result == Result::TIMEOUT) {
             stalledModules.insert(name);
@@ -225,21 +230,22 @@ Result NativeCudaRuntime::compute(const std::vector<std::string>& modules,
         }
 
         if (result != Result::SUCCESS && result != Result::RELOAD && result != Result::SKIP) {
-            failedModules.insert(name);
-            return result;
+            execution.fail(failedModules);
+            moduleResult = result;
+            break;
         }
 
         JST_CUDA_CHECK(cudaEventRecord(endEvent, stream), [&]{
-            failedModules.insert(name);
+            execution.fail(failedModules);
             JST_ERROR("[RUNTIME_IMPL_NATIVE_CUDA] Can't record end event for '{}': {}", name, err);
         });
 
         JST_CUDA_CHECK(cudaGetLastError(), [&]{
-            failedModules.insert(name);
+            execution.fail(failedModules);
             JST_ERROR("[RUNTIME_IMPL_NATIVE_CUDA] Module kernel execution failed: {}", err);
         });
 
-        executedModules.push_back(name);
+        executedModules.emplace_back(name, std::move(execution));
 
         if (result == Result::SKIP) {
             skippedModules.insert(name);
@@ -249,30 +255,46 @@ Result NativeCudaRuntime::compute(const std::vector<std::string>& modules,
     // Wait for all blocks to finish.
 
     JST_CUDA_CHECK(cudaStreamSynchronize(stream), [&]{
+        for (const auto& entry : executedModules) {
+            entry.second.fail(failedModules);
+        }
         JST_ERROR("[RUNTIME_IMPL_NATIVE_CUDA] Can't synchronize stream: {}", err);
     });
 
     // Check for any errors.
 
     JST_CUDA_CHECK(cudaGetLastError(), [&]{
+        for (const auto& entry : executedModules) {
+            entry.second.fail(failedModules);
+        }
         JST_ERROR("[RUNTIME_IMPL_NATIVE_CUDA] Runtime execution failed: {}", err);
     });
 
+    if (moduleResult == Result::DEVICE_ERROR) {
+        return moduleResult;
+    }
+
+    // Commit completed plans.
+
+    for (const auto& entry : executedModules) {
+        entry.second.commit();
+    }
+
     // Register timings.
 
-    for (const auto& name : executedModules) {
+    for (const auto& [name, execution] : executedModules) {
         auto& [startEvent, endEvent] = eventMap[name];
 
         F32 elapsedMs = 0;
         JST_CUDA_CHECK(cudaEventElapsedTime(&elapsedMs, startEvent, endEvent), [&]{
-            failedModules.insert(name);
+            execution.fail(failedModules);
             JST_ERROR("[RUNTIME_IMPL_NATIVE_CUDA] Can't get elapsed time for '{}': {}", name, err);
         });
 
-        modulesMap.at(name)->recordCycle(elapsedMs, skippedModules.contains(name));
+        execution.record(elapsedMs, skippedModules.contains(name));
     }
 
-    return Result::SUCCESS;
+    return moduleResult;
 }
 
 std::shared_ptr<Runtime::Impl> NativeCudaRuntimeFactory() {

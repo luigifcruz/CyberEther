@@ -17,11 +17,46 @@
 #include "jetstream/runtime_context_native_metal.hh"
 #endif
 
+#include <initializer_list>
 #include <memory>
+#include <span>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace Jetstream {
+
+struct JETSTREAM_API Samurai::Plan {
+    using Bindings = std::span<const Tensor* const>;
+
+    virtual ~Plan() = default;
+
+    void dispatch(const std::string& name, const Extent3D<U64>& grid, Bindings buffers) {
+        append(name, grid, buffers, nullptr, 0);
+    }
+
+    void dispatch(const std::string& name, const Extent3D<U64>& grid, std::initializer_list<const Tensor*> buffers) {
+        append(name, grid, buffers, nullptr, 0);
+    }
+
+    template<typename Scalars>
+    void dispatch(const std::string& name,
+                  const Extent3D<U64>& grid,
+                  std::initializer_list<const Tensor*> buffers,
+                  const Scalars& scalars) {
+        static_assert(std::is_trivially_copyable_v<Scalars> && !std::is_pointer_v<Scalars>);
+        append(name, grid, buffers, &scalars, sizeof(Scalars));
+    }
+
+    virtual void barrier() = 0;
+
+ private:
+    virtual void append(const std::string& name,
+                        const Extent3D<U64>& grid,
+                        Bindings buffers,
+                        const void* scalars,
+                        U32 scalarBytes) = 0;
+};
 
 template<DeviceType D>
 struct SamuraiRuntimeContext;
@@ -58,6 +93,10 @@ struct JETSTREAM_API SamuraiRuntimeContext<DeviceType::CUDA> : public NativeCuda
 
     Extent3D<U64> maxGridSize() const;
     U64 copyAlignment() const;
+
+    virtual void computePlan(Samurai::Plan& plan) const;
+    Plan* preparePlan() final;
+    Result submitPlan(const Handle& handle) final;
 
  private:
     struct Impl;
@@ -99,6 +138,10 @@ struct JETSTREAM_API SamuraiRuntimeContext<DeviceType::Vulkan> : public NativeVu
     Extent3D<U64> maxGridSize() const;
     U64 copyAlignment() const;
 
+    virtual void computePlan(Samurai::Plan& plan) const;
+    Plan* preparePlan() final;
+    Result submitPlan(const Handle& handle) final;
+
  private:
     struct Impl;
     std::unique_ptr<Impl> pimpl;
@@ -138,6 +181,10 @@ struct JETSTREAM_API SamuraiRuntimeContext<DeviceType::Metal> : public NativeMet
 
     Extent3D<U64> maxGridSize() const;
     U64 copyAlignment() const;
+
+    virtual void computePlan(Samurai::Plan& plan) const;
+    Plan* preparePlan() final;
+    Result submitPlan(const Handle& handle) final;
 
  private:
     struct Impl;

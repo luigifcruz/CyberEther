@@ -236,7 +236,7 @@ TEST_CASE("Deinterleaver - DAB Mode I frequency table matches ETSI EN 300 401",
     }
 }
 
-TEST_CASE("Deinterleaver - DAB permutation visits every carrier once",
+TEST_CASE("Deinterleaver - DAB permutation visits every carrier once in an offset view",
           "[modules][deinterleaver][dab]") {
     auto implementations = Registry::ListAvailableModules("deinterleaver");
     REQUIRE(!implementations.empty());
@@ -252,10 +252,13 @@ TEST_CASE("Deinterleaver - DAB permutation visits every carrier once",
             ctx.setConfig(config);
 
             Tensor input;
-            REQUIRE(input.create(DeviceType::CPU, DataType::F32, {kDabCarriers}) == Result::SUCCESS);
+            REQUIRE(input.create(DeviceType::CPU, DataType::F32, {2, kDabCarriers}) == Result::SUCCESS);
             for (U64 carrier = 0; carrier < kDabCarriers; ++carrier) {
-                input.at<F32>(carrier) = static_cast<F32>(carrier);
+                input.at<F32>(0, carrier) = 0.0f;
+                input.at<F32>(1, carrier) = static_cast<F32>(carrier);
             }
+            REQUIRE(input.slice({Token(1), Token()}) == Result::SUCCESS);
+            REQUIRE(input.offset() == kDabCarriers);
             ctx.setInput("buffer", input);
 
             REQUIRE(ctx.run() == Result::SUCCESS);

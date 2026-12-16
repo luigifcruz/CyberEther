@@ -57,6 +57,7 @@ struct JETSTREAM_API NativeMetalRuntimeContext : Runtime::Context {
 
     virtual Result computeInitialize();
     virtual Result computeSubmit(MTL::CommandBuffer* const& commandBuffer);
+    virtual Result submitPlan(MTL::CommandBuffer* const& commandBuffer);
     virtual Result computeDeinitialize();
 
  private:

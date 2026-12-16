@@ -44,6 +44,7 @@ struct NativeCudaRuntimeContext : Runtime::Context {
 
     virtual Result computeInitialize();
     virtual Result computeSubmit(const cudaStream_t& stream);
+    virtual Result submitPlan(const cudaStream_t& stream);
     virtual Result computeDeinitialize();
 
  private:

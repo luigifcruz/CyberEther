@@ -99,12 +99,10 @@ struct AmplitudeImplSamurai : public AmplitudeImpl,
                               public SamuraiRuntimeContext<D>,
                               public Scheduler::Context {
  public:
-    using Handle = typename SamuraiRuntimeContext<D>::Handle;
-
     Result validate() final;
     Result create() final;
     Result computeInitialize() override;
-    Result computeSubmit(const Handle& handle) override;
+    void computePlan(Samurai::Plan& plan) const override;
     Result computeDeinitialize() override;
 
  private:
@@ -168,10 +166,10 @@ Result AmplitudeImplSamurai<D>::computeInitialize() {
 }
 
 template<DeviceType D>
-Result AmplitudeImplSamurai<D>::computeSubmit(const Handle& handle) {
+void AmplitudeImplSamurai<D>::computePlan(Samurai::Plan& plan) const {
     const U64 elementCount = output.size();
     if (elementCount == 0) {
-        return Result::SUCCESS;
+        return;
     }
 
     const AmplitudeScalars scalars{input.offset(), scalingCoeff};
@@ -180,8 +178,7 @@ Result AmplitudeImplSamurai<D>::computeSubmit(const Handle& handle) {
         1,
         1,
     };
-    return this->scheduleKernel(kAmplitudeKernelName, handle, grid, {&input, &output},
-                                &scalars, sizeof(scalars));
+    plan.dispatch(kAmplitudeKernelName, grid, {&input, &output}, scalars);
 }
 
 template<DeviceType D>

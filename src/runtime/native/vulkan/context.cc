@@ -713,6 +713,10 @@ Result NativeVulkanRuntimeContext::computeSubmit(const VkCommandBuffer&) {
     return Result::SUCCESS;
 }
 
+Result NativeVulkanRuntimeContext::submitPlan(const VkCommandBuffer&) {
+    return Result::ERROR;
+}
+
 Result NativeVulkanRuntimeContext::computeDeinitialize() {
     return Result::SUCCESS;
 }

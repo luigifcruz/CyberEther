@@ -50,12 +50,10 @@ struct UnpadImplSamurai : public UnpadImpl,
                           public SamuraiRuntimeContext<D>,
                           public Scheduler::Context {
  public:
-    using Handle = typename SamuraiRuntimeContext<D>::Handle;
-
     Result validate() final;
     Result create() final;
     Result computeInitialize() override;
-    Result computeSubmit(const Handle& handle) override;
+    void computePlan(Samurai::Plan& plan) const override;
     Result computeDeinitialize() override;
 
  private:
@@ -124,10 +122,10 @@ Result UnpadImplSamurai<D>::computeInitialize() {
 }
 
 template<DeviceType D>
-Result UnpadImplSamurai<D>::computeSubmit(const Handle& handle) {
+void UnpadImplSamurai<D>::computePlan(Samurai::Plan& plan) const {
     const U64 elementCount = input.size();
     if (elementCount == 0) {
-        return Result::SUCCESS;
+        return;
     }
 
     // unpadAxisSize + size == inputAxisSize > 0, so at least one output is non-empty and offset-0.
@@ -139,9 +137,7 @@ Result UnpadImplSamurai<D>::computeSubmit(const Handle& handle) {
         1,
         1,
     };
-    return this->scheduleKernel(kUnpadKernelName, handle, grid,
-                                {&input, unpadArg, padArg},
-                                &scalars, sizeof(scalars));
+    plan.dispatch(kUnpadKernelName, grid, {&input, unpadArg, padArg}, scalars);
 }
 
 template<DeviceType D>

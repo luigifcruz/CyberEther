@@ -529,27 +529,25 @@ struct Atsc3ChannelEstimatorImplSamurai : public Atsc3ChannelEstimatorImpl,
                                           public SamuraiRuntimeContext<D>,
                                           public Scheduler::Context {
  public:
-    using Handle = typename SamuraiRuntimeContext<D>::Handle;
-
     Result validate() final;
     Result create() final;
     Result computeInitialize() override;
-    Result computeSubmit(const Handle& handle) override;
+    void computePlan(Samurai::Plan& plan) const override;
     Result computeDeinitialize() override;
 
  private:
-    Result estimateChannel(const Handle& handle,
-                           const Tensor& observationOffsetsTensor,
-                           const Tensor& observationPilotsTensor,
-                           const Tensor& interpolationTableTensor,
-                           const Tensor& interpolationAlphaTensor,
-                           U64 rangeStart,
-                           U64 rangeEnd,
-                           I64 windowStart,
-                           U64 windowLength,
-                           bool corrected,
-                           F32 smoothedWeight,
-                           Tensor& channel);
+    void estimateChannel(Samurai::Plan& plan,
+                         const Tensor& observationOffsetsTensor,
+                         const Tensor& observationPilotsTensor,
+                         const Tensor& interpolationTableTensor,
+                         const Tensor& interpolationAlphaTensor,
+                         U64 rangeStart,
+                         U64 rangeEnd,
+                         I64 windowStart,
+                         U64 windowLength,
+                         bool corrected,
+                         F32 smoothedWeight,
+                         const Tensor& channel) const;
 
     std::array<bool, kKernels.size()> kernelCreated = {};
     Tensor pilotCarriersTensor;
@@ -767,21 +765,22 @@ Result Atsc3ChannelEstimatorImplSamurai<D>::computeInitialize() {
 }
 
 template<DeviceType D>
-Result Atsc3ChannelEstimatorImplSamurai<D>::estimateChannel(const Handle& handle,
-                                                            const Tensor& observationOffsetsTensor,
-                                                            const Tensor& observationPilotsTensor,
-                                                            const Tensor& interpolationTableTensor,
-                                                            const Tensor& interpolationAlphaTensor,
-                                                            const U64 rangeStart,
-                                                            const U64 rangeEnd,
-                                                            const I64 windowStart,
-                                                            const U64 windowLength,
-                                                            const bool corrected,
-                                                            const F32 smoothedWeight,
-                                                            Tensor& channel) {
+void Atsc3ChannelEstimatorImplSamurai<D>::estimateChannel(Samurai::Plan& plan,
+                                                          const Tensor& observationOffsetsTensor,
+                                                          const Tensor& observationPilotsTensor,
+                                                          const Tensor& interpolationTableTensor,
+                                                          const Tensor& interpolationAlphaTensor,
+                                                          const U64 rangeStart,
+                                                          const U64 rangeEnd,
+                                                          const I64 windowStart,
+                                                          const U64 windowLength,
+                                                          const bool corrected,
+                                                          const F32 smoothedWeight,
+                                                          const Tensor& channel) const {
     const U32 carrierCount = static_cast<U32>(layout.maximumCarriers);
     const I32 center = static_cast<I32>((layout.maximumCarriers - 1) / 2);
     const U32 fftMask = static_cast<U32>(layout.fftSize - 1);
+    const Extent3D<U64> carrierGrid = {BlocksFor(carrierCount), 1, 1};
 
     const Atsc3ChannelEstimatorAverageScalars averageScalars{
         carrierCount,
@@ -790,17 +789,19 @@ Result Atsc3ChannelEstimatorImplSamurai<D>::estimateChannel(const Handle& handle
         static_cast<U32>(activeStart),
         corrected ? 1u : 0u,
     };
-    JST_CHECK(this->scheduleKernel(kAverageKernelName, handle, {BlocksFor(carrierCount), 1, 1},
-                                   {&spectra, &pilotCarriersTensor, &pilotRowsTensor, &pilotValuesTensor,
-                                    &observationOffsetsTensor, &observationPilotsTensor, &symbolCorrection,
-                                    &averageTensor},
-                                   &averageScalars, sizeof(averageScalars)));
+    plan.dispatch(kAverageKernelName,
+                  carrierGrid,
+                  {&spectra, &pilotCarriersTensor, &pilotRowsTensor, &pilotValuesTensor,
+                   &observationOffsetsTensor, &observationPilotsTensor, &symbolCorrection, &averageTensor},
+                  averageScalars);
+    plan.barrier();
 
     const Atsc3ChannelEstimatorInterpolateScalars interpolateScalars{carrierCount};
-    JST_CHECK(this->scheduleKernel(kInterpolateKernelName, handle, {BlocksFor(carrierCount), 1, 1},
-                                   {&averageTensor, &interpolationTableTensor, &interpolationAlphaTensor,
-                                    &linearTensor},
-                                   &interpolateScalars, sizeof(interpolateScalars)));
+    plan.dispatch(kInterpolateKernelName,
+                  carrierGrid,
+                  {&averageTensor, &interpolationTableTensor, &interpolationAlphaTensor, &linearTensor},
+                  interpolateScalars);
+    plan.barrier();
 
     const Atsc3ChannelEstimatorDelayScalars delayScalars{
         static_cast<U32>(rangeStart),
@@ -810,9 +811,11 @@ Result Atsc3ChannelEstimatorImplSamurai<D>::estimateChannel(const Handle& handle
         fftMask,
         1.0f / static_cast<F32>(layout.fftSize),
     };
-    JST_CHECK(this->scheduleKernel(kDelayKernelName, handle, {windowLength, 1, 1},
-                                   {&linearTensor, &twiddlesTensor, &impulseTensor},
-                                   &delayScalars, sizeof(delayScalars)));
+    plan.dispatch(kDelayKernelName,
+                  {windowLength, 1, 1},
+                  {&linearTensor, &twiddlesTensor, &impulseTensor},
+                  delayScalars);
+    plan.barrier();
 
     const Atsc3ChannelEstimatorChannelScalars channelScalars{
         carrierCount,
@@ -822,13 +825,14 @@ Result Atsc3ChannelEstimatorImplSamurai<D>::estimateChannel(const Handle& handle
         fftMask,
         smoothedWeight,
     };
-    return this->scheduleKernel(kChannelKernelName, handle, {BlocksFor(carrierCount), 1, 1},
-                                {&impulseTensor, &twiddlesTensor, &linearTensor, &channel},
-                                &channelScalars, sizeof(channelScalars));
+    plan.dispatch(kChannelKernelName,
+                  carrierGrid,
+                  {&impulseTensor, &twiddlesTensor, &linearTensor, &channel},
+                  channelScalars);
 }
 
 template<DeviceType D>
-Result Atsc3ChannelEstimatorImplSamurai<D>::computeSubmit(const Handle& handle) {
+void Atsc3ChannelEstimatorImplSamurai<D>::computePlan(Samurai::Plan& plan) const {
     const U32 carrierCount = static_cast<U32>(layout.maximumCarriers);
 
     const Atsc3ChannelEstimatorReferenceScalars referenceScalars{
@@ -837,10 +841,12 @@ Result Atsc3ChannelEstimatorImplSamurai<D>::computeSubmit(const Handle& handle) 
         static_cast<U32>(layout.fftSize),
         static_cast<U32>(activeStart),
     };
-    JST_CHECK(this->scheduleKernel(kReferenceKernelName, handle, {BlocksFor(carrierCount), 1, 1},
-                                   {&spectra, &pilotCarriersTensor, &pilotRowsTensor, &pilotValuesTensor,
-                                    &referenceTableTensor, &referenceAlphaTensor, &referenceTensor},
-                                   &referenceScalars, sizeof(referenceScalars)));
+    plan.dispatch(kReferenceKernelName,
+                  {BlocksFor(carrierCount), 1, 1},
+                  {&spectra, &pilotCarriersTensor, &pilotRowsTensor, &pilotValuesTensor,
+                   &referenceTableTensor, &referenceAlphaTensor, &referenceTensor},
+                  referenceScalars);
+    plan.barrier();
 
     const Atsc3ChannelEstimatorFitScalars fitScalars{
         static_cast<U32>(spectra.offset()),
@@ -855,20 +861,37 @@ Result Atsc3ChannelEstimatorImplSamurai<D>::computeSubmit(const Handle& handle) 
         static_cast<F32>(kMinimumDeviation),
         static_cast<F32>(kHuberThreshold),
     };
-    JST_CHECK(this->scheduleKernel(kFitKernelName, handle, {plans.size(), 1, 1},
-                                   {&spectra, &pilotCarriersTensor, &pilotValuesTensor, &pilotAmplitudesTensor,
-                                    &fitOffsetsTensor, &fitPilotsTensor, &referenceTensor, &symbolCorrection},
-                                   &fitScalars, sizeof(fitScalars)));
+    plan.dispatch(kFitKernelName,
+                  {plans.size(), 1, 1},
+                  {&spectra, &pilotCarriersTensor, &pilotValuesTensor, &pilotAmplitudesTensor,
+                   &fitOffsetsTensor, &fitPilotsTensor, &referenceTensor, &symbolCorrection},
+                  fitScalars);
+    plan.barrier();
 
-    JST_CHECK(estimateChannel(handle, preambleObservationOffsetsTensor, preambleObservationPilotsTensor,
-                              preambleInterpolationTableTensor, preambleInterpolationAlphaTensor,
-                              preambleStart, preambleEnd, preambleWindowStart, preambleWindowLength,
-                              false, 1.0f, preambleChannel));
-
-    return estimateChannel(handle, payloadObservationOffsetsTensor, payloadObservationPilotsTensor,
-                           payloadInterpolationTableTensor, payloadInterpolationAlphaTensor,
-                           payloadStart, payloadEnd, payloadWindowStart, payloadWindowLength,
-                           true, static_cast<F32>(kPayloadWindowWeight), payloadChannel);
+    estimateChannel(plan,
+                    preambleObservationOffsetsTensor,
+                    preambleObservationPilotsTensor,
+                    preambleInterpolationTableTensor,
+                    preambleInterpolationAlphaTensor,
+                    preambleStart,
+                    preambleEnd,
+                    preambleWindowStart,
+                    preambleWindowLength,
+                    false,
+                    1.0f,
+                    preambleChannel);
+    estimateChannel(plan,
+                    payloadObservationOffsetsTensor,
+                    payloadObservationPilotsTensor,
+                    payloadInterpolationTableTensor,
+                    payloadInterpolationAlphaTensor,
+                    payloadStart,
+                    payloadEnd,
+                    payloadWindowStart,
+                    payloadWindowLength,
+                    true,
+                    static_cast<F32>(kPayloadWindowWeight),
+                    payloadChannel);
 }
 
 template<DeviceType D>

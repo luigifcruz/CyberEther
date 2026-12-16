@@ -64,13 +64,11 @@ struct FilterTapsImplSamurai : public FilterTapsImpl,
                                public SamuraiRuntimeContext<D>,
                                public Scheduler::Context {
  public:
-    using Handle = typename SamuraiRuntimeContext<D>::Handle;
-
     Result validate() final;
     Result create() final;
     Result reconfigure() final;
     Result computeInitialize() override;
-    Result computeSubmit(const Handle& handle) override;
+    void computePlan(Samurai::Plan& plan) const override;
     Result computeDeinitialize() override;
 
  private:
@@ -146,10 +144,10 @@ Result FilterTapsImplSamurai<D>::computeInitialize() {
 }
 
 template<DeviceType D>
-Result FilterTapsImplSamurai<D>::computeSubmit(const Handle& handle) {
+void FilterTapsImplSamurai<D>::computePlan(Samurai::Plan& plan) const {
     const U64 elementCount = coeffs.size();
     if (elementCount == 0) {
-        return Result::SUCCESS;
+        return;
     }
 
     const FilterTapsScalars scalars{
@@ -160,8 +158,7 @@ Result FilterTapsImplSamurai<D>::computeSubmit(const Handle& handle) {
         1,
         1,
     };
-    return this->scheduleKernel(kFilterTapsKernelName, handle, grid, {&offsetsTensor, &coeffs},
-                                &scalars, sizeof(scalars));
+    plan.dispatch(kFilterTapsKernelName, grid, {&offsetsTensor, &coeffs}, scalars);
 }
 
 template<DeviceType D>

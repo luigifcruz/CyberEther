@@ -110,6 +110,37 @@ Before the next compute cycle, the flowgraph merges every module's notifications
 
 Runtime contexts supply compute hooks (such as `computeInitialize`, `computeSubmit`, and `computeDeinitialize` on `NativeCpuRuntimeContext`). On each cycle, the scheduler executes eligible modules in topological order at most once per cycle whenever every input carries an unread frame. A `BUFFERED` module also runs without fresh input while it has buffered work (see [Module Taints](#module-taints)).
 
+### Samurai compute plans
+
+Create kernels and resources in `computeInitialize()`. A Samurai port opts into planning by overriding `computePlan(Samurai::Plan& plan) const`. This hook supplies the current grid, tensor bindings and scalar values for an eligible frame. For example, a pointwise operation could declare:
+
+```cpp
+void computePlan(Samurai::Plan& plan) const override {
+    if (output.empty()) {
+        return;
+    }
+    const Extent3D<U64> grid{(output.size() + kThreadsPerBlock - 1) / kThreadsPerBlock, 1, 1};
+    plan.dispatch(kKernelName, grid, {&input, &output}, input.offset());
+}
+```
+
+- **Planning is side-effect free.** The runtime can inspect several consecutive plans before launching any work. Use member tensors whose storage and layouts stay valid through submission. Scalar structs are copied when `dispatch()` is called. Use `plan.barrier()` between phases that require a grid-wide synchronization point.
+- **An empty plan selects `computeSubmit(handle)`.** Use this path for ordered copies, host side effects, control attributes needed by later modules, or work that can return `SKIP`, `YIELD` or `TIMEOUT`. It runs in order, once, and ends the current run of plans. A nonempty plan replaces the submit hook, including when fusion is disabled.
+- **The runtime calls `computeCommit()` once per completed nonempty plan after the GPU finishes successfully.** For example, a module can write at its current history index and advance that index in `computeCommit()`. If a later module rejects the frame, the runtime still commits and times earlier completed work before returning the error. Failed, skipped, and stalled modules don't commit. A GPU submission or execution failure prevents both commits and timing updates for the whole segment. Release kernels in `computeDeinitialize()` as usual.
+- **A repeated module name starts a new GPU segment.** If `Runtime::compute()` encounters a name already in the current segment, it finishes and commits that segment before planning the next occurrence. The repeated module sees the same state as it would in a separate call.
+
+### Automatic Samurai fusion
+
+Samurai automatically combines eligible adjacent one-dimensional dispatches from compute plans into one GPU kernel. Kernels scheduled directly in `computeSubmit()` run separately. Independent dispatches can have different grid and workgroup sizes. For a pointwise producer and consumer, Samurai forwards the value within each lane and still writes the intermediate output for other readers. Copies and dependencies that require synchronization between workgroups keep launches separate.
+
+Fusion works inside a plan and across adjacent plans in the same runtime segment. Samurai checks buffer aliases and offsets on every submission and caches compiled variants. When equal pointwise grids grow or shrink together, the same fused kernel can run at the new size. If compilation or a backend argument limit prevents fusion (for example, a Vulkan push constant limit), Samurai tries a shorter group or issues the original dispatches.
+
+Samurai can also run a pointwise map at a kernel's actual read or write index, even when one thread handles several elements. For these variants the compiler evaluates the integer address expressions and verifies that every element is visited exactly once. This optimization is limited to 32,768 elements per submission because larger batches can slow down. For a two-pass transform with a `plan.barrier()` between passes, a preceding map can fuse into the first pass and a following map into the second. The passes always launch separately.
+
+The timing overlay assigns the shared time to the first module. Modules fully covered by that launch show **included in** followed by the first module's name. A module with remaining dispatches owns the time for those launches. Each module counts the cycle once.
+
+Use `Samurai::GetFusionStats()` to read process-wide totals for launches, independent pairs (`horizontal`), and forwarded dependencies (`vertical`). Each fusion counted saves one launch. Set `JETSTREAM_SAMURAI_FUSION=0` before creating the runtime contexts to compare with the original kernels.
+
 ### `computeSubmit()` Return Codes
 
 | Return Value | Meaning |
@@ -120,6 +151,9 @@ Runtime contexts supply compute hooks (such as `computeInitialize`, `computeSubm
 | `YIELD` | Not ready yet. Inputs stay unread, dependent modules wait, and the scheduler retries on a later cycle while the rest of the graph continues. |
 | `TIMEOUT` | Equivalent to `YIELD`. Sources return `TIMEOUT` from `hasPendingCompute()` when no full batch is ready. |
 | `ERROR` | Runtime failure. Marks the owning block **Errored** (with the last log line as diagnostic) and recreates downstream blocks as **Incomplete**, while unrelated branches keep running. |
+| `DEVICE_ERROR` | GPU submission or execution failed. The runtime suppresses commits and timing updates for this segment and reports `ERROR` to the scheduler. |
+
+Propagate `scheduleKernel()` results with `JST_CHECK` or return them directly. A CUDA launch can fail even when the stream later synchronizes successfully. Native CUDA modules that call a GPU library directly must return `Result::DEVICE_ERROR` when an execution call such as `cufftExecC2C` fails. Use `Result::ERROR` for host validation and library setup failures such as `cufftSetStream`.
 
 ### Four Rules of the Scheduler
 

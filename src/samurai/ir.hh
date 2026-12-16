@@ -37,6 +37,10 @@ inline U32 IRTypeAlign(const IRType t) {
     return IRTypeSize(t);
 }
 
+inline U32 AlignScalarOffset(const U32 offset, const U32 alignment) {
+    return (offset + alignment - 1) & ~(alignment - 1);
+}
+
 inline bool IsIRFloat(const IRType t) { return t == IRType::F32 || t == IRType::F64; }
 inline bool IsIRSigned(const IRType t) {
     return t == IRType::I8 || t == IRType::I16 || t == IRType::I32 || t == IRType::I64;

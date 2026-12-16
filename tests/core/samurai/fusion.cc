@@ -1,0 +1,817 @@
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+#include <jetstream/backend/base.hh>
+#include <jetstream/detail/module_impl.hh>
+#include <jetstream/runtime_context_samurai.hh>
+#include <jetstream/scheduler_context.hh>
+
+#include "samurai/fusion.hh"
+
+using namespace Jetstream;
+
+namespace {
+
+constexpr std::array kTargets{
+    std::pair{Samurai::Target::PTX, "PTX"},
+    std::pair{Samurai::Target::SPIRV, "SPIR-V"},
+    std::pair{Samurai::Target::MSL, "MSL"},
+};
+constexpr U64 kCount = 129;
+constexpr U64 kWidth = 64;
+constexpr U64 kGroups = 3;
+constexpr U64 kSmallGroups = 2;
+constexpr U64 kSmallWidth = 32;
+constexpr U32 kSentinel = 1000;
+constexpr U32 kWideScalarCount = 16;
+constexpr U32 kPackedBytes = sizeof(U64) * (1 + kWideScalarCount);
+constexpr U64 kGridCount = 40;
+constexpr U64 kTransformSize = 8192;
+constexpr U64 kLargestMappedTransform = 32768;
+constexpr U64 kTransformLaunches = 5;
+constexpr U64 kMappedSavings = 3;
+constexpr F32 kGain = 0.5f;
+constexpr F32 kShiftValue = 3.0f;
+constexpr const char* kProduce = R"samurai(
+(kernel produce
+  (workgroup 64 1 1)
+  (params (output (MutBuf U32)) (bias U32))
+  (when (< gid.x 129u64)
+    (store output gid.x (+ (cast U32 gid.x) bias))))
+)samurai";
+constexpr const char* kConsume = R"samurai(
+(kernel consume
+  (workgroup 64 1 1)
+  (params (input (Buf U32)) (output (MutBuf U32)) (offset U64) (bias U32))
+  (when (< gid.x 129u64)
+    (store output gid.x (+ (load input (+ offset gid.x)) bias))))
+)samurai";
+constexpr const char* kProduceByte = R"samurai(
+(kernel produce_byte
+  (workgroup 64 1 1)
+  (params (output (MutBuf U8)))
+  (store output gid.x 255u8))
+)samurai";
+constexpr const char* kWidenByteSum = R"samurai(
+(kernel widen_byte_sum
+  (workgroup 64 1 1)
+  (params (input (Buf U8)) (output (MutBuf U32)))
+  (store output gid.x (cast U32 (+ (load input gid.x) 1u8))))
+)samurai";
+constexpr const char* kIndependent = R"samurai(
+(kernel independent
+  (workgroup 32 1 1)
+  (params (output (MutBuf U32)))
+  (store output gid.x (cast U32 (+ gid.x wdim.x))))
+)samurai";
+constexpr const char* kWide = R"samurai(
+(kernel wide
+  (workgroup 64 1 1)
+  (params (output (MutBuf U32))
+          (a U64) (b U64) (c U64) (d U64) (e U64) (f U64) (g U64) (h U64)
+          (i U64) (j U64) (k U64) (l U64) (m U64) (n U64) (o U64) (p U64))
+  (when (< gid.x 129u64)
+    (store output gid.x (cast U32 (+ gid.x a p)))))
+)samurai";
+constexpr const char* kGather = R"samurai(
+(kernel gather
+  (workgroup 64 1 1)
+  (params (input (Buf U32)) (output (MutBuf U32)))
+  (when (< gid.x 129u64)
+    (store output gid.x (load input (- 128u64 gid.x)))))
+)samurai";
+constexpr const char* kPartial = R"samurai(
+(kernel partial
+  (workgroup 64 1 1)
+  (params (output (MutBuf U32)))
+  (when (< gid.x 129u64)
+    (when (== lid.x 0u64)
+      (store output gid.x 1u32))))
+)samurai";
+constexpr const char* kIncrement = R"samurai(
+(kernel increment
+  (workgroup 64 1 1)
+  (params (output (MutBuf U32)))
+  (when (< gid.x 129u64)
+    (atomic-add output gid.x 1u32)))
+)samurai";
+constexpr const char* kComplexMap = R"samurai(
+(kernel map_complex
+  (workgroup 64 1 1)
+  (spec (N U64) (LANE Bool))
+  (params (output (MutBuf CF32)))
+  (when (< gid.x N)
+    (when-const (== LANE 0)
+      (store output gid.x (cf32 (cast F32 gid.x) 1.0f)))
+    (when-const (== LANE 1)
+      (store output gid.x (cf32 (cast F32 lid.x) 1.0f)))))
+)samurai";
+constexpr const char* kReadPass = R"samurai(
+(kernel read_pass
+  (workgroup 32 1 1)
+  (spec (HALF U64))
+  (params (input (Buf CF32)) (output (MutBuf CF32)) (offset U64))
+  (let ((i (- (- HALF 1u64) gid.x))
+        (a (load input (+ offset i)))
+        (b (load input (+ offset i HALF))))
+    (barrier)
+    (store output gid.x (+ a b))
+    (store output (+ gid.x HALF) (- a b))))
+)samurai";
+constexpr const char* kWritePass = R"samurai(
+(kernel write_pass
+  (workgroup 32 1 1)
+  (spec (HALF U64))
+  (params (input (Buf CF32)) (output (MutBuf CF32)))
+  (let ((i (* gid.x 2u64))
+        (a (load input gid.x))
+        (b (load input (+ gid.x HALF))))
+    (barrier)
+    (store output i (+ a b))
+    (store output (+ i 1u64) (- a b))))
+)samurai";
+constexpr const char* kRepeatedRead = R"samurai(
+(kernel repeated_read
+  (workgroup 32 1 1)
+  (params (input (Buf CF32)) (output (MutBuf CF32)))
+  (let ((a (load input gid.x))
+        (b (load input (- 63u64 gid.x))))
+    (barrier)
+    (store output gid.x (+ a b))))
+)samurai";
+constexpr const char* kRepeatedWrite = R"samurai(
+(kernel repeated_write
+  (workgroup 32 1 1)
+  (params (input (Buf CF32)) (output (MutBuf CF32)))
+  (let ((a (load input gid.x)))
+    (barrier)
+    (store output gid.x a)
+    (store output (- 63u64 gid.x) a)))
+)samurai";
+constexpr const char* kProject = R"samurai(
+(kernel project
+  (workgroup 64 1 1)
+  (spec (N U64))
+  (params (input (Buf CF32)) (output (MutBuf F32)) (gain F32))
+  (when (< gid.x N)
+    (let ((v (load input gid.x)))
+      (store output gid.x (* v.re gain)))))
+)samurai";
+constexpr const char* kShift = R"samurai(
+(kernel shift
+  (workgroup 64 1 1)
+  (spec (N U64))
+  (params (input (Buf F32)) (output (MutBuf F32)) (offset U64) (shift F32))
+  (when (< gid.x N)
+    (store output gid.x (+ (load input (+ offset gid.x)) shift))))
+)samurai";
+
+std::shared_ptr<const detail::samurai::Kernel> CompileProgram(const Samurai::Options& options,
+                                                              const char* source,
+                                                              const Samurai::SpecMap& specs = {}) {
+    Samurai::Artifact artifact;
+    REQUIRE(Samurai::Compile(source, specs, options, artifact) == Result::SUCCESS);
+    auto program = detail::samurai::Kernel::FromArtifact(artifact);
+    REQUIRE(program);
+
+    return program;
+}
+
+struct FusionConfig : Module::Config {
+    JST_MODULE_TYPE(test_fusion);
+    JST_MODULE_PARAMS();
+};
+
+template<DeviceType D>
+struct FusionStage : Module::Impl, DynamicConfig<FusionConfig>, SamuraiRuntimeContext<D>, Scheduler::Context {
+    using Handle = typename SamuraiRuntimeContext<D>::Handle;
+    Tensor input;
+    Tensor output;
+    Tensor extra;
+    Tensor hostOutput;
+    Tensor hostExtra;
+    U64 offset = 0;
+    U32 bias = 0;
+    U64 calls = 0;
+    U64 submissions = 0;
+    U64 groups = kGroups;
+    bool independent = false;
+    bool wide = false;
+    bool copy = false;
+    bool boundary = false;
+    bool invalid = false;
+    Tensor missing;
+    Result outcome = Result::SUCCESS;
+
+    Result define() override {
+        return this->defineTaint(Module::Taint::STATELESS);
+    }
+
+    Result create() override {
+        const Buffer::Config shared{.residency = Residency::Shared};
+        JST_CHECK(output.create(D, DataType::U32, {kCount + 1}, shared));
+        JST_CHECK(extra.create(D, DataType::U32, {kCount + 1}, shared));
+        JST_CHECK(hostOutput.create(DeviceType::CPU, output));
+        JST_CHECK(hostExtra.create(DeviceType::CPU, extra));
+        hostOutput.at<U32>(kCount) = kSentinel;
+        for (U64 i = 0; i <= kCount; ++i) {
+            hostExtra.at<U32>(i) = kSentinel;
+        }
+
+        return Result::SUCCESS;
+    }
+
+    Result computeInitialize() override {
+        if (input.size()) {
+            return this->createKernel("consume", kConsume);
+        }
+        JST_CHECK(this->createKernel("produce", kProduce));
+        JST_CHECK(this->createKernel("increment", kIncrement));
+        JST_CHECK(this->createKernel("wide", kWide));
+
+        return this->createKernel("independent", kIndependent);
+    }
+
+    void computePlan(Samurai::Plan& plan) const override {
+        if (copy || outcome != Result::SUCCESS) {
+            return;
+        }
+        if (input.size()) {
+            const struct {
+                U64 offset;
+                U32 bias;
+            } scalars{offset, bias};
+            plan.dispatch("consume", {groups, 1, 1}, {&input, &output}, scalars);
+            return;
+        }
+        plan.dispatch("produce", {groups, 1, 1}, {invalid ? &missing : &output}, bias);
+        if (boundary) {
+            plan.barrier();
+        }
+        if (wide) {
+            std::array<U64, kWideScalarCount> scalars{};
+            scalars.front() = bias;
+            scalars.back() = groups;
+            plan.dispatch("wide", {groups, 1, 1}, {&extra}, scalars);
+        }
+        if (independent) {
+            plan.dispatch("independent", {kSmallGroups, 1, 1}, {&extra});
+        }
+    }
+
+    Result computeSubmit(const Handle& handle) override {
+        ++submissions;
+        if (!copy) {
+            return outcome;
+        }
+        JST_CHECK(this->scheduleKernel("produce", handle, {groups, 1, 1}, {&output}, &bias, sizeof(bias)));
+        JST_CHECK(this->scheduleKernel("increment", handle, {kGroups, 1, 1}, {&output}));
+        JST_CHECK(extra.copyFrom(output, handle));
+
+        return this->scheduleKernel("increment", handle, {kGroups, 1, 1}, {&output});
+    }
+
+    void computeCommit() override {
+        ++calls;
+    }
+
+    Result computeDeinitialize() override {
+        if (input.size()) {
+            return this->destroyKernel("consume");
+        }
+        JST_CHECK(this->destroyKernel("independent"));
+        JST_CHECK(this->destroyKernel("wide"));
+        JST_CHECK(this->destroyKernel("increment"));
+
+        return this->destroyKernel("produce");
+    }
+};
+
+template<DeviceType D, typename Stage>
+std::shared_ptr<Module> MakeStage(const std::shared_ptr<Stage>& stage, const std::string& name) {
+    auto context = std::make_shared<Module::Context>(stage, stage, nullptr, nullptr);
+    auto module = std::make_shared<Module>(D, RuntimeType::NATIVE, "samurai", stage, context, stage, stage->candidate());
+    REQUIRE(module->create(name, Parser::Map{}, {}) == Result::SUCCESS);
+    return module;
+}
+
+template<DeviceType D>
+void RequireDevice() {
+    try {
+        if (Backend::Initialize<D>({}) != Result::SUCCESS || !Backend::State<D>()->isAvailable()) {
+            SKIP("GPU backend unavailable on this host.");
+        }
+    } catch (Result) {
+        SKIP("GPU backend unavailable on this host.");
+    }
+}
+
+bool FusionEnabled() {
+    const auto* option = std::getenv("JETSTREAM_SAMURAI_FUSION");
+    return !option || std::string_view(option) != "0";
+}
+
+template<DeviceType D>
+void CheckExecution() {
+    if constexpr (Backend::GetBackend<D>::enabled) {
+        DYNAMIC_SECTION("Device: " << D << " Runtime: " << RuntimeType::NATIVE << " Provider: samurai") {
+            RequireDevice<D>();
+            const bool enabled = FusionEnabled();
+            auto first = std::make_shared<FusionStage<D>>();
+            auto second = std::make_shared<FusionStage<D>>();
+            auto producer = MakeStage<D>(first, "producer");
+            second->input = first->output.clone();
+            auto consumer = MakeStage<D>(second, "consumer");
+            auto third = std::make_shared<FusionStage<D>>();
+            third->input = second->output.clone();
+            auto finalStage = MakeStage<D>(third, "final");
+            Runtime runtime("fusion", D, RuntimeType::NATIVE);
+            REQUIRE(runtime.create({{"producer", producer},
+                                    {"consumer", consumer},
+                                    {"final", finalStage}}) == Result::SUCCESS);
+            std::unordered_set<std::string> skipped;
+            std::unordered_set<std::string> stalled;
+            std::unordered_set<std::string> failed;
+            for (const U64 offset : {0, 1, 0}) {
+                first->bias += 3;
+                second->bias += 7;
+                second->offset = offset;
+                const auto before = Samurai::GetFusionStats();
+                REQUIRE(runtime.compute({"producer", "consumer"}, skipped, stalled, failed) == Result::SUCCESS);
+                const auto after = Samurai::GetFusionStats();
+                const bool fused = enabled && offset == 0;
+                CHECK(after.vertical - before.vertical == (fused ? 1 : 0));
+                CHECK(after.launches - before.launches == (fused ? 1 : 2));
+                for (U64 i = 0; i < kCount; ++i) {
+                    CHECK(first->hostOutput.template at<U32>(i) == i + first->bias);
+                    const auto value = i + offset == kCount ? kSentinel : i + offset + first->bias;
+                    CHECK(second->hostOutput.template at<U32>(i) == value + second->bias);
+                }
+            }
+            CHECK(first->calls == 3);
+            CHECK(second->calls == 3);
+            CHECK(first->submissions == 0);
+            CHECK(second->submissions == 0);
+            CHECK(producer->timing().cycles == 3);
+            CHECK(consumer->timing().cycles == 3);
+            CHECK(producer->timing().fusedCycles == (enabled ? 2 : 0));
+            CHECK(consumer->timing().includedCycles == (enabled ? 2 : 0));
+            if (enabled) {
+                CHECK(producer->timing().fusionPartner == "consumer");
+                CHECK(consumer->timing().fusionPartner == "producer");
+            }
+
+            second->offset = 1;
+            third->bias = 2;
+            REQUIRE(runtime.compute({"producer", "consumer", "final"}, skipped, stalled, failed) == Result::SUCCESS);
+            CHECK(second->calls == 4);
+            CHECK(third->calls == 1);
+            CHECK(finalStage->timing().includedCycles == (enabled ? 1 : 0));
+            for (U64 i = 0; i < kCount; ++i) {
+                const auto value = i + 1 == kCount ? kSentinel : i + 1 + first->bias;
+                CHECK(third->hostOutput.template at<U32>(i) == value + second->bias + third->bias);
+            }
+
+            first->independent = true;
+            skipped.insert("consumer");
+            const auto before = Samurai::GetFusionStats();
+            REQUIRE(runtime.compute({"producer", "consumer"}, skipped, stalled, failed) == Result::SUCCESS);
+            const auto after = Samurai::GetFusionStats();
+            CHECK(after.horizontal - before.horizontal == (enabled ? 1 : 0));
+            CHECK(second->calls == 4);
+            for (U64 i = 0; i <= kCount; ++i) {
+                const auto value = i < kSmallGroups * kSmallWidth ? i + kSmallWidth : kSentinel;
+                CHECK(first->hostExtra.template at<U32>(i) == value);
+            }
+            first->boundary = true;
+            const auto separated = Samurai::GetFusionStats().launches;
+            REQUIRE(runtime.compute({"producer"}, skipped, stalled, failed) == Result::SUCCESS);
+            CHECK(Samurai::GetFusionStats().launches - separated == 2);
+            first->boundary = false;
+            first->independent = false;
+            first->copy = true;
+            first->bias += 1;
+            const auto committed = first->calls;
+            REQUIRE(runtime.compute({"producer"}, skipped, stalled, failed) == Result::SUCCESS);
+            CHECK(first->calls == committed);
+            CHECK(first->submissions == 1);
+            for (U64 i = 0; i < kCount; ++i) {
+                CHECK(first->hostExtra.template at<U32>(i) == i + first->bias + 1);
+                CHECK(first->hostOutput.template at<U32>(i) == i + first->bias + 2);
+            }
+
+            first->copy = false;
+            first->wide = true;
+            bool supportsWide = enabled;
+            if constexpr (D == DeviceType::Vulkan) {
+                const auto& limits = Backend::State<D>()->getPhysicalDeviceProperties().limits;
+                supportsWide = enabled && limits.maxPushConstantsSize >= kPackedBytes;
+            }
+            const auto wideBefore = Samurai::GetFusionStats();
+            for (U64 groups = 1; groups <= kGridCount; ++groups) {
+                first->groups = groups;
+                ++first->bias;
+                REQUIRE(runtime.compute({"producer"}, skipped, stalled, failed) == Result::SUCCESS);
+                const U64 last = std::min(kCount, groups * kWidth) - 1;
+                CHECK(first->hostOutput.template at<U32>(last) == last + first->bias);
+                CHECK(first->hostExtra.template at<U32>(last) == last + first->bias + groups);
+                CHECK(first->hostExtra.template at<U32>(kCount) == kSentinel);
+            }
+            const auto wideAfter = Samurai::GetFusionStats();
+            CHECK(wideAfter.horizontal - wideBefore.horizontal == (supportsWide ? kGridCount : 0));
+            CHECK(wideAfter.launches - wideBefore.launches == (supportsWide ? kGridCount : 2 * kGridCount));
+
+            first->groups = kGroups;
+            first->wide = false;
+            first->independent = true;
+            first->extra = first->output.clone();
+            const auto launches = Samurai::GetFusionStats().launches;
+            REQUIRE(runtime.compute({"producer"}, skipped, stalled, failed) == Result::SUCCESS);
+            CHECK(Samurai::GetFusionStats().launches - launches == 2);
+            for (U64 i = 0; i < kCount; ++i) {
+                const auto value = i < kSmallGroups * kSmallWidth ? i + kSmallWidth : i + first->bias;
+                CHECK(first->hostOutput.template at<U32>(i) == value);
+            }
+
+            skipped.clear();
+            first->independent = false;
+            first->invalid = true;
+            second->outcome = Result::SKIP;
+            const auto completed = first->calls;
+            REQUIRE(runtime.compute({"producer", "consumer"}, skipped, stalled, failed) == Result::ERROR);
+            CHECK(failed == std::unordered_set<std::string>{"producer"});
+            CHECK(first->calls == completed);
+            CHECK(second->submissions == 0);
+            CHECK(skipped.empty());
+
+            first->invalid = false;
+            second->outcome = Result::ERROR;
+            const auto producerCycles = producer->timing().cycles;
+            const auto consumerCycles = consumer->timing().cycles;
+            REQUIRE(runtime.compute({"producer", "consumer", "final"}, skipped, stalled, failed) == Result::ERROR);
+            CHECK(failed == std::unordered_set<std::string>{"consumer"});
+            CHECK(first->calls == completed + 1);
+            CHECK(producer->timing().cycles == producerCycles + 1);
+            CHECK(consumer->timing().cycles == consumerCycles);
+            CHECK(second->submissions == 1);
+            CHECK(third->calls == 1);
+
+            second->outcome = Result::SKIP;
+            REQUIRE(runtime.compute({"producer", "consumer"}, skipped, stalled, failed) == Result::SUCCESS);
+            CHECK(first->calls == completed + 2);
+            CHECK(second->submissions == 2);
+            CHECK(skipped.contains("consumer"));
+            CHECK(second->calls == 4);
+
+            skipped.clear();
+            second->outcome = Result::YIELD;
+            REQUIRE(runtime.compute({"consumer"}, skipped, stalled, failed) == Result::SUCCESS);
+            CHECK(stalled.contains("consumer"));
+            CHECK(second->calls == 4);
+            CHECK(second->submissions == 3);
+            stalled.clear();
+            second->outcome = Result::SUCCESS;
+            second->offset = 0;
+            const auto chain = Samurai::GetFusionStats().launches;
+            REQUIRE(runtime.compute({"producer", "consumer", "final"}, skipped, stalled, failed) == Result::SUCCESS);
+            CHECK(Samurai::GetFusionStats().launches - chain == (enabled ? 1 : 3));
+            CHECK(second->calls == 5);
+            CHECK(third->calls == 2);
+            for (U64 i = 0; i < kCount; ++i) {
+                CHECK(third->hostOutput.template at<U32>(i) == i + first->bias + second->bias + third->bias);
+            }
+
+            third->outcome = Result::ERROR;
+            ++first->bias;
+            const auto included = consumer->timing().includedCycles;
+            REQUIRE(runtime.compute({"producer", "consumer", "final"}, skipped, stalled, failed) == Result::ERROR);
+            CHECK(failed == std::unordered_set<std::string>{"final"});
+            CHECK(first->calls == completed + 4);
+            CHECK(second->calls == 6);
+            CHECK(third->calls == 2);
+            CHECK(consumer->timing().includedCycles == included + (enabled ? 1 : 0));
+            CHECK(consumer->timing().cycles == consumerCycles + 2);
+            CHECK(finalStage->timing().cycles == 2);
+            CHECK(second->hostOutput.template at<U32>(0) == first->bias + second->bias);
+
+            const auto checkDeviceFailure = [&] {
+                CAPTURE(third->outcome, third->groups);
+                const auto cycles = producer->timing().cycles;
+                const auto partnerCycles = consumer->timing().cycles;
+                const auto finalCycles = finalStage->timing().cycles;
+                const auto calls = first->calls;
+                const auto partnerCalls = second->calls;
+                const auto finalCalls = third->calls;
+                REQUIRE(runtime.compute({"producer", "consumer", "final"}, skipped, stalled, failed) == Result::ERROR);
+                CHECK(failed == std::unordered_set<std::string>{"final"});
+                CHECK(producer->timing().cycles == cycles);
+                CHECK(consumer->timing().cycles == partnerCycles);
+                CHECK(finalStage->timing().cycles == finalCycles);
+                CHECK(first->calls == calls);
+                CHECK(second->calls == partnerCalls);
+                CHECK(third->calls == finalCalls);
+
+                third->outcome = Result::SUCCESS;
+                third->groups = kGroups;
+                REQUIRE(runtime.compute({"producer", "consumer", "final"}, skipped, stalled, failed) == Result::SUCCESS);
+                CHECK(failed.empty());
+                CHECK(producer->timing().cycles == cycles + 1);
+                CHECK(consumer->timing().cycles == partnerCycles + 1);
+                CHECK(finalStage->timing().cycles == finalCycles + 1);
+                CHECK(first->calls == calls + 1);
+                CHECK(second->calls == partnerCalls + 1);
+                CHECK(third->calls == finalCalls + 1);
+            };
+
+            third->outcome = Result::DEVICE_ERROR;
+            checkDeviceFailure();
+            if constexpr (D == DeviceType::CUDA) {
+                third->groups = third->maxGridSize().x + 1;
+                checkDeviceFailure();
+            }
+
+            REQUIRE(runtime.destroy() == Result::SUCCESS);
+            REQUIRE(finalStage->destroy() == Result::SUCCESS);
+            REQUIRE(consumer->destroy() == Result::SUCCESS);
+            REQUIRE(producer->destroy() == Result::SUCCESS);
+        }
+    }
+}
+
+Tensor Snapshot(const Tensor& source) {
+    Tensor staging;
+    REQUIRE(staging.create(source.device(),
+                           source.dtype(),
+                           source.shape(),
+                           {.residency = Residency::Shared}) == Result::SUCCESS);
+    REQUIRE(staging.copyFrom(source) == Result::SUCCESS);
+    Tensor host;
+    REQUIRE(host.create(DeviceType::CPU, staging) == Result::SUCCESS);
+    REQUIRE(host.data());
+    return host;
+}
+
+template<DeviceType D>
+struct PlannedStage : Module::Impl, DynamicConfig<FusionConfig>, SamuraiRuntimeContext<D>, Scheduler::Context {
+    struct Kernel {
+        const char* name;
+        const char* source;
+        Samurai::SpecMap specs;
+    };
+
+    std::vector<Kernel> kernels;
+    std::function<void(Samurai::Plan&)> describe;
+    U64 commits = 0;
+
+    Result computeInitialize() override {
+        for (const auto& kernel : kernels) {
+            JST_CHECK(this->createKernel(kernel.name, kernel.source, kernel.specs));
+        }
+
+        return Result::SUCCESS;
+    }
+
+    void computePlan(Samurai::Plan& plan) const override {
+        describe(plan);
+    }
+
+    void computeCommit() override {
+        ++commits;
+    }
+
+    Result computeDeinitialize() override {
+        for (const auto& kernel : kernels) {
+            JST_CHECK(this->destroyKernel(kernel.name));
+        }
+
+        return Result::SUCCESS;
+    }
+};
+
+template<DeviceType D>
+void CheckTransform(U64 size, bool mapped) {
+    CAPTURE(size);
+    Tensor input, scratch, transformed, projected, shifted, suffix;
+    REQUIRE(input.create(D, DataType::CF32, {size}) == Result::SUCCESS);
+    REQUIRE(scratch.create(D, DataType::CF32, {size}) == Result::SUCCESS);
+    REQUIRE(transformed.create(D, DataType::CF32, {size}) == Result::SUCCESS);
+    REQUIRE(projected.create(D, DataType::F32, {size}) == Result::SUCCESS);
+    REQUIRE(shifted.create(D, DataType::F32, {size}) == Result::SUCCESS);
+    REQUIRE(suffix.create(D, DataType::F32, {size - 1}) == Result::SUCCESS);
+    auto slice = projected.clone();
+    REQUIRE(slice.slice({Token(U64{1}, size)}) == Result::SUCCESS);
+    REQUIRE(slice.offset() == 1);
+
+    using Stage = PlannedStage<D>;
+    Runtime::Modules modules;
+    const auto add = [&](const std::string& name, std::vector<typename Stage::Kernel> kernels, auto describe) {
+        auto stage = std::make_shared<Stage>();
+        stage->kernels = std::move(kernels);
+        stage->describe = describe;
+        modules[name] = MakeStage<D>(stage, name);
+        return stage;
+    };
+    const Extent3D<U64> grid{size / kWidth, 1, 1};
+    const Extent3D<U64> passGrid{size / 2 / kSmallWidth, 1, 1};
+    const Samurai::SpecMap passSpecs{{"HALF", size / 2}};
+    add("map", {{"map_complex", kComplexMap, {{"N", size}, {"LANE", false}}}}, [&](Samurai::Plan& plan) {
+        plan.dispatch("map_complex", grid, {&input});
+    });
+    const auto transform = add("transform",
+                               {{"read_pass", kReadPass, passSpecs}, {"write_pass", kWritePass, passSpecs}},
+                               [&](Samurai::Plan& plan) {
+        plan.dispatch("read_pass", passGrid, {&input, &scratch}, input.offset());
+        plan.barrier();
+        plan.dispatch("write_pass", passGrid, {&scratch, &transformed});
+    });
+    add("project", {{"project", kProject, {{"N", size}}}}, [&](Samurai::Plan& plan) {
+        plan.dispatch("project", grid, {&transformed, &projected}, kGain);
+    });
+    struct ShiftScalars {
+        U64 offset;
+        F32 shift;
+    };
+    add("shift", {{"shift", kShift, {{"N", size}}}}, [&](Samurai::Plan& plan) {
+        plan.dispatch("shift", grid, {&projected, &shifted}, ShiftScalars{projected.offset(), kShiftValue});
+    });
+    add("suffix", {{"shift", kShift, {{"N", slice.size()}}}}, [&](Samurai::Plan& plan) {
+        plan.dispatch("shift", grid, {&slice, &suffix}, ShiftScalars{slice.offset(), kShiftValue});
+    });
+
+    Runtime runtime("transform", D, RuntimeType::NATIVE);
+    REQUIRE(runtime.create(modules) == Result::SUCCESS);
+    std::unordered_set<std::string> skipped, stalled, failed;
+    const std::vector<std::string> chain{"map", "transform", "project", "shift"};
+    const auto before = Samurai::GetFusionStats();
+    REQUIRE(runtime.compute(chain, skipped, stalled, failed) == Result::SUCCESS);
+    const auto after = Samurai::GetFusionStats();
+    const bool enabled = FusionEnabled();
+    const U64 saved = enabled ? (mapped ? kMappedSavings : 1) : 0;
+    CHECK(after.vertical - before.vertical == saved);
+    CHECK(after.launches - before.launches == kTransformLaunches - saved);
+    CHECK(transform->commits == 1);
+    for (const auto& name : chain) {
+        CHECK(modules.at(name)->timing().cycles == 1);
+    }
+    if (mapped && enabled) {
+        CHECK(modules.at("map")->timing().fusionPartner == "transform");
+        CHECK(modules.at("transform")->timing().fusionPartner == "project, shift");
+        CHECK(modules.at("transform")->timing().includedCycles == 0);
+        CHECK(modules.at("project")->timing().includedCycles == 1);
+        CHECK(modules.at("shift")->timing().includedCycles == 1);
+    }
+
+    const std::array outputs{&input, &transformed, &projected, &shifted};
+    std::vector<Tensor> results;
+    for (const auto* output : outputs) {
+        results.push_back(Snapshot(*output));
+    }
+    for (U64 index = 0; index < chain.size(); ++index) {
+        const auto& name = chain[index];
+        CAPTURE(name);
+        REQUIRE(runtime.compute({name}, skipped, stalled, failed) == Result::SUCCESS);
+        const auto host = Snapshot(*outputs[index]);
+        REQUIRE(host.sizeBytes() == results[index].sizeBytes());
+        CHECK(std::memcmp(results[index].data(), host.data(), host.sizeBytes()) == 0);
+    }
+
+    const auto launches = Samurai::GetFusionStats().launches;
+    REQUIRE(runtime.compute({"transform", "project", "suffix"}, skipped, stalled, failed) == Result::SUCCESS);
+    const U64 singleMap = mapped && enabled ? 1 : 0;
+    CHECK(Samurai::GetFusionStats().launches - launches == kTransformLaunches - 1 - singleMap);
+    CHECK(modules.at("suffix")->timing().includedCycles == 0);
+    CHECK(modules.at("suffix")->timing().cycles == 1);
+    const auto hostSuffix = Snapshot(suffix);
+    REQUIRE(hostSuffix.size() == size - 1);
+    CHECK(std::memcmp(results.back().data<F32>() + 1, hostSuffix.data(), hostSuffix.sizeBytes()) == 0);
+
+    REQUIRE(runtime.destroy() == Result::SUCCESS);
+    for (auto& [name, module] : modules) {
+        REQUIRE(module->destroy() == Result::SUCCESS);
+    }
+}
+
+template<DeviceType D>
+void CheckTransformExecution() {
+    if constexpr (Backend::GetBackend<D>::enabled) {
+        DYNAMIC_SECTION("Device: " << D << " Runtime: " << RuntimeType::NATIVE << " Provider: samurai") {
+            RequireDevice<D>();
+            CheckTransform<D>(kTransformSize, true);
+            CheckTransform<D>(kLargestMappedTransform, true);
+            CheckTransform<D>(2 * kLargestMappedTransform, false);
+        }
+    }
+}
+
+}  // namespace
+
+TEST_CASE("Samurai fuses aligned pointwise loads but preserves gather dependencies", "[core][samurai][fusion]") {
+    using detail::samurai::CompileFusion;
+    using detail::samurai::Fusion;
+    for (const auto& [target, name] : kTargets) {
+        DYNAMIC_SECTION("Target: " << name) {
+            const Samurai::Options options{.target = target};
+            const auto first = CompileProgram(options, kProduce);
+            const auto second = CompileProgram(options, kConsume);
+            const auto gather = CompileProgram(options, kGather);
+            const auto partial = CompileProgram(options, kPartial);
+            Samurai::Artifact combined;
+            Fusion pair{{{first, kGroups, {}, 0}, {second, kGroups, 0, {}}}};
+            REQUIRE(CompileFusion(pair, combined) == Result::SUCCESS);
+            REQUIRE(combined.params.size() == 5);
+            CHECK(combined.params[0].isMutable);
+            CHECK(combined.params[1].isMutable);
+            CHECK(combined.params[3].pushConstantOffset == sizeof(U64));
+            pair.dispatches[1].program = gather;
+            CHECK(CompileFusion(pair, combined) == Result::SKIP);
+            pair.dispatches[1].program = second;
+            pair.dispatches[0].program = partial;
+            CHECK(CompileFusion(pair, combined) == Result::SKIP);
+            pair.dispatches[0] = {first, kSmallGroups, {}, 0};
+            CHECK(CompileFusion(pair, combined) == Result::SKIP);
+
+            const auto wide = CompileProgram(options, kWide);
+            const Fusion independent{{{first, kGroups}, {wide, kGroups}}};
+            REQUIRE(CompileFusion(independent, combined) == Result::SUCCESS);
+            CHECK(combined.pushConstantBytes == kPackedBytes);
+            CHECK(combined.params.back().pushConstantOffset == kPackedBytes - sizeof(U64));
+        }
+    }
+}
+
+TEST_CASE("Samurai preserves outputs and timing across changing dispatches", "[core][samurai][fusion]") {
+    CheckExecution<DeviceType::CUDA>();
+    CheckExecution<DeviceType::Vulkan>();
+    CheckExecution<DeviceType::Metal>();
+}
+
+TEST_CASE("Samurai keeps widened byte sums separate on PTX", "[core][samurai][fusion]") {
+    using detail::samurai::CompileFusion;
+    using detail::samurai::Fusion;
+    using detail::samurai::Kernel;
+    for (const auto& [target, name] : kTargets) {
+        DYNAMIC_SECTION("Target: " << name) {
+            const Samurai::Options options{.target = target};
+            const auto producer = CompileProgram(options, kProduceByte);
+            Samurai::Artifact consumer, combined;
+            REQUIRE(Samurai::Compile(kWidenByteSum, {}, options, consumer) == Result::SUCCESS);
+            const Fusion pair{{{producer, 1, {}, 0}, {Kernel::FromArtifact(consumer), 1, 0, {}}}};
+            const auto expected = target == Samurai::Target::PTX ? Result::SKIP : Result::SUCCESS;
+            CHECK(CompileFusion(pair, combined) == expected);
+        }
+    }
+}
+
+TEST_CASE("Samurai maps only complete lane-independent transforms", "[core][samurai][fusion]") {
+    using detail::samurai::CompileFusion;
+    using detail::samurai::Fusion;
+    for (const auto& [target, name] : kTargets) {
+        DYNAMIC_SECTION("Target: " << name) {
+            const Samurai::Options options{.target = target};
+            const auto map = CompileProgram(options, kComplexMap, {{"N", 2 * kWidth}, {"LANE", false}});
+            const auto lane = CompileProgram(options, kComplexMap, {{"N", 2 * kWidth}, {"LANE", true}});
+            const auto read = CompileProgram(options, kReadPass, {{"HALF", kWidth}});
+            const auto write = CompileProgram(options, kWritePass, {{"HALF", kWidth}});
+            const auto project = CompileProgram(options, kProject, {{"N", 2 * kWidth}});
+            const auto shift = CompileProgram(options, kShift, {{"N", 2 * kWidth}});
+            Samurai::Artifact combined;
+            Fusion prologue{{{map, 2, {}, 0}, {read, 2, 0, {}}}};
+            REQUIRE(CompileFusion(prologue, combined) == Result::SUCCESS);
+            CHECK(combined.workgroupSize.x == kSmallWidth);
+            prologue.dispatches.front().program = lane;
+            CHECK(CompileFusion(prologue, combined) == Result::SKIP);
+            prologue.dispatches.front() = {map, 1, {}, 0};
+            CHECK(CompileFusion(prologue, combined) == Result::SKIP);
+            prologue.dispatches.front().groups = 2;
+            prologue.dispatches.back().program = CompileProgram(options, kRepeatedRead);
+            CHECK(CompileFusion(prologue, combined) == Result::SKIP);
+            Fusion epilogue{{{write, 2, {}, 1}, {project, 2, 0, 1}, {shift, 2, 0, {}}}};
+            REQUIRE(CompileFusion(epilogue, combined) == Result::SUCCESS);
+            CHECK(combined.workgroupSize.x == kSmallWidth);
+            REQUIRE(combined.params.size() == 7);
+            CHECK(combined.params[4].pushConstantOffset == 0);
+            CHECK(combined.params[5].pushConstantOffset == sizeof(U64));
+            epilogue.dispatches.front().groups = 1;
+            CHECK(CompileFusion(epilogue, combined) == Result::SKIP);
+            epilogue.dispatches.front() = {CompileProgram(options, kRepeatedWrite), 2, {}, 1};
+            CHECK(CompileFusion(epilogue, combined) == Result::SKIP);
+        }
+    }
+}
+
+TEST_CASE("Samurai preserves each output across a two-pass transform", "[core][samurai][fusion][transform]") {
+    CheckTransformExecution<DeviceType::CUDA>();
+    CheckTransformExecution<DeviceType::Vulkan>();
+    CheckTransformExecution<DeviceType::Metal>();
+}

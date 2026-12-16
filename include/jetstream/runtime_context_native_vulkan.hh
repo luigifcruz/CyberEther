@@ -54,6 +54,7 @@ struct JETSTREAM_API NativeVulkanRuntimeContext : Runtime::Context {
 
     virtual Result computeInitialize();
     virtual Result computeSubmit(const VkCommandBuffer& commandBuffer);
+    virtual Result submitPlan(const VkCommandBuffer& commandBuffer);
     virtual Result computeDeinitialize();
 
  private:

@@ -151,7 +151,11 @@ if not jst_is_windows
 endif
 
 if cfg_lst.get('JETSTREAM_SAMURAI_AVAILABLE', false)
-    core_test_domains += {'samurai': ['samurai/compiler.cc']}
+    samurai_tests = ['samurai/compiler.cc']
+    if not jst_is_windows or jst_is_static
+        samurai_tests += ['samurai/fusion.cc']
+    endif
+    core_test_domains += {'samurai': samurai_tests}
 endif
 
 core_test_targets = []

@@ -10,11 +10,7 @@
 
 #include "samurai/backend.hh"
 #include "samurai/frontend.hh"
-#include "samurai/legalize.hh"
-#include "samurai/msl/backend.hh"
-#include "samurai/optimizer.hh"
-#include "samurai/ptx/backend.hh"
-#include "samurai/spirv/backend.hh"
+#include "samurai/fusion.hh"
 
 namespace Jetstream {
 
@@ -74,18 +70,6 @@ U64 ComputeCompileHash(const std::string& source,
     }
 
     return h;
-}
-
-std::unique_ptr<detail::samurai::Backend> CreateBackend(const Samurai::Target target) {
-    switch (target) {
-        case Samurai::Target::PTX:
-            return std::make_unique<detail::samurai::Ptx::Backend>();
-        case Samurai::Target::SPIRV:
-            return std::make_unique<detail::samurai::Spirv::Backend>();
-        case Samurai::Target::MSL:
-            return std::make_unique<detail::samurai::Msl::Backend>();
-    }
-    return nullptr;
 }
 
 }  // namespace
@@ -153,53 +137,12 @@ Result Samurai::compile(const std::string& source,
     detail::samurai::KernelIR ir;
     JST_CHECK(detail::samurai::CompileToIR(source, specs, options.optimize, ir, diagnostic));
 
-    auto backend = CreateBackend(options.target);
-    if (!backend) {
-        diagnostic.message = "Unsupported compilation target.";
-        JST_ERROR("[SAMURAI] {}", diagnostic.message);
-        return Result::ERROR;
-    }
-
-    bool legalized = false;
-    JST_CHECK(detail::samurai::LegalizeIR(ir, backend->caps(options), legalized));
-    if (options.optimize && legalized) {
-        JST_CHECK(detail::samurai::OptimizeIR(ir));
-    }
-
     Artifact out;
-    out.kernelName = ir.name;
-    out.target = options.target;
-    out.workgroupSize = {ir.wgX, ir.wgY, ir.wgZ};
-    out.sharedMemoryBytes = ir.totalSharedBytes();
-    out.pushConstantBytes = ir.pushConstantBytes;
-    out.usesSubgroupOps = ir.usesShfl || ir.usesBallot;
-    out.usesPointerMemory = ir.usesPtrMemory;
     out.hash = hash;
-
-    out.params.reserve(ir.bufParams.size() + ir.scalarParams.size());
-    for (const auto& bp : ir.bufParams) {
-        ParamLayout p;
-        p.name = bp.name;
-        p.dataType = bp.originalDataType;
-        p.isBuffer = true;
-        p.isMutable = bp.isMut;
-        p.binding = bp.binding;
-        p.elementAlignment = detail::samurai::IRTypeAlign(bp.elemType);
-        p.cudaArgIndex = bp.cudaArgIndex;
-        out.params.push_back(std::move(p));
+    if (options.optimize) {
+        out.program = detail::samurai::PrepareFusion(ir, options);
     }
-    for (const auto& sp : ir.scalarParams) {
-        ParamLayout p;
-        p.name = sp.name;
-        p.dataType = sp.originalDataType;
-        p.isBuffer = false;
-        p.isMutable = false;
-        p.pushConstantOffset = sp.pushOffset;
-        p.cudaArgIndex = sp.cudaArgIndex;
-        out.params.push_back(std::move(p));
-    }
-
-    const Result result = backend->lower(ir, options, out);
+    const Result result = detail::samurai::LowerIR(ir, options, out);
     if (result != Result::SUCCESS) {
         diagnostic.message = JST_LOG_LAST_ERROR();
         return result;

@@ -45,16 +45,6 @@ struct NativeMetalRuntime : public Runtime::Impl {
         return ctx->computeInitialize();
     }
 
-    static inline Result submitModule(const std::shared_ptr<Module>& module,
-                                      MTL::CommandBuffer* const& commandBuffer) {
-        auto ctx = getRuntimeContext(module);
-        if (!ctx) {
-            JST_ERROR("[RUNTIME_IMPL_NATIVE_METAL] Module is missing NativeMetalRuntimeContext.");
-            return Result::ERROR;
-        }
-        return ctx->computeSubmit(commandBuffer);
-    }
-
     static inline Result deinitializeModule(const std::shared_ptr<Module>& module) {
         auto ctx = getRuntimeContext(module);
         if (!ctx) {
@@ -195,14 +185,17 @@ Result NativeMetalRuntime::compute(const std::vector<std::string>& modules,
         std::string name;
         MTL::CommandBuffer* commandBuffer = nullptr;
         bool recordTiming = false;
+        Execution execution;
     };
     std::vector<CommittedEntry> committedEntries;
+    Sequence sequence{modulesMap, targetNames, skippedModules, stalledModules};
 
     Result moduleResult = Result::SUCCESS;
 
     // Submit modules.
 
-    for (const auto& name : targetNames) {
+    for (U64 index = 0; index < targetNames.size(); ++index) {
+        const auto& name = targetNames[index];
         if (!modulesMap.contains(name)) {
             failedModules.insert(name);
             JST_ERROR("[RUNTIME_IMPL_NATIVE_METAL] Context for module '{}' not found.", name);
@@ -229,23 +222,31 @@ Result NativeMetalRuntime::compute(const std::vector<std::string>& modules,
             break;
         }
 
-        const auto result = submitModule(module, commandBuffer);
+        const auto context = getRuntimeContext(module);
+        if (!context) {
+            JST_ERROR("[RUNTIME_IMPL_NATIVE_METAL] Module is missing NativeMetalRuntimeContext.");
+            failedModules.insert(name);
+            moduleResult = Result::ERROR;
+            break;
+        }
+        auto execution = sequence.next(index);
+        const auto result = execution.submit(context, commandBuffer);
 
         if (result == Result::YIELD || result == Result::TIMEOUT) {
             commandBuffer->commit();
-            committedEntries.push_back({name, commandBuffer, false});
+            committedEntries.push_back({name, commandBuffer, false, std::move(execution)});
             stalledModules.insert(name);
             continue;
         }
 
         if (result != Result::SUCCESS && result != Result::RELOAD && result != Result::SKIP) {
-            failedModules.insert(name);
+            execution.fail(failedModules);
             moduleResult = result;
             break;
         }
 
         commandBuffer->commit();
-        committedEntries.push_back({name, commandBuffer, true});
+        committedEntries.push_back({name, commandBuffer, true, std::move(execution)});
 
         if (result == Result::SKIP) {
             skippedModules.insert(name);
@@ -262,27 +263,30 @@ Result NativeMetalRuntime::compute(const std::vector<std::string>& modules,
                 JST_ERROR("[RUNTIME_IMPL_NATIVE_METAL] Command buffer execution failed for '{}': {}",
                           entry.name,
                           error ? error->localizedDescription()->utf8String() : "unknown error");
-                failedModules.insert(entry.name);
-                if (moduleResult == Result::SUCCESS) {
-                    moduleResult = Result::ERROR;
-                }
+                entry.execution.fail(failedModules);
+                moduleResult = Result::DEVICE_ERROR;
             }
         }
     }
 
-    // Register timings for executed modules.
+    if (moduleResult == Result::DEVICE_ERROR) {
+        return moduleResult;
+    }
+
+    // Commit completed plans and register timings.
 
     for (const auto& entry : committedEntries) {
         if (!entry.recordTiming) {
             continue;
         }
+        entry.execution.commit();
         const F64 startTime = entry.commandBuffer->GPUStartTime();
         const F64 endTime = entry.commandBuffer->GPUEndTime();
         F32 elapsedMs = 0.0f;
         if (endTime >= startTime && startTime > 0.0) {
             elapsedMs = static_cast<F32>((endTime - startTime) * kMillisecondsPerSecond);
         }
-        modulesMap.at(entry.name)->recordCycle(elapsedMs, skippedModules.contains(entry.name));
+        entry.execution.record(elapsedMs, skippedModules.contains(entry.name));
     }
 
     return moduleResult;

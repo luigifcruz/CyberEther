@@ -99,12 +99,10 @@ struct PilotEqualizerImplSamurai : public PilotEqualizerImpl,
                                    public SamuraiRuntimeContext<D>,
                                    public Scheduler::Context {
  public:
-    using Handle = typename SamuraiRuntimeContext<D>::Handle;
-
     Result validate() final;
     Result create() final;
     Result computeInitialize() override;
-    Result computeSubmit(const Handle& handle) override;
+    void computePlan(Samurai::Plan& plan) const override;
     Result computeDeinitialize() override;
 
  private:
@@ -183,7 +181,7 @@ Result PilotEqualizerImplSamurai<D>::computeInitialize() {
 }
 
 template<DeviceType D>
-Result PilotEqualizerImplSamurai<D>::computeSubmit(const Handle& handle) {
+void PilotEqualizerImplSamurai<D>::computePlan(Samurai::Plan& plan) const {
     const Tensor& correctionTensor = hasSymbolCorrection ? symbolCorrection : unusedSymbolCorrection;
     const PilotEqualizerScalars scalars{
         static_cast<U32>(cellCount),
@@ -204,9 +202,10 @@ Result PilotEqualizerImplSamurai<D>::computeSubmit(const Handle& handle) {
         1,
     };
 
-    return this->scheduleKernel(kPilotEqualizerKernelName, handle, grid,
-                                {&spectra, &channel, &cellMap, &correctionTensor, &cells, &reliability},
-                                &scalars, sizeof(scalars));
+    plan.dispatch(kPilotEqualizerKernelName,
+                  grid,
+                  {&spectra, &channel, &cellMap, &correctionTensor, &cells, &reliability},
+                  scalars);
 }
 
 template<DeviceType D>

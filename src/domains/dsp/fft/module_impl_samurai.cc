@@ -15,6 +15,7 @@
 #include <limits>
 #include <numbers>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "module_impl.hh"
@@ -640,6 +641,10 @@ enum class Pow2Strategy {
     Global,
 };
 
+U64 BlocksFor(const U64 count) {
+    return count / kThreadsPerBlock + (count % kThreadsPerBlock != 0);
+}
+
 bool IsPowerOfTwo(const U64 n) {
     return n >= 2 && (n & (n - 1)) == 0;
 }
@@ -1046,22 +1051,13 @@ struct FftImplSamurai : public FftImpl,
                         public SamuraiRuntimeContext<D>,
                         public Scheduler::Context {
  public:
-    using Handle = typename SamuraiRuntimeContext<D>::Handle;
-
     Result validate() final;
     Result create() final;
     Result computeInitialize() override;
-    Result computeSubmit(const Handle& handle) override;
+    void computePlan(Samurai::Plan& plan) const override;
     Result computeDeinitialize() override;
 
  private:
-    Result runPow2Fft(const Handle& handle,
-                      const Tensor* src,
-                      U64 srcOffset,
-                      Tensor* dst,
-                      Tensor* tmp,
-                      bool isForward);
-
     TransformType transformType = TransformType::C2C;
     Pow2Strategy pow2Strategy = Pow2Strategy::MixedRadixShared;
     bool useDirectPath = false;
@@ -1135,9 +1131,7 @@ Result FftImplSamurai<D>::validate() {
     const U64 maxGridSizeX = this->maxGridSize().x;
 
     if (n == 1) {
-        const U64 gridBlocks = batches / kThreadsPerBlock +
-                               (batches % kThreadsPerBlock != 0);
-        if (gridBlocks > maxGridSizeX) {
+        if (BlocksFor(batches) > maxGridSizeX) {
             JST_ERROR("[MODULE_FFT_SAMURAI] Transform grid exceeds device limits.");
             return Result::ERROR;
         }
@@ -1159,13 +1153,11 @@ Result FftImplSamurai<D>::validate() {
             JST_ERROR("[MODULE_FFT_SAMURAI] Scratch allocation size is too large.");
             return Result::ERROR;
         }
-        const U64 gridBlocks = scratchElems / kThreadsPerBlock +
-                               (scratchElems % kThreadsPerBlock != 0);
         const bool isMixedRadixDirect = isMixedRadix &&
                                         inputTensor.dtype() == DataType::CF32 &&
                                         inputTensor.contiguous() &&
                                         validatedResolvedAxis == inputTensor.rank() - 1;
-        if (batches > maxGridSizeX || (!isMixedRadixDirect && gridBlocks > maxGridSizeX)) {
+        if (batches > maxGridSizeX || (!isMixedRadixDirect && BlocksFor(scratchElems) > maxGridSizeX)) {
             JST_ERROR("[MODULE_FFT_SAMURAI] Transform grid exceeds device limits.");
             return Result::ERROR;
         }
@@ -1483,108 +1475,74 @@ Result FftImplSamurai<D>::computeInitialize() {
 }
 
 template<DeviceType D>
-Result FftImplSamurai<D>::runPow2Fft(const Handle& handle,
-                                        const Tensor* src,
-                                        const U64 srcOffset,
-                                        Tensor* dst,
-                                        Tensor* tmp,
-                                        const bool isForward) {
-    if (pow2Strategy == Pow2Strategy::MixedRadixShared) {
-        const char* kname = isForward ? kSharedFwdKernelName : kSharedInvKernelName;
-        const Extent3D<U64> grid = {batchSize, 1, 1};
-        return this->scheduleKernel(kname, handle, grid, {src, dst},
-                                    &srcOffset, sizeof(srcOffset));
-    }
-
-    if (pow2Strategy == Pow2Strategy::FourStep) {
-        const char* k1 = isForward ? kFourStep1FwdKernelName : kFourStep1InvKernelName;
-        const char* k2 = isForward ? kFourStep2FwdKernelName : kFourStep2InvKernelName;
-        {
-            const Extent3D<U64> grid1 = {batchSize * (fourStepN2 / fourStepCpb), 1, 1};
-            JST_CHECK(this->scheduleKernel(k1, handle, grid1, {src, tmp},
-                                           &srcOffset, sizeof(srcOffset)));
-        }
-        {
-            const Extent3D<U64> grid2 = {batchSize * (fourStepN1 / fourStepRpb), 1, 1};
-            return this->scheduleKernel(k2, handle, grid2, {tmp, dst});
-        }
-    }
-
-    const char* kname = isForward ? kGlobalFwdKernelName : kGlobalInvKernelName;
-    const U32 logM = static_cast<U32>(std::countr_zero(fftLength));
-    const U64 totalPairs = batchSize * (fftLength / 2);
-    const Extent3D<U64> grid = {
-        totalPairs / kThreadsPerBlock + (totalPairs % kThreadsPerBlock != 0),
-        1,
-        1,
-    };
-
-    Tensor* curSrc = const_cast<Tensor*>(src);
-    Tensor* curDst = dst;
-    for (U32 s = 0; s < logM; ++s) {
-        const GlobalFftScalars scalars{batchSize, s};
-        JST_CHECK(this->scheduleKernel(kname, handle, grid, {curSrc, curDst},
-                                       &scalars, offsetof(GlobalFftScalars, stage) + sizeof(U32)));
-        std::swap(curSrc, curDst);
-    }
-    if (curSrc != dst) {
-        JST_CHECK(dst->copyFrom(*curSrc, handle));
-    }
-
-    return Result::SUCCESS;
-}
-
-template<DeviceType D>
-Result FftImplSamurai<D>::computeSubmit(const Handle& handle) {
+void FftImplSamurai<D>::computePlan(Samurai::Plan& plan) const {
     if (output.size() == 0 || batchSize == 0) {
-        return Result::SUCCESS;
+        return;
     }
 
-    const U64 inputOffset = input.offset();
-
+    const Extent3D<U64> outputGrid = {BlocksFor(output.size()), 1, 1};
     if (transformLength == 1) {
-        const Extent3D<U64> grid = {
-            output.size() / kThreadsPerBlock + (output.size() % kThreadsPerBlock != 0),
-            1,
-            1,
-        };
-        return this->scheduleKernel(kCopyOneKernelName, handle, grid, {&input, &output},
-                                    &inputOffset, sizeof(inputOffset));
+        plan.dispatch(kCopyOneKernelName, outputGrid, {&input, &output}, input.offset());
+        return;
     }
 
-    Tensor* tmpPtr = (pow2Strategy == Pow2Strategy::FourStep) ? &bufTmp : nullptr;
+    const Tensor* source = useDirectPath ? &input : &bufA;
+    const Tensor* destination = useDirectPath ? &output : &bufB;
+    const auto transform = [&](const bool isForward) {
+        if (pow2Strategy == Pow2Strategy::Global) {
+            const char* kernel = isForward ? kGlobalFwdKernelName : kGlobalInvKernelName;
+            const U32 stages = static_cast<U32>(std::countr_zero(fftLength));
+            const Extent3D<U64> grid = {BlocksFor(batchSize * (fftLength / 2)), 1, 1};
+            for (U32 stage = 0; stage < stages; ++stage) {
+                if (stage > 0) {
+                    plan.barrier();
+                }
+                plan.dispatch(kernel, grid, {source, destination}, GlobalFftScalars{batchSize, stage});
+                std::swap(source, destination);
+            }
+            return;
+        }
+
+        if (pow2Strategy == Pow2Strategy::MixedRadixShared) {
+            plan.dispatch(isForward ? kSharedFwdKernelName : kSharedInvKernelName,
+                          {batchSize, 1, 1},
+                          {source, destination},
+                          source->offset());
+        } else {
+            plan.dispatch(isForward ? kFourStep1FwdKernelName : kFourStep1InvKernelName,
+                          {batchSize * (fourStepN2 / fourStepCpb), 1, 1},
+                          {source, &bufTmp},
+                          source->offset());
+            plan.barrier();
+            plan.dispatch(isForward ? kFourStep2FwdKernelName : kFourStep2InvKernelName,
+                          {batchSize * (fourStepN1 / fourStepRpb), 1, 1},
+                          {&bufTmp, destination});
+        }
+        std::swap(source, destination);
+    };
 
     if (useDirectPath) {
-        return runPow2Fft(handle, &input, inputOffset, &output, tmpPtr, forward);
+        transform(forward);
+        return;
     }
 
-    const U64 scratchElems = batchSize * fftLength;
-    const Extent3D<U64> scratchGrid = {
-        scratchElems / kThreadsPerBlock + (scratchElems % kThreadsPerBlock != 0),
-        1,
-        1,
-    };
-
-    JST_CHECK(this->scheduleKernel(kGatherKernelName, handle, scratchGrid,
-                                   {&input, &bufA, &chirpTensor},
-                                   &inputOffset, sizeof(inputOffset)));
+    const Extent3D<U64> scratchGrid = {BlocksFor(batchSize * fftLength), 1, 1};
+    plan.dispatch(kGatherKernelName, scratchGrid, {&input, source, &chirpTensor}, input.offset());
+    plan.barrier();
 
     if (useBluestein) {
-        JST_CHECK(runPow2Fft(handle, &bufA, 0, &bufB, tmpPtr, true));
-        JST_CHECK(this->scheduleKernel(kBluesteinMulKernelName, handle, scratchGrid,
-                                       {&bufB, &chirpFftTensor, &bufA}));
-        JST_CHECK(runPow2Fft(handle, &bufA, 0, &bufB, tmpPtr, false));
+        transform(true);
+        plan.barrier();
+        plan.dispatch(kBluesteinMulKernelName, scratchGrid, {source, &chirpFftTensor, destination});
+        std::swap(source, destination);
+        plan.barrier();
+        transform(false);
     } else {
-        JST_CHECK(runPow2Fft(handle, &bufA, 0, &bufB, tmpPtr, forward));
+        transform(forward);
     }
 
-    const Extent3D<U64> outGrid = {
-        output.size() / kThreadsPerBlock + (output.size() % kThreadsPerBlock != 0),
-        1,
-        1,
-    };
-    return this->scheduleKernel(kScatterKernelName, handle, outGrid,
-                                {&bufB, &output, &chirpTensor});
+    plan.barrier();
+    plan.dispatch(kScatterKernelName, outputGrid, {source, &output, &chirpTensor});
 }
 
 template<DeviceType D>

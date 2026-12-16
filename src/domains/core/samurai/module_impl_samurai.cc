@@ -14,7 +14,6 @@ namespace {
 
 constexpr const char* kSamuraiKernelName = "samurai_kernel";
 constexpr const char* kReplacementKernelName = "samurai_replacement";
-constexpr const char* kComputeErrorStatus = "Compute error.";
 
 Runtime::Context::Diagnostic KernelDiagnostic(const Jetstream::Samurai::Diagnostic& error, bool running) {
     Runtime::Context::Diagnostic result;
@@ -135,14 +134,13 @@ struct SamuraiImplSamurai : public SamuraiImpl,
                             public SamuraiRuntimeContext<D>,
                             public Scheduler::Context {
  public:
-    using Handle = typename SamuraiRuntimeContext<D>::Handle;
-
     Result create() final;
     Result reconfigure() final;
     Runtime::Context::Diagnostic diagnostic() const final;
 
     Result computeInitialize() override;
-    Result computeSubmit(const Handle& handle) override;
+    void computePlan(Jetstream::Samurai::Plan& plan) const override;
+    void computeCommit() override;
     Result computeDeinitialize() override;
 
  private:
@@ -293,22 +291,20 @@ Result SamuraiImplSamurai<D>::reconfigure() {
 }
 
 template<DeviceType D>
-Result SamuraiImplSamurai<D>::computeSubmit(const Handle& handle) {
+void SamuraiImplSamurai<D>::computePlan(Jetstream::Samurai::Plan& plan) const {
     if (launchGrid.x == 0 || launchGrid.y == 0 || launchGrid.z == 0) {
-        return Result::SUCCESS;
+        return;
     }
 
-    const auto result = this->scheduleKernel(activeKernel, handle, launchGrid, bufferPointers);
-    if (result == Result::ERROR) {
-        kernelSubmitted = false;
-        if (kernelDiagnostic.get().healthy) {
-            kernelDiagnostic.publish({.healthy = false, .status = kComputeErrorStatus, .console = {JST_LOG_LAST_ERROR()}});
-        }
-    } else if (result == Result::SUCCESS && !kernelSubmitted) {
+    plan.dispatch(activeKernel, launchGrid, bufferPointers);
+}
+
+template<DeviceType D>
+void SamuraiImplSamurai<D>::computeCommit() {
+    if (!kernelSubmitted) {
         kernelSubmitted = true;
         publishKernelStatus();
     }
-    return result;
 }
 
 template<DeviceType D>

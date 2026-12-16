@@ -582,7 +582,7 @@ class FrontendCompiler {
                     JST_CHECK(toIRScalar(t.dt, irt));
                     const U32 align = IRTypeAlign(irt);
                     const U32 sz = IRTypeSize(irt);
-                    pushOffset = (pushOffset + align - 1) & ~(align - 1);
+                    pushOffset = AlignScalarOffset(pushOffset, align);
                     ScalarParam sp;
                     sp.name = name;
                     sp.originalDataType = ToDataType(t.dt);
@@ -602,7 +602,7 @@ class FrontendCompiler {
                 }
             }
             ir.totalCudaArgs = cudaArg;
-            ir.pushConstantBytes = (pushOffset + 3u) & ~3u;
+            ir.pushConstantBytes = AlignScalarOffset(pushOffset, sizeof(U32));
         }
 
         scopes.emplace_back();

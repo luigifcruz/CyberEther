@@ -2,6 +2,7 @@
 #define JETSTREAM_RUNTIME_CONTEXT_HH
 
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -11,6 +12,17 @@ namespace Jetstream {
 
 struct JETSTREAM_API Runtime::Context {
  public:
+    struct Plan {
+        struct Step {
+            Plan* plan;
+            U64 index;
+        };
+
+        virtual ~Plan() = default;
+        virtual U64 size() const = 0;
+        virtual U64 prepare(std::span<const Step> steps) = 0;
+    };
+
     struct Diagnostic {
         bool healthy = true;
         std::string status;
@@ -20,6 +32,9 @@ struct JETSTREAM_API Runtime::Context {
     };
 
     virtual ~Context() = default;
+
+    virtual Plan* preparePlan();
+    virtual void computeCommit();
 
     virtual Diagnostic diagnostic() const;
 };

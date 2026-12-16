@@ -4,9 +4,9 @@ description: >-
   Create or change a CyberEther module, the compute unit a block runs. Covers module.hh config,
   the shared module_impl.hh/.cc (validate/define/create/reconfigure, validated* fields, taints),
   one backend file per target (module_impl_native_cpu.cc, module_impl_native_cuda.cc, ...),
-  Samurai ports (module_impl_samurai.cc, device-neutral kernels, constant uploads, no device calls,
-  no synchronization), surface and streaming modules, computeSubmit return codes, registration and
-  meson. Load for any module work.
+  Samurai ports (module_impl_samurai.cc, device-neutral kernels, computePlan, computeCommit,
+  automatic fusion, constant uploads), surface and streaming modules, computeSubmit return codes,
+  registration and meson. Load for any module work.
 ---
 
 # Module
@@ -225,7 +225,7 @@ Each backend derives from the shared impl, its runtime context and `Scheduler::C
 | `NativeCudaRuntimeContext` | `computeSubmit(const cudaStream_t& stream)`, kernels via `createKernel`/`scheduleKernel`/`destroyKernel` |
 | `NativeVulkanRuntimeContext` | `computeSubmit(const VkCommandBuffer& commandBuffer)` |
 | `NativeMetalRuntimeContext` | `computeSubmit(MTL::CommandBuffer* const& commandBuffer)` |
-| `SamuraiRuntimeContext<D>` | derives from `Native<D>RuntimeContext`, so the hook is that runtime's typed one, spelled `computeSubmit(const Handle& handle)`. Kernels via `createKernel`/`scheduleKernel`/`destroyKernel` |
+| `SamuraiRuntimeContext<D>` | `computeInitialize()`, `computePlan(Samurai::Plan& plan) const`, optional `computeCommit()`, `computeDeinitialize()`; `computeSubmit(const Handle& handle)` for imperative work |
 
 ### `module_impl_samurai.cc` (Samurai port)
 
@@ -236,7 +236,19 @@ A Samurai port is one file that serves every GPU backend. It holds:
 
 The runtime compiles it to PTX, SPIR-V, or MSL. **The file knows nothing about the device it runs on.** No CUDA, Vulkan or Metal call ever appears in it.
 
-The port is a class template over the device. `SamuraiRuntimeContext<D>` derives from that device's native context (`NativeCudaRuntimeContext` for CUDA, `NativeVulkanRuntimeContext` for Vulkan, `NativeMetalRuntimeContext` for Metal) and names the device's submit handle as `Handle` (`cudaStream_t`, `VkCommandBuffer`, `MTL::CommandBuffer*`). The runtime only ever casts to its own native context, and the port passes the typed handle through without knowing what it is.
+The port is a class template over the device. `SamuraiRuntimeContext<D>` derives from that device's native context and names its submit handle as `Handle` (`cudaStream_t`, `VkCommandBuffer`, `MTL::CommandBuffer*`). The runtime only ever casts to its own native context.
+
+#### Compute plans
+
+Prefer a **compute plan** when kernel dispatches describe the whole frame. Do not merge kernels by hand to save launches. Give each dispatch its own bindings. Samurai can fuse adjacent dispatches within a plan or across modules while preserving intermediate outputs.
+
+- Build specs in `create()` and create kernels in `computeInitialize()`. In `void computePlan(Samurai::Plan& plan) const`, describe this frame's kernels, grids, bindings and scalars in order. **Planning is side-effect free:** the runtime can inspect several plans before submitting any of them.
+- `plan.dispatch(name, grid, {&input, &output}, scalars)` copies the scalar value or trivially copyable struct. Pass it directly, without `&` or `sizeof`, or omit it when there are no scalars. The plan keeps tensor pointers, so use member tensors whose storage and layouts stay valid through submission.
+- Put `plan.barrier()` between passes when the next pass needs results from other workgroups. It keeps the launches separate without waiting on the host. See `CheckTransform` in `tests/core/samurai/fusion.cc`.
+- Advance local state in `void computeCommit() override`. After successful GPU completion the runtime commits each completed nonempty plan once, including fully fused modules, even if a later module rejected the frame. Failed, skipped, and stalled modules do not commit. In `tests/core/samurai/fusion.cc`, `CheckTransform` checks that `PlannedStage` increments its counter once for two passes.
+- **An empty plan selects `computeSubmit(const Handle& handle)`.** Use it for ordered copies, host effects such as publishing control attributes needed later in the same frame, or work that can return `SKIP`, `YIELD` or `TIMEOUT`. Decide before the first dispatch: a nonempty plan replaces `computeSubmit` even with `JETSTREAM_SAMURAI_FUSION=0`. For a plan-only port the inherited submit hook returns `SUCCESS` without doing work.
+
+Below is `src/domains/core/multiply/module_impl_samurai.cc` with `validate()` omitted. In the same domain, `arithmetic` selects one of two kernels and `samurai` passes a dynamic list of buffer pointers.
 
 ```cpp
 #include <jetstream/module_context.hh>
@@ -244,6 +256,7 @@ The port is a class template over the device. `SamuraiRuntimeContext<D>` derives
 #include <jetstream/runtime_context_samurai.hh>
 #include <jetstream/scheduler_context.hh>
 
+#include <cstdint>
 #include <limits>
 #include <vector>
 
@@ -295,13 +308,10 @@ struct MultiplyImplSamurai : public MultiplyImpl,
                              public SamuraiRuntimeContext<D>,
                              public Scheduler::Context {
  public:
-    using Handle = typename SamuraiRuntimeContext<D>::Handle;
-
     Result validate() final;
     Result create() final;
-
     Result computeInitialize() override;
-    Result computeSubmit(const Handle& handle) override;
+    void computePlan(Samurai::Plan& plan) const override;
     Result computeDeinitialize() override;
 
  private:
@@ -337,10 +347,10 @@ Result MultiplyImplSamurai<D>::computeInitialize() {
 }
 
 template<DeviceType D>
-Result MultiplyImplSamurai<D>::computeSubmit(const Handle& handle) {
+void MultiplyImplSamurai<D>::computePlan(Samurai::Plan& plan) const {
     const U64 elementCount = c.size();
     if (elementCount == 0) {
-        return Result::SUCCESS;
+        return;
     }
 
     const MultiplyScalars scalars{a.offset(), b.offset()};
@@ -349,9 +359,7 @@ Result MultiplyImplSamurai<D>::computeSubmit(const Handle& handle) {
         1,
         1,
     };
-
-    return this->scheduleKernel(kMultiplyKernelName, handle, grid, {&a, &b, &c},
-                                &scalars, sizeof(scalars));
+    plan.dispatch(kMultiplyKernelName, grid, {&a, &b, &c}, scalars);
 }
 
 template<DeviceType D>
@@ -400,7 +408,7 @@ JST_CHECK(offsetsTensor.create(this->device(), DataType::U64, offsetsShape, tabl
 JST_CHECK(offsetsTensor.copyFrom(offsetsCpu));
 ```
 
-Nothing is uploaded from the host inside `computeSubmit`. A value that changes every frame is computed in the kernel from inputs and scalars. For example, `phase_correction` computes its phase inside the kernel from a phase and an increment passed as scalars. It does not upload a phase table.
+Nothing is uploaded from the host during compute. A value that changes every frame is computed in the kernel from inputs and scalars. For example, `phase_correction` computes its phase inside the kernel from a phase and an increment passed as scalars. It does not upload a phase table.
 
 ### Surface modules (views)
 
@@ -524,7 +532,8 @@ The tag uses the type the code registers, not the folder it happens to sit in. W
   - `SUCCESS`: a new frame;
   - `SKIP`: nothing to emit this cycle;
   - `YIELD`/`TIMEOUT`: not ready;
-  - `ERROR`: failure.
+  - `ERROR`: module failure, including host validation and library setup errors;
+  - `DEVICE_ERROR`: GPU submission or execution failed. Propagate `scheduleKernel()` results with `JST_CHECK` or return them directly. Native CUDA modules return `DEVICE_ERROR` when a direct library execution call such as `cufftExecC2C` fails.
 
   Never block on external timing. Sources read on a background thread into a ring buffer.
 - **`reconfigure()`** applies cheap edits in place and returns `SUCCESS`, or returns `Result::RECREATE`. When in doubt, recreate.
@@ -554,16 +563,16 @@ The tag uses the type the code registers, not the folder it happens to sit in. W
   - no `DeviceType` branch.
 
   The one exception is the per-device `#ifdef` around each registration line. If the port needs something device-specific, the `SamuraiRuntimeContext<D>` or the backend must provide it. Add it there, not in the module.
-- **No synchronization.** Never call `cudaStreamSynchronize`, a blocking `cudaMemcpy`, `vkQueueWaitIdle` or a fence wait. The runtime is the only place that waits.
-- **Constant tables are the only upload.** Build them once in `create()` with `Shared` + `copyFrom`. There are no host copies in `computeSubmit`, no `cudaMemcpy*`, no `detail::CopyTensorToDevice`, and no hand-mapped pointer. Per-frame values come from scalars and are computed in the kernel.
+- **No host waits.** Never call `cudaStreamSynchronize`, a blocking `cudaMemcpy`, `vkQueueWaitIdle` or a fence wait. The runtime is the only place that waits.
+- **Constant tables are the only upload.** Build them once in `create()` with `Shared` + `copyFrom`. There are no host copies during compute, no `cudaMemcpy*`, no `detail::CopyTensorToDevice`, and no hand-mapped pointer. Per-frame values come from scalars and are computed in the kernel.
 - **Kernel source is one raw string constant.** It is wrapped in `R"samurai( ... )samurai"`, and everything that varies goes in `(spec ...)`. Do not build source with string concatenation, `fmt`, or a `Build...Source()` function.
 
   **The one exception** is `BuildMixedRadixSharedFftSource()` in `fft`. It generates a fully unrolled shared-memory FFT for each length. A spec-driven version produced bit-identical output but 0–15% more SASS: locals are zero-initialized, and a guard has to wrap each unrolled iteration. Leave this generator as it is, do not copy it into a new port, and do not add a second exception without asking the user.
 - **Kernel names follow the table.** The `(kernel name ...)` in the source matches the `k<Name>KernelName` constant.
-- **Inputs are read one way:** through the member tensors the shared impl captured in `create()` (`input`, `a`, `b`), like the CUDA siblings. Do not re-fetch `inputs().at(...)` in `computeSubmit`.
+- **Inputs are read one way:** through the member tensors the shared impl captured in `create()` (`input`, `a`, `b`), like the CUDA siblings. Do not re-fetch `inputs().at(...)` during compute.
 - **`validate() final`** calls the shared `validate()` first, then checks dtypes, grid limits and scalar widths, like `module_impl_native_cuda.cc`. Grid limits come from `this->maxGridSize()`, never a hard-coded constant.
 - **Specs are built in `create()`.** The kernel is created in `computeInitialize()` and destroyed in `computeDeinitialize()` behind `kernelCreated`.
-- **The handle is passed through.** `computeSubmit(const Handle& handle)` hands `handle` to `scheduleKernel` untouched.
+- **Only imperative work takes a handle.** Declare `using Handle = typename SamuraiRuntimeContext<D>::Handle;` in the port only when overriding `computeSubmit`. Pass `handle` through to `this->scheduleKernel` untouched. Samurai never fuses imperative launches. See [Compute plans](#compute-plans) for the planned path.
 - **Template bases need `this->`.** Members of `SamuraiRuntimeContext<D>` are reached as `this->createKernel`, `this->scheduleKernel`, `this->device()`.
 - **Comments** are allowed in the kernel source when the math needs them. The C++ around it follows the `conventions` skill.
 - **Size.** A port that needs many kernels may grow long. Keep its helpers in its anonymous namespace.
@@ -595,7 +604,7 @@ The tag uses the type the code registers, not the folder it happens to sit in. W
 | No blank line before the final return (79 of 110 functions in Samurai ports) | Blank line |
 | Samurai ports gated in meson on "CUDA or Vulkan" | `JETSTREAM_SAMURAI_AVAILABLE` |
 | Samurai ports named `module_impl_native_samurai.cc` and `XImplNativeSamurai`, putting a provider in the device slot | `module_impl_samurai.cc`, `XImplSamurai<D>` |
-| `SamuraiRuntimeContext::computeSubmit(void* submitContext)` | `SamuraiRuntimeContext<D>` with the device's typed `Handle` |
+| `SamuraiRuntimeContext::computeSubmit(void* submitContext)` | `computePlan` for dispatches; the device's typed `Handle` for imperative work |
 | Samurai: `rational_resampler`, `phase_correction`, `rrc_filter` called `cudaMemcpy`/`cudaMemcpyAsync` | Constant tables in `create()`; per-frame values computed in the kernel from scalars |
 | Samurai: `fft` called `vkGetPhysicalDeviceProperties` | A query on `SamuraiRuntimeContext<D>`, backed by the backend's cached properties |
 | Samurai: uploads done three ways (`cudaMemcpy`, `detail::CopyTensorToDevice`, `Shared` + `copyFrom`) | `Shared` + `copyFrom` in `create()` only |
@@ -616,7 +625,8 @@ The tag uses the type the code registers, not the folder it happens to sit in. W
 - [ ] No `DeviceType`, fixed-device allocation, device header or dtype check in shared code.
 - [ ] One backend file per target, named `<Config>ImplNative<Device>`, with `validate() final` calling the shared one first.
 - [ ] Samurai port: `module_impl_samurai.cc`, `<Config>ImplSamurai<D>` over `SamuraiRuntimeContext<D>`, gated on `JETSTREAM_SAMURAI_AVAILABLE`.
-- [ ] Samurai port: no device API or synchronization, constant tables only, one raw source plus specs per kernel, inputs from members, the typed handle passed through.
+- [ ] Samurai port: no device API or host waits, constant tables only, one raw source plus specs per kernel, inputs from members.
+- [ ] Samurai compute: side-effect-free `computePlan`, `plan.barrier()` between grid-dependent passes, local state advanced in `computeCommit`. Imperative frames leave the plan empty and pass the typed handle through.
 - [ ] Tags match the type and the file.
 - [ ] Registration and meson lines match the siblings.
 - [ ] `module_tests.cc` exists and loops over every implementation, with the provider in the section name (see the `testing` skill).

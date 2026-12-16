@@ -17,31 +17,33 @@ namespace Jetstream {
 //
 
 enum class Result : uint16_t {
-    SUCCESS     = 0,
-    ERROR       = 1,
-    WARNING     = 2,
-    FATAL       = 3,
-    SKIP        = 4,
-    YIELD       = 5,
-    RELOAD      = 6,
-    RECREATE    = 7,
-    TIMEOUT     = 8,
-    INCOMPLETE  = 9,
+    SUCCESS      = 0,
+    ERROR        = 1,
+    WARNING      = 2,
+    FATAL        = 3,
+    SKIP         = 4,
+    YIELD        = 5,
+    RELOAD       = 6,
+    RECREATE     = 7,
+    TIMEOUT      = 8,
+    INCOMPLETE   = 9,
+    DEVICE_ERROR = 10,
 };
 
 inline std::ostream& operator<<(std::ostream& os, const Result& result) {
     switch (result) {
-        case Result::SUCCESS:    return os << "SUCCESS";
-        case Result::ERROR:      return os << "ERROR";
-        case Result::WARNING:    return os << "WARNING";
-        case Result::FATAL:      return os << "FATAL";
-        case Result::SKIP:       return os << "SKIP";
-        case Result::YIELD:      return os << "YIELD";
-        case Result::RELOAD:     return os << "RELOAD";
-        case Result::RECREATE:   return os << "RECREATE";
-        case Result::TIMEOUT:    return os << "TIMEOUT";
-        case Result::INCOMPLETE: return os << "INCOMPLETE";
-        default:                 return os << "UNKNOWN";
+        case Result::SUCCESS:      return os << "SUCCESS";
+        case Result::ERROR:        return os << "ERROR";
+        case Result::WARNING:      return os << "WARNING";
+        case Result::FATAL:        return os << "FATAL";
+        case Result::SKIP:         return os << "SKIP";
+        case Result::YIELD:        return os << "YIELD";
+        case Result::RELOAD:       return os << "RELOAD";
+        case Result::RECREATE:     return os << "RECREATE";
+        case Result::TIMEOUT:      return os << "TIMEOUT";
+        case Result::INCOMPLETE:   return os << "INCOMPLETE";
+        case Result::DEVICE_ERROR: return os << "DEVICE_ERROR";
+        default:                   return os << "UNKNOWN";
     }
 }
 

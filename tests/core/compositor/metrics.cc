@@ -65,6 +65,32 @@ struct CopyProbe {
 
 }  // namespace
 
+TEST_CASE("Shared GPU timings contribute once to the block total", "[core][compositor][metrics]") {
+    DefaultCompositorState state;
+    DefaultCompositorCallbacks callbacks;
+    const PresenterContext context{state, callbacks};
+    FlowgraphNodePresenter presenter(context);
+    Flowgraph::View::BlockData data;
+    const Parser::Map format{{"type", "timing"}, {"visibility", "internal"}};
+    Module::Timing timing;
+    timing.cycles = 2;
+    timing.fusedCycles = 2;
+    timing.computeTime = 3.0;
+    timing.fusionPartner = "second";
+    data.metrics.push_back({.name = "first", .format = format, .value = timing});
+    timing.includedCycles = 2;
+    timing.computeTime = 0.0;
+    timing.fusionPartner = "first";
+    data.metrics.push_back({.name = "second", .format = format, .value = timing});
+
+    FlowgraphNode::BlockData block;
+    presenter.buildTiming(block, data);
+    REQUIRE(block.timing.size() == 3);
+    CHECK(block.timing[0].ends_with("1.50 ms (fused with second)"));
+    CHECK(block.timing[1].ends_with("included in first"));
+    CHECK(block.timing[2] == "= 1.50 ms (2)");
+}
+
 TEST_CASE("Block metrics use a sixty-hertz refresh interval", "[core][compositor][metrics]") {
     const auto period = std::chrono::duration<I64, std::ratio<1, 60>>{1};
     CHECK(MetricActions::RefreshInterval >= period);

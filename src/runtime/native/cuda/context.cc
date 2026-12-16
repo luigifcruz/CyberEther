@@ -201,11 +201,19 @@ Result NativeCudaRuntimeContext::scheduleKernel(const std::string& name,
 
     auto& kernel = pimpl->kernels[name];
 
-    JST_CUDA_CHECK(cuLaunchKernel(kernel.function,
-                                  grid.x, grid.y, grid.z,
-                                  block.x, block.y, block.z,
-                                  0, stream, arguments, 0), [&]{
-        JST_ERROR("[CUDA] Can't launch kernel: {}", err);
+    const auto result = cuLaunchKernel(kernel.function,
+                                       grid.x,
+                                       grid.y,
+                                       grid.z,
+                                       block.x,
+                                       block.y,
+                                       block.z,
+                                       0,
+                                       stream,
+                                       arguments,
+                                       nullptr);
+    JST_CUDA_CHECK_RESULT(result, Result::DEVICE_ERROR, [&]{
+        JST_ERROR("[RUNTIME_CONTEXT_NATIVE_CUDA] Can't launch kernel '{}': {}.", name, err);
     });
 
     return Result::SUCCESS;
@@ -234,6 +242,10 @@ Result NativeCudaRuntimeContext::computeInitialize() {
 
 Result NativeCudaRuntimeContext::computeSubmit(const cudaStream_t&) {
     return Result::SUCCESS;
+}
+
+Result NativeCudaRuntimeContext::submitPlan(const cudaStream_t&) {
+    return Result::ERROR;
 }
 
 Result NativeCudaRuntimeContext::computeDeinitialize() {
