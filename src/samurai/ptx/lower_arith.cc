@@ -212,6 +212,12 @@ bool LowerArith(Context& ctx, const Analysis& analysis, const Inst& in) {
         }
 
         case OpCode::Select:
+            if (in.type == IRType::Bool) {
+                out << "    mov.pred " << ctx.reg(in.id) << ", " << ctx.reg(in.args[2]) << ";\n"
+                    << "    @" << ctx.reg(in.args[0]) << " mov.pred " << ctx.reg(in.id)
+                    << ", " << ctx.reg(in.args[1]) << ";\n";
+                return true;
+            }
             out << "    selp" << Context::BitSuffix(in.type) << " " << ctx.reg(in.id)
                 << ", " << analysis.immOrReg(ctx, in.args[1])
                 << ", " << analysis.immOrReg(ctx, in.args[2])
