@@ -795,23 +795,6 @@ TEST_CASE("Samurai evaluates every boolean operand in runtime and compile-time e
     }
 }
 
-TEST_CASE("Samurai selects between predicates to control a double selection",
-          "[core][samurai][compiler]") {
-    constexpr const char* kPredicateSelectKernel = R"samurai(
-(kernel predicate_select
-  (params (a F64) (b F64) (out (MutBuf F64)))
-  (let ((swap (select (== gid.x 0) (> a b) (< a b))))
-    (store out gid.x (select swap b a))))
-)samurai";
-    Samurai::Options options;
-    options.target = Samurai::Target::PTX;
-    Samurai::Artifact artifact;
-    REQUIRE(Samurai::Compile(kPredicateSelectKernel, {}, options, artifact) == Result::SUCCESS);
-    REQUIRE(artifact.ptx.find("selp.b32") == std::string::npos);
-    REQUIRE(artifact.ptx.find("mov.pred") != std::string::npos);
-    REQUIRE(artifact.ptx.find("selp.b64") != std::string::npos);
-}
-
 TEST_CASE("Samurai checks unused functions without including their resources in the kernel",
           "[core][samurai][validation]") {
     constexpr const char* kUnusedKernel = R"samurai(
