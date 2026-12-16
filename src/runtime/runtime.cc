@@ -132,7 +132,31 @@ Result Runtime::compute(const std::vector<std::string>& modules,
     }
 
     impl->computeRunning.store(true, std::memory_order_release);
-    Result result = impl->compute(modules, skippedModules, stalledModules, failedModules);
+
+    // Commit each GPU segment before planning a repeated module.
+
+    Result result = Result::SUCCESS;
+    auto first = modules.begin();
+    if (impl->device != DeviceType::CPU) {
+        for (auto it = first; it != modules.end(); ++it) {
+            if (std::find(first, it, *it) == it) {
+                continue;
+            }
+
+            result = impl->compute({first, it}, skippedModules, stalledModules, failedModules);
+            if (result != Result::SUCCESS) {
+                break;
+            }
+            first = it;
+        }
+    }
+
+    if (result == Result::SUCCESS) {
+        result = first == modules.begin()
+                     ? impl->compute(modules, skippedModules, stalledModules, failedModules)
+                     : impl->compute({first, modules.end()}, skippedModules, stalledModules, failedModules);
+    }
+
     impl->computeRunning.store(false, std::memory_order_release);
 
     if (result == Result::SUCCESS) {
@@ -154,8 +178,7 @@ Runtime::Impl::Execution Runtime::Impl::Sequence::next(U64& index) {
             const auto& name = names[i];
             const auto it = modules.find(name);
             if (it == modules.end() || skipped.contains(name) || stalled.contains(name) ||
-                hasSkippedInputs(it->second, skipped, stalled) ||
-                std::find(names.begin() + index, names.begin() + i, name) != names.begin() + i) {
+                hasSkippedInputs(it->second, skipped, stalled)) {
                 break;
             }
             auto* plan = it->second->context()->runtime()->preparePlan();
