@@ -2,14 +2,63 @@
 #include <jetstream/backend/base.hh>
 #include <jetstream/backend/devices/cuda/helpers.hh>
 
+#include <atomic>
+#include <utility>
+
+#include "context.hh"
 #include "runtime/helpers.hh"
 
 namespace Jetstream {
 
+namespace {
+
+std::atomic<U64> loadedModules = 0;
+
+}  // namespace
+
+U64 detail::LoadedCudaModuleCount() {
+    return loadedModules.load(std::memory_order_relaxed);
+}
+
 struct NativeCudaRuntimeContext::Impl {
     struct KernelState {
-        CUfunction function;
-        CUmodule module;
+        CUfunction function = nullptr;
+        CUmodule module = nullptr;
+        CUcontext context = nullptr;
+
+        KernelState() = default;
+        KernelState(KernelState&& other) noexcept
+            : function(other.function), module(std::exchange(other.module, nullptr)), context(other.context) {}
+
+        ~KernelState() {
+            unload();
+        }
+
+        Result unload() {
+            if (!module) {
+                return Result::SUCCESS;
+            }
+            JST_CUDA_CHECK(cuCtxPushCurrent(context), [&]{
+                JST_ERROR("[RUNTIME_CONTEXT_NATIVE_CUDA] Can't activate module context: {}.", err);
+            });
+            const auto result = cuModuleUnload(std::exchange(module, nullptr));
+            if (result == CUDA_SUCCESS) {
+                loadedModules.fetch_sub(1, std::memory_order_relaxed);
+            }
+            CUcontext popped = nullptr;
+            JST_CUDA_CHECK(cuCtxPopCurrent(&popped), [&]{
+                JST_ERROR("[RUNTIME_CONTEXT_NATIVE_CUDA] Can't pop module context: {}.", err);
+            });
+            if (popped != context) {
+                JST_ERROR("[RUNTIME_CONTEXT_NATIVE_CUDA] Unexpected module context on pop.");
+                return Result::ERROR;
+            }
+            JST_CUDA_CHECK(result, [&]{
+                JST_ERROR("[RUNTIME_CONTEXT_NATIVE_CUDA] Can't unload module: {}.", err);
+            });
+
+            return Result::SUCCESS;
+        }
     };
 
     std::unordered_map<std::string, KernelState> kernels;
@@ -19,9 +68,7 @@ NativeCudaRuntimeContext::NativeCudaRuntimeContext() {
     pimpl = std::make_unique<Impl>();
 }
 
-NativeCudaRuntimeContext::~NativeCudaRuntimeContext() {
-    pimpl.reset();
-}
+NativeCudaRuntimeContext::~NativeCudaRuntimeContext() = default;
 
 Result NativeCudaRuntimeContext::createKernel(const std::string& name,
                                               const std::string& source,
@@ -31,8 +78,6 @@ Result NativeCudaRuntimeContext::createKernel(const std::string& name,
         JST_ERROR("[RUNTIME_CONTEXT_NATIVE_CUDA] Kernel name '{}' already exists.", name);
         return Result::ERROR;
     }
-
-    Impl::KernelState kernel;
 
     std::string expandedSource = source;
     if (!pieces.empty()) {
@@ -84,7 +129,7 @@ Result NativeCudaRuntimeContext::createKernel(const std::string& name,
         JST_ERROR("[RUNTIME_CONTEXT_NATIVE_CUDA] Can't get PTX size: {}", err);
     });
 
-    std::vector<char> ptx(ptxSize);
+    std::string ptx(ptxSize, '\0');
     JST_NVRTC_CHECK(nvrtcGetPTX(program, ptx.data()), [&]{
         JST_ERROR("[RUNTIME_CONTEXT_NATIVE_CUDA] Can't get PTX: {}", err);
     });
@@ -95,22 +140,12 @@ Result NativeCudaRuntimeContext::createKernel(const std::string& name,
 
     // Get lowered name.
 
-    const char* loweredName;
+    const char* loweredName = nullptr;
     JST_NVRTC_CHECK(nvrtcGetLoweredName(program, name.c_str(), &loweredName), [&]{
         JST_ERROR("[RUNTIME_CONTEXT_NATIVE_CUDA] Can't get lowered name: {}", err);
     });
 
-    // Create module.
-
-    JST_CUDA_CHECK(cuModuleLoadData(&kernel.module, ptx.data()), [&]{
-        JST_ERROR("[RUNTIME_CONTEXT_NATIVE_CUDA] Can't load module: {}", err);
-    });
-
-    // Get function.
-
-    JST_CUDA_CHECK(cuModuleGetFunction(&kernel.function, kernel.module, loweredName), [&]{
-        JST_ERROR("[RUNTIME_CONTEXT_NATIVE_CUDA] Can't get function: {}", err);
-    });
+    const std::string kernelName = loweredName ? loweredName : "";
 
     // Destroy program.
 
@@ -118,11 +153,12 @@ Result NativeCudaRuntimeContext::createKernel(const std::string& name,
         JST_ERROR("[RUNTIME_CONTEXT_NATIVE_CUDA] Can't destroy program: {}", err);
     });
 
-    // Store kernel.
+    if (kernelName.empty()) {
+        JST_ERROR("[RUNTIME_CONTEXT_NATIVE_CUDA] Missing lowered name for '{}'.", name);
+        return Result::ERROR;
+    }
 
-    pimpl->kernels[name] = kernel;
-
-    return Result::SUCCESS;
+    return createKernelFromPtx(name, ptx, kernelName);
 }
 
 Result NativeCudaRuntimeContext::createKernelFromPtx(const std::string& name,
@@ -137,22 +173,37 @@ Result NativeCudaRuntimeContext::createKernelFromPtx(const std::string& name,
 
     // Create module.
 
-    JST_CUDA_CHECK(cuModuleLoadData(&kernel.module, ptx.data()), [&]{
-        JST_ERROR("[RUNTIME_CONTEXT_NATIVE_CUDA] Can't load module: {}", err);
+    JST_CUDA_CHECK(cuCtxGetCurrent(&kernel.context), [&]{
+        JST_ERROR("[RUNTIME_CONTEXT_NATIVE_CUDA] Can't query module context: {}.", err);
     });
+    if (!kernel.context) {
+        JST_ERROR("[RUNTIME_CONTEXT_NATIVE_CUDA] No current context for '{}'.", name);
+        return Result::ERROR;
+    }
+    CUmodule module = nullptr;
+    JST_CUDA_CHECK(cuModuleLoadData(&module, ptx.data()), [&]{
+        JST_ERROR("[RUNTIME_CONTEXT_NATIVE_CUDA] Can't load module: {}.", err);
+    });
+    if (!module) {
+        JST_ERROR("[RUNTIME_CONTEXT_NATIVE_CUDA] Missing module for '{}'.", name);
+        return Result::ERROR;
+    }
+    kernel.module = module;
+    loadedModules.fetch_add(1, std::memory_order_relaxed);
 
     // Get function.
 
-    JST_CUDA_CHECK(cuModuleGetFunction(&kernel.function, kernel.module, kernelName.c_str()), [&]{
-        if (cuModuleUnload(kernel.module) != CUDA_SUCCESS) {
-            JST_WARN("[RUNTIME_CONTEXT_NATIVE_CUDA] Failed to unload module for '{}'.", name);
-        }
-        JST_ERROR("[RUNTIME_CONTEXT_NATIVE_CUDA] Can't get function: {}", err);
+    JST_CUDA_CHECK(cuModuleGetFunction(&kernel.function, module, kernelName.c_str()), [&]{
+        JST_ERROR("[RUNTIME_CONTEXT_NATIVE_CUDA] Can't get function: {}.", err);
     });
+    if (!kernel.function) {
+        JST_ERROR("[RUNTIME_CONTEXT_NATIVE_CUDA] Missing function for '{}'.", name);
+        return Result::ERROR;
+    }
 
     // Store kernel.
 
-    pimpl->kernels[name] = kernel;
+    pimpl->kernels.emplace(name, std::move(kernel));
 
     return Result::SUCCESS;
 }
@@ -199,7 +250,11 @@ Result NativeCudaRuntimeContext::scheduleKernel(const std::string& name,
         return Result::ERROR;
     }
 
-    auto& kernel = pimpl->kernels[name];
+    const auto& kernel = pimpl->kernels.at(name);
+    if (!kernel.module) {
+        JST_ERROR("[RUNTIME_CONTEXT_NATIVE_CUDA] Kernel '{}' is pending removal.", name);
+        return Result::ERROR;
+    }
 
     const auto result = cuLaunchKernel(kernel.function,
                                        grid.x,
@@ -225,12 +280,7 @@ Result NativeCudaRuntimeContext::destroyKernel(const std::string& name) {
         return Result::ERROR;
     }
 
-    auto& kernel = pimpl->kernels[name];
-
-    JST_CUDA_CHECK(cuModuleUnload(kernel.module), [&]{
-        JST_ERROR("[RUNTIME_CONTEXT_NATIVE_CUDA] Can't unload module: {}", err);
-    });
-
+    JST_CHECK(pimpl->kernels.at(name).unload());
     pimpl->kernels.erase(name);
 
     return Result::SUCCESS;
