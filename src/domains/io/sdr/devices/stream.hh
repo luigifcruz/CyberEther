@@ -29,6 +29,9 @@ class JETSTREAM_API Stream {
         std::string driverArguments;
         std::vector<std::string> channelAntennas;
         F64 bandwidth = 0.0;
+        // Tune the LO this far from the frequency and let the radio's DSP shift
+        // the band back, moving its DC offset and LO leakage off center.
+        F64 loOffset = 0.0;
         DataType format = DataType::CF32;
     };
 

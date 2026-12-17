@@ -99,6 +99,8 @@ struct JETSTREAM_API Device {
         U64 receiveChannels = 1;
         bool automaticGain = false;
         bool biasTee = false;
+        // The driver can tune with an LO offset (Stream::Settings::loOffset).
+        bool loOffset = false;
         std::string gainUnit = "dB";
         F64 fullScale = 0.0;
         F64 sweepSampleRate = 0.0;
