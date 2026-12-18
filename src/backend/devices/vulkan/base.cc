@@ -577,14 +577,16 @@ Vulkan::Vulkan(const Config& _config) : config(_config), cache({}) {
         vkGetPhysicalDeviceFeatures(physicalDevice, &supportedDeviceFeatures);
 
         cache.supportsMultiDrawIndirect = supportedDeviceFeatures.multiDrawIndirect;
+        cache.supportsShaderInt64 = supportedDeviceFeatures.shaderInt64;
+        cache.supportsShaderFloat64 = supportedDeviceFeatures.shaderFloat64;
         if (!cache.supportsMultiDrawIndirect) {
             JST_WARN("[VULKAN] VkPhysicalDeviceFeatures.multiDrawIndirect not supported. Falling back to single indirect draws.");
         }
 
         VkPhysicalDeviceFeatures deviceFeatures = {};
         deviceFeatures.multiDrawIndirect = cache.supportsMultiDrawIndirect;
-        deviceFeatures.shaderInt64 = supportedDeviceFeatures.shaderInt64;
-        deviceFeatures.shaderFloat64 = supportedDeviceFeatures.shaderFloat64;
+        deviceFeatures.shaderInt64 = cache.supportsShaderInt64;
+        deviceFeatures.shaderFloat64 = cache.supportsShaderFloat64;
         deviceFeatures.shaderInt16 = supportedDeviceFeatures.shaderInt16;
 
         VkDeviceCreateInfo createInfo{};
@@ -849,6 +851,14 @@ bool Vulkan::hasUnifiedMemory() const {
 
 bool Vulkan::supportsMultiDrawIndirect() const {
     return cache.supportsMultiDrawIndirect;
+}
+
+bool Vulkan::supportsShaderInt64() const {
+    return cache.supportsShaderInt64;
+}
+
+bool Vulkan::supportsShaderFloat64() const {
+    return cache.supportsShaderFloat64;
 }
 
 bool Vulkan::supportsPresentWait() const {

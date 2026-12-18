@@ -26,9 +26,8 @@ struct FftImplNativeCpu : public FftImpl,
     Result computeSubmit() override;
 
  private:
-    Result kernelC2C();
-    Result kernelR2C();
-    Result kernelR2R();
+    template<typename T>
+    Result kernelTyped();
 
     std::function<Result()> kernel;
 
@@ -51,7 +50,9 @@ Result FftImplNativeCpu::validate() {
     }
 
     if (inputTensor.dtype() != DataType::F32 &&
-        inputTensor.dtype() != DataType::CF32) {
+        inputTensor.dtype() != DataType::CF32 &&
+        inputTensor.dtype() != DataType::F64 &&
+        inputTensor.dtype() != DataType::CF64) {
         JST_ERROR("[MODULE_FFT_NATIVE_CPU] Unsupported input data type: {}.",
                   inputTensor.dtype());
         return Result::ERROR;
@@ -111,12 +112,10 @@ Result FftImplNativeCpu::create() {
 
     // Register compute kernel.
 
-    if (input.dtype() == DataType::CF32 && output.dtype() == DataType::CF32) {
-        kernel = [this]() { return kernelC2C(); };
-    } else if (input.dtype() == DataType::F32 && output.dtype() == DataType::CF32) {
-        kernel = [this]() { return kernelR2C(); };
+    if (input.dtype() == DataType::F64 || input.dtype() == DataType::CF64) {
+        kernel = [this]() { return kernelTyped<F64>(); };
     } else {
-        kernel = [this]() { return kernelR2R(); };
+        kernel = [this]() { return kernelTyped<F32>(); };
     }
 
     return Result::SUCCESS;
@@ -126,42 +125,39 @@ Result FftImplNativeCpu::computeSubmit() {
     return kernel();
 }
 
-Result FftImplNativeCpu::kernelC2C() {
-    pocketfft::c2c(shape,
-                   inputStride,
-                   outputStride,
-                   axes,
-                   forward,
-                   input.data<CF32>(),
-                   output.data<CF32>(),
-                   1.0f);
+template<typename T>
+Result FftImplNativeCpu::kernelTyped() {
+    using Complex = typename NumericTypeInfo<T>::surtype;
 
-    return Result::SUCCESS;
-}
-
-Result FftImplNativeCpu::kernelR2C() {
-    pocketfft::r2c(shape,
-                   inputStride,
-                   outputStride,
-                   axes,
-                   forward,
-                   input.data<F32>(),
-                   output.data<CF32>(),
-                   1.0f);
-
-    return Result::SUCCESS;
-}
-
-Result FftImplNativeCpu::kernelR2R() {
-    pocketfft::r2r_fftpack(shape,
-                           inputStride,
-                           outputStride,
-                           axes,
-                           forward,
-                           forward,
-                           input.data<F32>(),
-                           output.data<F32>(),
-                           1.0f);
+    if (IsDataTypeComplex(input.dtype())) {
+        pocketfft::c2c(shape,
+                       inputStride,
+                       outputStride,
+                       axes,
+                       forward,
+                       input.data<Complex>(),
+                       output.data<Complex>(),
+                       T{1});
+    } else if (IsDataTypeComplex(output.dtype())) {
+        pocketfft::r2c(shape,
+                       inputStride,
+                       outputStride,
+                       axes,
+                       forward,
+                       input.data<T>(),
+                       output.data<Complex>(),
+                       T{1});
+    } else {
+        pocketfft::r2r_fftpack(shape,
+                               inputStride,
+                               outputStride,
+                               axes,
+                               forward,
+                               forward,
+                               input.data<T>(),
+                               output.data<T>(),
+                               T{1});
+    }
 
     return Result::SUCCESS;
 }

@@ -11,7 +11,6 @@
 #include <complex>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <limits>
 #include <numbers>
 #include <string>
@@ -447,14 +446,14 @@ constexpr const char* kFourStepPass2Radix4KernelSource = R"samurai(
               (store dst (+ outBase (- M 1u64)) v.re))))))))
 )samurai";
 
-// Global-memory Stockham radix-2 fallback for power-of-2 M > 4,194,304.
 constexpr const char* kGlobalFftStageKernelSource = R"samurai(
 (kernel fft_radix2_global
   (workgroup 256 1 1)
-  (spec (M U64) (HALF U64) (SIGN F64))
+  (spec (M U64) (HALF U64) (SIGN F64) (T Type) (TABLE Bool) (INVERSE Bool))
   (params
-    (src       (Buf CF32))
-    (dst       (MutBuf CF32))
+    (src       (Buf T))
+    (dst       (MutBuf T))
+    (twiddles  (Buf T))
     (batchSize U64)
     (stage     U32))
   (let ((idx gid.x)
@@ -467,28 +466,36 @@ constexpr const char* kGlobalFftStageKernelSource = R"samurai(
             (j     (>> tid (cast U64 stage)))
             (dst0  (+ (<< j (+ (cast U64 stage) 1u64)) k))
             (dst1  (+ dst0 m))
-            (angle (/ (* (cast F32 SIGN) 3.141592653589793f (cast F32 k))
-                      (cast F32 m)))
-            (w     (cf32 (cos angle) (sin angle)))
+            (w     (cast T 0u64))
             (base  (* batch M))
             (a     (load src (+ base tid)))
-            (b     (* (load src (+ base tid HALF)) w)))
-        (store dst (+ base dst0) (+ a b))
-        (store dst (+ base dst1) (- a b))))))
+            (v     (load src (+ base tid HALF))))
+        (when-const TABLE
+          (let ((index (* k (>> HALF (cast U64 stage)))))
+            (when-const (== INVERSE 0)
+              (set! w (load twiddles index)))
+            (when-const INVERSE
+              (set! w (load twiddles (& (- M index) (- M 1u64)))))))
+        (when-const (== TABLE 0)
+          (let ((angle (/ (* (cast F32 SIGN) 3.141592653589793f (cast F32 k))
+                          (cast F32 m))))
+            (set! w (cf32 (cos angle) (sin angle)))))
+        (let ((b (* v w)))
+          (store dst (+ base dst0) (+ a b))
+          (store dst (+ base dst1) (- a b)))))))
 )samurai";
 
 // Gather + optional FFTPACK unpack + optional Bluestein chirp multiply & zero-pad.
-// MODE: 0 = CF32 C2C, 1 = F32 real-to-complex (R2C / R2R fwd), 2 = F32 FFTPACK unpack (R2R inv).
 constexpr const char* kGatherKernelSource = R"samurai(
 (kernel fft_gather
   (workgroup 256 1 1)
-  (spec (IN_T Type) (N U64) (M U64) (BATCH U64) (RANK U64) (AXIS U64)
-        (MODE U64) (USE_BLUESTEIN Bool)
+  (spec (IN_T Type) (T Type) (N U64) (M U64) (BATCH U64) (RANK U64) (AXIS U64)
+        (FIRST_BATCH_AXIS U64) (MODE U64) (USE_BLUESTEIN Bool) (DOUBLE_PRECISION Bool)
         (SHAPE (Array U64)) (STRIDE (Array U64)))
   (params
     (input       (Buf IN_T))
-    (dst         (MutBuf CF32))
-    (chirp       (Buf CF32))
+    (dst         (MutBuf T))
+    (chirp       (Buf T))
     (inputOffset U64))
   (let ((idx gid.x)
         (total (* BATCH M)))
@@ -496,38 +503,37 @@ constexpr const char* kGatherKernelSource = R"samurai(
       (let ((batch (/ idx M))
             (k     (% idx M)))
         (if (>= k N)
-          (store dst idx (cf32 0.0f 0.0f))
+          (store dst idx (cast T 0u64))
           (let ((rem batch)
                 (baseOff 0u64))
-            (unroll (ax (- RANK 1) -1 -1)
+            (unroll (ax (- RANK 1) FIRST_BATCH_AXIS -1)
               (when-const (!= ax AXIS)
                 (let ((dim (at SHAPE ax))
                       (coord (% rem dim)))
                   (set! rem (/ rem dim))
                   (+= baseOff (* coord (at STRIDE ax))))))
+            (when-const (> RANK 1)
+              (+= baseOff (* rem (at STRIDE FIRST_BATCH_AXIS))))
             (let ((axStride (at STRIDE AXIS))
                   (inBase (+ inputOffset baseOff))
-                  (val (cf32 0.0f 0.0f)))
-              (when-const (== MODE 0)
-                (set! val (load input (+ inBase (* k axStride)))))
-              (when-const (== MODE 1)
-                (set! val (cf32 (load input (+ inBase (* k axStride))) 0.0f)))
+                  (val (cast T 0u64)))
+              (when-const (!= MODE 2)
+                (set! val (cast T (load input (+ inBase (* k axStride))))))
               (when-const (== MODE 2)
                 (let ((twoK (* k 2u64)))
                   (if (== k 0u64)
-                    (set! val (cf32 (load input inBase) 0.0f))
+                    (set! val (cast T (load input inBase)))
                     (if (== twoK N)
-                      (set! val (cf32 (load input (+ inBase (* (- N 1u64) axStride))) 0.0f))
-                      (if (< twoK N)
-                        (let ((rIdx (- twoK 1u64))
-                              (iIdx twoK))
-                          (set! val (cf32 (load input (+ inBase (* rIdx axStride)))
-                                          (load input (+ inBase (* iIdx axStride))))))
-                        (let ((m (- N k))
-                              (rIdx (- (* m 2u64) 1u64))
-                              (iIdx (* m 2u64)))
-                          (set! val (cf32 (load input (+ inBase (* rIdx axStride)))
-                                          (- 0.0f (load input (+ inBase (* iIdx axStride))))))))))))
+                      (set! val (cast T (load input (+ inBase (* (- N 1u64) axStride)))))
+                      (let ((iIdx (select (< twoK N) twoK (* (- N k) 2u64)))
+                            (rIdx (- iIdx 1u64))
+                            (re (load input (+ inBase (* rIdx axStride))))
+                            (im (load input (+ inBase (* iIdx axStride))))
+                            (signedIm (select (< twoK N) im (- im))))
+                        (when-const DOUBLE_PRECISION
+                          (set! val (cf64 re signedIm)))
+                        (when-const (== DOUBLE_PRECISION 0)
+                          (set! val (cf32 re signedIm))))))))
               (when-const (== USE_BLUESTEIN 1)
                 (set! val (* val (load chirp k))))
               (store dst idx val))))))))
@@ -537,11 +543,11 @@ constexpr const char* kGatherKernelSource = R"samurai(
 constexpr const char* kBluesteinMulKernelSource = R"samurai(
 (kernel fft_bluestein_mul
   (workgroup 256 1 1)
-  (spec (M U64) (BATCH U64))
+  (spec (M U64) (BATCH U64) (T Type))
   (params
-    (src      (Buf CF32))
-    (chirpFft (Buf CF32))
-    (dst      (MutBuf CF32)))
+    (src      (Buf T))
+    (chirpFft (Buf T))
+    (dst      (MutBuf T)))
   (let ((idx gid.x)
         (total (* BATCH M)))
     (when (< idx total)
@@ -550,32 +556,20 @@ constexpr const char* kBluesteinMulKernelSource = R"samurai(
 )samurai";
 
 // Scatter + optional Bluestein post-chirp + optional FFTPACK pack or real extraction.
-// MODE: 0 = CF32 C2C (len N), 1 = CF32 R2C (len N/2+1), 2 = F32 FFTPACK pack (len N), 3 = F32 real part (len N).
 constexpr const char* kScatterKernelSource = R"samurai(
 (kernel fft_scatter
   (workgroup 256 1 1)
-  (spec (OUT_T Type) (N U64) (M U64) (OUT_AXIS_LEN U64) (OUT_TOTAL U64)
-        (RANK U64) (AXIS U64) (MODE U64) (USE_BLUESTEIN Bool) (INV_M F64)
-        (OUT_SHAPE (Array U64)))
+  (spec (OUT_T Type) (T Type) (M U64) (OUT_AXIS_LEN U64) (OUT_TOTAL U64)
+        (INNER U64) (MODE U64) (USE_BLUESTEIN Bool))
   (params
-    (src    (Buf CF32))
+    (src    (Buf T))
     (output (MutBuf OUT_T))
-    (chirp  (Buf CF32)))
+    (chirp  (Buf T)))
   (let ((idx gid.x))
     (when (< idx OUT_TOTAL)
-      (let ((rem idx)
-            (batch 0u64)
-            (batchStride 1u64)
-            (j 0u64))
-        (unroll (ax (- RANK 1) -1 -1)
-          (let ((dim (at OUT_SHAPE ax))
-                (coord (% rem dim)))
-            (set! rem (/ rem dim))
-            (when-const (== ax AXIS)
-              (set! j coord))
-            (when-const (!= ax AXIS)
-              (+= batch (* coord batchStride))
-              (set! batchStride (* batchStride dim)))))
+      (let ((line (/ idx INNER))
+            (j (% line OUT_AXIS_LEN))
+            (batch (+ (* (/ line OUT_AXIS_LEN) INNER) (% idx INNER))))
         (let ((base (* batch M)))
           (when-const (== MODE 0)
             (let ((v (load src (+ base j))))
@@ -603,7 +597,6 @@ constexpr const char* kScatterKernelSource = R"samurai(
               (store output idx v.re))))))))
 )samurai";
 
-// N == 1 direct copy/convert kernel (supports arbitrary strides and F32->CF32).
 constexpr const char* kCopyOneKernelSource = R"samurai(
 (kernel fft_copy_one
   (workgroup 256 1 1)
@@ -617,14 +610,14 @@ constexpr const char* kCopyOneKernelSource = R"samurai(
     (when (< idx N_TOTAL)
       (let ((rem idx)
             (srcIdx inputOffset))
-        (unroll (ax (- RANK 1) -1 -1)
+        (unroll (ax (- RANK 1) 0 -1)
           (let ((dim (at SHAPE ax))
                 (coord (% rem dim)))
             (set! rem (/ rem dim))
             (+= srcIdx (* coord (at STRIDE ax)))))
-        (let ((v (load input srcIdx)))
+        (let ((v (load input (+ srcIdx (* rem (at STRIDE 0))))))
           (when-const (== IS_R2C 1)
-            (store output idx (cf32 v 0.0f)))
+            (store output idx (cast OUT_T v)))
           (when-const (== IS_R2C 0)
             (store output idx v)))))))
 )samurai";
@@ -980,7 +973,7 @@ U64 ChooseFourStepPacking(const U64 fftLen, const U64 otherDim, const bool radix
     return pack;
 }
 
-void HostRadix2Fft(std::vector<std::complex<F64>>& data) {
+void HostRadix2Fft(std::vector<CF64>& data, const CF64* twiddles) {
     const std::size_t n = data.size();
     for (std::size_t i = 1, j = 0; i < n; ++i) {
         std::size_t bit = n >> 1;
@@ -994,12 +987,12 @@ void HostRadix2Fft(std::vector<std::complex<F64>>& data) {
     }
     for (std::size_t len = 2; len <= n; len <<= 1) {
         const F64 angle = -2.0 * std::numbers::pi / static_cast<F64>(len);
-        const std::complex<F64> wlen(std::cos(angle), std::sin(angle));
+        const CF64 wlen(std::cos(angle), std::sin(angle));
         for (std::size_t i = 0; i < n; i += len) {
-            std::complex<F64> w(1.0, 0.0);
+            CF64 w(1.0, 0.0);
             for (std::size_t j = 0; j < len / 2; ++j) {
                 const auto u = data[i + j];
-                const auto v = data[i + j + len / 2] * w;
+                const auto v = data[i + j + len / 2] * (twiddles ? twiddles[j * (n / len)] : w);
                 data[i + j] = u + v;
                 data[i + j + len / 2] = u - v;
                 w *= wlen;
@@ -1008,14 +1001,15 @@ void HostRadix2Fft(std::vector<std::complex<F64>>& data) {
     }
 }
 
+template<typename T>
 void BuildBluesteinTables(const U64 transformLength,
-                                 const U64 fftLength,
-                                 const bool forward,
-                                 std::vector<CF32>& chirpHost,
-                                 std::vector<CF32>& chirpFftHost) {
+                          const U64 fftLength,
+                          const bool forward,
+                          T* chirpHost,
+                          T* chirpFftHost,
+                          const CF64* twiddles) {
     const F64 sign = forward ? -1.0 : 1.0;
-    chirpHost.resize(transformLength);
-    std::vector<std::complex<F64>> bHost(fftLength, {0.0, 0.0});
+    std::vector<CF64> bHost(fftLength, {0.0, 0.0});
     const U64 twoN = 2 * transformLength;
     for (U64 k = 0; k < transformLength; ++k) {
         const U64 rem = MulModU64(k, k, twoN);
@@ -1023,19 +1017,17 @@ void BuildBluesteinTables(const U64 transformLength,
                           static_cast<F64>(transformLength);
         const F64 c = std::cos(angle);
         const F64 s = std::sin(angle);
-        chirpHost[k] = CF32{static_cast<F32>(c), static_cast<F32>(s)};
-        const std::complex<F64> bVal(c, -s);
+        chirpHost[k] = T(CF64(c, s));
+        const CF64 bVal(c, -s);
         bHost[k] = bVal;
         if (k > 0) {
             bHost[fftLength - k] = bVal;
         }
     }
-    HostRadix2Fft(bHost);
+    HostRadix2Fft(bHost, twiddles);
     const F64 invM = 1.0 / static_cast<F64>(fftLength);
-    chirpFftHost.resize(fftLength);
     for (U64 k = 0; k < fftLength; ++k) {
-        chirpFftHost[k] = CF32{static_cast<F32>(bHost[k].real() * invM),
-                               static_cast<F32>(bHost[k].imag() * invM)};
+        chirpFftHost[k] = T(bHost[k] * invM);
     }
 }
 
@@ -1053,11 +1045,15 @@ struct FftImplSamurai : public FftImpl,
  public:
     Result validate() final;
     Result create() final;
+    Result destroy() final;
     Result computeInitialize() override;
     void computePlan(Samurai::Plan& plan) const override;
     Result computeDeinitialize() override;
 
  private:
+    Result createTables();
+
+    DataType complexType = DataType::CF32;
     TransformType transformType = TransformType::C2C;
     Pow2Strategy pow2Strategy = Pow2Strategy::MixedRadixShared;
     bool useDirectPath = false;
@@ -1093,6 +1089,7 @@ struct FftImplSamurai : public FftImpl,
     Tensor bufTmp;
     Tensor chirpTensor;
     Tensor chirpFftTensor;
+    Tensor twiddleTensor;
 };
 
 template<DeviceType D>
@@ -1108,10 +1105,25 @@ Result FftImplSamurai<D>::validate() {
         return Result::SUCCESS;
     }
 
-    if (inputTensor.dtype() != DataType::F32 &&
+    const bool doublePrecision = inputTensor.dtype() == DataType::F64 || inputTensor.dtype() == DataType::CF64;
+    if (!doublePrecision && inputTensor.dtype() != DataType::F32 &&
         inputTensor.dtype() != DataType::CF32) {
         JST_ERROR("[MODULE_FFT_SAMURAI] Unsupported input data type: {}.",
                   inputTensor.dtype());
+        return Result::ERROR;
+    }
+
+    if (doublePrecision && !this->supportsFloat64()) {
+        JST_ERROR("[MODULE_FFT_SAMURAI] Input data type '{}' requires FP64 support on '{}'.",
+                  inputTensor.dtype(),
+                  D);
+        return Result::ERROR;
+    }
+
+    if (doublePrecision && !this->supportsInt64()) {
+        JST_ERROR("[MODULE_FFT_SAMURAI] Input data type '{}' requires 64-bit indexing on '{}'.",
+                  inputTensor.dtype(),
+                  D);
         return Result::ERROR;
     }
 
@@ -1129,6 +1141,13 @@ Result FftImplSamurai<D>::validate() {
     }
 
     const U64 maxGridSizeX = this->maxGridSize().x;
+    const U64 maxBufferRange = this->maxStorageBufferRange();
+    if (validatedOutputSizeBytes > maxBufferRange) {
+        JST_ERROR("[MODULE_FFT_SAMURAI] Output size ({} bytes) exceeds the storage buffer limit ({} bytes).",
+                  validatedOutputSizeBytes,
+                  maxBufferRange);
+        return Result::ERROR;
+    }
 
     if (n == 1) {
         if (BlocksFor(batches) > maxGridSizeX) {
@@ -1137,7 +1156,7 @@ Result FftImplSamurai<D>::validate() {
         }
     } else if (n > 1) {
         std::vector<U64> smoothRadices;
-        const bool isMixedRadix = (n <= kMaxMixedRadixSharedSize && Factor5Smooth(n, smoothRadices));
+        const bool isMixedRadix = !doublePrecision && n <= kMaxMixedRadixSharedSize && Factor5Smooth(n, smoothRadices);
         const bool isPow2 = IsPowerOfTwo(n);
         if (!isMixedRadix && !isPow2 && n > (std::numeric_limits<U64>::max() / 4)) {
             JST_ERROR("[MODULE_FFT_SAMURAI] Transform length exceeds Bluestein range.");
@@ -1148,7 +1167,7 @@ Result FftImplSamurai<D>::validate() {
         U64 scratchBytes = 0;
         U64 alignedScratch = 0;
         if (!detail::CheckedMultiply(batches, m, scratchElems) ||
-            !detail::CheckedMultiply(scratchElems, static_cast<U64>(sizeof(CF32)), scratchBytes) ||
+            !detail::CheckedMultiply(scratchElems, doublePrecision ? sizeof(CF64) : sizeof(CF32), scratchBytes) ||
             !detail::CheckedPageAlignedSize(scratchBytes, alignedScratch)) {
             JST_ERROR("[MODULE_FFT_SAMURAI] Scratch allocation size is too large.");
             return Result::ERROR;
@@ -1157,6 +1176,12 @@ Result FftImplSamurai<D>::validate() {
                                         inputTensor.dtype() == DataType::CF32 &&
                                         inputTensor.contiguous() &&
                                         validatedResolvedAxis == inputTensor.rank() - 1;
+        if (!isMixedRadixDirect && scratchBytes > maxBufferRange) {
+            JST_ERROR("[MODULE_FFT_SAMURAI] Scratch size ({} bytes) exceeds the storage buffer limit ({} bytes).",
+                      scratchBytes,
+                      maxBufferRange);
+            return Result::ERROR;
+        }
         if (batches > maxGridSizeX || (!isMixedRadixDirect && BlocksFor(scratchElems) > maxGridSizeX)) {
             JST_ERROR("[MODULE_FFT_SAMURAI] Transform grid exceeds device limits.");
             return Result::ERROR;
@@ -1170,7 +1195,9 @@ template<DeviceType D>
 Result FftImplSamurai<D>::create() {
     JST_CHECK(FftImpl::create());
 
-    if (input.dtype() == DataType::CF32) {
+    complexType = (input.dtype() == DataType::F64 || input.dtype() == DataType::CF64)
+        ? DataType::CF64 : DataType::CF32;
+    if (IsDataTypeComplex(input.dtype())) {
         transformType = TransformType::C2C;
     } else if (forward && complexOutput) {
         transformType = TransformType::R2C;
@@ -1190,7 +1217,11 @@ Result FftImplSamurai<D>::create() {
     }
 
     std::vector<U64> smoothRadices;
-    if (transformLength <= kMaxMixedRadixSharedSize &&
+    if (complexType == DataType::CF64) {
+        useBluestein = !IsPowerOfTwo(transformLength);
+        fftLength = useBluestein ? NextPowerOfTwo(2 * transformLength - 1) : transformLength;
+        pow2Strategy = Pow2Strategy::Global;
+    } else if (transformLength <= kMaxMixedRadixSharedSize &&
         Factor5Smooth(transformLength, smoothRadices)) {
         useBluestein = false;
         fftLength = transformLength;
@@ -1247,7 +1278,64 @@ Result FftImplSamurai<D>::create() {
                     (output.offsetBytes() == 0) &&
                     (resolvedAxis == input.rank() - 1);
 
+    JST_CHECK(createTables());
+
     return Result::SUCCESS;
+}
+
+template<DeviceType D>
+Result FftImplSamurai<D>::createTables() {
+    Buffer::Config tableConfig{};
+    tableConfig.residency = Residency::Shared;
+    Tensor twiddleCpu;
+    if (complexType == DataType::CF64) {
+        JST_CHECK(twiddleCpu.create(DeviceType::CPU, complexType, {fftLength}));
+        auto* twiddles = twiddleCpu.data<CF64>();
+        const F64 step = -2.0 * std::numbers::pi / static_cast<F64>(fftLength);
+        for (U64 k = 0; k < fftLength; ++k) {
+            twiddles[k] = std::polar(1.0, step * static_cast<F64>(k));
+        }
+        JST_CHECK(twiddleTensor.create(device(), complexType, {fftLength}, tableConfig));
+        JST_CHECK(twiddleTensor.copyFrom(twiddleCpu));
+    }
+
+    if (useBluestein) {
+        Tensor chirpCpu;
+        Tensor chirpFftCpu;
+        JST_CHECK(chirpCpu.create(DeviceType::CPU, complexType, {transformLength}));
+        JST_CHECK(chirpFftCpu.create(DeviceType::CPU, complexType, {fftLength}));
+        if (complexType == DataType::CF64) {
+            BuildBluesteinTables(transformLength,
+                                 fftLength,
+                                 forward,
+                                 chirpCpu.data<CF64>(),
+                                 chirpFftCpu.data<CF64>(),
+                                 twiddleCpu.data<CF64>());
+        } else {
+            BuildBluesteinTables(transformLength,
+                                 fftLength,
+                                 forward,
+                                 chirpCpu.data<CF32>(),
+                                 chirpFftCpu.data<CF32>(),
+                                 nullptr);
+        }
+
+        JST_CHECK(chirpTensor.create(device(), complexType, {transformLength}, tableConfig));
+        JST_CHECK(chirpFftTensor.create(device(), complexType, {fftLength}, tableConfig));
+        JST_CHECK(chirpTensor.copyFrom(chirpCpu));
+        JST_CHECK(chirpFftTensor.copyFrom(chirpFftCpu));
+    }
+
+    return Result::SUCCESS;
+}
+
+template<DeviceType D>
+Result FftImplSamurai<D>::destroy() {
+    chirpTensor = {};
+    chirpFftTensor = {};
+    twiddleTensor = {};
+
+    return FftImpl::destroy();
 }
 
 template<DeviceType D>
@@ -1381,6 +1469,9 @@ Result FftImplSamurai<D>::computeInitialize() {
 
         const char* kname = isForward ? kGlobalFwdKernelName : kGlobalInvKernelName;
         const Samurai::SpecMap specs = {
+            {"T", complexType},
+            {"TABLE", complexType == DataType::CF64},
+            {"INVERSE", !isForward},
             {"M", fftLength},
             {"HALF", fftLength / 2},
             {"SIGN", sign},
@@ -1397,53 +1488,39 @@ Result FftImplSamurai<D>::computeInitialize() {
         return compilePow2(forward);
     }
 
-    JST_CHECK(bufA.create(device(), DataType::CF32, {batchSize * fftLength}));
-    JST_CHECK(bufB.create(device(), DataType::CF32, {batchSize * fftLength}));
+    JST_CHECK(bufA.create(device(), complexType, {batchSize * fftLength}));
+    JST_CHECK(bufB.create(device(), complexType, {batchSize * fftLength}));
     if (pow2Strategy == Pow2Strategy::FourStep) {
         JST_CHECK(bufTmp.create(device(), DataType::CF32, {batchSize * fftLength}));
     }
 
     if (useBluestein) {
-        std::vector<CF32> chirpHost;
-        std::vector<CF32> chirpFftHost;
-        BuildBluesteinTables(transformLength, fftLength, forward, chirpHost, chirpFftHost);
-
-        Tensor chirpCpu;
-        Tensor chirpFftCpu;
-        JST_CHECK(chirpCpu.create(DeviceType::CPU, DataType::CF32, {transformLength}));
-        JST_CHECK(chirpFftCpu.create(DeviceType::CPU, DataType::CF32, {fftLength}));
-        std::memcpy(chirpCpu.data(), chirpHost.data(), chirpHost.size() * sizeof(CF32));
-        std::memcpy(chirpFftCpu.data(), chirpFftHost.data(), chirpFftHost.size() * sizeof(CF32));
-
-        Buffer::Config tableConfig{};
-        tableConfig.residency = Residency::Shared;
-        JST_CHECK(chirpTensor.create(device(), DataType::CF32, {transformLength}, tableConfig));
-        JST_CHECK(chirpFftTensor.create(device(), DataType::CF32, {fftLength}, tableConfig));
-        JST_CHECK(chirpTensor.copyFrom(chirpCpu));
-        JST_CHECK(chirpFftTensor.copyFrom(chirpFftCpu));
-
         JST_CHECK(compilePow2(true));
         JST_CHECK(compilePow2(false));
         const Samurai::SpecMap mulSpecs = {
+            {"T", complexType},
             {"M", fftLength},
             {"BATCH", batchSize},
         };
         JST_CHECK(this->createKernel(kBluesteinMulKernelName, kBluesteinMulKernelSource, mulSpecs));
         bluesteinMulCreated = true;
     } else {
-        JST_CHECK(chirpTensor.create(device(), DataType::CF32, {1}));
+        JST_CHECK(chirpTensor.create(device(), complexType, {1}));
         JST_CHECK(compilePow2(forward));
     }
 
     const U64 gatherMode = (transformType == TransformType::C2C) ? 0 :
                            (transformType == TransformType::R2C || forward) ? 1 : 2;
     const Samurai::SpecMap gatherSpecs = {
+        {"T", complexType},
         {"IN_T", input.dtype()},
         {"N", transformLength},
         {"M", fftLength},
         {"BATCH", batchSize},
         {"RANK", static_cast<U64>(input.rank())},
         {"AXIS", static_cast<U64>(resolvedAxis)},
+        {"FIRST_BATCH_AXIS", resolvedAxis == 0 ? U64{1} : U64{0}},
+        {"DOUBLE_PRECISION", complexType == DataType::CF64},
         {"MODE", gatherMode},
         {"USE_BLUESTEIN", useBluestein},
         {"SHAPE", std::vector<U64>(input.shape().begin(), input.shape().end())},
@@ -1456,17 +1533,14 @@ Result FftImplSamurai<D>::computeInitialize() {
                             (transformType == TransformType::R2C) ? 1 :
                             (forward ? 2 : 3);
     const Samurai::SpecMap scatterSpecs = {
+        {"T", complexType},
         {"OUT_T", output.dtype()},
-        {"N", transformLength},
         {"M", fftLength},
         {"OUT_AXIS_LEN", output.shape(resolvedAxis)},
         {"OUT_TOTAL", output.size()},
-        {"RANK", static_cast<U64>(output.rank())},
-        {"AXIS", static_cast<U64>(resolvedAxis)},
+        {"INNER", output.stride(resolvedAxis)},
         {"MODE", scatterMode},
         {"USE_BLUESTEIN", useBluestein},
-        {"INV_M", 1.0 / static_cast<F64>(fftLength)},
-        {"OUT_SHAPE", std::vector<U64>(output.shape().begin(), output.shape().end())},
     };
     JST_CHECK(this->createKernel(kScatterKernelName, kScatterKernelSource, scatterSpecs));
     scatterCreated = true;
@@ -1497,7 +1571,10 @@ void FftImplSamurai<D>::computePlan(Samurai::Plan& plan) const {
                 if (stage > 0) {
                     plan.barrier();
                 }
-                plan.dispatch(kernel, grid, {source, destination}, GlobalFftScalars{batchSize, stage});
+                plan.dispatch(kernel,
+                              grid,
+                              {source, destination, complexType == DataType::CF64 ? &twiddleTensor : &chirpTensor},
+                              GlobalFftScalars{batchSize, stage});
                 std::swap(source, destination);
             }
             return;
@@ -1573,8 +1650,6 @@ Result FftImplSamurai<D>::computeDeinitialize() {
     bufA = {};
     bufB = {};
     bufTmp = {};
-    chirpTensor = {};
-    chirpFftTensor = {};
 
     return result;
 }

@@ -45,7 +45,8 @@ Result FftImpl::define() {
     if (config.forward &&
         input != inputs().end() &&
         input->second.resolved() &&
-        input->second.tensor.dtype() == DataType::F32) {
+        (input->second.tensor.dtype() == DataType::F32 ||
+         input->second.tensor.dtype() == DataType::F64)) {
         JST_CHECK(defineInterfaceConfig("complexOutput",
                                         "Complex Output",
                                         "Output N/2 + 1 complex frequency bins.",

@@ -21,11 +21,13 @@ constexpr U64 kMaxGridSizeX = std::numeric_limits<I32>::max();
 constexpr const char* kLayoutKernelName = "fft_layout";
 
 static_assert(sizeof(CF32) == sizeof(cufftComplex));
+static_assert(sizeof(CF64) == sizeof(cufftDoubleComplex));
 
 constexpr const char* kLayoutKernelSource = R"(
-struct alignas(8) KernelComplex {
-    float real;
-    float imag;
+<<<REAL_TYPE>>>
+struct alignas(2 * sizeof(Real)) KernelComplex {
+    Real real;
+    Real imag;
 };
 
 extern "C" __global__ void fft_layout(const unsigned char* input,
@@ -105,9 +107,9 @@ extern "C" __global__ void fft_layout(const unsigned char* input,
             return;
         }
 
-        const float* packed = reinterpret_cast<const float*>(input);
+        const Real* packed = reinterpret_cast<const Real*>(input);
         const unsigned long long batchOffset = batch * transformLength;
-        KernelComplex value = {packed[batchOffset], 0.0f};
+        KernelComplex value = {packed[batchOffset], 0};
         if (outputIndex > 0) {
             const unsigned long long realIndex = (2 * outputIndex) - 1;
             const unsigned long long imaginaryIndex = realIndex + 1;
@@ -123,7 +125,7 @@ extern "C" __global__ void fft_layout(const unsigned char* input,
 
     if (mode == 1) {
         const KernelComplex* spectrum = reinterpret_cast<const KernelComplex*>(input);
-        float value;
+        Real value;
         if (outputIndex == 0) {
             value = spectrum[batch * spectrumLength].real;
         } else if ((outputIndex & 1ULL) != 0) {
@@ -134,7 +136,7 @@ extern "C" __global__ void fft_layout(const unsigned char* input,
             value = spectrum[(batch * spectrumLength) + frequency].imag;
         }
 
-        reinterpret_cast<float*>(output)[index] = value;
+        reinterpret_cast<Real*>(output)[index] = value;
         return;
     }
 
@@ -181,6 +183,7 @@ struct FftImplNativeCuda : public FftImpl,
     Result computeDeinitialize() override;
 
  private:
+    Result execute(void* source, void* destination);
     Result scheduleLayout(const cudaStream_t& stream,
                           const void* source,
                           void* destination,
@@ -189,6 +192,7 @@ struct FftImplNativeCuda : public FftImpl,
     TransformType transformType = TransformType::C2C;
     cufftHandle plan = 0;
     bool planCreated = false;
+    bool doublePrecision = false;
     bool kernelCreated = false;
     bool useDirectC2C = false;
     bool useOutputC2C = false;
@@ -218,7 +222,9 @@ Result FftImplNativeCuda::validate() {
     }
 
     if (inputTensor.dtype() != DataType::F32 &&
-        inputTensor.dtype() != DataType::CF32) {
+        inputTensor.dtype() != DataType::CF32 &&
+        inputTensor.dtype() != DataType::F64 &&
+        inputTensor.dtype() != DataType::CF64) {
         JST_ERROR("[MODULE_FFT_NATIVE_CUDA] Unsupported input data type: {}.",
                   inputTensor.dtype());
         return Result::ERROR;
@@ -243,7 +249,7 @@ Result FftImplNativeCuda::validate() {
         return Result::ERROR;
     }
 
-    if (inputTensor.dtype() == DataType::F32) {
+    if (!IsDataTypeComplex(inputTensor.dtype())) {
         const U64 candidateSpectrumLength = (candidateTransformLength / 2) + 1;
         U64 candidateSpectrumElementCount = 0;
         U64 candidateSpectrumSizeBytes = 0;
@@ -252,7 +258,7 @@ Result FftImplNativeCuda::validate() {
                                      candidateSpectrumLength,
                                      candidateSpectrumElementCount) ||
             !detail::CheckedMultiply(candidateSpectrumElementCount,
-                                     static_cast<U64>(sizeof(CF32)),
+                                     2 * inputTensor.elementSize(),
                                      candidateSpectrumSizeBytes) ||
             !detail::CheckedPageAlignedSize(candidateSpectrumSizeBytes,
                                             alignedSpectrumSize)) {
@@ -262,7 +268,7 @@ Result FftImplNativeCuda::validate() {
     }
 
     const bool requiresLayout =
-        inputTensor.dtype() == DataType::F32 || !inputTensor.contiguous() ||
+        !IsDataTypeComplex(inputTensor.dtype()) || !inputTensor.contiguous() ||
         validatedResolvedAxis != inputTensor.rank() - 1;
     if (requiresLayout) {
         const U64 inputElementCount = inputTensor.size();
@@ -289,17 +295,20 @@ Result FftImplNativeCuda::create() {
     spectrumLength = (transformLength / 2) + 1;
     batchSize = input.size() / transformLength;
 
-    if (input.dtype() == DataType::CF32 && output.dtype() == DataType::CF32) {
+    doublePrecision = input.dtype() == DataType::CF64 || input.dtype() == DataType::F64;
+    const bool contiguousLines = input.contiguous() && resolvedAxis == input.rank() - 1;
+    const U64 complexAlignment = doublePrecision ? alignof(cufftDoubleComplex) : alignof(cufftComplex);
+    const bool alignedInput = input.offsetBytes() % complexAlignment == 0;
+    if (IsDataTypeComplex(input.dtype())) {
         transformType = TransformType::C2C;
-        useDirectC2C = input.contiguous() && resolvedAxis == input.rank() - 1;
+        useDirectC2C = contiguousLines;
         useOutputC2C = !useDirectC2C && resolvedAxis == input.rank() - 1;
-    } else if (input.dtype() == DataType::F32 &&
-               output.dtype() == DataType::CF32) {
+    } else if (IsDataTypeComplex(output.dtype())) {
         transformType = TransformType::R2C;
-        useDirectR2C = input.contiguous() && resolvedAxis == input.rank() - 1;
+        useDirectR2C = contiguousLines && alignedInput;
     } else {
         transformType = TransformType::R2R;
-        useDirectR2R = input.contiguous() && resolvedAxis == input.rank() - 1;
+        useDirectR2R = contiguousLines && (!forward || alignedInput);
     }
 
     return Result::SUCCESS;
@@ -311,11 +320,11 @@ Result FftImplNativeCuda::computeInitialize() {
 
     long long dimensions[] = {static_cast<long long>(transformLength)};
     const auto cufftBatchSize = static_cast<long long>(batchSize);
-    cufftType cufftTransformType = CUFFT_R2C;
+    cufftType cufftTransformType = doublePrecision ? CUFFT_D2Z : CUFFT_R2C;
     if (transformType == TransformType::C2C) {
-        cufftTransformType = CUFFT_C2C;
+        cufftTransformType = doublePrecision ? CUFFT_Z2Z : CUFFT_C2C;
     } else if (transformType == TransformType::R2R && !forward) {
-        cufftTransformType = CUFFT_C2R;
+        cufftTransformType = doublePrecision ? CUFFT_Z2D : CUFFT_C2R;
     }
     std::size_t workSize = 0;
 
@@ -339,16 +348,20 @@ Result FftImplNativeCuda::computeInitialize() {
 
     if (transformType == TransformType::R2R ||
         (transformType == TransformType::R2C && !useDirectR2C)) {
-        JST_CHECK(spectrum.create(device(), DataType::CF32, {batchSize, spectrumLength}));
+        JST_CHECK(spectrum.create(device(),
+                                  doublePrecision ? DataType::CF64 : DataType::CF32,
+                                  {batchSize, spectrumLength}));
     }
 
     if (useDirectR2C) {
         return Result::SUCCESS;
     }
 
+    JST_CHECK(createKernel(kLayoutKernelName,
+                           kLayoutKernelSource,
+                           {{"REAL_TYPE", doublePrecision ? "using Real = double;" : "using Real = float;"}}));
+    kernelCreated = true;
     if (useDirectR2R) {
-        JST_CHECK(createKernel(kLayoutKernelName, kLayoutKernelSource));
-        kernelCreated = true;
         return Result::SUCCESS;
     }
 
@@ -369,9 +382,6 @@ Result FftImplNativeCuda::computeInitialize() {
         shapeData[axis] = input.shape(axis);
         strideData[axis] = input.stride(axis);
     }
-
-    JST_CHECK(createKernel(kLayoutKernelName, kLayoutKernelSource));
-    kernelCreated = true;
 
     return Result::SUCCESS;
 }
@@ -416,6 +426,53 @@ Result FftImplNativeCuda::scheduleLayout(const cudaStream_t& stream,
     return scheduleKernel(kLayoutKernelName, stream, grid, block, arguments);
 }
 
+Result FftImplNativeCuda::execute(void* source, void* destination) {
+    const I32 direction = forward ? CUFFT_FORWARD : CUFFT_INVERSE;
+    if (doublePrecision) {
+        auto* complexInput = static_cast<cufftDoubleComplex*>(source);
+        auto* complexOutput = static_cast<cufftDoubleComplex*>(destination);
+        if (transformType == TransformType::C2C) {
+            return CheckCufft(cufftExecZ2Z(plan, complexInput, complexOutput, direction),
+                              "cufftExecZ2Z",
+                              Result::DEVICE_ERROR);
+        }
+        if (forward) {
+            return CheckCufft(cufftExecD2Z(plan,
+                                           static_cast<cufftDoubleReal*>(source),
+                                           complexOutput),
+                              "cufftExecD2Z",
+                              Result::DEVICE_ERROR);
+        }
+
+        return CheckCufft(cufftExecZ2D(plan,
+                                       complexInput,
+                                       static_cast<cufftDoubleReal*>(destination)),
+                          "cufftExecZ2D",
+                          Result::DEVICE_ERROR);
+    }
+
+    auto* complexInput = static_cast<cufftComplex*>(source);
+    auto* complexOutput = static_cast<cufftComplex*>(destination);
+    if (transformType == TransformType::C2C) {
+        return CheckCufft(cufftExecC2C(plan, complexInput, complexOutput, direction),
+                          "cufftExecC2C",
+                          Result::DEVICE_ERROR);
+    }
+    if (forward) {
+        return CheckCufft(cufftExecR2C(plan,
+                                       static_cast<cufftReal*>(source),
+                                       complexOutput),
+                          "cufftExecR2C",
+                          Result::DEVICE_ERROR);
+    }
+
+    return CheckCufft(cufftExecC2R(plan,
+                                   complexInput,
+                                   static_cast<cufftReal*>(destination)),
+                      "cufftExecC2R",
+                      Result::DEVICE_ERROR);
+}
+
 Result FftImplNativeCuda::computeSubmit(const cudaStream_t& stream) {
     JST_CHECK(CheckCufft(cufftSetStream(plan, stream), "cufftSetStream"));
 
@@ -426,31 +483,14 @@ Result FftImplNativeCuda::computeSubmit(const cudaStream_t& stream) {
         return Result::ERROR;
     }
 
-    if (useDirectC2C) {
-        const I32 direction = forward ? CUFFT_FORWARD : CUFFT_INVERSE;
-        auto* inputData = reinterpret_cast<cufftComplex*>(
-            const_cast<std::uint8_t*>(inputBase + input.offsetBytes()));
-        auto* transformOutput = reinterpret_cast<cufftComplex*>(outputData);
-        return CheckCufft(cufftExecC2C(plan, inputData, transformOutput, direction),
-                          "cufftExecC2C",
-                          Result::DEVICE_ERROR);
-    }
-
-    if (useDirectR2C) {
-        auto* inputData = reinterpret_cast<cufftReal*>(
-            const_cast<std::uint8_t*>(inputBase + input.offsetBytes()));
-        return CheckCufft(cufftExecR2C(plan, inputData, reinterpret_cast<cufftComplex*>(outputData)),
-                          "cufftExecR2C",
-                          Result::DEVICE_ERROR);
+    void* inputData = const_cast<std::uint8_t*>(inputBase + input.offsetBytes());
+    if (useDirectC2C || useDirectR2C) {
+        return execute(inputData, outputData);
     }
 
     if (useOutputC2C) {
         JST_CHECK(scheduleLayout(stream, inputBase, outputData, LayoutMode::Gather));
-        const I32 direction = forward ? CUFFT_FORWARD : CUFFT_INVERSE;
-        auto* transformData = reinterpret_cast<cufftComplex*>(outputData);
-        return CheckCufft(cufftExecC2C(plan, transformData, transformData, direction),
-                          "cufftExecC2C",
-                          Result::DEVICE_ERROR);
+        return execute(outputData, outputData);
     }
 
     if (useDirectR2R) {
@@ -460,21 +500,12 @@ Result FftImplNativeCuda::computeSubmit(const cudaStream_t& stream) {
             return Result::ERROR;
         }
 
-        void* inputData = const_cast<std::uint8_t*>(inputBase + input.offsetBytes());
         if (!forward) {
             JST_CHECK(scheduleLayout(stream, inputData, spectrumData, LayoutMode::UnpackReal));
-            return CheckCufft(cufftExecC2R(plan,
-                                           reinterpret_cast<cufftComplex*>(spectrumData),
-                                           reinterpret_cast<cufftReal*>(outputData)),
-                              "cufftExecC2R",
-                              Result::DEVICE_ERROR);
+            return execute(spectrumData, outputData);
         }
 
-        JST_CHECK(CheckCufft(cufftExecR2C(plan,
-                                          reinterpret_cast<cufftReal*>(inputData),
-                                          reinterpret_cast<cufftComplex*>(spectrumData)),
-                             "cufftExecR2C",
-                             Result::DEVICE_ERROR));
+        JST_CHECK(execute(inputData, spectrumData));
         return scheduleLayout(stream, spectrumData, outputData, LayoutMode::PackReal);
     }
 
@@ -487,11 +518,7 @@ Result FftImplNativeCuda::computeSubmit(const cudaStream_t& stream) {
     JST_CHECK(scheduleLayout(stream, inputBase, stagingData, LayoutMode::Gather));
 
     if (transformType == TransformType::C2C) {
-        const I32 direction = forward ? CUFFT_FORWARD : CUFFT_INVERSE;
-        auto* transformData = reinterpret_cast<cufftComplex*>(stagingData);
-        JST_CHECK(CheckCufft(cufftExecC2C(plan, transformData, transformData, direction),
-                             "cufftExecC2C",
-                             Result::DEVICE_ERROR));
+        JST_CHECK(execute(stagingData, stagingData));
         return scheduleLayout(stream, stagingData, outputData, LayoutMode::Scatter);
     }
 
@@ -503,19 +530,11 @@ Result FftImplNativeCuda::computeSubmit(const cudaStream_t& stream) {
 
     if (!forward) {
         JST_CHECK(scheduleLayout(stream, stagingData, spectrumData, LayoutMode::UnpackReal));
-        JST_CHECK(CheckCufft(cufftExecC2R(plan,
-                                          reinterpret_cast<cufftComplex*>(spectrumData),
-                                          reinterpret_cast<cufftReal*>(stagingData)),
-                             "cufftExecC2R",
-                             Result::DEVICE_ERROR));
+        JST_CHECK(execute(spectrumData, stagingData));
         return scheduleLayout(stream, stagingData, outputData, LayoutMode::Scatter);
     }
 
-    JST_CHECK(CheckCufft(cufftExecR2C(plan,
-                                      reinterpret_cast<cufftReal*>(stagingData),
-                                      reinterpret_cast<cufftComplex*>(spectrumData)),
-                         "cufftExecR2C",
-                         Result::DEVICE_ERROR));
+    JST_CHECK(execute(stagingData, spectrumData));
 
     if (transformType == TransformType::R2C) {
         return scheduleLayout(stream,
