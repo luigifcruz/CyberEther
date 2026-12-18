@@ -52,6 +52,8 @@ class JETSTREAM_API Vulkan {
 
     bool hasUnifiedMemory() const;
     bool supportsMultiDrawIndirect() const;
+    bool supportsShaderInt64() const;
+    bool supportsShaderFloat64() const;
     bool supportsPresentWait() const;
     bool canExportDeviceMemory() const;
     bool canImportDeviceMemory() const;
@@ -145,6 +147,8 @@ class JETSTREAM_API Vulkan {
         PhysicalDeviceType physicalDeviceType;
         bool hasUnifiedMemory;
         bool supportsMultiDrawIndirect;
+        bool supportsShaderInt64;
+        bool supportsShaderFloat64;
         bool supportsPresentWait;
         U64 physicalMemory;
         U64 totalProcessorCount;

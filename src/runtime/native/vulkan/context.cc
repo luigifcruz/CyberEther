@@ -265,7 +265,15 @@ Result NativeVulkanRuntimeContext::createKernelFromSpirv(const std::string& name
             return Result::ERROR;
         }
     }
-    if (needsInt64 || needsFloat64 || needsInt16 || needsInt8 ||
+    if (needsInt64 && !state->supportsShaderInt64()) {
+        JST_ERROR("[RUNTIME_CONTEXT_NATIVE_VULKAN] Device lacks shaderInt64 for '{}'.", name);
+        return Result::ERROR;
+    }
+    if (needsFloat64 && !state->supportsShaderFloat64()) {
+        JST_ERROR("[RUNTIME_CONTEXT_NATIVE_VULKAN] Device lacks shaderFloat64 for '{}'.", name);
+        return Result::ERROR;
+    }
+    if (needsInt16 || needsInt8 ||
         needsBuf16 || needsBuf8 || needsPushConst8 || needsPushConst16 || needsSubgroupExtended) {
         VkPhysicalDevice16BitStorageFeatures storage16{};
         storage16.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES;
@@ -282,9 +290,7 @@ Result NativeVulkanRuntimeContext::createKernelFromSpirv(const std::string& name
         feats2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
         feats2.pNext = &storage16;
         vkGetPhysicalDeviceFeatures2(state->getPhysicalDevice(), &feats2);
-        if ((needsInt64 && !feats2.features.shaderInt64) ||
-            (needsFloat64 && !feats2.features.shaderFloat64) ||
-            (needsInt16 && !feats2.features.shaderInt16) ||
+        if ((needsInt16 && !feats2.features.shaderInt16) ||
             (needsInt8 && !float16Int8.shaderInt8) ||
             (needsBuf16 && !storage16.storageBuffer16BitAccess) ||
             (needsBuf8 && !storage8.storageBuffer8BitAccess) ||

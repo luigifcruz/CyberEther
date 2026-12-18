@@ -1177,12 +1177,13 @@ class FrontendCompiler {
             return Result::SUCCESS;
         }
 
-        if (head == "cf32") {
+        if (head == "cf32" || head == "cf64") {
+            const IRType scalar = head == "cf64" ? IRType::F64 : IRType::F32;
             ValueId re;
             ValueId im;
-            JST_CHECK(compileScalarArg(expr, 1, blk, IRType::F32, re));
-            JST_CHECK(compileScalarArg(expr, 2, blk, IRType::F32, im));
-            out = FrontendVal::ComplexVal(ValueType::CF32, re, im);
+            JST_CHECK(compileScalarArg(expr, 1, blk, scalar, re));
+            JST_CHECK(compileScalarArg(expr, 2, blk, scalar, im));
+            out = FrontendVal::ComplexVal(ToComplex(irToValueType(scalar)), re, im);
             return Result::SUCCESS;
         }
         if (head == "cf32x2") {

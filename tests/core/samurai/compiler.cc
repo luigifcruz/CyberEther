@@ -866,8 +866,9 @@ TEST_CASE("Samurai preserves double specs and narrows float stores without requi
 (fn identity ((x F64)) F64 x)
 (kernel precise
   (spec (SCALE F64))
-  (params (out (MutBuf F64)))
-  (store out gid.x (+ (identity SCALE) (identity (let () SCALE)))))
+  (params (out (MutBuf F64)) (samples (MutBuf CF64)))
+  (store out gid.x (+ (identity SCALE) (identity (let () SCALE))))
+  (store samples gid.x (cf64 SCALE (- SCALE))))
 )samurai";
     constexpr const char* kFloatKernel = R"samurai(
 (kernel narrowed

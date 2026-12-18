@@ -1,8 +1,13 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include "jetstream/testing.hh"
 #include "jetstream/registry.hh"
+#include "jetstream/backend/base.hh"
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+#include "jetstream/backend/devices/vulkan/base.hh"
+#endif
 #include "jetstream/domains/core/duplicate/module.hh"
 #include "jetstream/domains/core/multiply/module.hh"
 #include "jetstream/domains/core/range/module.hh"
@@ -14,6 +19,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <numbers>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -57,7 +63,127 @@ void RequireFftValidationError(const Registry::ModuleRegistration& impl,
     REQUIRE(module->outputs().empty());
 }
 
+bool SupportsDoublePrecision(const Registry::ModuleRegistration& impl) {
+    if (impl.device != DeviceType::Vulkan || impl.provider != "samurai") {
+        return true;
+    }
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+    const auto& vulkan = Backend::State<DeviceType::Vulkan>();
+    return vulkan->supportsShaderFloat64() && vulkan->supportsShaderInt64();
+#else
+    return false;
+#endif
+}
+
+Tensor RunFft(const Registry::ModuleRegistration& impl, Tensor input, const bool forward, const bool complexOutput) {
+    Modules::Fft config;
+    config.forward = forward;
+    config.complexOutput = complexOutput;
+    TestContext ctx("fft", impl.device, impl.runtime, impl.provider);
+    ctx.setConfig(config);
+    ctx.setInput("signal", input);
+    REQUIRE(ctx.run() == Result::SUCCESS);
+    return ctx.output("signal");
+}
+
+void CheckDoubleFft(const Tensor& output, const Tensor& expected, const F64 scale = 1.0) {
+    constexpr F64 kRelativeTolerance = 1e-12;
+    REQUIRE(output.dtype() == expected.dtype());
+    REQUIRE(output.shape() == expected.shape());
+    F64 error = 0.0;
+    F64 energy = 0.0;
+    REQUIRE(output.contiguous());
+    REQUIRE(expected.contiguous());
+    for (U64 i = 0; i < expected.size(); ++i) {
+        const CF64 reference = scale * (expected.dtype() == DataType::F64
+            ? CF64(expected.data<F64>()[i]) : expected.data<CF64>()[i]);
+        const CF64 actual = output.dtype() == DataType::F64 ? CF64(output.data<F64>()[i]) : output.data<CF64>()[i];
+        error += std::norm(actual - reference);
+        energy += std::norm(reference);
+    }
+    const F64 relativeError = std::sqrt(error / energy);
+    INFO(jst::fmt::format("Relative L2 error: {:.6e}", relativeError));
+    REQUIRE(relativeError < kRelativeTolerance);
+}
+
 }  // namespace
+
+TEST_CASE("FFT - Double precision parity and round trip", "[modules][fft][f64][cf64][roundtrip]") {
+    const auto implementations = Registry::ListAvailableModules("fft");
+    const auto cpu = Registry::ListAvailableModules("fft", DeviceType::CPU);
+    REQUIRE_FALSE(cpu.empty());
+
+    const auto dtype = GENERATE(DataType::CF64, DataType::F64);
+    const auto [shape, axis] = GENERATE(table<Shape, Index>({
+        {{1}, 0}, {{64}, 0}, {{3, 15}, 1}, {{17, 2}, 0}, {{2, 3, 32}, 2},
+        {{2, 3, 1}, 2}, {{2, 17, 3}, 1}, {{17, 2, 3}, 0}, {{4093}, 0}, {{8192}, 0},
+    }));
+    const U64 length = shape[axis];
+    CAPTURE(dtype, length, axis);
+    Tensor samples;
+    REQUIRE(samples.create(DeviceType::CPU, dtype, shape) == Result::SUCCESS);
+    for (U64 i = 0; i < samples.size(); ++i) {
+        const F64 phase = std::numbers::sqrt2 * static_cast<F64>(i + 1);
+        if (dtype == DataType::CF64) {
+            samples.data<CF64>()[i] = {std::sin(phase), std::cos(phase * phase)};
+        } else {
+            samples.data<F64>()[i] = std::sin(phase);
+        }
+    }
+
+    Tensor input = samples;
+    if (shape.size() == 1 && length == 64) {
+        Tensor storage;
+        REQUIRE(storage.create(DeviceType::CPU, dtype, {length + 1}) == Result::SUCCESS);
+        REQUIRE(storage.slice({Token(U64{1}, length + 1)}) == Result::SUCCESS);
+        REQUIRE(storage.contiguous());
+        REQUIRE(storage.offset() == 1);
+        std::memcpy(storage.data(), samples.data(), samples.sizeBytes());
+        input = storage;
+    } else if (shape.size() == 2 && axis == 0) {
+        Tensor storage;
+        REQUIRE(storage.create(DeviceType::CPU, dtype, {shape[0], shape[1], 2}) == Result::SUCCESS);
+        for (U64 i = 0; i < samples.size(); ++i) {
+            std::memcpy(static_cast<U8*>(storage.data()) + (2 * i + 1) * samples.elementSize(),
+                        static_cast<const U8*>(samples.data()) + i * samples.elementSize(),
+                        samples.elementSize());
+        }
+        REQUIRE(storage.slice({Token(), Token(), Token(1)}) == Result::SUCCESS);
+        input = storage;
+    }
+    REQUIRE(input.setAttribute("sampleAxis", axis) == Result::SUCCESS);
+    if (shape.size() > 1) {
+        REQUIRE(input.setAttribute("batchAxis", Index{axis == 0 ? 1u : 0u}) == Result::SUCCESS);
+    }
+    if (shape.size() == 3) {
+        REQUIRE(input.setAttribute("channelAxis", Index{axis == 2 ? 1u : 2u}) == Result::SUCCESS);
+    }
+
+    const Tensor forward = RunFft(cpu.front(), input, true, false);
+    const Tensor inverse = RunFft(cpu.front(), input, false, false);
+    const Tensor spectrum = dtype == DataType::F64 ? RunFft(cpu.front(), input, true, true) : Tensor{};
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
+            if (!SupportsDoublePrecision(impl)) {
+                RequireFftValidationError(impl, Modules::Fft{}, MakeFftTensor(impl, dtype, {length}));
+                continue;
+            }
+            const Tensor transformed = RunFft(impl, input, true, false);
+            REQUIRE(std::any_cast<Index>(transformed.attribute("sampleAxis")) == axis);
+            CheckDoubleFft(transformed, forward);
+            CheckDoubleFft(RunFft(impl, input, false, false), inverse);
+            CheckDoubleFft(RunFft(impl, transformed, false, false), samples, static_cast<F64>(length));
+            if (dtype == DataType::F64) {
+                auto expectedShape = shape;
+                expectedShape[axis] = length / 2 + 1;
+                const Tensor bins = RunFft(impl, input, true, true);
+                REQUIRE(bins.dtype() == DataType::CF64);
+                REQUIRE(bins.shape() == expectedShape);
+                CheckDoubleFft(bins, spectrum);
+            }
+        }
+    }
+}
 
 TEST_CASE("FFT - DC Signal CF32", "[modules][fft][dc]") {
     auto implementations = Registry::ListAvailableModules("fft");
@@ -400,6 +526,27 @@ TEST_CASE("FFT - FFTPACK Real Inverse F32", "[modules][fft][real][fftpack][inver
             for (U64 i = 0; i < out.size(); ++i) {
                 REQUIRE_THAT(out.at<F32>(i), Catch::Matchers::WithinAbs(expected[i], 1e-4f));
             }
+        }
+    }
+}
+
+TEST_CASE("FFT - Samurai unpacks infinite imaginary values independently",
+          "[modules][fft][real][fftpack][inverse][samurai]") {
+    const auto implementations = Registry::ListAvailableModules("fft", std::nullopt, std::nullopt, "samurai");
+    if (implementations.empty()) {
+        SKIP("Samurai FFT is unavailable.");
+    }
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
+            TypedTensor<F32> input(DeviceType::CPU, {4});
+            input.at(0) = 0.0f;
+            input.at(1) = 0.0f;
+            input.at(2) = std::numeric_limits<F32>::infinity();
+            input.at(3) = 0.0f;
+
+            const Tensor output = RunFft(impl, input, false, false);
+            REQUIRE(output.at<F32>(0) == 0.0f);
+            REQUIRE(output.at<F32>(2) == 0.0f);
         }
     }
 }
@@ -840,7 +987,7 @@ TEST_CASE("FFT - Validation rejects missing or malformed signal metadata",
                     Result::SUCCESS);
             RequireFftValidationError(impl, config, duplicateChannel);
 
-            Tensor unsupported = MakeFftTensor(impl, DataType::F64, {4});
+            Tensor unsupported = MakeFftTensor(impl, DataType::I16, {4});
             REQUIRE(unsupported.setAttribute("sampleAxis", Index{0}) ==
                     Result::SUCCESS);
             RequireFftValidationError(impl, config, unsupported);

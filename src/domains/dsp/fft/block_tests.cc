@@ -5,6 +5,7 @@
 #include <string>
 
 #include "flowgraph_fixture.hh"
+#include "jetstream/domains/core/cast/block.hh"
 #include "jetstream/domains/core/ones_tensor/block.hh"
 #include "jetstream/domains/dsp/fft/block.hh"
 
@@ -81,16 +82,48 @@ TEST_CASE_METHOD(FlowgraphFixture,
     source.dataType = "F64";
     REQUIRE(flowgraph->blockCreate("fft_dtype_src", source, {}) == Result::SUCCESS);
 
-    Tensor sourceTensor = viewBlock("fft_dtype_src").outputs.at("buffer").tensor;
+    Blocks::Cast castConfig;
+    castConfig.outputType = "I16";
+    TensorMap castInputs;
+    castInputs["buffer"].requested("fft_dtype_src", "buffer");
+    REQUIRE(flowgraph->blockCreate("fft_dtype_cast", castConfig, castInputs) == Result::SUCCESS);
+
+    Tensor sourceTensor = viewBlock("fft_dtype_cast").outputs.at("buffer").tensor;
     REQUIRE(sourceTensor.setAttribute("sampleAxis", Index{0}) == Result::SUCCESS);
 
     TensorMap inputs;
-    inputs["signal"].requested("fft_dtype_src", "buffer");
+    inputs["signal"].requested("fft_dtype_cast", "buffer");
 
     REQUIRE(flowgraph->blockCreate("fft_dtype", Blocks::Fft{}, inputs) ==
             Result::SUCCESS);
     REQUIRE(viewBlock("fft_dtype").state == Block::State::Errored);
     REQUIRE(viewBlock("fft_dtype").outputs.empty());
+}
+
+TEST_CASE_METHOD(FlowgraphFixture,
+                 "FFT block exposes a double precision half spectrum",
+                 "[modules][dsp][fft][block][f64]") {
+    Blocks::OnesTensor source;
+    source.shape = {7};
+    source.dataType = "F64";
+    REQUIRE(flowgraph->blockCreate("fft_f64_src", source, {}) == Result::SUCCESS);
+
+    Blocks::Fft config;
+    config.complexOutput = true;
+
+    TensorMap inputs;
+    inputs["signal"].requested("fft_f64_src", "buffer");
+    REQUIRE(flowgraph->blockCreate("fft_f64", config, inputs) == Result::SUCCESS);
+
+    const auto block = viewBlock("fft_f64");
+    REQUIRE(block.state == Block::State::Created);
+    REQUIRE(std::any_of(block.interfaceConfigs.begin(),
+                        block.interfaceConfigs.end(),
+                        [](const auto& field) { return field.name == "complexOutput"; }));
+
+    const auto& output = block.outputs.at("signal").tensor;
+    REQUIRE(output.dtype() == DataType::CF64);
+    REQUIRE(output.shape() == Shape{4});
 }
 
 TEST_CASE_METHOD(FlowgraphFixture,

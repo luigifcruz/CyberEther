@@ -577,8 +577,20 @@ Extent3D<U64> SamuraiRuntimeContext<DeviceType::CUDA>::maxGridSize() const {
     return {std::numeric_limits<I32>::max(), 65535, 65535};
 }
 
+U64 SamuraiRuntimeContext<DeviceType::CUDA>::maxStorageBufferRange() const {
+    return std::numeric_limits<U64>::max();
+}
+
 U64 SamuraiRuntimeContext<DeviceType::CUDA>::copyAlignment() const {
     return 1;
+}
+
+bool SamuraiRuntimeContext<DeviceType::CUDA>::supportsInt64() const {
+    return true;
+}
+
+bool SamuraiRuntimeContext<DeviceType::CUDA>::supportsFloat64() const {
+    return true;
 }
 
 #endif  // JETSTREAM_BACKEND_CUDA_AVAILABLE
@@ -654,8 +666,20 @@ Extent3D<U64> SamuraiRuntimeContext<DeviceType::Vulkan>::maxGridSize() const {
     };
 }
 
+U64 SamuraiRuntimeContext<DeviceType::Vulkan>::maxStorageBufferRange() const {
+    return Backend::State<DeviceType::Vulkan>()->getPhysicalDeviceProperties().limits.maxStorageBufferRange;
+}
+
 U64 SamuraiRuntimeContext<DeviceType::Vulkan>::copyAlignment() const {
     return 1;
+}
+
+bool SamuraiRuntimeContext<DeviceType::Vulkan>::supportsInt64() const {
+    return Backend::State<DeviceType::Vulkan>()->supportsShaderInt64();
+}
+
+bool SamuraiRuntimeContext<DeviceType::Vulkan>::supportsFloat64() const {
+    return Backend::State<DeviceType::Vulkan>()->supportsShaderFloat64();
 }
 
 #endif  // JETSTREAM_BACKEND_VULKAN_AVAILABLE
@@ -736,12 +760,24 @@ Extent3D<U64> SamuraiRuntimeContext<DeviceType::Metal>::maxGridSize() const {
     };
 }
 
+U64 SamuraiRuntimeContext<DeviceType::Metal>::maxStorageBufferRange() const {
+    return std::numeric_limits<U64>::max();
+}
+
 U64 SamuraiRuntimeContext<DeviceType::Metal>::copyAlignment() const {
 #ifndef JST_OS_IOS
     return 4;
 #else
     return 1;
 #endif
+}
+
+bool SamuraiRuntimeContext<DeviceType::Metal>::supportsInt64() const {
+    return true;
+}
+
+bool SamuraiRuntimeContext<DeviceType::Metal>::supportsFloat64() const {
+    return true;
 }
 
 #endif  // JETSTREAM_BACKEND_METAL_AVAILABLE

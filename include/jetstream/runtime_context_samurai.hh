@@ -92,7 +92,10 @@ struct JETSTREAM_API SamuraiRuntimeContext<DeviceType::CUDA> : public NativeCuda
     Result destroyKernel(const std::string& name);
 
     Extent3D<U64> maxGridSize() const;
+    U64 maxStorageBufferRange() const;
     U64 copyAlignment() const;
+    bool supportsInt64() const;
+    bool supportsFloat64() const;
 
     virtual void computePlan(Samurai::Plan& plan) const;
     Plan* preparePlan() final;
@@ -136,7 +139,10 @@ struct JETSTREAM_API SamuraiRuntimeContext<DeviceType::Vulkan> : public NativeVu
     Result destroyKernel(const std::string& name);
 
     Extent3D<U64> maxGridSize() const;
+    U64 maxStorageBufferRange() const;
     U64 copyAlignment() const;
+    bool supportsInt64() const;
+    bool supportsFloat64() const;
 
     virtual void computePlan(Samurai::Plan& plan) const;
     Plan* preparePlan() final;
@@ -180,7 +186,10 @@ struct JETSTREAM_API SamuraiRuntimeContext<DeviceType::Metal> : public NativeMet
     Result destroyKernel(const std::string& name);
 
     Extent3D<U64> maxGridSize() const;
+    U64 maxStorageBufferRange() const;
     U64 copyAlignment() const;
+    bool supportsInt64() const;
+    bool supportsFloat64() const;
 
     virtual void computePlan(Samurai::Plan& plan) const;
     Plan* preparePlan() final;

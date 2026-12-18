@@ -30,9 +30,9 @@ Result FftImpl::validate() {
 
     validatedOutputDataType = inputTensor.dtype();
     validatedOutputShape = inputTensor.shape();
-    if (inputTensor.dtype() == DataType::F32 && config.forward &&
-        config.complexOutput) {
-        validatedOutputDataType = DataType::CF32;
+    if ((inputTensor.dtype() == DataType::F32 || inputTensor.dtype() == DataType::F64) &&
+        config.forward && config.complexOutput) {
+        validatedOutputDataType = inputTensor.dtype() == DataType::F64 ? DataType::CF64 : DataType::CF32;
         validatedOutputShape[*axes.sample] =
             (inputTensor.shape(*axes.sample) / 2) + 1;
     }
