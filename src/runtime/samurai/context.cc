@@ -581,6 +581,16 @@ U64 SamuraiRuntimeContext<DeviceType::CUDA>::maxStorageBufferRange() const {
     return std::numeric_limits<U64>::max();
 }
 
+U64 SamuraiRuntimeContext<DeviceType::CUDA>::maxSharedMemoryBytes() const {
+    constexpr U64 kDefaultStaticSharedMemoryBytes = 49152;
+    return kDefaultStaticSharedMemoryBytes;
+}
+
+U64 SamuraiRuntimeContext<DeviceType::CUDA>::maxWorkgroupSize() const {
+    constexpr U64 kDefaultMaxWorkgroupSize = 1024;
+    return kDefaultMaxWorkgroupSize;
+}
+
 U64 SamuraiRuntimeContext<DeviceType::CUDA>::copyAlignment() const {
     return 1;
 }
@@ -668,6 +678,16 @@ Extent3D<U64> SamuraiRuntimeContext<DeviceType::Vulkan>::maxGridSize() const {
 
 U64 SamuraiRuntimeContext<DeviceType::Vulkan>::maxStorageBufferRange() const {
     return Backend::State<DeviceType::Vulkan>()->getPhysicalDeviceProperties().limits.maxStorageBufferRange;
+}
+
+U64 SamuraiRuntimeContext<DeviceType::Vulkan>::maxSharedMemoryBytes() const {
+    return Backend::State<DeviceType::Vulkan>()->getPhysicalDeviceProperties().limits.maxComputeSharedMemorySize;
+}
+
+U64 SamuraiRuntimeContext<DeviceType::Vulkan>::maxWorkgroupSize() const {
+    const auto& limits = Backend::State<DeviceType::Vulkan>()->getPhysicalDeviceProperties().limits;
+    return std::min(static_cast<U64>(limits.maxComputeWorkGroupInvocations),
+                    static_cast<U64>(limits.maxComputeWorkGroupSize[0]));
 }
 
 U64 SamuraiRuntimeContext<DeviceType::Vulkan>::copyAlignment() const {
@@ -762,6 +782,28 @@ Extent3D<U64> SamuraiRuntimeContext<DeviceType::Metal>::maxGridSize() const {
 
 U64 SamuraiRuntimeContext<DeviceType::Metal>::maxStorageBufferRange() const {
     return std::numeric_limits<U64>::max();
+}
+
+U64 SamuraiRuntimeContext<DeviceType::Metal>::maxSharedMemoryBytes() const {
+    constexpr U64 kDefaultThreadgroupMemoryBytes = 32768;
+    const auto& state = Backend::State<DeviceType::Metal>();
+    if (!state->isAvailable()) {
+        return kDefaultThreadgroupMemoryBytes;
+    }
+
+    const U64 maxLength = state->getMaxThreadgroupMemoryLength();
+    return maxLength > 0 ? maxLength : kDefaultThreadgroupMemoryBytes;
+}
+
+U64 SamuraiRuntimeContext<DeviceType::Metal>::maxWorkgroupSize() const {
+    constexpr U64 kDefaultMaxWorkgroupSize = 256;
+    const auto& state = Backend::State<DeviceType::Metal>();
+    if (!state->isAvailable()) {
+        return kDefaultMaxWorkgroupSize;
+    }
+
+    const U64 width = static_cast<U64>(state->getMaxThreadsPerThreadgroup().width);
+    return width > 0 ? width : kDefaultMaxWorkgroupSize;
 }
 
 U64 SamuraiRuntimeContext<DeviceType::Metal>::copyAlignment() const {

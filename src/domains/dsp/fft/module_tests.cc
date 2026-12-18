@@ -14,6 +14,7 @@
 #include "jetstream/domains/dsp/amplitude/module.hh"
 #include "jetstream/domains/dsp/fft/module.hh"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
@@ -75,10 +76,25 @@ bool SupportsDoublePrecision(const Registry::ModuleRegistration& impl) {
 #endif
 }
 
-Tensor RunFft(const Registry::ModuleRegistration& impl, Tensor input, const bool forward, const bool complexOutput) {
+U64 VulkanMaxStorageBufferRange() {
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+    return Backend::State<DeviceType::Vulkan>()->getPhysicalDeviceProperties().limits.maxStorageBufferRange;
+#else
+    return 0;
+#endif
+}
+
+Tensor RunFft(const Registry::ModuleRegistration& impl,
+              Tensor input,
+              const bool forward,
+              const bool complexOutput,
+              const bool realOutput = false,
+              const bool oddOutput = false) {
     Modules::Fft config;
     config.forward = forward;
     config.complexOutput = complexOutput;
+    config.realOutput = realOutput;
+    config.oddOutput = oddOutput;
     TestContext ctx("fft", impl.device, impl.runtime, impl.provider);
     ctx.setConfig(config);
     ctx.setInput("signal", input);
@@ -86,24 +102,50 @@ Tensor RunFft(const Registry::ModuleRegistration& impl, Tensor input, const bool
     return ctx.output("signal");
 }
 
-void CheckDoubleFft(const Tensor& output, const Tensor& expected, const F64 scale = 1.0) {
-    constexpr F64 kRelativeTolerance = 1e-12;
+void CheckFftParity(const Tensor& output,
+                    const Tensor& expected,
+                    const F64 scale = 1.0) {
+    constexpr F64 kFloatRelativeTolerance = 5e-6;
+    constexpr F64 kDoubleRelativeTolerance = 1e-12;
+    constexpr F64 kMinEnergy = 1e-30;
+
     REQUIRE(output.dtype() == expected.dtype());
     REQUIRE(output.shape() == expected.shape());
-    F64 error = 0.0;
-    F64 energy = 0.0;
     REQUIRE(output.contiguous());
     REQUIRE(expected.contiguous());
+
+    const bool isDouble =
+        expected.dtype() == DataType::F64 || expected.dtype() == DataType::CF64;
+    const F64 relativeTolerance =
+        isDouble ? kDoubleRelativeTolerance : kFloatRelativeTolerance;
+
+    const auto readComplex = [](const Tensor& tensor, const U64 index) -> CF64 {
+        switch (tensor.dtype()) {
+            case DataType::F32:
+                return CF64(tensor.data<F32>()[index]);
+            case DataType::CF32:
+                return CF64(tensor.data<CF32>()[index]);
+            case DataType::F64:
+                return CF64(tensor.data<F64>()[index]);
+            case DataType::CF64:
+                return tensor.data<CF64>()[index];
+            default:
+                FAIL("Unsupported FFT parity data type.");
+                return {};
+        }
+    };
+
+    F64 error = 0.0;
+    F64 energy = 0.0;
     for (U64 i = 0; i < expected.size(); ++i) {
-        const CF64 reference = scale * (expected.dtype() == DataType::F64
-            ? CF64(expected.data<F64>()[i]) : expected.data<CF64>()[i]);
-        const CF64 actual = output.dtype() == DataType::F64 ? CF64(output.data<F64>()[i]) : output.data<CF64>()[i];
+        const CF64 reference = scale * readComplex(expected, i);
+        const CF64 actual = readComplex(output, i);
         error += std::norm(actual - reference);
         energy += std::norm(reference);
     }
-    const F64 relativeError = std::sqrt(error / energy);
+    const F64 relativeError = std::sqrt(error / std::max(energy, kMinEnergy));
     INFO(jst::fmt::format("Relative L2 error: {:.6e}", relativeError));
-    REQUIRE(relativeError < kRelativeTolerance);
+    REQUIRE(relativeError < relativeTolerance);
 }
 
 }  // namespace
@@ -170,16 +212,16 @@ TEST_CASE("FFT - Double precision parity and round trip", "[modules][fft][f64][c
             }
             const Tensor transformed = RunFft(impl, input, true, false);
             REQUIRE(std::any_cast<Index>(transformed.attribute("sampleAxis")) == axis);
-            CheckDoubleFft(transformed, forward);
-            CheckDoubleFft(RunFft(impl, input, false, false), inverse);
-            CheckDoubleFft(RunFft(impl, transformed, false, false), samples, static_cast<F64>(length));
+            CheckFftParity(transformed, forward);
+            CheckFftParity(RunFft(impl, input, false, false), inverse);
+            CheckFftParity(RunFft(impl, transformed, false, false), samples, static_cast<F64>(length));
             if (dtype == DataType::F64) {
                 auto expectedShape = shape;
                 expectedShape[axis] = length / 2 + 1;
                 const Tensor bins = RunFft(impl, input, true, true);
                 REQUIRE(bins.dtype() == DataType::CF64);
                 REQUIRE(bins.shape() == expectedShape);
-                CheckDoubleFft(bins, spectrum);
+                CheckFftParity(bins, spectrum);
             }
         }
     }
@@ -1035,6 +1077,21 @@ TEST_CASE("FFT - CUDA validation rejects static layout grid bounds",
             Tensor input = MakeFftTensor(impl, DataType::F32, {extent}, true);
             REQUIRE(input.setAttribute("sampleAxis", Index{0}) == Result::SUCCESS);
             RequireFftValidationError(impl, Modules::Fft{}, input);
+
+            if (impl.provider == "generic") {
+                constexpr U64 kSpectrumLength = 1025;
+                constexpr U64 kBatchCount = 300000000;
+                Tensor spectrum = MakeFftTensor(impl,
+                                                DataType::CF32,
+                                                {kSpectrumLength, kBatchCount},
+                                                true);
+                REQUIRE(spectrum.setAttribute("sampleAxis", Index{0}) == Result::SUCCESS);
+                REQUIRE(spectrum.setAttribute("batchAxis", Index{1}) == Result::SUCCESS);
+                Modules::Fft inverseRealConfig;
+                inverseRealConfig.forward = false;
+                inverseRealConfig.realOutput = true;
+                RequireFftValidationError(impl, inverseRealConfig, spectrum);
+            }
         }
     }
 
@@ -1216,5 +1273,448 @@ TEST_CASE("FFT - CUDA Recreation Resets Execution Path",
             REQUIRE(realRuntime.destroy() == Result::SUCCESS);
             REQUIRE(module->destroy() == Result::SUCCESS);
         }
+    }
+}
+
+TEST_CASE("FFT - Packed RFFT and IRFFT 1D parity across sizes",
+          "[modules][fft][rfft][irfft][parity]") {
+    const auto implementations = Registry::ListAvailableModules("fft");
+    const auto cpu = Registry::ListAvailableModules("fft", DeviceType::CPU);
+    REQUIRE_FALSE(implementations.empty());
+    REQUIRE_FALSE(cpu.empty());
+
+    const U64 length = GENERATE(U64{1}, U64{2}, U64{4}, U64{5}, U64{6}, U64{7},
+                                U64{15}, U64{17}, U64{64}, U64{128}, U64{160},
+                                U64{256}, U64{512}, U64{1024}, U64{4096}, U64{8192});
+    CAPTURE(length);
+
+    Tensor samples;
+    REQUIRE(samples.create(DeviceType::CPU, DataType::F32, {length}) == Result::SUCCESS);
+    REQUIRE(samples.setAttribute("sampleAxis", Index{0}) == Result::SUCCESS);
+    for (U64 i = 0; i < length; ++i) {
+        const F64 phase = std::numbers::sqrt2 * static_cast<F64>(i + 1);
+        samples.data<F32>()[i] = static_cast<F32>(std::sin(phase) + 0.35 * std::cos(0.37 * phase));
+    }
+
+    const bool oddOutput = (length % 2 == 1) && (length > 1);
+    const Tensor referenceSpectrum = RunFft(cpu.front(), samples, true, true);
+    const Tensor referenceRecovered = RunFft(cpu.front(),
+                                             referenceSpectrum,
+                                             false,
+                                             false,
+                                             true,
+                                             oddOutput);
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
+            const Tensor spectrum = RunFft(impl, samples, true, true);
+            REQUIRE(spectrum.dtype() == DataType::CF32);
+            REQUIRE(spectrum.shape() == Shape{(length / 2) + 1});
+            CheckFftParity(spectrum, referenceSpectrum);
+
+            const Tensor recovered = RunFft(impl,
+                                            spectrum,
+                                            false,
+                                            false,
+                                            true,
+                                            oddOutput);
+            REQUIRE(recovered.dtype() == DataType::F32);
+            REQUIRE(recovered.shape() == Shape{length});
+            CheckFftParity(recovered, referenceRecovered);
+            CheckFftParity(recovered, samples, static_cast<F64>(length));
+        }
+    }
+}
+
+TEST_CASE("FFT - Packed IRFFT ignores DC and Nyquist imaginary parts",
+          "[modules][fft][irfft][edge]") {
+    const auto implementations = Registry::ListAvailableModules("fft");
+    const auto cpu = Registry::ListAvailableModules("fft", DeviceType::CPU);
+    REQUIRE_FALSE(implementations.empty());
+    REQUIRE_FALSE(cpu.empty());
+
+    constexpr U64 kLength = 160;
+    constexpr U64 kSpectrumLength = (kLength / 2) + 1;
+    Tensor cleanSpectrum;
+    Tensor dirtySpectrum;
+    REQUIRE(cleanSpectrum.create(DeviceType::CPU, DataType::CF32, {kSpectrumLength}) == Result::SUCCESS);
+    REQUIRE(dirtySpectrum.create(DeviceType::CPU, DataType::CF32, {kSpectrumLength}) == Result::SUCCESS);
+    REQUIRE(cleanSpectrum.setAttribute("sampleAxis", Index{0}) == Result::SUCCESS);
+    REQUIRE(dirtySpectrum.setAttribute("sampleAxis", Index{0}) == Result::SUCCESS);
+
+    for (U64 i = 0; i < kSpectrumLength; ++i) {
+        const F32 realPart = static_cast<F32>(std::cos(0.19 * static_cast<F64>(i + 1)));
+        const F32 imagPart = (i == 0 || i == kSpectrumLength - 1)
+            ? 0.0f
+            : static_cast<F32>(std::sin(0.23 * static_cast<F64>(i + 1)));
+        cleanSpectrum.data<CF32>()[i] = {realPart, imagPart};
+        dirtySpectrum.data<CF32>()[i] = {realPart, imagPart};
+    }
+    dirtySpectrum.data<CF32>()[0] = {
+        cleanSpectrum.data<CF32>()[0].real(),
+        std::numeric_limits<F32>::infinity(),
+    };
+    dirtySpectrum.data<CF32>()[kSpectrumLength - 1] = {
+        cleanSpectrum.data<CF32>()[kSpectrumLength - 1].real(),
+        -std::numeric_limits<F32>::infinity(),
+    };
+
+    const Tensor reference = RunFft(cpu.front(), cleanSpectrum, false, false, true, false);
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
+            const Tensor output = RunFft(impl, dirtySpectrum, false, false, true, false);
+            REQUIRE(output.dtype() == DataType::F32);
+            REQUIRE(output.shape() == Shape{kLength});
+            CheckFftParity(output, reference);
+        }
+    }
+}
+
+TEST_CASE("FFT - Double precision IRFFT parity",
+          "[modules][fft][irfft][f64][cf64][parity]") {
+    const auto implementations = Registry::ListAvailableModules("fft");
+    const auto cpu = Registry::ListAvailableModules("fft", DeviceType::CPU);
+    REQUIRE_FALSE(implementations.empty());
+    REQUIRE_FALSE(cpu.empty());
+
+    const auto [shape, axis] = GENERATE(table<Shape, Index>({
+        {{1}, 0},
+        {{16}, 0},
+        {{7}, 0},
+        {{3, 160}, 1},
+        {{2, 15, 3}, 1},
+    }));
+    const U64 length = shape[axis];
+    CAPTURE(length, axis);
+
+    Tensor samples;
+    REQUIRE(samples.create(DeviceType::CPU, DataType::F64, shape) == Result::SUCCESS);
+    REQUIRE(samples.setAttribute("sampleAxis", axis) == Result::SUCCESS);
+    if (shape.size() > 1) {
+        REQUIRE(samples.setAttribute("batchAxis", Index{axis == 0 ? 1u : 0u}) == Result::SUCCESS);
+    }
+    if (shape.size() == 3) {
+        REQUIRE(samples.setAttribute("channelAxis", Index{axis == 2 ? 1u : 2u}) == Result::SUCCESS);
+    }
+    for (U64 i = 0; i < samples.size(); ++i) {
+        samples.data<F64>()[i] = std::sin(std::numbers::sqrt2 * static_cast<F64>(i + 1));
+    }
+
+    const bool oddOutput = (length % 2 == 1) && (length > 1);
+    const Tensor spectrum = RunFft(cpu.front(), samples, true, true);
+    const Tensor reference = RunFft(cpu.front(), spectrum, false, false, true, oddOutput);
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
+            if (!SupportsDoublePrecision(impl)) {
+                Modules::Fft config;
+                config.forward = false;
+                config.realOutput = true;
+                RequireFftValidationError(impl,
+                                          config,
+                                          MakeFftTensor(impl, DataType::CF64, {(length / 2) + 1}));
+                continue;
+            }
+            const Tensor recovered = RunFft(impl, spectrum, false, false, true, oddOutput);
+            REQUIRE(recovered.dtype() == DataType::F64);
+            REQUIRE(recovered.shape() == shape);
+            CheckFftParity(recovered, reference);
+            CheckFftParity(recovered, samples, static_cast<F64>(length));
+        }
+    }
+}
+
+TEST_CASE("FFT - Strided tiled C2C, RFFT, and IRFFT parity",
+          "[modules][fft][strided][rfft][irfft][parity]") {
+    const auto implementations = Registry::ListAvailableModules("fft");
+    const auto cpu = Registry::ListAvailableModules("fft", DeviceType::CPU);
+    REQUIRE_FALSE(implementations.empty());
+    REQUIRE_FALSE(cpu.empty());
+
+    const auto [shape, axis] = GENERATE(table<Shape, Index>({
+        {{160, 81}, 0},
+        {{160, 160}, 0},
+        {{4, 160, 81}, 1},
+        {{3, 128, 13}, 1},
+        {{2, 256, 7}, 1},
+        {{2, 512, 5}, 1},
+        {{2, 1024, 4}, 1},
+        {{4096, 2}, 0},
+        {{2, 3, 160, 4}, 2},
+    }));
+    const U64 length = shape[axis];
+    CAPTURE(length, axis);
+
+    Tensor complexInput;
+    Tensor realInput;
+    REQUIRE(complexInput.create(DeviceType::CPU, DataType::CF32, shape) == Result::SUCCESS);
+    REQUIRE(realInput.create(DeviceType::CPU, DataType::F32, shape) == Result::SUCCESS);
+    REQUIRE(complexInput.setAttribute("sampleAxis", axis) == Result::SUCCESS);
+    REQUIRE(realInput.setAttribute("sampleAxis", axis) == Result::SUCCESS);
+    for (U64 i = 0; i < complexInput.size(); ++i) {
+        const F64 phase = 0.13 * static_cast<F64>(i + 1);
+        complexInput.data<CF32>()[i] = {
+            static_cast<F32>(std::sin(phase)),
+            static_cast<F32>(std::cos(0.71 * phase)),
+        };
+        realInput.data<F32>()[i] = static_cast<F32>(std::sin(phase) - 0.25 * std::cos(0.41 * phase));
+    }
+
+    const Tensor referenceForward = RunFft(cpu.front(), complexInput, true, false);
+    const Tensor referenceInverse = RunFft(cpu.front(), complexInput, false, false);
+    const Tensor referenceSpectrum = RunFft(cpu.front(), realInput, true, true);
+    const Tensor referenceRecovered = RunFft(cpu.front(), referenceSpectrum, false, false, true, false);
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
+            CheckFftParity(RunFft(impl, complexInput, true, false), referenceForward);
+            CheckFftParity(RunFft(impl, complexInput, false, false), referenceInverse);
+
+            const Tensor spectrum = RunFft(impl, realInput, true, true);
+            CheckFftParity(spectrum, referenceSpectrum);
+
+            const Tensor recovered = RunFft(impl, spectrum, false, false, true, false);
+            CheckFftParity(recovered, referenceRecovered);
+            CheckFftParity(recovered, realInput, static_cast<F64>(length));
+        }
+    }
+}
+
+TEST_CASE("FFT - Batched 2D RFFT2 and IRFFT2 parity and roundtrip",
+          "[modules][fft][2d][rfft][irfft][parity]") {
+    const auto implementations = Registry::ListAvailableModules("fft");
+    const auto cpu = Registry::ListAvailableModules("fft", DeviceType::CPU);
+    REQUIRE_FALSE(implementations.empty());
+    REQUIRE_FALSE(cpu.empty());
+
+    const auto [batches, height, width] = GENERATE(table<U64, U64, U64>({
+        {4, 160, 160},
+        {3, 128, 128},
+        {2, 256, 256},
+        {2, 64, 512},
+    }));
+    CAPTURE(batches, height, width);
+
+    Tensor image;
+    REQUIRE(image.create(DeviceType::CPU, DataType::F32, {batches, height, width}) == Result::SUCCESS);
+    REQUIRE(image.setAttribute("batchAxis", Index{0}) == Result::SUCCESS);
+    REQUIRE(image.setAttribute("sampleAxis", Index{2}) == Result::SUCCESS);
+    for (U64 i = 0; i < image.size(); ++i) {
+        const F64 phase = 0.07 * static_cast<F64>(i + 1);
+        image.data<F32>()[i] = static_cast<F32>(std::sin(phase) + 0.5 * std::cos(0.31 * phase));
+    }
+
+    const auto runRfft2 = [](const Registry::ModuleRegistration& target, Tensor realPlanes) {
+        Tensor rowSpectrum = RunFft(target, realPlanes, true, true);
+        REQUIRE(rowSpectrum.setAttribute("sampleAxis", Index{1}) == Result::SUCCESS);
+        return RunFft(target, rowSpectrum, true, false);
+    };
+
+    const auto runIrfft2 = [](const Registry::ModuleRegistration& target, Tensor halfSpectrum) {
+        REQUIRE(halfSpectrum.setAttribute("sampleAxis", Index{1}) == Result::SUCCESS);
+        Tensor columnInverse = RunFft(target, halfSpectrum, false, false);
+        REQUIRE(columnInverse.setAttribute("sampleAxis", Index{2}) == Result::SUCCESS);
+        return RunFft(target, columnInverse, false, false, true, false);
+    };
+
+    const Tensor referenceSpectrum = runRfft2(cpu.front(), image);
+    const Tensor referenceRecovered = runIrfft2(cpu.front(), referenceSpectrum);
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
+            const Tensor spectrum = runRfft2(impl, image);
+            REQUIRE(spectrum.dtype() == DataType::CF32);
+            REQUIRE(spectrum.shape() == Shape{batches, height, (width / 2) + 1});
+            CheckFftParity(spectrum, referenceSpectrum);
+
+            const Tensor recovered = runIrfft2(impl, spectrum);
+            REQUIRE(recovered.dtype() == DataType::F32);
+            REQUIRE(recovered.shape() == Shape{batches, height, width});
+            CheckFftParity(recovered, referenceRecovered);
+            CheckFftParity(recovered, image, static_cast<F64>(height * width));
+        }
+    }
+}
+
+TEST_CASE("FFT - Packed and strided direct paths honor nonzero input offsets",
+          "[modules][fft][strided][rfft][irfft][offset]") {
+    const auto implementations = Registry::ListAvailableModules("fft");
+    const auto cpu = Registry::ListAvailableModules("fft", DeviceType::CPU);
+    REQUIRE_FALSE(implementations.empty());
+    REQUIRE_FALSE(cpu.empty());
+
+    Tensor realStorage;
+    REQUIRE(realStorage.create(DeviceType::CPU, DataType::F32, {2, 3, 160, 13}) == Result::SUCCESS);
+    for (U64 i = 0; i < realStorage.size(); ++i) {
+        realStorage.data<F32>()[i] = static_cast<F32>(std::sin(0.11 * static_cast<F64>(i + 1)));
+    }
+
+    Tensor slicedReal = realStorage.clone();
+    REQUIRE(slicedReal.slice({Token(1), Token(), Token(), Token()}) == Result::SUCCESS);
+    REQUIRE(slicedReal.contiguous());
+    REQUIRE(slicedReal.offset() != 0);
+    REQUIRE(slicedReal.setAttribute("batchAxis", Index{0}) == Result::SUCCESS);
+    REQUIRE(slicedReal.setAttribute("sampleAxis", Index{1}) == Result::SUCCESS);
+
+    const Tensor referenceSpectrum = RunFft(cpu.front(), slicedReal, true, true);
+    const Tensor referenceRecovered = RunFft(cpu.front(), referenceSpectrum, false, false, true, false);
+
+    Tensor spectrumStorage;
+    REQUIRE(spectrumStorage.create(DeviceType::CPU, DataType::CF32, {2, 3, 81, 13}) == Result::SUCCESS);
+    std::memcpy(spectrumStorage.data<CF32>() + referenceSpectrum.size(),
+                referenceSpectrum.data<CF32>(),
+                referenceSpectrum.sizeBytes());
+    Tensor slicedSpectrum = spectrumStorage.clone();
+    REQUIRE(slicedSpectrum.slice({Token(1), Token(), Token(), Token()}) == Result::SUCCESS);
+    REQUIRE(slicedSpectrum.contiguous());
+    REQUIRE(slicedSpectrum.offset() != 0);
+    REQUIRE(slicedSpectrum.setAttribute("batchAxis", Index{0}) == Result::SUCCESS);
+    REQUIRE(slicedSpectrum.setAttribute("sampleAxis", Index{1}) == Result::SUCCESS);
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
+            const Tensor spectrum = RunFft(impl, slicedReal, true, true);
+            CheckFftParity(spectrum, referenceSpectrum);
+
+            const Tensor recovered = RunFft(impl, slicedSpectrum, false, false, true, false);
+            CheckFftParity(recovered, referenceRecovered);
+            CheckFftParity(recovered, slicedReal, 160.0);
+        }
+    }
+}
+
+TEST_CASE("FFT - Non-contiguous strided IRFFT fallback parity",
+          "[modules][fft][irfft][strided][fallback]") {
+    const auto implementations = Registry::ListAvailableModules("fft");
+    const auto cpu = Registry::ListAvailableModules("fft", DeviceType::CPU);
+    REQUIRE_FALSE(implementations.empty());
+    REQUIRE_FALSE(cpu.empty());
+
+    const auto [length, oddOutput] = GENERATE(table<U64, bool>({
+        {8, false},
+        {7, true},
+    }));
+    const U64 spectrumLength = (length / 2) + 1;
+    CAPTURE(length, oddOutput);
+
+    Tensor samples;
+    REQUIRE(samples.create(DeviceType::CPU, DataType::F32, {2, length}) == Result::SUCCESS);
+    REQUIRE(samples.setAttribute("batchAxis", Index{0}) == Result::SUCCESS);
+    REQUIRE(samples.setAttribute("sampleAxis", Index{1}) == Result::SUCCESS);
+    for (U64 i = 0; i < samples.size(); ++i) {
+        samples.data<F32>()[i] = static_cast<F32>(std::sin(0.29 * static_cast<F64>(i + 1)));
+    }
+
+    const Tensor packed = RunFft(cpu.front(), samples, true, true);
+
+    Tensor storage;
+    REQUIRE(storage.create(DeviceType::CPU, DataType::CF32, {2, spectrumLength, 2}) == Result::SUCCESS);
+    for (U64 batch = 0; batch < 2; ++batch) {
+        for (U64 bin = 0; bin < spectrumLength; ++bin) {
+            storage.at<CF32>(1, bin, batch) = packed.at<CF32>(batch, bin);
+        }
+    }
+
+    Tensor nonContiguous = storage.clone();
+    REQUIRE(nonContiguous.slice({Token(1), Token(), Token()}) == Result::SUCCESS);
+    REQUIRE(nonContiguous.permute({1, 0}) == Result::SUCCESS);
+    REQUIRE_FALSE(nonContiguous.contiguous());
+    REQUIRE(nonContiguous.offset() != 0);
+    REQUIRE(nonContiguous.setAttribute("batchAxis", Index{0}) == Result::SUCCESS);
+    REQUIRE(nonContiguous.setAttribute("sampleAxis", Index{1}) == Result::SUCCESS);
+
+    const Tensor reference = RunFft(cpu.front(), nonContiguous, false, false, true, oddOutput);
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
+            const Tensor recovered = RunFft(impl, nonContiguous, false, false, true, oddOutput);
+            REQUIRE(recovered.dtype() == DataType::F32);
+            REQUIRE(recovered.shape() == Shape{2, length});
+            CheckFftParity(recovered, reference);
+            CheckFftParity(recovered, samples, static_cast<F64>(length));
+        }
+    }
+}
+
+TEST_CASE("FFT - Packed RFFT avoids intermediate half-sum overflow",
+          "[modules][fft][rfft][overflow]") {
+    const auto implementations = Registry::ListAvailableModules("fft");
+    REQUIRE_FALSE(implementations.empty());
+
+    Tensor input;
+    REQUIRE(input.create(DeviceType::CPU, DataType::F32, {4}) == Result::SUCCESS);
+    REQUIRE(input.setAttribute("sampleAxis", Index{0}) == Result::SUCCESS);
+    input.data<F32>()[0] = 2.0e38f;
+    input.data<F32>()[1] = 0.0f;
+    input.data<F32>()[2] = 0.0f;
+    input.data<F32>()[3] = 0.0f;
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
+            const Tensor spectrum = RunFft(impl, input, true, true);
+            REQUIRE(spectrum.shape() == Shape{3});
+            for (U64 index = 0; index < spectrum.size(); ++index) {
+                REQUIRE(std::isfinite(spectrum.at<CF32>(index).real()));
+                REQUIRE(std::isfinite(spectrum.at<CF32>(index).imag()));
+                REQUIRE_THAT(spectrum.at<CF32>(index).real(), Catch::Matchers::WithinRel(2.0e38f, 1e-5f));
+                REQUIRE_THAT(spectrum.at<CF32>(index).imag(), Catch::Matchers::WithinAbs(0.0f, 1e33f));
+            }
+        }
+    }
+}
+
+TEST_CASE("FFT - Validation rejects R2C output byte range overflow",
+          "[modules][fft][validation][rfft][bounds]") {
+    const auto implementations = Registry::ListAvailableModules("fft");
+    REQUIRE(!implementations.empty());
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
+            const U64 batchCount = (std::numeric_limits<U64>::max() / sizeof(CF32)) + 1;
+            Tensor input = MakeFftTensor(impl, DataType::F32, {batchCount, 1}, true);
+            REQUIRE(input.setAttribute("batchAxis", Index{0}) == Result::SUCCESS);
+            REQUIRE(input.setAttribute("sampleAxis", Index{1}) == Result::SUCCESS);
+            Modules::Fft config;
+            config.forward = true;
+            config.complexOutput = true;
+            RequireFftValidationError(impl, config, input);
+        }
+    }
+}
+
+TEST_CASE("FFT - Samurai Vulkan validation rejects oversized C2R input storage buffer",
+          "[modules][fft][validation][vulkan][samurai][bounds]") {
+    const auto implementations = Registry::ListAvailableModules("fft", DeviceType::Vulkan);
+    bool vulkanSamuraiAvailable = false;
+
+    for (const auto& impl : implementations) {
+        if (impl.provider != "samurai") {
+            continue;
+        }
+        vulkanSamuraiAvailable = true;
+
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime << " Provider: " << impl.provider) {
+            const U64 maxBufferRange = VulkanMaxStorageBufferRange();
+            REQUIRE(maxBufferRange > 0);
+            constexpr U64 kSpectrumLength = 513;
+            constexpr U64 kRealLength = 2 * (kSpectrumLength - 1);
+            const U64 rowBytes = kSpectrumLength * sizeof(CF32);
+            const U64 batchCount = (maxBufferRange / rowBytes) + 1;
+            REQUIRE(batchCount * rowBytes > maxBufferRange);
+            REQUIRE(batchCount * kRealLength * sizeof(F32) <= maxBufferRange);
+
+            Tensor input = MakeFftTensor(impl, DataType::CF32, {batchCount, kSpectrumLength}, true);
+            REQUIRE(input.setAttribute("batchAxis", Index{0}) == Result::SUCCESS);
+            REQUIRE(input.setAttribute("sampleAxis", Index{1}) == Result::SUCCESS);
+            Modules::Fft config;
+            config.forward = false;
+            config.realOutput = true;
+            RequireFftValidationError(impl, config, input);
+        }
+    }
+
+    if (!vulkanSamuraiAvailable) {
+        SUCCEED("Vulkan Samurai FFT module is unavailable in this build.");
     }
 }

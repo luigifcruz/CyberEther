@@ -27,6 +27,19 @@ constexpr U64 kThreadsPerBlock = 256;
 constexpr U64 kMaxSharedFftSize = 2048;
 constexpr U64 kMaxMixedRadixSharedSize = 4096;
 constexpr U64 kMaxFourStepFftSize = kMaxSharedFftSize * kMaxSharedFftSize;
+constexpr U64 kMaxStridedSharedBytes = 32768;
+constexpr U64 kMaxStridedTile = 16;
+constexpr U64 kSingleBufferStridedTile = 4;
+constexpr U64 kMinStridedBlockDim = 32;
+constexpr U64 kMixedRadixSmallBlockDim = 32;
+constexpr U64 kMixedRadixMediumBlockDim = 64;
+constexpr U64 kMixedRadixLargeBlockDim = 128;
+constexpr U64 kMixedRadixMaxBlockDim = 512;
+constexpr U64 kMixedRadixMediumLength = 32;
+constexpr U64 kMixedRadixLargeLength = 128;
+constexpr U64 kMixedRadixWideLength = 512;
+constexpr U64 kMaxFourStepThreads = 128;
+constexpr U64 kMaxFourStepSharedBytes = 16384;
 
 constexpr const char* kSharedFwdKernelName = "fft_mixed_shared_fwd";
 constexpr const char* kSharedInvKernelName = "fft_mixed_shared_inv";
@@ -448,8 +461,8 @@ constexpr const char* kFourStepPass2Radix4KernelSource = R"samurai(
 
 constexpr const char* kGlobalFftStageKernelSource = R"samurai(
 (kernel fft_radix2_global
-  (workgroup 256 1 1)
-  (spec (M U64) (HALF U64) (SIGN F64) (T Type) (TABLE Bool) (INVERSE Bool))
+  (workgroup BLOCK_DIM 1 1)
+  (spec (BLOCK_DIM U64) (M U64) (HALF U64) (SIGN F64) (T Type) (TABLE Bool) (INVERSE Bool))
   (params
     (src       (Buf T))
     (dst       (MutBuf T))
@@ -488,8 +501,8 @@ constexpr const char* kGlobalFftStageKernelSource = R"samurai(
 // Gather + optional FFTPACK unpack + optional Bluestein chirp multiply & zero-pad.
 constexpr const char* kGatherKernelSource = R"samurai(
 (kernel fft_gather
-  (workgroup 256 1 1)
-  (spec (IN_T Type) (T Type) (N U64) (M U64) (BATCH U64) (RANK U64) (AXIS U64)
+  (workgroup BLOCK_DIM 1 1)
+  (spec (BLOCK_DIM U64) (IN_T Type) (T Type) (N U64) (M U64) (BATCH U64) (RANK U64) (AXIS U64)
         (FIRST_BATCH_AXIS U64) (MODE U64) (USE_BLUESTEIN Bool) (DOUBLE_PRECISION Bool)
         (SHAPE (Array U64)) (STRIDE (Array U64)))
   (params
@@ -517,7 +530,7 @@ constexpr const char* kGatherKernelSource = R"samurai(
             (let ((axStride (at STRIDE AXIS))
                   (inBase (+ inputOffset baseOff))
                   (val (cast T 0u64)))
-              (when-const (!= MODE 2)
+              (when-const (< MODE 2)
                 (set! val (cast T (load input (+ inBase (* k axStride))))))
               (when-const (== MODE 2)
                 (let ((twoK (* k 2u64)))
@@ -534,6 +547,21 @@ constexpr const char* kGatherKernelSource = R"samurai(
                           (set! val (cf64 re signedIm)))
                         (when-const (== DOUBLE_PRECISION 0)
                           (set! val (cf32 re signedIm))))))))
+              (when-const (== MODE 3)
+                (let ((twoK (* k 2u64)))
+                  (if (or (== k 0u64) (== twoK N))
+                    (let ((v (load input (+ inBase (* k axStride)))))
+                      (when-const DOUBLE_PRECISION
+                        (set! val (cf64 v.re 0.0)))
+                      (when-const (== DOUBLE_PRECISION 0)
+                        (set! val (cf32 v.re 0.0f))))
+                    (if (< twoK N)
+                      (set! val (load input (+ inBase (* k axStride))))
+                      (let ((v (load input (+ inBase (* (- N k) axStride)))))
+                        (when-const DOUBLE_PRECISION
+                          (set! val (cf64 v.re (- v.im))))
+                        (when-const (== DOUBLE_PRECISION 0)
+                          (set! val (cf32 v.re (- v.im)))))))))
               (when-const (== USE_BLUESTEIN 1)
                 (set! val (* val (load chirp k))))
               (store dst idx val))))))))
@@ -542,8 +570,8 @@ constexpr const char* kGatherKernelSource = R"samurai(
 // Bluestein frequency-domain pointwise multiply: dst[b*M + k] = src[b*M + k] * chirpFft[k].
 constexpr const char* kBluesteinMulKernelSource = R"samurai(
 (kernel fft_bluestein_mul
-  (workgroup 256 1 1)
-  (spec (M U64) (BATCH U64) (T Type))
+  (workgroup BLOCK_DIM 1 1)
+  (spec (BLOCK_DIM U64) (M U64) (BATCH U64) (T Type))
   (params
     (src      (Buf T))
     (chirpFft (Buf T))
@@ -558,8 +586,8 @@ constexpr const char* kBluesteinMulKernelSource = R"samurai(
 // Scatter + optional Bluestein post-chirp + optional FFTPACK pack or real extraction.
 constexpr const char* kScatterKernelSource = R"samurai(
 (kernel fft_scatter
-  (workgroup 256 1 1)
-  (spec (OUT_T Type) (T Type) (M U64) (OUT_AXIS_LEN U64) (OUT_TOTAL U64)
+  (workgroup BLOCK_DIM 1 1)
+  (spec (BLOCK_DIM U64) (OUT_T Type) (T Type) (M U64) (OUT_AXIS_LEN U64) (OUT_TOTAL U64)
         (INNER U64) (MODE U64) (USE_BLUESTEIN Bool))
   (params
     (src    (Buf T))
@@ -599,8 +627,8 @@ constexpr const char* kScatterKernelSource = R"samurai(
 
 constexpr const char* kCopyOneKernelSource = R"samurai(
 (kernel fft_copy_one
-  (workgroup 256 1 1)
-  (spec (IN_T Type) (OUT_T Type) (N_TOTAL U64) (RANK U64) (IS_R2C Bool)
+  (workgroup BLOCK_DIM 1 1)
+  (spec (BLOCK_DIM U64) (IN_T Type) (OUT_T Type) (N_TOTAL U64) (RANK U64) (IS_R2C Bool) (IS_C2R Bool)
         (SHAPE (Array U64)) (STRIDE (Array U64)))
   (params
     (input       (Buf IN_T))
@@ -618,14 +646,23 @@ constexpr const char* kCopyOneKernelSource = R"samurai(
         (let ((v (load input (+ srcIdx (* rem (at STRIDE 0))))))
           (when-const (== IS_R2C 1)
             (store output idx (cast OUT_T v)))
-          (when-const (== IS_R2C 0)
+          (when-const (== IS_C2R 1)
+            (store output idx v.re))
+          (when-const (and (== IS_R2C 0) (== IS_C2R 0))
             (store output idx v)))))))
 )samurai";
 
 enum class TransformType {
     C2C,
     R2C,
+    C2R,
     R2R,
+};
+
+enum class SharedFftMode {
+    C2C,
+    PackedR2C,
+    PackedC2R,
 };
 
 enum class Pow2Strategy {
@@ -634,8 +671,58 @@ enum class Pow2Strategy {
     Global,
 };
 
-U64 BlocksFor(const U64 count) {
-    return count / kThreadsPerBlock + (count % kThreadsPerBlock != 0);
+struct StridedTiling {
+    U64 columnTile = 1;
+    U64 blockDim = kMinStridedBlockDim;
+    bool useTwoBuffers = true;
+};
+
+struct DirectSharedPlan {
+    bool enabled = false;
+    SharedFftMode mode = SharedFftMode::C2C;
+    U64 fftLength = 0;
+    std::vector<U64> radices;
+    U64 blockDim = kThreadsPerBlock;
+    U64 inner = 1;
+    U64 outer = 1;
+    U64 columnTile = 1;
+    U64 gridX = 0;
+    bool useTwoBuffers = true;
+};
+
+struct SamuraiFftPlan {
+    DataType complexType = DataType::CF32;
+    TransformType transformType = TransformType::C2C;
+    Pow2Strategy pow2Strategy = Pow2Strategy::MixedRadixShared;
+    SharedFftMode sharedMode = SharedFftMode::C2C;
+    bool useDirectPath = false;
+    bool useBluestein = false;
+
+    U64 transformLength = 0;
+    U64 fftLength = 0;
+    U64 batchSize = 0;
+
+    std::vector<U64> mixedRadices;
+    U64 mixedBlockDim = kThreadsPerBlock;
+    U64 linearBlockDim = kThreadsPerBlock;
+    U64 sharedInner = 1;
+    U64 sharedOuter = 1;
+    U64 sharedColumnTile = 1;
+    U64 sharedGridX = 0;
+    bool sharedUseTwoBuffers = true;
+
+    U64 fourStepN1 = 0;
+    U64 fourStepN2 = 0;
+    U64 fourStepColumnsPerBlock = 1;
+    U64 fourStepRowsPerBlock = 1;
+};
+
+U64 ChooseLinearBlockDim(const U64 maxWorkgroupSize) {
+    return std::min(kThreadsPerBlock, std::bit_floor(std::max(U64{1}, maxWorkgroupSize)));
+}
+
+U64 BlocksFor(const U64 count, const U64 blockDim) {
+    return count / blockDim + (count % blockDim != 0);
 }
 
 bool IsPowerOfTwo(const U64 n) {
@@ -654,20 +741,19 @@ bool Factor5Smooth(U64 n, std::vector<U64>& radices) {
     return n == 1;
 }
 
-U64 ChooseMixedRadixBlockDim(const U64 n) {
-    if (n > 2048) {
-        return 512;
+U64 ChooseMixedRadixBlockDim(const U64 n, const U64 maxWorkgroupSize) {
+    U64 desired = kMixedRadixSmallBlockDim;
+    if (n > kMaxSharedFftSize) {
+        desired = kMixedRadixMaxBlockDim;
+    } else if (n >= kMixedRadixWideLength) {
+        desired = kThreadsPerBlock;
+    } else if (n >= kMixedRadixLargeLength) {
+        desired = kMixedRadixLargeBlockDim;
+    } else if (n >= kMixedRadixMediumLength) {
+        desired = kMixedRadixMediumBlockDim;
     }
-    if (n >= 512) {
-        return 256;
-    }
-    if (n >= 128) {
-        return 128;
-    }
-    if (n >= 32) {
-        return 64;
-    }
-    return 32;
+    const U64 limit = std::bit_floor(std::max(U64{1}, maxWorkgroupSize));
+    return std::min(desired, limit);
 }
 
 std::string EmitRadixButterflyBindings(const std::string& pfx,
@@ -735,49 +821,205 @@ std::string EmitRadixButterflyBindings(const std::string& pfx,
 }
 
 std::string BuildMixedRadixSharedFftSource(const U64 n,
-                                                  const std::vector<U64>& radices,
-                                                  const F64 sign,
-                                                  const U64 blockDim) {
-    const bool useTwoBufs = (n <= kMaxSharedFftSize);
+                                           const std::vector<U64>& radices,
+                                           const F64 sign,
+                                           const U64 blockDim,
+                                           const SharedFftMode mode,
+                                           const U64 inner,
+                                           const U64 outer,
+                                           const U64 columnTile,
+                                           const bool useTwoBuffers) {
+    const bool isStrided = (inner > 1);
+    const bool hasTile = isStrided && (columnTile > 1);
+    const bool needsColumnGuard = isStrided && ((inner % columnTile) != 0);
+    const U64 threadRows = isStrided ? (blockDim / columnTile) : blockDim;
+    const U64 sharedMemoryElements = n * columnTile;
+    const U64 inputAxisLength = (mode == SharedFftMode::PackedR2C)
+        ? (2 * n)
+        : (mode == SharedFftMode::PackedC2R ? (n + 1) : n);
+    const U64 outputAxisLength = (mode == SharedFftMode::PackedC2R)
+        ? (2 * n)
+        : (mode == SharedFftMode::PackedR2C ? (n + 1) : n);
+    const U64 columnBlocks = isStrided ? ((inner + columnTile - 1) / columnTile) : 1;
+    const U64 logTile = static_cast<U64>(std::countr_zero(columnTile));
+    const char* inType = (mode == SharedFftMode::PackedR2C) ? "F32" : "CF32";
+    const char* outType = (mode == SharedFftMode::PackedC2R) ? "F32" : "CF32";
+    const char* rowVar = hasTile ? "tRow" : "lx";
+
+    const auto smemAddr = [&](const std::string& idxExpr) -> std::string {
+        if (!hasTile) {
+            return idxExpr;
+        }
+        return jst::fmt::format("(+ (<< {0} {1}u32) cLocal)", idxExpr, logTile);
+    };
+
+    const auto inOffset = [&](const std::string& kExpr) -> std::string {
+        if (!isStrided) {
+            return jst::fmt::format("(+ inBase {0})", kExpr);
+        }
+        return jst::fmt::format("(+ inBase (* {0} {1}u64))", kExpr, inner);
+    };
+
+    const auto outOffset = [&](const std::string& kExpr) -> std::string {
+        if (!isStrided) {
+            return jst::fmt::format("(+ outBase {0})", kExpr);
+        }
+        return jst::fmt::format("(+ outBase (* {0} {1}u64))", kExpr, inner);
+    };
+
     std::string src;
     src += jst::fmt::format(
         "(kernel fft_mixed_shared\n"
         "  (workgroup {0} 1 1)\n"
         "  (params\n"
-        "    (input     (Buf CF32))\n"
-        "    (output    (MutBuf CF32))\n"
+        "    (input     (Buf {1}))\n"
+        "    (output    (MutBuf {2}))\n"
         "    (srcOffset U64))\n"
-        "  (shared buf0 (Array CF32 {1}))\n",
-        blockDim, n
+        "  (shared buf0 (Array CF32 {3}))\n",
+        blockDim,
+        inType,
+        outType,
+        sharedMemoryElements
     );
-    if (useTwoBufs) {
-        src += jst::fmt::format("  (shared buf1 (Array CF32 {0}))\n", n);
+    if (useTwoBuffers) {
+        src += jst::fmt::format("  (shared buf1 (Array CF32 {0}))\n", sharedMemoryElements);
     }
 
-    src += jst::fmt::format(
-        "  (let ((lx (cast U32 lid.x))\n"
-        "        (base (* wid.x {0}u64))\n"
-        "        (inBase (+ srcOffset (* wid.x {0}u64))))\n",
-        n
-    );
-
-    const U64 loadIters = (n + blockDim - 1) / blockDim;
-    for (U64 it = 0; it < loadIters; ++it) {
-        const U64 off = it * blockDim;
-        const std::string idxExpr = (off == 0) ? "lx" : jst::fmt::format("(+ lx {0}u32)", off);
-        if ((it + 1) * blockDim <= n) {
+    if (!isStrided) {
+        src += jst::fmt::format(
+            "  (let ((lx (cast U32 lid.x))\n"
+            "        (outBase (* wid.x {0}u64))\n"
+            "        (inBase (+ srcOffset (* wid.x {1}u64))))\n",
+            outputAxisLength,
+            inputAxisLength
+        );
+    } else {
+        src += "  (let ((lx (cast U32 lid.x))\n";
+        if (hasTile) {
             src += jst::fmt::format(
-                "    (set! (at buf0 {0}) (load input (+ inBase (cast U64 {0}))))\n",
-                idxExpr
-            );
-        } else {
-            src += jst::fmt::format(
-                "    (let ((li {0}))\n"
-                "      (when (< li {1}u32)\n"
-                "        (set! (at buf0 li) (load input (+ inBase (cast U64 li))))))\n",
-                idxExpr, n
+                "        (cLocal (& lx {0}u32))\n"
+                "        (tRow (>> lx {1}u32))\n",
+                columnTile - 1,
+                logTile
             );
         }
+        if (outer == 1) {
+            if (hasTile) {
+                src += jst::fmt::format(
+                    "        (col (+ (* wid.x {0}u64) (cast U64 cLocal)))\n",
+                    columnTile
+                );
+            } else {
+                src += "        (col wid.x)\n";
+            }
+            if (needsColumnGuard) {
+                src += jst::fmt::format("        (colValid (< col {0}u64))\n", inner);
+            }
+            src += "        (inBase (+ srcOffset col))\n"
+                   "        (outBase col))\n";
+        } else {
+            src += jst::fmt::format(
+                "        (outerIdx (/ wid.x {0}u64))\n"
+                "        (colBlock (% wid.x {0}u64))\n",
+                columnBlocks
+            );
+            if (hasTile) {
+                src += jst::fmt::format(
+                    "        (col (+ (* colBlock {0}u64) (cast U64 cLocal)))\n",
+                    columnTile
+                );
+            } else {
+                src += "        (col colBlock)\n";
+            }
+            if (needsColumnGuard) {
+                src += jst::fmt::format("        (colValid (< col {0}u64))\n", inner);
+            }
+            src += jst::fmt::format(
+                "        (inBase (+ srcOffset (* outerIdx {0}u64) col))\n"
+                "        (outBase (+ (* outerIdx {1}u64) col)))\n",
+                inputAxisLength * inner,
+                outputAxisLength * inner
+            );
+        }
+    }
+
+    const U64 loadIters = (n + threadRows - 1) / threadRows;
+    const F64 packStep = std::numbers::pi / static_cast<F64>(n);
+
+    for (U64 it = 0; it < loadIters; ++it) {
+        const U64 off = it * threadRows;
+        const std::string idxExpr = (off == 0)
+            ? std::string(rowVar)
+            : jst::fmt::format("(+ {0} {1}u32)", rowVar, off);
+        const bool needsRowGuard = ((it + 1) * threadRows > n);
+        const std::string liSmem = smemAddr("li");
+
+        std::string loadStmt;
+        if (mode == SharedFftMode::C2C) {
+            loadStmt = jst::fmt::format(
+                "(set! (at buf0 {0}) (load input {1}))",
+                liSmem,
+                inOffset("(cast U64 li)")
+            );
+        } else if (mode == SharedFftMode::PackedR2C) {
+            loadStmt = jst::fmt::format(
+                "(let ((i2 (* (cast U64 li) 2u64)))\n"
+                "            (set! (at buf0 {0}) (cf32 (load input {1}) (load input {2}))))",
+                liSmem,
+                inOffset("i2"),
+                inOffset("(+ i2 1u64)")
+            );
+        } else {
+            const std::string generalPack = jst::fmt::format(
+                "(let ((a (load input {0}))\n"
+                "                  (b0 (load input {1}))\n"
+                "                  (sRe (+ a.re b0.re))\n"
+                "                  (sIm (- a.im b0.im))\n"
+                "                  (dRe (- a.re b0.re))\n"
+                "                  (dIm (+ a.im b0.im))\n"
+                "                  (ang (* {2:.9g}f (cast F32 li)))\n"
+                "                  (wRe (- 0.0f (sin ang)))\n"
+                "                  (wIm (cos ang)))\n"
+                "              (set! (at buf0 {3})\n"
+                "                    (cf32 (+ sRe (- (* wRe dRe) (* wIm dIm)))\n"
+                "                          (+ sIm (+ (* wRe dIm) (* wIm dRe))))))",
+                inOffset("(cast U64 li)"),
+                inOffset(jst::fmt::format("(cast U64 (- {0}u32 li))", n)),
+                packStep,
+                liSmem
+            );
+            if (it == 0) {
+                loadStmt = jst::fmt::format(
+                    "(if (== li 0u32)\n"
+                    "            (let ((a (load input inBase))\n"
+                    "                  (b0 (load input {0})))\n"
+                    "              (set! (at buf0 {1}) (cf32 (+ a.re b0.re) (- a.re b0.re))))\n"
+                    "            {2})",
+                    inOffset(jst::fmt::format("{0}u64", n)),
+                    liSmem,
+                    generalPack
+                );
+            } else {
+                loadStmt = generalPack;
+            }
+        }
+
+        src += jst::fmt::format("    (let ((li {0}))\n", idxExpr);
+        if (needsRowGuard) {
+            src += jst::fmt::format("      (when (< li {0}u32)\n", n);
+        }
+        if (needsColumnGuard) {
+            src += jst::fmt::format(
+                "        (if colValid\n"
+                "          {0}\n"
+                "          (set! (at buf0 {1}) (cf32 0.0f 0.0f)))\n",
+                loadStmt,
+                liSmem
+            );
+        } else {
+            src += jst::fmt::format("        {0}\n", loadStmt);
+        }
+        src += needsRowGuard ? "      ))\n" : "    )\n";
     }
     src += "    (barrier)\n";
 
@@ -786,17 +1028,19 @@ std::string BuildMixedRadixSharedFftSource(const U64 n,
         const U64 r = radices[s];
         const U64 bCount = n / r;
         const U64 rm = r * m;
-        const U64 maxIters = (bCount + blockDim - 1) / blockDim;
+        const U64 maxIters = (bCount + threadRows - 1) / threadRows;
         const F64 angScale = sign * 2.0 * std::numbers::pi / static_cast<F64>(rm);
 
-        if (useTwoBufs) {
+        if (useTwoBuffers) {
             const char* srcBuf = (s % 2 == 0) ? "buf0" : "buf1";
             const char* dstBuf = (s % 2 == 0) ? "buf1" : "buf0";
             for (U64 it = 0; it < maxIters; ++it) {
-                const U64 off = it * blockDim;
-                const bool needsGuard = ((it + 1) * blockDim > bCount);
+                const U64 off = it * threadRows;
+                const bool needsGuard = ((it + 1) * threadRows > bCount);
                 const std::string pfx = jst::fmt::format("s{0}_i{1}", s, it);
-                const std::string bExpr = (off == 0) ? "lx" : jst::fmt::format("(+ lx {0}u32)", off);
+                const std::string bExpr = (off == 0)
+                    ? std::string(rowVar)
+                    : jst::fmt::format("(+ {0} {1}u32)", rowVar, off);
 
                 src += jst::fmt::format("    (let (({0}_b {1}))\n", pfx, bExpr);
                 if (needsGuard) {
@@ -809,23 +1053,32 @@ std::string BuildMixedRadixSharedFftSource(const U64 n,
                         const std::string srcIdx = (p == 0)
                             ? jst::fmt::format("{0}_b", pfx)
                             : jst::fmt::format("(+ {0}_b {1}u32)", pfx, p * bCount);
-                        src += jst::fmt::format("        ({0}_x{1} (at {2} {3}))\n", pfx, p, srcBuf, srcIdx);
+                        src += jst::fmt::format("        ({0}_x{1} (at {2} {3}))\n", pfx, p, srcBuf, smemAddr(srcIdx));
                     }
                 } else {
                     src += jst::fmt::format(
                         "        ({0}_k (% {0}_b {1}u32))\n"
                         "        ({0}_j (/ {0}_b {1}u32))\n"
                         "        ({0}_ang (* {2:.9g}f (cast F32 {0}_k)))\n"
-                        "        ({0}_x0 (at {3} {0}_b))\n",
-                        pfx, m, angScale, srcBuf
+                        "        ({0}_x0 (at {3} {4}))\n",
+                        pfx,
+                        m,
+                        angScale,
+                        srcBuf,
+                        smemAddr(jst::fmt::format("{0}_b", pfx))
                     );
                     for (U64 p = 1; p < r; ++p) {
                         const std::string aExpr = (p == 1)
                             ? jst::fmt::format("{0}_ang", pfx)
                             : jst::fmt::format("(* {0}_ang {1}.0f)", pfx, p);
+                        const std::string srcIdx = jst::fmt::format("(+ {0}_b {1}u32)", pfx, p * bCount);
                         src += jst::fmt::format(
-                            "        ({0}_x{1} (* (at {2} (+ {0}_b {3}u32)) (cf32 (cos {4}) (sin {4}))))\n",
-                            pfx, p, srcBuf, p * bCount, aExpr
+                            "        ({0}_x{1} (* (at {2} {3}) (cf32 (cos {4}) (sin {4}))))\n",
+                            pfx,
+                            p,
+                            srcBuf,
+                            smemAddr(srcIdx),
+                            aExpr
                         );
                     }
                 }
@@ -839,7 +1092,7 @@ std::string BuildMixedRadixSharedFftSource(const U64 n,
                     const std::string dstIdx = (p == 0)
                         ? jst::fmt::format("{0}_d0", pfx)
                         : jst::fmt::format("(+ {0}_d0 {1}u32)", pfx, p * m);
-                    src += jst::fmt::format("        (set! (at {0} {1}) {2}_y{3})\n", dstBuf, dstIdx, pfx, p);
+                    src += jst::fmt::format("        (set! (at {0} {1}) {2}_y{3})\n", dstBuf, smemAddr(dstIdx), pfx, p);
                 }
                 src += needsGuard ? "      )))\n" : "      ))\n";
             }
@@ -847,16 +1100,20 @@ std::string BuildMixedRadixSharedFftSource(const U64 n,
         } else {
             src += "    (let (\n";
             for (U64 it = 0; it < maxIters; ++it) {
-                const U64 off = it * blockDim;
-                const bool needsGuard = ((it + 1) * blockDim > bCount);
+                const U64 off = it * threadRows;
+                const bool needsGuard = ((it + 1) * threadRows > bCount);
                 const std::string pfx = jst::fmt::format("s{0}_i{1}", s, it);
-                const std::string rawB = (off == 0) ? "lx" : jst::fmt::format("(+ lx {0}u32)", off);
+                const std::string rawB = (off == 0)
+                    ? std::string(rowVar)
+                    : jst::fmt::format("(+ {0} {1}u32)", rowVar, off);
                 if (needsGuard) {
                     src += jst::fmt::format(
                         "      ({0}_raw {1})\n"
                         "      ({0}_ok (< {0}_raw {2}u32))\n"
                         "      ({0}_b (select {0}_ok {0}_raw 0u32))\n",
-                        pfx, rawB, bCount
+                        pfx,
+                        rawB,
+                        bCount
                     );
                 } else {
                     src += jst::fmt::format("      ({0}_b {1})\n", pfx, rawB);
@@ -867,23 +1124,30 @@ std::string BuildMixedRadixSharedFftSource(const U64 n,
                         const std::string srcIdx = (p == 0)
                             ? jst::fmt::format("{0}_b", pfx)
                             : jst::fmt::format("(+ {0}_b {1}u32)", pfx, p * bCount);
-                        src += jst::fmt::format("      ({0}_x{1} (at buf0 {2}))\n", pfx, p, srcIdx);
+                        src += jst::fmt::format("      ({0}_x{1} (at buf0 {2}))\n", pfx, p, smemAddr(srcIdx));
                     }
                 } else {
                     src += jst::fmt::format(
                         "      ({0}_k (% {0}_b {1}u32))\n"
                         "      ({0}_j (/ {0}_b {1}u32))\n"
                         "      ({0}_ang (* {2:.9g}f (cast F32 {0}_k)))\n"
-                        "      ({0}_x0 (at buf0 {0}_b))\n",
-                        pfx, m, angScale
+                        "      ({0}_x0 (at buf0 {3}))\n",
+                        pfx,
+                        m,
+                        angScale,
+                        smemAddr(jst::fmt::format("{0}_b", pfx))
                     );
                     for (U64 p = 1; p < r; ++p) {
                         const std::string aExpr = (p == 1)
                             ? jst::fmt::format("{0}_ang", pfx)
                             : jst::fmt::format("(* {0}_ang {1}.0f)", pfx, p);
+                        const std::string srcIdx = jst::fmt::format("(+ {0}_b {1}u32)", pfx, p * bCount);
                         src += jst::fmt::format(
-                            "      ({0}_x{1} (* (at buf0 (+ {0}_b {2}u32)) (cf32 (cos {3}) (sin {3}))))\n",
-                            pfx, p, p * bCount, aExpr
+                            "      ({0}_x{1} (* (at buf0 {2}) (cf32 (cos {3}) (sin {3}))))\n",
+                            pfx,
+                            p,
+                            smemAddr(srcIdx),
+                            aExpr
                         );
                     }
                 }
@@ -897,7 +1161,7 @@ std::string BuildMixedRadixSharedFftSource(const U64 n,
             src += "    )\n";
             src += "      (barrier)\n";
             for (U64 it = 0; it < maxIters; ++it) {
-                const bool needsGuard = ((it + 1) * blockDim > bCount);
+                const bool needsGuard = ((it + 1) * threadRows > bCount);
                 const std::string pfx = jst::fmt::format("s{0}_i{1}", s, it);
                 if (needsGuard) {
                     src += jst::fmt::format("      (when {0}_ok\n", pfx);
@@ -906,7 +1170,7 @@ std::string BuildMixedRadixSharedFftSource(const U64 n,
                     const std::string dstIdx = (p == 0)
                         ? jst::fmt::format("{0}_d0", pfx)
                         : jst::fmt::format("(+ {0}_d0 {1}u32)", pfx, p * m);
-                    src += jst::fmt::format("        (set! (at buf0 {0}) {1}_y{2})\n", dstIdx, pfx, p);
+                    src += jst::fmt::format("        (set! (at buf0 {0}) {1}_y{2})\n", smemAddr(dstIdx), pfx, p);
                 }
                 if (needsGuard) {
                     src += "      )\n";
@@ -917,23 +1181,89 @@ std::string BuildMixedRadixSharedFftSource(const U64 n,
         m = rm;
     }
 
-    const char* finalBuf = (useTwoBufs && (radices.size() % 2 == 1)) ? "buf1" : "buf0";
+    const char* finalBuf = (useTwoBuffers && (radices.size() % 2 == 1)) ? "buf1" : "buf0";
     for (U64 it = 0; it < loadIters; ++it) {
-        const U64 off = it * blockDim;
-        const std::string idxExpr = (off == 0) ? "lx" : jst::fmt::format("(+ lx {0}u32)", off);
-        if ((it + 1) * blockDim <= n) {
-            src += jst::fmt::format(
-                "    (store output (+ base (cast U64 {0})) (at {1} {0}))\n",
-                idxExpr, finalBuf
+        const U64 off = it * threadRows;
+        const std::string idxExpr = (off == 0)
+            ? std::string(rowVar)
+            : jst::fmt::format("(+ {0} {1}u32)", rowVar, off);
+        const bool needsRowGuard = ((it + 1) * threadRows > n);
+        const std::string siSmem = smemAddr("si");
+
+        std::string storeStmt;
+        if (mode == SharedFftMode::C2C) {
+            storeStmt = jst::fmt::format(
+                "(store output {0} (at {1} {2}))",
+                outOffset("(cast U64 si)"),
+                finalBuf,
+                siSmem
+            );
+        } else if (mode == SharedFftMode::PackedC2R) {
+            storeStmt = jst::fmt::format(
+                "(let ((v (at {0} {1}))\n"
+                "              (o2 (* (cast U64 si) 2u64)))\n"
+                "          (store output {2} v.re)\n"
+                "          (store output {3} v.im))",
+                finalBuf,
+                siSmem,
+                outOffset("o2"),
+                outOffset("(+ o2 1u64)")
             );
         } else {
-            src += jst::fmt::format(
-                "    (let ((si {0}))\n"
-                "      (when (< si {1}u32)\n"
-                "        (store output (+ base (cast U64 si)) (at {2} si))))\n",
-                idxExpr, n, finalBuf
+            const std::string generalUnpack = jst::fmt::format(
+                "(let ((a (at {0} {1}))\n"
+                "                  (b0 (at {0} {2}))\n"
+                "                  (aHalfRe (* 0.5f a.re))\n"
+                "                  (aHalfIm (* 0.5f a.im))\n"
+                "                  (bHalfRe (* 0.5f b0.re))\n"
+                "                  (bHalfIm (* 0.5f b0.im))\n"
+                "                  (eRe (+ aHalfRe bHalfRe))\n"
+                "                  (eIm (- aHalfIm bHalfIm))\n"
+                "                  (oRe (+ aHalfIm bHalfIm))\n"
+                "                  (oIm (- bHalfRe aHalfRe))\n"
+                "                  (ang (* {3:.9g}f (cast F32 si)))\n"
+                "                  (c (cos ang))\n"
+                "                  (s (sin ang)))\n"
+                "              (store output {4}\n"
+                "                     (cf32 (+ eRe (- (* c oRe) (* s oIm)))\n"
+                "                           (+ eIm (+ (* c oIm) (* s oRe))))))",
+                finalBuf,
+                siSmem,
+                smemAddr(jst::fmt::format("(- {0}u32 si)", n)),
+                -packStep,
+                outOffset("(cast U64 si)")
             );
+            if (it == 0) {
+                storeStmt = jst::fmt::format(
+                    "(if (== si 0u32)\n"
+                    "            (let ((z0 (at {0} {1})))\n"
+                    "              (store output outBase (cf32 (+ z0.re z0.im) 0.0f))\n"
+                    "              (store output {2} (cf32 (- z0.re z0.im) 0.0f)))\n"
+                    "            {3})",
+                    finalBuf,
+                    siSmem,
+                    outOffset(jst::fmt::format("{0}u64", n)),
+                    generalUnpack
+                );
+            } else {
+                storeStmt = generalUnpack;
+            }
         }
+
+        src += jst::fmt::format("    (let ((si {0}))\n", idxExpr);
+        if (needsRowGuard) {
+            src += jst::fmt::format("      (when (< si {0}u32)\n", n);
+        }
+        if (needsColumnGuard) {
+            src += jst::fmt::format(
+                "        (when colValid\n"
+                "          {0})\n",
+                storeStmt
+            );
+        } else {
+            src += jst::fmt::format("        {0}\n", storeStmt);
+        }
+        src += needsRowGuard ? "      ))\n" : "    )\n";
     }
     src += "  ))\n";
     return src;
@@ -959,18 +1289,77 @@ U64 NextPowerOfTwo(U64 n) {
     return std::bit_ceil(n);
 }
 
-U64 ChooseFourStepPacking(const U64 fftLen, const U64 otherDim, const bool radix4) {
-    // Keep pack small enough to expose >= 64 workgroups across GB10's 20 SMs
-    // and keep shared memory <= 8 KiB/WG for high SM occupancy.
-    const U64 threadsPerFft = radix4 ? (fftLen / 4) : (fftLen / 2);
-    const U64 maxThreads = radix4 ? 128 : 128;
+U64 ChooseFourStepPacking(const U64 fftLength,
+                          const U64 otherDim,
+                          const bool radix4,
+                          const U64 maxSharedBytes,
+                          const U64 maxWorkgroupSize) {
+    const U64 threadsPerFft = radix4 ? (fftLength / 4) : (fftLength / 2);
+    const U64 maxThreads = std::min(kMaxFourStepThreads, maxWorkgroupSize);
+    const U64 sharedLimit = std::min(kMaxFourStepSharedBytes, maxSharedBytes);
     U64 pack = 1;
     while ((pack * 2) <= otherDim &&
            (pack * 2) * threadsPerFft <= maxThreads &&
-           (pack * 2) * (fftLen + 1) * 16 <= 16384) {
+           (pack * 2) * (fftLength + 1) * (2 * sizeof(CF32)) <= sharedLimit) {
         pack *= 2;
     }
     return pack;
+}
+
+bool CanUseFourStep(const U64 fftLength,
+                    const U64 batchCount,
+                    const U64 maxSharedBytes,
+                    const U64 maxWorkgroupSize,
+                    const U64 maxGridSizeX,
+                    U64& n1,
+                    U64& n2,
+                    U64& columnsPerBlock,
+                    U64& rowsPerBlock) {
+    if (fftLength < 4 || fftLength > kMaxFourStepFftSize) {
+        return false;
+    }
+
+    const U64 logM = static_cast<U64>(std::countr_zero(fftLength));
+    const U64 logN1 = (logM + 1) / 2;
+    const U64 logN2 = logM - logN1;
+    const U64 candidateN1 = U64{1} << logN1;
+    const U64 candidateN2 = U64{1} << logN2;
+    const bool radix4Pass1 = (logN1 >= 4) && (logN1 % 2 == 0);
+    const bool radix4Pass2 = (logN2 >= 4) && (logN2 % 2 == 0);
+    const U64 threads1 = radix4Pass1 ? (candidateN1 / 4) : (candidateN1 / 2);
+    const U64 threads2 = radix4Pass2 ? (candidateN2 / 4) : (candidateN2 / 2);
+    if (threads1 > maxWorkgroupSize || threads2 > maxWorkgroupSize) {
+        return false;
+    }
+    if (2 * candidateN1 * sizeof(CF32) > maxSharedBytes ||
+        2 * candidateN2 * sizeof(CF32) > maxSharedBytes) {
+        return false;
+    }
+
+    const U64 candidateColumnsPerBlock = ChooseFourStepPacking(candidateN1,
+                                                               candidateN2,
+                                                               radix4Pass1,
+                                                               maxSharedBytes,
+                                                               maxWorkgroupSize);
+    const U64 candidateRowsPerBlock = ChooseFourStepPacking(candidateN2,
+                                                            candidateN1,
+                                                            radix4Pass2,
+                                                            maxSharedBytes,
+                                                            maxWorkgroupSize);
+    U64 gridPass1 = 0;
+    U64 gridPass2 = 0;
+    if (!detail::CheckedMultiply(batchCount, candidateN2 / candidateColumnsPerBlock, gridPass1) ||
+        !detail::CheckedMultiply(batchCount, candidateN1 / candidateRowsPerBlock, gridPass2) ||
+        gridPass1 > maxGridSizeX ||
+        gridPass2 > maxGridSizeX) {
+        return false;
+    }
+
+    n1 = candidateN1;
+    n2 = candidateN2;
+    columnsPerBlock = candidateColumnsPerBlock;
+    rowsPerBlock = candidateRowsPerBlock;
+    return true;
 }
 
 void HostRadix2Fft(std::vector<CF64>& data, const CF64* twiddles) {
@@ -1036,6 +1425,147 @@ struct GlobalFftScalars {
     U32 stage;
 };
 
+StridedTiling ChooseStridedTiling(const U64 fftLength,
+                                  const U64 inner,
+                                  const U64 maxSharedBytes,
+                                  const U64 maxWorkgroupSize) {
+    StridedTiling tiling;
+    const U64 sharedBudget = std::min(kMaxStridedSharedBytes, maxSharedBytes);
+    const U64 workgroupLimit = std::bit_floor(std::max(U64{1}, maxWorkgroupSize));
+    const U64 maxTile = std::min(kMaxStridedTile, workgroupLimit);
+    U64 tile = 1;
+    for (U64 candidate = maxTile; candidate >= 1; candidate >>= 1) {
+        if (candidate > 1 && (candidate / 2) >= inner) {
+            continue;
+        }
+        if (2 * fftLength * candidate * sizeof(CF32) <= sharedBudget) {
+            tile = candidate;
+            break;
+        }
+    }
+
+    bool useTwoBuffers = (2 * fftLength * tile * sizeof(CF32) <= sharedBudget);
+    if (tile < kSingleBufferStridedTile &&
+        inner >= kSingleBufferStridedTile &&
+        maxTile >= kSingleBufferStridedTile &&
+        fftLength * kSingleBufferStridedTile * sizeof(CF32) <= sharedBudget) {
+        tile = kSingleBufferStridedTile;
+        useTwoBuffers = false;
+    } else if (!useTwoBuffers) {
+        tile = 1;
+        for (U64 candidate = maxTile; candidate >= 1; candidate >>= 1) {
+            if (candidate > 1 && (candidate / 2) >= inner) {
+                continue;
+            }
+            if (fftLength * candidate * sizeof(CF32) <= sharedBudget) {
+                tile = candidate;
+                break;
+            }
+        }
+    }
+
+    const U64 maxThreads = std::min(kThreadsPerBlock, workgroupLimit);
+    const U64 maxRows = std::max(U64{1}, maxThreads / tile);
+    const U64 minRows = std::min(maxRows, std::max(U64{1}, kMinStridedBlockDim / tile));
+    const U64 targetRows = NextPowerOfTwo(fftLength);
+    const U64 threadRows = std::clamp(targetRows, minRows, maxRows);
+
+    tiling.columnTile = tile;
+    tiling.blockDim = threadRows * tile;
+    tiling.useTwoBuffers = useTwoBuffers;
+    return tiling;
+}
+
+TransformType ResolveTransformType(const DataType inputDtype,
+                                   const DataType outputDtype) {
+    if (IsDataTypeComplex(inputDtype) && !IsDataTypeComplex(outputDtype)) {
+        return TransformType::C2R;
+    }
+    if (IsDataTypeComplex(inputDtype)) {
+        return TransformType::C2C;
+    }
+    if (IsDataTypeComplex(outputDtype)) {
+        return TransformType::R2C;
+    }
+    return TransformType::R2R;
+}
+
+DirectSharedPlan PlanSharedMixedRadix(const DataType inputDtype,
+                                      const DataType outputDtype,
+                                      const bool inputContiguous,
+                                      const Shape& inputShape,
+                                      const Shape& outputShape,
+                                      const Index resolvedAxis,
+                                      const U64 maxSharedBytes,
+                                      const U64 maxWorkgroupSize) {
+    DirectSharedPlan plan;
+    if (!inputContiguous || (inputDtype != DataType::F32 && inputDtype != DataType::CF32)) {
+        return plan;
+    }
+
+    const TransformType transformType = ResolveTransformType(inputDtype, outputDtype);
+    const U64 transformLength = (transformType == TransformType::C2R)
+        ? outputShape[resolvedAxis]
+        : inputShape[resolvedAxis];
+    if (transformLength <= 1) {
+        return plan;
+    }
+
+    SharedFftMode mode = SharedFftMode::C2C;
+    U64 fftLength = transformLength;
+    if (transformType == TransformType::R2C || transformType == TransformType::C2R) {
+        if ((transformLength % 2) != 0 || transformLength < 4) {
+            return plan;
+        }
+        mode = (transformType == TransformType::R2C)
+            ? SharedFftMode::PackedR2C
+            : SharedFftMode::PackedC2R;
+        fftLength = transformLength / 2;
+    } else if (transformType != TransformType::C2C) {
+        return plan;
+    }
+
+    std::vector<U64> radices;
+    if (fftLength > kMaxMixedRadixSharedSize ||
+        fftLength * sizeof(CF32) > maxSharedBytes ||
+        !Factor5Smooth(fftLength, radices)) {
+        return plan;
+    }
+
+    U64 outer = 1;
+    for (Index axis = 0; axis < resolvedAxis; ++axis) {
+        outer *= inputShape[axis];
+    }
+    U64 inner = 1;
+    for (Index axis = resolvedAxis + 1; axis < inputShape.size(); ++axis) {
+        inner *= inputShape[axis];
+    }
+
+    plan.enabled = true;
+    plan.mode = mode;
+    plan.fftLength = fftLength;
+    plan.radices = std::move(radices);
+    plan.outer = outer;
+    plan.inner = inner;
+
+    if (inner == 1) {
+        plan.columnTile = 1;
+        plan.blockDim = ChooseMixedRadixBlockDim(fftLength, maxWorkgroupSize);
+        plan.useTwoBuffers = (fftLength <= kMaxSharedFftSize) &&
+                             (2 * fftLength * sizeof(CF32) <= maxSharedBytes);
+        plan.gridX = outer;
+    } else {
+        const auto tiling = ChooseStridedTiling(fftLength, inner, maxSharedBytes, maxWorkgroupSize);
+        plan.columnTile = tiling.columnTile;
+        plan.blockDim = tiling.blockDim;
+        plan.useTwoBuffers = tiling.useTwoBuffers;
+        const U64 columnBlocks = (inner + tiling.columnTile - 1) / tiling.columnTile;
+        plan.gridX = outer * columnBlocks;
+    }
+
+    return plan;
+}
+
 }  // namespace
 
 template<DeviceType D>
@@ -1053,23 +1583,8 @@ struct FftImplSamurai : public FftImpl,
  private:
     Result createTables();
 
-    DataType complexType = DataType::CF32;
-    TransformType transformType = TransformType::C2C;
-    Pow2Strategy pow2Strategy = Pow2Strategy::MixedRadixShared;
-    bool useDirectPath = false;
-    bool useBluestein = false;
-
-    U64 transformLength = 0;
-    U64 fftLength = 0;
-    U64 batchSize = 0;
-
-    std::vector<U64> mixedRadices;
-    U64 mixedBlockDim = 256;
-
-    U64 fourStepN1 = 0;
-    U64 fourStepN2 = 0;
-    U64 fourStepCpb = 1;
-    U64 fourStepRpb = 1;
+    SamuraiFftPlan validatedPlan;
+    SamuraiFftPlan executionPlan;
 
     bool sharedFwdCreated = false;
     bool sharedInvCreated = false;
@@ -1094,6 +1609,8 @@ struct FftImplSamurai : public FftImpl,
 
 template<DeviceType D>
 Result FftImplSamurai<D>::validate() {
+    validatedPlan = {};
+
     JST_CHECK(FftImpl::validate());
 
     if (!inputs().contains("signal")) {
@@ -1127,8 +1644,6 @@ Result FftImplSamurai<D>::validate() {
         return Result::ERROR;
     }
 
-    const U64 n = inputTensor.shape(validatedResolvedAxis);
-    const U64 batches = inputTensor.size() / n;
     if (inputTensor.rank() > std::numeric_limits<I32>::max()) {
         JST_ERROR("[MODULE_FFT_SAMURAI] Transform rank exceeds limits.");
         return Result::ERROR;
@@ -1142,6 +1657,23 @@ Result FftImplSamurai<D>::validate() {
 
     const U64 maxGridSizeX = this->maxGridSize().x;
     const U64 maxBufferRange = this->maxStorageBufferRange();
+    const U64 maxSharedBytes = this->maxSharedMemoryBytes();
+    const U64 maxWorkgroupSize = this->maxWorkgroupSize();
+
+    if (inputTensor.sizeBytes() > maxBufferRange) {
+        JST_ERROR("[MODULE_FFT_SAMURAI] Input size ({} bytes) exceeds the storage buffer limit ({} bytes).",
+                  inputTensor.sizeBytes(),
+                  maxBufferRange);
+        return Result::ERROR;
+    }
+
+    if (inputTensor.buffer().sizeBytes() > maxBufferRange) {
+        JST_ERROR("[MODULE_FFT_SAMURAI] Input backing buffer size ({} bytes) exceeds the storage buffer limit ({} bytes).",
+                  inputTensor.buffer().sizeBytes(),
+                  maxBufferRange);
+        return Result::ERROR;
+    }
+
     if (validatedOutputSizeBytes > maxBufferRange) {
         JST_ERROR("[MODULE_FFT_SAMURAI] Output size ({} bytes) exceeds the storage buffer limit ({} bytes).",
                   validatedOutputSizeBytes,
@@ -1149,44 +1681,166 @@ Result FftImplSamurai<D>::validate() {
         return Result::ERROR;
     }
 
-    if (n == 1) {
-        if (BlocksFor(batches) > maxGridSizeX) {
-            JST_ERROR("[MODULE_FFT_SAMURAI] Transform grid exceeds device limits.");
+    SamuraiFftPlan plan;
+    plan.complexType = doublePrecision ? DataType::CF64 : DataType::CF32;
+    plan.transformType = ResolveTransformType(inputTensor.dtype(), validatedOutputDataType);
+    plan.transformLength = (plan.transformType == TransformType::C2R)
+        ? validatedOutputShape[validatedResolvedAxis]
+        : inputTensor.shape(validatedResolvedAxis);
+    plan.batchSize = validatedOutputElementCount / validatedOutputShape[validatedResolvedAxis];
+    plan.linearBlockDim = ChooseLinearBlockDim(maxWorkgroupSize);
+
+    if (plan.transformLength <= 1) {
+        const U64 copyBlocks = BlocksFor(plan.batchSize, plan.linearBlockDim);
+        if (copyBlocks > maxGridSizeX) {
+            JST_ERROR("[MODULE_FFT_SAMURAI] Copy grid ({} blocks) exceeds the device grid limit ({}).",
+                      copyBlocks,
+                      maxGridSizeX);
             return Result::ERROR;
         }
-    } else if (n > 1) {
-        std::vector<U64> smoothRadices;
-        const bool isMixedRadix = !doublePrecision && n <= kMaxMixedRadixSharedSize && Factor5Smooth(n, smoothRadices);
-        const bool isPow2 = IsPowerOfTwo(n);
-        if (!isMixedRadix && !isPow2 && n > (std::numeric_limits<U64>::max() / 4)) {
-            JST_ERROR("[MODULE_FFT_SAMURAI] Transform length exceeds Bluestein range.");
+        plan.fftLength = 1;
+        plan.pow2Strategy = Pow2Strategy::MixedRadixShared;
+        validatedPlan = std::move(plan);
+
+        return Result::SUCCESS;
+    }
+
+    const auto directPlan = PlanSharedMixedRadix(inputTensor.dtype(),
+                                                 validatedOutputDataType,
+                                                 inputTensor.contiguous(),
+                                                 inputTensor.shape(),
+                                                 validatedOutputShape,
+                                                 validatedResolvedAxis,
+                                                 maxSharedBytes,
+                                                 maxWorkgroupSize);
+    if (directPlan.enabled) {
+        if (directPlan.gridX > maxGridSizeX) {
+            JST_ERROR("[MODULE_FFT_SAMURAI] Direct FFT grid ({} blocks) exceeds the device grid limit ({}).",
+                      directPlan.gridX,
+                      maxGridSizeX);
             return Result::ERROR;
         }
-        const U64 m = (isMixedRadix || isPow2) ? n : NextPowerOfTwo(2 * n - 1);
-        U64 scratchElems = 0;
-        U64 scratchBytes = 0;
-        U64 alignedScratch = 0;
-        if (!detail::CheckedMultiply(batches, m, scratchElems) ||
-            !detail::CheckedMultiply(scratchElems, doublePrecision ? sizeof(CF64) : sizeof(CF32), scratchBytes) ||
-            !detail::CheckedPageAlignedSize(scratchBytes, alignedScratch)) {
-            JST_ERROR("[MODULE_FFT_SAMURAI] Scratch allocation size is too large.");
+        plan.pow2Strategy = Pow2Strategy::MixedRadixShared;
+        plan.useDirectPath = true;
+        plan.sharedMode = directPlan.mode;
+        plan.fftLength = directPlan.fftLength;
+        plan.mixedRadices = directPlan.radices;
+        plan.mixedBlockDim = directPlan.blockDim;
+        plan.sharedInner = directPlan.inner;
+        plan.sharedOuter = directPlan.outer;
+        plan.sharedColumnTile = directPlan.columnTile;
+        plan.sharedGridX = directPlan.gridX;
+        plan.sharedUseTwoBuffers = directPlan.useTwoBuffers;
+        validatedPlan = std::move(plan);
+
+        return Result::SUCCESS;
+    }
+
+    std::vector<U64> smoothRadices;
+    const bool isMixedRadix = !doublePrecision &&
+                              plan.transformLength <= kMaxMixedRadixSharedSize &&
+                              plan.transformLength * sizeof(CF32) <= maxSharedBytes &&
+                              Factor5Smooth(plan.transformLength, smoothRadices);
+    const bool isPow2 = IsPowerOfTwo(plan.transformLength);
+    if (!isMixedRadix && !isPow2 && plan.transformLength > (std::numeric_limits<U64>::max() / 4)) {
+        JST_ERROR("[MODULE_FFT_SAMURAI] Transform length exceeds Bluestein range.");
+        return Result::ERROR;
+    }
+
+    plan.useBluestein = (doublePrecision || !isMixedRadix) && !isPow2;
+    plan.fftLength = plan.useBluestein ? NextPowerOfTwo(2 * plan.transformLength - 1) : plan.transformLength;
+
+    U64 scratchElems = 0;
+    U64 scratchBytes = 0;
+    U64 alignedScratch = 0;
+    if (!detail::CheckedMultiply(plan.batchSize, plan.fftLength, scratchElems) ||
+        !detail::CheckedMultiply(scratchElems, doublePrecision ? sizeof(CF64) : sizeof(CF32), scratchBytes) ||
+        !detail::CheckedPageAlignedSize(scratchBytes, alignedScratch)) {
+        JST_ERROR("[MODULE_FFT_SAMURAI] Scratch allocation size is too large.");
+        return Result::ERROR;
+    }
+
+    if (scratchBytes > maxBufferRange) {
+        JST_ERROR("[MODULE_FFT_SAMURAI] Scratch size ({} bytes) exceeds the storage buffer limit ({} bytes).",
+                  scratchBytes,
+                  maxBufferRange);
+        return Result::ERROR;
+    }
+
+    if (doublePrecision) {
+        plan.pow2Strategy = Pow2Strategy::Global;
+    } else if (isMixedRadix) {
+        plan.mixedRadices = std::move(smoothRadices);
+        plan.mixedBlockDim = ChooseMixedRadixBlockDim(plan.fftLength, maxWorkgroupSize);
+        plan.sharedUseTwoBuffers = (plan.fftLength <= kMaxSharedFftSize) &&
+                                   (2 * plan.fftLength * sizeof(CF32) <= maxSharedBytes);
+        plan.pow2Strategy = Pow2Strategy::MixedRadixShared;
+    } else if (plan.useBluestein &&
+               plan.fftLength <= kMaxMixedRadixSharedSize &&
+               plan.fftLength * sizeof(CF32) <= maxSharedBytes) {
+        Factor5Smooth(plan.fftLength, plan.mixedRadices);
+        plan.mixedBlockDim = ChooseMixedRadixBlockDim(plan.fftLength, maxWorkgroupSize);
+        plan.sharedUseTwoBuffers = (plan.fftLength <= kMaxSharedFftSize) &&
+                                   (2 * plan.fftLength * sizeof(CF32) <= maxSharedBytes);
+        plan.pow2Strategy = Pow2Strategy::MixedRadixShared;
+    } else if (CanUseFourStep(plan.fftLength,
+                              plan.batchSize,
+                              maxSharedBytes,
+                              maxWorkgroupSize,
+                              maxGridSizeX,
+                              plan.fourStepN1,
+                              plan.fourStepN2,
+                              plan.fourStepColumnsPerBlock,
+                              plan.fourStepRowsPerBlock)) {
+        plan.pow2Strategy = Pow2Strategy::FourStep;
+    } else {
+        plan.pow2Strategy = Pow2Strategy::Global;
+    }
+
+    plan.useDirectPath = ((plan.transformType == TransformType::C2C) ||
+                          ((plan.transformType == TransformType::R2C ||
+                            (plan.transformType == TransformType::R2R && candidate()->forward)) &&
+                           plan.pow2Strategy == Pow2Strategy::FourStep)) &&
+                         !plan.useBluestein &&
+                         (plan.pow2Strategy != Pow2Strategy::Global) &&
+                         inputTensor.contiguous() &&
+                         (validatedResolvedAxis == inputTensor.rank() - 1);
+
+    if (!plan.useDirectPath) {
+        const U64 scratchBlocks = BlocksFor(scratchElems, plan.linearBlockDim);
+        if (scratchBlocks > maxGridSizeX) {
+            JST_ERROR("[MODULE_FFT_SAMURAI] Scratch layout grid ({} blocks) exceeds the device grid limit ({}).",
+                      scratchBlocks,
+                      maxGridSizeX);
             return Result::ERROR;
         }
-        const bool isMixedRadixDirect = isMixedRadix &&
-                                        inputTensor.dtype() == DataType::CF32 &&
-                                        inputTensor.contiguous() &&
-                                        validatedResolvedAxis == inputTensor.rank() - 1;
-        if (!isMixedRadixDirect && scratchBytes > maxBufferRange) {
-            JST_ERROR("[MODULE_FFT_SAMURAI] Scratch size ({} bytes) exceeds the storage buffer limit ({} bytes).",
-                      scratchBytes,
-                      maxBufferRange);
-            return Result::ERROR;
-        }
-        if (batches > maxGridSizeX || (!isMixedRadixDirect && BlocksFor(scratchElems) > maxGridSizeX)) {
-            JST_ERROR("[MODULE_FFT_SAMURAI] Transform grid exceeds device limits.");
+        const U64 outputBlocks = BlocksFor(validatedOutputElementCount, plan.linearBlockDim);
+        if (outputBlocks > maxGridSizeX) {
+            JST_ERROR("[MODULE_FFT_SAMURAI] Output layout grid ({} blocks) exceeds the device grid limit ({}).",
+                      outputBlocks,
+                      maxGridSizeX);
             return Result::ERROR;
         }
     }
+
+    if (plan.pow2Strategy == Pow2Strategy::MixedRadixShared && plan.batchSize > maxGridSizeX) {
+        JST_ERROR("[MODULE_FFT_SAMURAI] Batch count ({}) exceeds the device grid limit ({}).",
+                  plan.batchSize,
+                  maxGridSizeX);
+        return Result::ERROR;
+    }
+
+    if (plan.pow2Strategy == Pow2Strategy::Global) {
+        const U64 globalBlocks = BlocksFor(plan.batchSize * (plan.fftLength / 2), plan.linearBlockDim);
+        if (globalBlocks > maxGridSizeX) {
+            JST_ERROR("[MODULE_FFT_SAMURAI] Global FFT grid ({} blocks) exceeds the device grid limit ({}).",
+                      globalBlocks,
+                      maxGridSizeX);
+            return Result::ERROR;
+        }
+    }
+
+    validatedPlan = std::move(plan);
 
     return Result::SUCCESS;
 }
@@ -1195,88 +1849,11 @@ template<DeviceType D>
 Result FftImplSamurai<D>::create() {
     JST_CHECK(FftImpl::create());
 
-    complexType = (input.dtype() == DataType::F64 || input.dtype() == DataType::CF64)
-        ? DataType::CF64 : DataType::CF32;
-    if (IsDataTypeComplex(input.dtype())) {
-        transformType = TransformType::C2C;
-    } else if (forward && complexOutput) {
-        transformType = TransformType::R2C;
-    } else {
-        transformType = TransformType::R2R;
-    }
+    executionPlan = validatedPlan;
 
-    transformLength = input.shape(resolvedAxis);
-    batchSize = input.size() / transformLength;
-
-    if (transformLength <= 1) {
-        useBluestein = false;
-        fftLength = 1;
-        pow2Strategy = Pow2Strategy::MixedRadixShared;
-        useDirectPath = false;
+    if (executionPlan.transformLength <= 1 || executionPlan.useDirectPath) {
         return Result::SUCCESS;
     }
-
-    std::vector<U64> smoothRadices;
-    if (complexType == DataType::CF64) {
-        useBluestein = !IsPowerOfTwo(transformLength);
-        fftLength = useBluestein ? NextPowerOfTwo(2 * transformLength - 1) : transformLength;
-        pow2Strategy = Pow2Strategy::Global;
-    } else if (transformLength <= kMaxMixedRadixSharedSize &&
-        Factor5Smooth(transformLength, smoothRadices)) {
-        useBluestein = false;
-        fftLength = transformLength;
-        mixedRadices = std::move(smoothRadices);
-        mixedBlockDim = ChooseMixedRadixBlockDim(fftLength);
-        pow2Strategy = Pow2Strategy::MixedRadixShared;
-    } else if (IsPowerOfTwo(transformLength)) {
-        useBluestein = false;
-        fftLength = transformLength;
-        if (fftLength <= kMaxFourStepFftSize) {
-            pow2Strategy = Pow2Strategy::FourStep;
-            const U64 logM = static_cast<U64>(std::countr_zero(fftLength));
-            const U64 logN1 = (logM + 1) / 2;
-            const U64 logN2 = logM - logN1;
-            fourStepN1 = U64{1} << logN1;
-            fourStepN2 = U64{1} << logN2;
-            const bool r4Pass1 = (logN1 >= 4) && (logN1 % 2 == 0);
-            const bool r4Pass2 = (logN2 >= 4) && (logN2 % 2 == 0);
-            fourStepCpb = ChooseFourStepPacking(fourStepN1, fourStepN2, r4Pass1);
-            fourStepRpb = ChooseFourStepPacking(fourStepN2, fourStepN1, r4Pass2);
-        } else {
-            pow2Strategy = Pow2Strategy::Global;
-        }
-    } else {
-        useBluestein = true;
-        fftLength = NextPowerOfTwo(2 * transformLength - 1);
-        if (fftLength <= kMaxMixedRadixSharedSize) {
-            Factor5Smooth(fftLength, mixedRadices);
-            mixedBlockDim = ChooseMixedRadixBlockDim(fftLength);
-            pow2Strategy = Pow2Strategy::MixedRadixShared;
-        } else if (fftLength <= kMaxFourStepFftSize) {
-            pow2Strategy = Pow2Strategy::FourStep;
-            const U64 logM = static_cast<U64>(std::countr_zero(fftLength));
-            const U64 logN1 = (logM + 1) / 2;
-            const U64 logN2 = logM - logN1;
-            fourStepN1 = U64{1} << logN1;
-            fourStepN2 = U64{1} << logN2;
-            const bool r4Pass1 = (logN1 >= 4) && (logN1 % 2 == 0);
-            const bool r4Pass2 = (logN2 >= 4) && (logN2 % 2 == 0);
-            fourStepCpb = ChooseFourStepPacking(fourStepN1, fourStepN2, r4Pass1);
-            fourStepRpb = ChooseFourStepPacking(fourStepN2, fourStepN1, r4Pass2);
-        } else {
-            pow2Strategy = Pow2Strategy::Global;
-        }
-    }
-
-    useDirectPath = ((transformType == TransformType::C2C) ||
-                     ((transformType == TransformType::R2C ||
-                       (transformType == TransformType::R2R && forward)) &&
-                      pow2Strategy == Pow2Strategy::FourStep)) &&
-                    !useBluestein &&
-                    (pow2Strategy != Pow2Strategy::Global) &&
-                    input.contiguous() &&
-                    (output.offsetBytes() == 0) &&
-                    (resolvedAxis == input.rank() - 1);
 
     JST_CHECK(createTables());
 
@@ -1288,40 +1865,40 @@ Result FftImplSamurai<D>::createTables() {
     Buffer::Config tableConfig{};
     tableConfig.residency = Residency::Shared;
     Tensor twiddleCpu;
-    if (complexType == DataType::CF64) {
-        JST_CHECK(twiddleCpu.create(DeviceType::CPU, complexType, {fftLength}));
+    if (executionPlan.complexType == DataType::CF64) {
+        JST_CHECK(twiddleCpu.create(DeviceType::CPU, executionPlan.complexType, {executionPlan.fftLength}));
         auto* twiddles = twiddleCpu.data<CF64>();
-        const F64 step = -2.0 * std::numbers::pi / static_cast<F64>(fftLength);
-        for (U64 k = 0; k < fftLength; ++k) {
+        const F64 step = -2.0 * std::numbers::pi / static_cast<F64>(executionPlan.fftLength);
+        for (U64 k = 0; k < executionPlan.fftLength; ++k) {
             twiddles[k] = std::polar(1.0, step * static_cast<F64>(k));
         }
-        JST_CHECK(twiddleTensor.create(device(), complexType, {fftLength}, tableConfig));
+        JST_CHECK(twiddleTensor.create(device(), executionPlan.complexType, {executionPlan.fftLength}, tableConfig));
         JST_CHECK(twiddleTensor.copyFrom(twiddleCpu));
     }
 
-    if (useBluestein) {
+    if (executionPlan.useBluestein) {
         Tensor chirpCpu;
         Tensor chirpFftCpu;
-        JST_CHECK(chirpCpu.create(DeviceType::CPU, complexType, {transformLength}));
-        JST_CHECK(chirpFftCpu.create(DeviceType::CPU, complexType, {fftLength}));
-        if (complexType == DataType::CF64) {
-            BuildBluesteinTables(transformLength,
-                                 fftLength,
+        JST_CHECK(chirpCpu.create(DeviceType::CPU, executionPlan.complexType, {executionPlan.transformLength}));
+        JST_CHECK(chirpFftCpu.create(DeviceType::CPU, executionPlan.complexType, {executionPlan.fftLength}));
+        if (executionPlan.complexType == DataType::CF64) {
+            BuildBluesteinTables(executionPlan.transformLength,
+                                 executionPlan.fftLength,
                                  forward,
                                  chirpCpu.data<CF64>(),
                                  chirpFftCpu.data<CF64>(),
                                  twiddleCpu.data<CF64>());
         } else {
-            BuildBluesteinTables(transformLength,
-                                 fftLength,
+            BuildBluesteinTables(executionPlan.transformLength,
+                                 executionPlan.fftLength,
                                  forward,
                                  chirpCpu.data<CF32>(),
                                  chirpFftCpu.data<CF32>(),
                                  nullptr);
         }
 
-        JST_CHECK(chirpTensor.create(device(), complexType, {transformLength}, tableConfig));
-        JST_CHECK(chirpFftTensor.create(device(), complexType, {fftLength}, tableConfig));
+        JST_CHECK(chirpTensor.create(device(), executionPlan.complexType, {executionPlan.transformLength}, tableConfig));
+        JST_CHECK(chirpFftTensor.create(device(), executionPlan.complexType, {executionPlan.fftLength}, tableConfig));
         JST_CHECK(chirpTensor.copyFrom(chirpCpu));
         JST_CHECK(chirpFftTensor.copyFrom(chirpFftCpu));
     }
@@ -1340,87 +1917,112 @@ Result FftImplSamurai<D>::destroy() {
 
 template<DeviceType D>
 Result FftImplSamurai<D>::computeInitialize() {
-    if (output.size() == 0 || batchSize == 0) {
+    if (output.size() == 0 || executionPlan.batchSize == 0) {
         return Result::SUCCESS;
     }
 
-    if (transformLength == 1) {
+    if (executionPlan.transformLength == 1) {
         const Samurai::SpecMap copySpecs = {
+            {"BLOCK_DIM", executionPlan.linearBlockDim},
             {"IN_T", input.dtype()},
             {"OUT_T", output.dtype()},
             {"N_TOTAL", output.size()},
             {"RANK", static_cast<U64>(input.rank())},
-            {"IS_R2C", transformType == TransformType::R2C},
+            {"IS_R2C", executionPlan.transformType == TransformType::R2C},
+            {"IS_C2R", executionPlan.transformType == TransformType::C2R},
             {"SHAPE", std::vector<U64>(input.shape().begin(), input.shape().end())},
             {"STRIDE", std::vector<U64>(input.stride().begin(), input.stride().end())},
         };
         JST_CHECK(this->createKernel(kCopyOneKernelName, kCopyOneKernelSource, copySpecs));
         copyOneCreated = true;
+
         return Result::SUCCESS;
     }
 
     const auto compilePow2 = [&](const bool isForward) -> Result {
         const F64 sign = isForward ? -1.0 : 1.0;
 
-        if (pow2Strategy == Pow2Strategy::MixedRadixShared) {
+        if (executionPlan.pow2Strategy == Pow2Strategy::MixedRadixShared) {
             const char* kname = isForward ? kSharedFwdKernelName : kSharedInvKernelName;
-            const std::string src = BuildMixedRadixSharedFftSource(
-                fftLength, mixedRadices, sign, mixedBlockDim);
+            const std::string src = executionPlan.useDirectPath
+                ? BuildMixedRadixSharedFftSource(executionPlan.fftLength,
+                                                 executionPlan.mixedRadices,
+                                                 sign,
+                                                 executionPlan.mixedBlockDim,
+                                                 executionPlan.sharedMode,
+                                                 executionPlan.sharedInner,
+                                                 executionPlan.sharedOuter,
+                                                 executionPlan.sharedColumnTile,
+                                                 executionPlan.sharedUseTwoBuffers)
+                : BuildMixedRadixSharedFftSource(executionPlan.fftLength,
+                                                 executionPlan.mixedRadices,
+                                                 sign,
+                                                 executionPlan.mixedBlockDim,
+                                                 SharedFftMode::C2C,
+                                                 1,
+                                                 executionPlan.batchSize,
+                                                 1,
+                                                 executionPlan.sharedUseTwoBuffers);
             JST_CHECK(this->createKernel(kname, src));
             if (isForward) { sharedFwdCreated = true; } else { sharedInvCreated = true; }
+
             return Result::SUCCESS;
         }
 
-        if (pow2Strategy == Pow2Strategy::FourStep) {
+        if (executionPlan.pow2Strategy == Pow2Strategy::FourStep) {
             const char* k1 = isForward ? kFourStep1FwdKernelName : kFourStep1InvKernelName;
             const char* k2 = isForward ? kFourStep2FwdKernelName : kFourStep2InvKernelName;
-            const U64 log1 = static_cast<U64>(std::countr_zero(fourStepN1));
-            const U64 log2 = static_cast<U64>(std::countr_zero(fourStepN2));
-            const bool directRealIn = useDirectPath &&
-                (transformType == TransformType::R2C ||
-                 (transformType == TransformType::R2R && forward));
-            const U64 directOutMode = !useDirectPath ? 0 :
-                (transformType == TransformType::R2C ? 1 :
-                 (transformType == TransformType::R2R ? 2 : 0));
+            const U64 log1 = static_cast<U64>(std::countr_zero(executionPlan.fourStepN1));
+            const U64 log2 = static_cast<U64>(std::countr_zero(executionPlan.fourStepN2));
+            const bool directRealIn = executionPlan.useDirectPath &&
+                (executionPlan.transformType == TransformType::R2C ||
+                 (executionPlan.transformType == TransformType::R2R && forward));
+            const U64 directOutMode = !executionPlan.useDirectPath ? 0 :
+                (executionPlan.transformType == TransformType::R2C ? 1 :
+                 (executionPlan.transformType == TransformType::R2R ? 2 : 0));
             const bool r4Pass1 = (log1 >= 4) && (log1 % 2 == 0);
             const bool r4Pass2 = (log2 >= 4) && (log2 % 2 == 0);
-            const U64 smemStride1 = (fourStepCpb > 1) ? (fourStepN1 + 1) : fourStepN1;
-            const U64 smemStride2 = (fourStepRpb > 1) ? (fourStepN2 + 1) : fourStepN2;
+            const U64 smemStride1 = (executionPlan.fourStepColumnsPerBlock > 1)
+                ? (executionPlan.fourStepN1 + 1)
+                : executionPlan.fourStepN1;
+            const U64 smemStride2 = (executionPlan.fourStepRowsPerBlock > 1)
+                ? (executionPlan.fourStepN2 + 1)
+                : executionPlan.fourStepN2;
             if (r4Pass1) {
                 const Samurai::SpecMap s1 = {
                     {"SRC_T", directRealIn ? DataType::F32 : DataType::CF32},
                     {"IS_REAL_IN", directRealIn},
-                    {"N1", fourStepN1},
-                    {"Q1", fourStepN1 / 4},
+                    {"N1", executionPlan.fourStepN1},
+                    {"Q1", executionPlan.fourStepN1 / 4},
                     {"STAGES1", log1 / 2},
-                    {"N2", fourStepN2},
-                    {"M", fftLength},
-                    {"CPB", fourStepCpb},
-                    {"COL_BLOCKS", fourStepN2 / fourStepCpb},
-                    {"BLOCK_DIM", fourStepCpb * (fourStepN1 / 4)},
+                    {"N2", executionPlan.fourStepN2},
+                    {"M", executionPlan.fftLength},
+                    {"CPB", executionPlan.fourStepColumnsPerBlock},
+                    {"COL_BLOCKS", executionPlan.fourStepN2 / executionPlan.fourStepColumnsPerBlock},
+                    {"BLOCK_DIM", executionPlan.fourStepColumnsPerBlock * (executionPlan.fourStepN1 / 4)},
                     {"SMEM_STRIDE", smemStride1},
-                    {"SMEM_ELEMS", fourStepCpb * smemStride1},
+                    {"SMEM_ELEMS", executionPlan.fourStepColumnsPerBlock * smemStride1},
                     {"SIGN", sign},
                     {"IS_FWD", isForward},
-                    {"TWO_PI_OVER_M", sign * 2.0 * std::numbers::pi / static_cast<F64>(fftLength)},
+                    {"TWO_PI_OVER_M", sign * 2.0 * std::numbers::pi / static_cast<F64>(executionPlan.fftLength)},
                 };
                 JST_CHECK(this->createKernel(k1, kFourStepPass1Radix4KernelSource, s1));
             } else {
                 const Samurai::SpecMap s1 = {
                     {"SRC_T", directRealIn ? DataType::F32 : DataType::CF32},
                     {"IS_REAL_IN", directRealIn},
-                    {"N1", fourStepN1},
-                    {"HALF1", fourStepN1 / 2},
+                    {"N1", executionPlan.fourStepN1},
+                    {"HALF1", executionPlan.fourStepN1 / 2},
                     {"LOG1", log1},
-                    {"N2", fourStepN2},
-                    {"M", fftLength},
-                    {"CPB", fourStepCpb},
-                    {"COL_BLOCKS", fourStepN2 / fourStepCpb},
-                    {"BLOCK_DIM", fourStepCpb * (fourStepN1 / 2)},
+                    {"N2", executionPlan.fourStepN2},
+                    {"M", executionPlan.fftLength},
+                    {"CPB", executionPlan.fourStepColumnsPerBlock},
+                    {"COL_BLOCKS", executionPlan.fourStepN2 / executionPlan.fourStepColumnsPerBlock},
+                    {"BLOCK_DIM", executionPlan.fourStepColumnsPerBlock * (executionPlan.fourStepN1 / 2)},
                     {"SMEM_STRIDE", smemStride1},
-                    {"SMEM_ELEMS", fourStepCpb * smemStride1},
+                    {"SMEM_ELEMS", executionPlan.fourStepColumnsPerBlock * smemStride1},
                     {"SIGN", sign},
-                    {"TWO_PI_OVER_M", sign * 2.0 * std::numbers::pi / static_cast<F64>(fftLength)},
+                    {"TWO_PI_OVER_M", sign * 2.0 * std::numbers::pi / static_cast<F64>(executionPlan.fftLength)},
                 };
                 JST_CHECK(this->createKernel(k1, kFourStepPass1KernelSource, s1));
             }
@@ -1428,18 +2030,18 @@ Result FftImplSamurai<D>::computeInitialize() {
             if (r4Pass2) {
                 const Samurai::SpecMap s2 = {
                     {"DST_T", (directOutMode == 2) ? DataType::F32 : DataType::CF32},
-                    {"N1", fourStepN1},
-                    {"N2", fourStepN2},
-                    {"Q2", fourStepN2 / 4},
+                    {"N1", executionPlan.fourStepN1},
+                    {"N2", executionPlan.fourStepN2},
+                    {"Q2", executionPlan.fourStepN2 / 4},
                     {"STAGES2", log2 / 2},
-                    {"M", fftLength},
-                    {"OUT_AXIS_LEN", directRealIn ? output.shape(resolvedAxis) : fftLength},
+                    {"M", executionPlan.fftLength},
+                    {"OUT_AXIS_LEN", directRealIn ? output.shape(resolvedAxis) : executionPlan.fftLength},
                     {"OUT_MODE", directOutMode},
-                    {"RPB", fourStepRpb},
-                    {"ROW_BLOCKS", fourStepN1 / fourStepRpb},
-                    {"BLOCK_DIM", fourStepRpb * (fourStepN2 / 4)},
+                    {"RPB", executionPlan.fourStepRowsPerBlock},
+                    {"ROW_BLOCKS", executionPlan.fourStepN1 / executionPlan.fourStepRowsPerBlock},
+                    {"BLOCK_DIM", executionPlan.fourStepRowsPerBlock * (executionPlan.fourStepN2 / 4)},
                     {"SMEM_STRIDE", smemStride2},
-                    {"SMEM_ELEMS", fourStepRpb * smemStride2},
+                    {"SMEM_ELEMS", executionPlan.fourStepRowsPerBlock * smemStride2},
                     {"SIGN", sign},
                     {"IS_FWD", isForward},
                 };
@@ -1447,100 +2049,108 @@ Result FftImplSamurai<D>::computeInitialize() {
             } else {
                 const Samurai::SpecMap s2 = {
                     {"DST_T", (directOutMode == 2) ? DataType::F32 : DataType::CF32},
-                    {"N1", fourStepN1},
-                    {"N2", fourStepN2},
-                    {"HALF2", fourStepN2 / 2},
+                    {"N1", executionPlan.fourStepN1},
+                    {"N2", executionPlan.fourStepN2},
+                    {"HALF2", executionPlan.fourStepN2 / 2},
                     {"LOG2", log2},
-                    {"M", fftLength},
-                    {"OUT_AXIS_LEN", directRealIn ? output.shape(resolvedAxis) : fftLength},
+                    {"M", executionPlan.fftLength},
+                    {"OUT_AXIS_LEN", directRealIn ? output.shape(resolvedAxis) : executionPlan.fftLength},
                     {"OUT_MODE", directOutMode},
-                    {"RPB", fourStepRpb},
-                    {"ROW_BLOCKS", fourStepN1 / fourStepRpb},
-                    {"BLOCK_DIM", fourStepRpb * (fourStepN2 / 2)},
+                    {"RPB", executionPlan.fourStepRowsPerBlock},
+                    {"ROW_BLOCKS", executionPlan.fourStepN1 / executionPlan.fourStepRowsPerBlock},
+                    {"BLOCK_DIM", executionPlan.fourStepRowsPerBlock * (executionPlan.fourStepN2 / 2)},
                     {"SMEM_STRIDE", smemStride2},
-                    {"SMEM_ELEMS", fourStepRpb * smemStride2},
+                    {"SMEM_ELEMS", executionPlan.fourStepRowsPerBlock * smemStride2},
                     {"SIGN", sign},
                 };
                 JST_CHECK(this->createKernel(k2, kFourStepPass2KernelSource, s2));
             }
             if (isForward) { fourStep2FwdCreated = true; } else { fourStep2InvCreated = true; }
+
             return Result::SUCCESS;
         }
 
         const char* kname = isForward ? kGlobalFwdKernelName : kGlobalInvKernelName;
         const Samurai::SpecMap specs = {
-            {"T", complexType},
-            {"TABLE", complexType == DataType::CF64},
+            {"BLOCK_DIM", executionPlan.linearBlockDim},
+            {"T", executionPlan.complexType},
+            {"TABLE", executionPlan.complexType == DataType::CF64},
             {"INVERSE", !isForward},
-            {"M", fftLength},
-            {"HALF", fftLength / 2},
+            {"M", executionPlan.fftLength},
+            {"HALF", executionPlan.fftLength / 2},
             {"SIGN", sign},
         };
         JST_CHECK(this->createKernel(kname, kGlobalFftStageKernelSource, specs));
         if (isForward) { globalFwdCreated = true; } else { globalInvCreated = true; }
+
         return Result::SUCCESS;
     };
 
-    if (useDirectPath) {
-        if (pow2Strategy == Pow2Strategy::FourStep) {
-            JST_CHECK(bufTmp.create(device(), DataType::CF32, {batchSize * fftLength}));
+    if (executionPlan.useDirectPath) {
+        if (executionPlan.pow2Strategy == Pow2Strategy::FourStep) {
+            JST_CHECK(bufTmp.create(device(), DataType::CF32, {executionPlan.batchSize * executionPlan.fftLength}));
         }
         return compilePow2(forward);
     }
 
-    JST_CHECK(bufA.create(device(), complexType, {batchSize * fftLength}));
-    JST_CHECK(bufB.create(device(), complexType, {batchSize * fftLength}));
-    if (pow2Strategy == Pow2Strategy::FourStep) {
-        JST_CHECK(bufTmp.create(device(), DataType::CF32, {batchSize * fftLength}));
+    JST_CHECK(bufA.create(device(), executionPlan.complexType, {executionPlan.batchSize * executionPlan.fftLength}));
+    JST_CHECK(bufB.create(device(), executionPlan.complexType, {executionPlan.batchSize * executionPlan.fftLength}));
+    if (executionPlan.pow2Strategy == Pow2Strategy::FourStep) {
+        JST_CHECK(bufTmp.create(device(), DataType::CF32, {executionPlan.batchSize * executionPlan.fftLength}));
     }
 
-    if (useBluestein) {
+    if (executionPlan.useBluestein) {
         JST_CHECK(compilePow2(true));
         JST_CHECK(compilePow2(false));
         const Samurai::SpecMap mulSpecs = {
-            {"T", complexType},
-            {"M", fftLength},
-            {"BATCH", batchSize},
+            {"BLOCK_DIM", executionPlan.linearBlockDim},
+            {"T", executionPlan.complexType},
+            {"M", executionPlan.fftLength},
+            {"BATCH", executionPlan.batchSize},
         };
         JST_CHECK(this->createKernel(kBluesteinMulKernelName, kBluesteinMulKernelSource, mulSpecs));
         bluesteinMulCreated = true;
     } else {
-        JST_CHECK(chirpTensor.create(device(), complexType, {1}));
+        JST_CHECK(chirpTensor.create(device(), executionPlan.complexType, {1}));
         JST_CHECK(compilePow2(forward));
     }
 
-    const U64 gatherMode = (transformType == TransformType::C2C) ? 0 :
-                           (transformType == TransformType::R2C || forward) ? 1 : 2;
+    const U64 gatherMode = (executionPlan.transformType == TransformType::C2C) ? 0 :
+                           (executionPlan.transformType == TransformType::C2R) ? 3 :
+                           (executionPlan.transformType == TransformType::R2C || forward) ? 1 : 2;
     const Samurai::SpecMap gatherSpecs = {
-        {"T", complexType},
+        {"BLOCK_DIM", executionPlan.linearBlockDim},
+        {"T", executionPlan.complexType},
         {"IN_T", input.dtype()},
-        {"N", transformLength},
-        {"M", fftLength},
-        {"BATCH", batchSize},
+        {"N", executionPlan.transformLength},
+        {"M", executionPlan.fftLength},
+        {"BATCH", executionPlan.batchSize},
         {"RANK", static_cast<U64>(input.rank())},
         {"AXIS", static_cast<U64>(resolvedAxis)},
         {"FIRST_BATCH_AXIS", resolvedAxis == 0 ? U64{1} : U64{0}},
-        {"DOUBLE_PRECISION", complexType == DataType::CF64},
+        {"DOUBLE_PRECISION", executionPlan.complexType == DataType::CF64},
         {"MODE", gatherMode},
-        {"USE_BLUESTEIN", useBluestein},
+        {"USE_BLUESTEIN", executionPlan.useBluestein},
         {"SHAPE", std::vector<U64>(input.shape().begin(), input.shape().end())},
         {"STRIDE", std::vector<U64>(input.stride().begin(), input.stride().end())},
     };
     JST_CHECK(this->createKernel(kGatherKernelName, kGatherKernelSource, gatherSpecs));
     gatherCreated = true;
 
-    const U64 scatterMode = (transformType == TransformType::C2C) ? 0 :
-                            (transformType == TransformType::R2C) ? 1 :
+    const U64 scatterMode = (executionPlan.transformType == TransformType::C2C) ? 0 :
+                            (executionPlan.transformType == TransformType::R2C) ? 1 :
+                            (executionPlan.transformType == TransformType::C2R) ? 3 :
                             (forward ? 2 : 3);
     const Samurai::SpecMap scatterSpecs = {
-        {"T", complexType},
+        {"BLOCK_DIM", executionPlan.linearBlockDim},
+        {"T", executionPlan.complexType},
         {"OUT_T", output.dtype()},
-        {"M", fftLength},
+        {"M", executionPlan.fftLength},
         {"OUT_AXIS_LEN", output.shape(resolvedAxis)},
         {"OUT_TOTAL", output.size()},
         {"INNER", output.stride(resolvedAxis)},
         {"MODE", scatterMode},
-        {"USE_BLUESTEIN", useBluestein},
+        {"USE_BLUESTEIN", executionPlan.useBluestein},
     };
     JST_CHECK(this->createKernel(kScatterKernelName, kScatterKernelSource, scatterSpecs));
     scatterCreated = true;
@@ -1550,64 +2160,85 @@ Result FftImplSamurai<D>::computeInitialize() {
 
 template<DeviceType D>
 void FftImplSamurai<D>::computePlan(Samurai::Plan& plan) const {
-    if (output.size() == 0 || batchSize == 0) {
+    if (output.size() == 0 || executionPlan.batchSize == 0) {
         return;
     }
 
-    const Extent3D<U64> outputGrid = {BlocksFor(output.size()), 1, 1};
-    if (transformLength == 1) {
+    const Extent3D<U64> outputGrid = {BlocksFor(output.size(), executionPlan.linearBlockDim), 1, 1};
+    if (executionPlan.transformLength == 1) {
         plan.dispatch(kCopyOneKernelName, outputGrid, {&input, &output}, input.offset());
         return;
     }
 
-    const Tensor* source = useDirectPath ? &input : &bufA;
-    const Tensor* destination = useDirectPath ? &output : &bufB;
+    const Tensor* source = executionPlan.useDirectPath ? &input : &bufA;
+    const Tensor* destination = executionPlan.useDirectPath ? &output : &bufB;
     const auto transform = [&](const bool isForward) {
-        if (pow2Strategy == Pow2Strategy::Global) {
+        if (executionPlan.pow2Strategy == Pow2Strategy::Global) {
             const char* kernel = isForward ? kGlobalFwdKernelName : kGlobalInvKernelName;
-            const U32 stages = static_cast<U32>(std::countr_zero(fftLength));
-            const Extent3D<U64> grid = {BlocksFor(batchSize * (fftLength / 2)), 1, 1};
+            const U32 stages = static_cast<U32>(std::countr_zero(executionPlan.fftLength));
+            const Extent3D<U64> grid = {
+                BlocksFor(executionPlan.batchSize * (executionPlan.fftLength / 2), executionPlan.linearBlockDim),
+                1,
+                1,
+            };
             for (U32 stage = 0; stage < stages; ++stage) {
                 if (stage > 0) {
                     plan.barrier();
                 }
                 plan.dispatch(kernel,
                               grid,
-                              {source, destination, complexType == DataType::CF64 ? &twiddleTensor : &chirpTensor},
-                              GlobalFftScalars{batchSize, stage});
+                              {
+                                  source,
+                                  destination,
+                                  executionPlan.complexType == DataType::CF64 ? &twiddleTensor : &chirpTensor,
+                              },
+                              GlobalFftScalars{executionPlan.batchSize, stage});
                 std::swap(source, destination);
             }
             return;
         }
 
-        if (pow2Strategy == Pow2Strategy::MixedRadixShared) {
+        if (executionPlan.pow2Strategy == Pow2Strategy::MixedRadixShared) {
+            const U64 gridX = executionPlan.useDirectPath ? executionPlan.sharedGridX : executionPlan.batchSize;
             plan.dispatch(isForward ? kSharedFwdKernelName : kSharedInvKernelName,
-                          {batchSize, 1, 1},
+                          {gridX, 1, 1},
                           {source, destination},
                           source->offset());
         } else {
             plan.dispatch(isForward ? kFourStep1FwdKernelName : kFourStep1InvKernelName,
-                          {batchSize * (fourStepN2 / fourStepCpb), 1, 1},
+                          {
+                              executionPlan.batchSize * (executionPlan.fourStepN2 / executionPlan.fourStepColumnsPerBlock),
+                              1,
+                              1,
+                          },
                           {source, &bufTmp},
                           source->offset());
             plan.barrier();
             plan.dispatch(isForward ? kFourStep2FwdKernelName : kFourStep2InvKernelName,
-                          {batchSize * (fourStepN1 / fourStepRpb), 1, 1},
+                          {
+                              executionPlan.batchSize * (executionPlan.fourStepN1 / executionPlan.fourStepRowsPerBlock),
+                              1,
+                              1,
+                          },
                           {&bufTmp, destination});
         }
         std::swap(source, destination);
     };
 
-    if (useDirectPath) {
+    if (executionPlan.useDirectPath) {
         transform(forward);
         return;
     }
 
-    const Extent3D<U64> scratchGrid = {BlocksFor(batchSize * fftLength), 1, 1};
+    const Extent3D<U64> scratchGrid = {
+        BlocksFor(executionPlan.batchSize * executionPlan.fftLength, executionPlan.linearBlockDim),
+        1,
+        1,
+    };
     plan.dispatch(kGatherKernelName, scratchGrid, {&input, source, &chirpTensor}, input.offset());
     plan.barrier();
 
-    if (useBluestein) {
+    if (executionPlan.useBluestein) {
         transform(true);
         plan.barrier();
         plan.dispatch(kBluesteinMulKernelName, scratchGrid, {source, &chirpFftTensor, destination});
