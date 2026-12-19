@@ -11,6 +11,7 @@ struct TargetCaps {
     bool nativePrmt = false;
     bool nativeHypot = false;
     bool nativeFrexp = false;
+    bool nativeMulAdd = false;
 };
 
 class Backend {

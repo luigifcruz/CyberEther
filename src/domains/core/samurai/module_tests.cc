@@ -6,6 +6,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -231,6 +232,72 @@ TEST_CASE("Samurai - Multiple Inputs, Helpers, and Specs", "[modules][samurai][f
             for (U64 i = 0; i < kElementCount; ++i) {
                 const F32 expected = first.at<F32>(i) * 2.0f + second.at<F32>(i);
                 CHECK(output.at<F32>(i) == Catch::Approx(expected));
+            }
+        }
+    }
+}
+
+TEST_CASE("Samurai - Multiply-add rounding with a reused product", "[modules][samurai][f32][mul-add]") {
+    constexpr const char* kRoundingKernel = R"samurai(
+(kernel rounding
+  (workgroup 64 1 1)
+  (params (x (Buf F32)) (product (MutBuf F32)) (reused (MutBuf F32)) (single (MutBuf F32)))
+  (let ((a (load x gid.x))
+        (b (- 2.0f a))
+        (p (* a b)))
+    (store product gid.x p)
+    (store reused gid.x (+ p -1.0f))
+    (store single gid.x (+ 1.0f (* (- a) b)))))
+)samurai";
+    const auto implementations = ListUsableSamuraiModules();
+    if (implementations.empty()) {
+        SKIP("No Samurai module implementations are available on this host.");
+    }
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+            if (impl.device == DeviceType::Vulkan && !Backend::State<DeviceType::Vulkan>()->supportsShaderInt64()) {
+                SKIP("The rounding kernel uses gid.x, which requires shaderInt64 on Vulkan.");
+            }
+#endif
+            TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
+            Modules::Samurai config;
+            config.code = kRoundingKernel;
+            config.outputCount = 3;
+            config.outputTensorSpecs = {{.shape = "[64]", .dtype = "F32"},
+                                        {.shape = "[64]", .dtype = "F32"},
+                                        {.shape = "[64]", .dtype = "F32"}};
+            ctx.setConfig(config);
+
+            constexpr F32 kEpsilon = std::numeric_limits<F32>::epsilon();
+            constexpr F32 kFusedResidual = kEpsilon * kEpsilon;
+            Tensor input = ctx.createTensor<F32>({kElementCount});
+            for (U64 i = 0; i < kElementCount; ++i) {
+                input.at<F32>(i) = 1.0f + kEpsilon;
+            }
+            ctx.setInput("input0", input);
+            REQUIRE(ctx.run() == Result::SUCCESS);
+
+            const Tensor& product = ctx.output("output0");
+            const Tensor& reused = ctx.output("output1");
+            const Tensor& single = ctx.output("output2");
+            REQUIRE(product.shape() == Shape{kElementCount});
+            REQUIRE(reused.shape() == Shape{kElementCount});
+            REQUIRE(single.shape() == Shape{kElementCount});
+            for (U64 i = 0; i < kElementCount; ++i) {
+                CHECK(product.at<F32>(i) == 1.0f);
+                if (impl.device == DeviceType::CUDA || impl.device == DeviceType::Vulkan) {
+                    CHECK(reused.at<F32>(i) == 0.0f);
+                }
+                const F32 residual = single.at<F32>(i);
+                if (impl.device == DeviceType::CUDA) {
+                    CHECK(residual == kFusedResidual);
+                } else {
+                    CHECK((residual == 0.0f || residual == kFusedResidual));
+                }
             }
         }
     }

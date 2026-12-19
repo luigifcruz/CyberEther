@@ -36,10 +36,15 @@ Result LowerIR(KernelIR& ir, const Samurai::Options& options, Samurai::Artifact&
         return Result::ERROR;
     }
 
+    const auto caps = backend->caps(options);
     bool legalized = false;
-    JST_CHECK(LegalizeIR(ir, backend->caps(options), legalized));
+    JST_CHECK(LegalizeIR(ir, caps, legalized));
     if (options.optimize && legalized) {
         JST_CHECK(OptimizeIR(ir));
+    }
+    // Count uses in the final kernel, after dispatch fusion and legalization.
+    if (options.optimize && caps.nativeMulAdd) {
+        JST_CHECK(ContractMulAdds(ir));
     }
 
     artifact.kernelName = ir.name;

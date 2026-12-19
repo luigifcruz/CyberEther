@@ -6,6 +6,7 @@
 namespace Jetstream::detail::samurai {
 
 Result OptimizeIR(KernelIR& ir);
+Result ContractMulAdds(KernelIR& ir);
 
 }  // namespace Jetstream::detail::samurai
 

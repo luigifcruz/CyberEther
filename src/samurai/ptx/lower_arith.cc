@@ -80,27 +80,35 @@ bool LowerArith(Context& ctx, const Analysis& analysis, const Inst& in) {
                 << ", %sp" << in.paramIndex << ";\n";
             return true;
 
+        // Explicit rounding keeps ptxas from contracting other products, in
+        // particular the rounded intermediates used by compensated arithmetic.
         case OpCode::Add:
-            out << "    add" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
+            out << (IsIRFloat(in.type) ? "    add.rn" : "    add") << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
                 << ", " << ctx.reg(in.args[0]) << ", " << analysis.immOrReg(ctx, in.args[1]) << ";\n";
             EmitNarrowWrap(ctx, in.type, ctx.reg(in.id));
             return true;
 
         case OpCode::Sub:
-            out << "    sub" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
+            out << (IsIRFloat(in.type) ? "    sub.rn" : "    sub") << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
                 << ", " << analysis.immOrReg(ctx, in.args[0]) << ", " << analysis.immOrReg(ctx, in.args[1]) << ";\n";
             EmitNarrowWrap(ctx, in.type, ctx.reg(in.id));
             return true;
 
         case OpCode::Mul:
             if (IsIRFloat(in.type)) {
-                out << "    mul" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
+                out << "    mul.rn" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
                     << ", " << ctx.reg(in.args[0]) << ", " << ctx.reg(in.args[1]) << ";\n";
             } else {
                 out << "    mul.lo" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
                     << ", " << ctx.reg(in.args[0]) << ", " << analysis.immOrReg(ctx, in.args[1]) << ";\n";
                 EmitNarrowWrap(ctx, in.type, ctx.reg(in.id));
             }
+            return true;
+
+        case OpCode::MulAdd:
+            out << "    fma.rn" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
+                << ", " << ctx.reg(in.args[0]) << ", " << ctx.reg(in.args[1])
+                << ", " << ctx.reg(in.args[2]) << ";\n";
             return true;
 
         case OpCode::Div:

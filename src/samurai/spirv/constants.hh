@@ -172,6 +172,7 @@ inline constexpr U32 GLSL_SMin = 39;
 inline constexpr U32 GLSL_FMax = 40;
 inline constexpr U32 GLSL_UMax = 41;
 inline constexpr U32 GLSL_SMax = 42;
+inline constexpr U32 GLSL_Fma = 50;
 
 inline constexpr U32 MemAligned = 0x2;
 
