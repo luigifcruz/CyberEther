@@ -1,6 +1,6 @@
 ---
 title: Intelligence
-description: Use the built-in Assistant, configure providers and voice, and connect external tools via the local MCP server.
+description: Set up the Assistant and its providers, and connect it to other tools over MCP.
 order: 260
 category: Usage
 ---
@@ -70,6 +70,31 @@ Both the built-in Assistant and the MCP server expose the same toolset:
 - **Inspection and diagnostics:** Inspect graph structure (`inspect_flowgraph`), block configs and metrics (`inspect_block`, `read_block_text`), CPU tensor values (`inspect_tensor`), environment keys (`inspect_environment`), rendered surface snapshots (`inspect_block_view`, when the renderer supports capture), valid wiring options (`find_connection_options`), validation state (`validate_flowgraph`), and logs (`read_log`).
 - **Editing:** Apply structured edits with `apply_flowgraph_patch` (creating, reconfiguring, deleting, connecting, and laying out blocks, or creating a new flowgraph). Patches run sequentially rather than atomically, so if a later operation fails, earlier changes remain applied. Inspect the graph before retrying.
 - **Documentation:** Search and read this bundled documentation set (`search_docs` and `read_docs`).
+
+## External MCP Servers
+
+The Assistant can use tools from other MCP servers alongside its own. Add them under **Settings** > **Intelligence** > **External MCP Servers**.
+
+### Adding a Server
+
+1. Click **Add** and enter a name and the server's Streamable HTTP URL (such as `https://example.com/mcp`). Local servers started over `stdio` and the older HTTP+SSE transport are not supported.
+2. Choose how to authenticate. **Sign In** opens your browser when the server asks for authorization, and connects directly when it does not. **Token** sends a fixed bearer token with every request.
+3. Turn on **Trusted** to let the Assistant call the server's tools, then click **Add Server**. An untrusted server still connects, but its tools are not offered.
+
+The status badge shows the number of tools once a server is ready. When a server cannot be reached, CyberEther tries again every 15 seconds.
+
+### Using the Tools
+
+Tool names start with the server name, so `echo` from a server named "My Lab" becomes `my_lab__echo`. New tools are available from your next message or voice session. Turning off **Trusted** or **Enabled**, or removing the server, also blocks its tools in a turn that is already running.
+
+CyberEther detects the protocol version of each server. It supports `2026-07-28`, which works without sessions, and the earlier versions `2025-11-25`, `2025-06-18`, and `2025-03-26`. Tools that stop to ask for input, such as a form, are not supported and return an error to the Assistant.
+
+### Credentials and Safety
+
+- **Storage:** Tokens and sign-ins are stored in your operating system's native secret store and tied to the server URL. Changing the URL discards them.
+- **Sign-in requirements:** Browser sign-in needs an `https` URL (or a loopback address) and a server that lets apps register themselves. Use a token for servers that do not.
+- **Plain HTTP:** A token sent to a non-loopback `http` address is not encrypted. Use one only on a network you trust.
+- **Trust:** Trusted tools run without asking for confirmation and can read whatever the Assistant sends them. Only trust servers you control or know.
 
 ## Built-In MCP Server
 

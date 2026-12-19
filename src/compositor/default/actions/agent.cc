@@ -420,6 +420,105 @@ Result AgentActions::handle(const MailSetAgentMcp& msg) {
     return persist();
 }
 
+Result AgentActions::handle(const MailOpenAgentConnectorEditor& msg) {
+    auto& connectors = state.agent.connectors;
+    connectors.editTarget = msg.name.has_value() ? findConnector(*msg.name) : std::nullopt;
+    connectors.editSession++;
+    openIntelligencePage(IntelligencePage::Connector);
+
+    return Result::SUCCESS;
+}
+
+Result AgentActions::handle(const MailSaveAgentConnector& msg) {
+    auto connector = msg.value;
+    connector.name = Text::TrimBlank(connector.name);
+    connector.url = Text::TrimBlank(connector.url);
+    if (!AgentConnectors::Valid(connector)) {
+        callbacks.notify(Sakura::ToastType::Error, 5000, "Enter a name and an http or https URL for this MCP server.");
+        return Result::SUCCESS;
+    }
+
+    const auto previousName = msg.replaceName.value_or(connector.name);
+    const auto previous = msg.replaceName.has_value() ? findConnector(previousName) : std::nullopt;
+    if ((!previous || previousName != connector.name) && findConnector(connector.name)) {
+        callbacks.notify(Sakura::ToastType::Error,
+                         5000,
+                         jst::fmt::format("An MCP server named '{}' already exists.", connector.name));
+        return Result::SUCCESS;
+    }
+    const auto token = Text::TrimBlank(msg.token);
+    const bool moved = previous && previous->url != connector.url;
+    const bool stored = previous && previous->token && !moved;
+    if (connector.token && token.empty() && !stored) {
+        callbacks.notify(Sakura::ToastType::Error, 5000, "Enter the token for this MCP server.");
+        return Result::SUCCESS;
+    }
+
+    auto& connectors = runtime.connectors();
+    connector.credentialId = previous && !moved ? previous->credentialId : Random::HexToken();
+    if (moved) {
+        connectors.forget(*previous);
+    }
+    if ((connector.token && !token.empty()) || (!connector.token && stored)) {
+        connectors.store(connector, connector.token ? token : std::string{});
+    }
+
+    auto& list = state.agent.settings.connectors;
+    const auto slot = std::find_if(list.begin(), list.end(), [&](const auto& entry) {
+        return previous && entry.name == previousName;
+    });
+    if (slot != list.end()) {
+        *slot = connector;
+    } else {
+        list.push_back(connector);
+    }
+
+    JST_CHECK(persist());
+    callbacks.notify(Sakura::ToastType::Success,
+                     3000,
+                     jst::fmt::format("{} MCP server '{}'.", previous ? "Updated" : "Added", connector.name));
+    state.agent.connectors.editTarget.reset();
+    returnToSettings();
+
+    return Result::SUCCESS;
+}
+
+Result AgentActions::handle(const MailRemoveAgentConnector& msg) {
+    const auto connector = findConnector(msg.name);
+    if (!connector) {
+        return Result::SUCCESS;
+    }
+
+    runtime.connectors().forget(*connector);
+    std::erase_if(state.agent.settings.connectors, [&](const auto& entry) {
+        return entry.name == msg.name;
+    });
+    JST_CHECK(persist());
+    callbacks.notify(Sakura::ToastType::Success, 3000, jst::fmt::format("Removed MCP server '{}'.", msg.name));
+
+    return Result::SUCCESS;
+}
+
+Result AgentActions::handle(const MailSignInAgentConnector& msg) {
+    runtime.connectors().signIn(msg.name);
+
+    return Result::SUCCESS;
+}
+
+Result AgentActions::handle(const MailCancelAgentConnectorSignIn& msg) {
+    runtime.connectors().cancelSignIn(msg.name);
+
+    return Result::SUCCESS;
+}
+
+Result AgentActions::handle(const MailSignOutAgentConnector& msg) {
+    if (const auto connector = findConnector(msg.name)) {
+        runtime.connectors().signOut(*connector);
+    }
+
+    return Result::SUCCESS;
+}
+
 void AgentActions::refresh() {
     auto& agent = state.agent;
     auto& catalog = agent.catalog;
@@ -578,6 +677,14 @@ bool AgentActions::selectFallbackModel() {
 
 void AgentActions::returnToSettings() {
     state.settings.intelligencePage = IntelligencePage::Overview;
+}
+
+std::optional<Settings::Intelligence::Connector> AgentActions::findConnector(const std::string& name) const {
+    const auto& list = state.agent.settings.connectors;
+    const auto found = std::find_if(list.begin(), list.end(), [&](const auto& entry) {
+        return entry.name == name;
+    });
+    return found != list.end() ? std::optional(*found) : std::nullopt;
 }
 
 void AgentActions::openIntelligencePage(IntelligencePage page) {

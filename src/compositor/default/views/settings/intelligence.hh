@@ -4,6 +4,7 @@
 #include "../components/compact_button.hh"
 #include "../components/section_group.hh"
 #include "../components/status_badge.hh"
+#include "intelligence_connector.hh"
 #include "intelligence_model.hh"
 #include "intelligence_provider.hh"
 #include "components/settings_header.hh"
@@ -55,15 +56,26 @@ struct IntelligenceSettingsView {
         std::string error;
     };
 
+    struct ConnectorRow {
+        std::string name;
+        std::string description;
+        StatusBadge::Config status;
+        bool signIn = false;
+        bool signOut = false;
+        bool cancel = false;
+    };
+
     struct Config {
         IntelligencePage page = IntelligencePage::Overview;
         IntelligenceProviderView::Config provider;
         IntelligenceModelView::Config model;
+        IntelligenceConnectorView::Config connector;
         bool enabled = true;
         std::vector<ProviderRow> providers;
         std::vector<ModelRow> models;
         VoiceRow voice;
         McpRow mcp;
+        std::vector<ConnectorRow> connectors;
         Sakura::Callback<void(IntelligencePage)> onNavigate;
         Sakura::Callback<void(bool)> onEnabledChange;
         Sakura::Callback<void(U64)> onVoiceBackendSelect;
@@ -75,6 +87,12 @@ struct IntelligenceSettingsView {
         Sakura::Callback<void()> onOpenAddModel;
         Sakura::Callback<void(const ModelRow&)> onRemoveModel;
         Sakura::Callback<void(const Settings::Intelligence::Mcp&)> onMcpChange;
+        Sakura::Callback<void()> onOpenAddConnector;
+        Sakura::Callback<void(const std::string&)> onEditConnector;
+        Sakura::Callback<void(const std::string&)> onRemoveConnector;
+        Sakura::Callback<void(const std::string&)> onSignInConnector;
+        Sakura::Callback<void(const std::string&)> onCancelConnectorSignIn;
+        Sakura::Callback<void(const std::string&)> onSignOutConnector;
     };
 
     void update(Config config);
@@ -83,6 +101,16 @@ struct IntelligenceSettingsView {
  private:
     struct ProviderControls {
         StatusBadge status;
+        CompactButton edit;
+        CompactButton remove;
+        Sakura::Stack row;
+    };
+
+    struct ConnectorControls {
+        StatusBadge status;
+        CompactButton signIn;
+        CompactButton signOut;
+        CompactButton cancel;
         CompactButton edit;
         CompactButton remove;
         Sakura::Stack row;
@@ -98,6 +126,7 @@ struct IntelligenceSettingsView {
     void updateProviders();
     void updateModels();
     void updateVoice();
+    void updateConnectors();
     void updateMcp();
     void changeMcp(const Settings::Intelligence::Mcp& settings) const;
     static bool portValue(const std::string& label, U16& port);
@@ -127,6 +156,10 @@ struct IntelligenceSettingsView {
     Sakura::PillInput mcpAddressInput;
     Sakura::PillInput mcpPortInput;
     SectionGroup mcpGroup;
+    std::vector<std::unique_ptr<ConnectorControls>> connectorControls;
+    CompactButton addConnectorButton;
+    SectionGroup connectorsGroup;
+    IntelligenceConnectorView connectorPage;
     IntelligenceProviderView providerPage;
     IntelligenceModelView modelPage;
     Sakura::Stack stack;

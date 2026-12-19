@@ -171,6 +171,19 @@ struct JETSTREAM_API Settings {
             JST_SERDES(enabled, address, port);
         };
 
+        struct Connector {
+            std::string name;
+            std::string url;
+            std::string credentialId;
+            bool token = false;
+            bool enabled = true;
+            bool trusted = false;
+
+            bool operator==(const Connector&) const = default;
+
+            JST_SERDES(name, url, credentialId, token, enabled, trusted);
+        };
+
         bool enabled = false;
         std::string provider;
         std::string model;
@@ -178,8 +191,9 @@ struct JETSTREAM_API Settings {
         std::vector<Provider> customProviders;
         Voice voice;
         Mcp mcp;
+        std::vector<Connector> connectors;
 
-        JST_SERDES(enabled, provider, model, models, customProviders, voice, mcp);
+        JST_SERDES(enabled, provider, model, models, customProviders, voice, mcp, connectors);
     };
 
     struct Developer {

@@ -3,6 +3,7 @@
 
 #include "../context.hh"
 #include "../agent/labels.hh"
+#include "intelligence_connector.hh"
 #include "intelligence_model.hh"
 #include "intelligence_provider.hh"
 #include "../../model/messages.hh"
@@ -20,10 +21,13 @@ struct IntelligenceSettingsPresenter {
     const PresenterContext& context;
     IntelligenceProviderPresenter provider;
     IntelligenceModelPresenter model;
+    IntelligenceConnectorPresenter connector;
 
     explicit IntelligenceSettingsPresenter(const PresenterContext& context);
     static std::vector<std::string> ModelTags(const Settings::Intelligence::Model& model);
     static StatusBadge::Config Badge(const AgentProviderStatus& status);
+    static IntelligenceSettingsView::ConnectorRow Row(const Settings::Intelligence::Connector& connector,
+                                                      const DefaultCompositorState::AgentState::ConnectorStatus& status);
     IntelligenceSettingsView::Config build() const;
 
     struct Options {

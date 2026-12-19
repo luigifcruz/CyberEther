@@ -3,6 +3,7 @@
 
 #include "compositor/default/actions/agent.hh"
 #include "compositor/default/support/agent/chatgpt.hh"
+#include "compositor/default/support/agent/oauth.hh"
 #include "environment.hh"
 #include "tools/random.hh"
 
@@ -260,7 +261,7 @@ TEST_CASE("ChatGPT authorization requests register once and reuse the issued cli
 
     const auto registration = AgentChatGpt::AuthorizeUrl(authorization);
     REQUIRE(registration.starts_with("https://auth.openai.com/api/accounts/authorize?"));
-    const auto first = AgentChatGpt::ParseQuery(registration.substr(registration.find('?') + 1));
+    const auto first = AgentOAuth::ParseQuery(registration.substr(registration.find('?') + 1));
     CHECK(first.at("client_id") == "dynamic_agent_client");
     CHECK(first.at("agent_name_hint") == "CyberEther");
     CHECK(first.at("ext_agent_host_id") == authorization.hostId);
@@ -274,7 +275,7 @@ TEST_CASE("ChatGPT authorization requests register once and reuse the issued cli
     CHECK_FALSE(first.contains("id_token_hint"));
     CHECK_FALSE(first.contains("login_hint"));
 
-    const auto callback = AgentChatGpt::ParseQuery("code=a%2Fb%3D&state=s+1&client_id=oaiapp_x&empty&code=ignored");
+    const auto callback = AgentOAuth::ParseQuery("code=a%2Fb%3D&state=s+1&client_id=oaiapp_x&empty&code=ignored");
     CHECK(callback.at("code") == "a/b=");
     CHECK(callback.at("state") == "s 1");
     CHECK(callback.at("client_id") == "oaiapp_x");
@@ -282,10 +283,10 @@ TEST_CASE("ChatGPT authorization requests register once and reuse the issued cli
 }
 
 TEST_CASE("ChatGPT PKCE challenges are unpadded base64url SHA-256 digests", "[agent][compositor][providers][chatgpt]") {
-    if (!AgentChatGpt::Available()) {
+    if (!AgentOAuth::Available()) {
         SKIP("Sign in with ChatGPT is unavailable in this build.");
     }
-    CHECK(AgentChatGpt::Challenge("dBjftJeZ4CVP-mJ92K9OSRVHVDKiTc6iSJYhvTm4r8k") ==
+    CHECK(AgentOAuth::Challenge("dBjftJeZ4CVP-mJ92K9OSRVHVDKiTc6iSJYhvTm4r8k") ==
           "eaeoO5ynwr6rfFEOKTLk-6T9WIOvp7BWGM-YMWVtLLc");
 
     const auto hostId = AgentChatGpt::NewHostId();

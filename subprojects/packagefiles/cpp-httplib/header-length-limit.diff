@@ -1,0 +1,12 @@
+diff --git a/httplib.h b/httplib.h
+--- a/httplib.h
++++ b/httplib.h
+@@ -119,7 +119,7 @@
+ #endif
+ 
+ #ifndef CPPHTTPLIB_HEADER_MAX_LENGTH
+-#define CPPHTTPLIB_HEADER_MAX_LENGTH 8192
++#define CPPHTTPLIB_HEADER_MAX_LENGTH 65536
+ #endif
+ 
+ #ifndef CPPHTTPLIB_HEADER_MAX_COUNT

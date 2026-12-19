@@ -5,6 +5,7 @@ src_lst += files([
     'general.cc',
     'gpu_labels.cc',
     'intelligence.cc',
+    'intelligence_connector.cc',
     'intelligence_model.cc',
     'intelligence_provider.cc',
     'legal.cc',

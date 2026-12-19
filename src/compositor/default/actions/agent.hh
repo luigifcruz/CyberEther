@@ -58,6 +58,12 @@ struct AgentActions {
     Result handle(const MailSetAgentVoiceModel& msg);
     Result handle(const MailSetAgentVoiceName& msg);
     Result handle(const MailSetAgentMcp& msg);
+    Result handle(const MailOpenAgentConnectorEditor& msg);
+    Result handle(const MailSaveAgentConnector& msg);
+    Result handle(const MailRemoveAgentConnector& msg);
+    Result handle(const MailSignInAgentConnector& msg);
+    Result handle(const MailCancelAgentConnectorSignIn& msg);
+    Result handle(const MailSignOutAgentConnector& msg);
     void refresh();
     void reconcile();
     void shutdown();
@@ -66,6 +72,7 @@ struct AgentActions {
     void setVoiceVisible(bool visible);
     void cancel();
     static Agent::Cancellation Cancelled(const std::shared_ptr<std::atomic<bool>>& flag);
+    std::optional<Settings::Intelligence::Connector> findConnector(const std::string& name) const;
     void hideVoice();
     bool startVoice();
     void ensureModels();

@@ -144,6 +144,7 @@ if not jst_is_windows
             'compositor/live_markdown.cc',
             'compositor/terminal.cc',
             'compositor/agent_bridge.cc',
+            'compositor/agent_connectors.cc',
             'compositor/agent_providers.cc',
             'compositor/agent_responsiveness.cc',
         ],

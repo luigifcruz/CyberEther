@@ -1,4 +1,5 @@
 #include "mcp.hh"
+#include "endpoint.hh"
 
 #include "jetstream/config.hh"
 #include "jetstream/logger.hh"
@@ -38,22 +39,6 @@ std::string HostForUrl(const std::string& host) {
         return "[" + host + "]";
     }
     return host;
-}
-
-bool IsLoopbackOrigin(const std::string& origin) {
-    const auto scheme = origin.find("://");
-    if (scheme == std::string::npos) {
-        return false;
-    }
-
-    std::string host = origin.substr(scheme + 3);
-    if (host.starts_with("[")) {
-        host = host.substr(0, host.find(']') + 1);
-    } else {
-        host = host.substr(0, host.find_first_of(":/"));
-    }
-
-    return host == "localhost" || host == "127.0.0.1" || host == "[::1]";
 }
 
 Platform::Http::Server::Response JsonResponse(const Json& body) {
@@ -157,7 +142,7 @@ struct AgentMcp::Impl {
         }
 
         const auto origin = request.header("Origin");
-        if (!origin.empty() && !IsLoopbackOrigin(origin)) {
+        if (!origin.empty() && !AgentEndpoint::Loopback(origin)) {
             return {.status = 403};
         }
 

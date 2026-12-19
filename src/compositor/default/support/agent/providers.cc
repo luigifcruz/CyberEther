@@ -1,5 +1,6 @@
 #include "providers.hh"
 #include "chatgpt.hh"
+#include "oauth.hh"
 
 #include "jetstream/logger.hh"
 #include "jetstream/platform.hh"
@@ -16,7 +17,6 @@ namespace Jetstream {
 
 namespace {
 
-constexpr const char* ProviderKeyService = "CyberEther Intelligence";
 constexpr const char* ChatGptHostAccount = "chatgpt-host-id";
 constexpr const char* ChatGptRevokeWarning =
     "Signed out locally. Disconnect CyberEther in ChatGPT settings to finish.";
@@ -28,7 +28,7 @@ struct Record {
 
 std::optional<Record> ReadRecord(const std::string& keyId) {
     std::string secret;
-    if (keyId.empty() || Platform::ReadSecret(ProviderKeyService, keyId, secret) != Result::SUCCESS) {
+    if (keyId.empty() || Platform::ReadSecret(AgentProviders::KeyService, keyId, secret) != Result::SUCCESS) {
         return std::nullopt;
     }
     const auto separator = secret.find('\n');
@@ -45,11 +45,11 @@ std::optional<AgentChatGpt::Credentials> ReadCredentials(const std::string& keyI
 
 std::string ChatGptHostId() {
     std::string hostId;
-    if (Platform::ReadSecret(ProviderKeyService, ChatGptHostAccount, hostId) == Result::SUCCESS && !hostId.empty()) {
+    if (Platform::ReadSecret(AgentProviders::KeyService, ChatGptHostAccount, hostId) == Result::SUCCESS && !hostId.empty()) {
         return hostId;
     }
     hostId = AgentChatGpt::NewHostId();
-    if (!hostId.empty() && Platform::WriteSecret(ProviderKeyService, ChatGptHostAccount, hostId) != Result::SUCCESS) {
+    if (!hostId.empty() && Platform::WriteSecret(AgentProviders::KeyService, ChatGptHostAccount, hostId) != Result::SUCCESS) {
         JST_WARN("[AGENT] Can't store the ChatGPT host identifier in the system keychain.");
     }
     return hostId;
@@ -288,7 +288,7 @@ DefaultCompositorState::AgentState::ProviderKeyResult AgentProviders::Store(std:
             refreshing = std::unique_lock(PlanRefreshMutex());
             replaced = ReadCredentials(keyId);
         }
-        if (Platform::WriteSecret(ProviderKeyService, keyId, host + "\n" + apiKey) != Result::SUCCESS) {
+        if (Platform::WriteSecret(AgentProviders::KeyService, keyId, host + "\n" + apiKey) != Result::SUCCESS) {
             return {false, "Can't store the API key in the system keychain."};
         }
     }
@@ -310,7 +310,7 @@ DefaultCompositorState::AgentState::ProviderKeyResult AgentProviders::Erase(std:
             credentials = ReadCredentials(keyId);
         }
 
-        if (Platform::DeleteSecret(ProviderKeyService, keyId) != Result::SUCCESS) {
+        if (Platform::DeleteSecret(AgentProviders::KeyService, keyId) != Result::SUCCESS) {
             return {false, "Can't remove the API key from the system keychain."};
         }
     }
@@ -417,7 +417,7 @@ std::pair<bool, std::string> AgentProviders::Test(Provider provider, std::string
 }
 
 bool AgentProviders::SignInAvailable() {
-    static const bool available = AgentChatGpt::Available() && Platform::SecretStoreAvailable();
+    static const bool available = AgentOAuth::Available() && Platform::SecretStoreAvailable();
     return available;
 }
 
@@ -474,7 +474,7 @@ std::string AgentProviders::Key(const Provider& provider, std::string* error) {
         return {};
     }
 
-    if (Platform::ReadSecret(ProviderKeyService, provider.apiKeyId, secret) != Result::SUCCESS) {
+    if (Platform::ReadSecret(AgentProviders::KeyService, provider.apiKeyId, secret) != Result::SUCCESS) {
         JST_WARN("[AGENT] Can't read the stored API key for provider '{}'.", provider.name);
         return {};
     }
@@ -501,7 +501,7 @@ std::string AgentProviders::PlanToken(const Provider& provider, const std::strin
                  provider.name);
         return {};
     }
-    if (!credentials->expiring(AgentChatGpt::Now())) {
+    if (!credentials->expiring(AgentOAuth::Now())) {
         return credentials->accessToken;
     }
 
@@ -512,18 +512,18 @@ std::string AgentProviders::PlanToken(const Provider& provider, const std::strin
     if (!credentials) {
         return {};
     }
-    if (!credentials->expiring(AgentChatGpt::Now())) {
+    if (!credentials->expiring(AgentOAuth::Now())) {
         return credentials->accessToken;
     }
 
     const auto refreshed = AgentChatGpt::Refresh(*credentials);
     if (!refreshed.success) {
         JST_WARN("[AGENT] {}{}", refreshed.message, refreshed.terminal ? " Sign in to ChatGPT again in Settings." : "");
-        return credentials->expiresAt > AgentChatGpt::Now() ? credentials->accessToken : std::string{};
+        return credentials->expiresAt > AgentOAuth::Now() ? credentials->accessToken : std::string{};
     }
 
     const auto value = provider.host + "\n" + credentials->encode();
-    if (Platform::WriteSecret(ProviderKeyService, provider.apiKeyId, value) != Result::SUCCESS) {
+    if (Platform::WriteSecret(AgentProviders::KeyService, provider.apiKeyId, value) != Result::SUCCESS) {
         JST_WARN("[AGENT] Can't store the refreshed ChatGPT sign-in in the system keychain.");
     }
     return credentials->accessToken;
