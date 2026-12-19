@@ -20,7 +20,7 @@ bool IsPureOp(const OpCode op) {
         case OpCode::ConstBool:
         case OpCode::BuiltIn:
         case OpCode::ScalarParam:
-        case OpCode::Add: case OpCode::Sub: case OpCode::Mul: case OpCode::Div:
+        case OpCode::Add: case OpCode::Sub: case OpCode::Mul: case OpCode::MulAdd: case OpCode::Div:
         case OpCode::Mod: case OpCode::Neg:
         case OpCode::BitAnd: case OpCode::BitOr: case OpCode::BitXor:
         case OpCode::Shl: case OpCode::Shr: case OpCode::Popcount:
@@ -150,6 +150,14 @@ class Optimizer {
 
         // Pass 6: Dead Code Elimination (pure values and dead local stores).
         dce(ir);
+    }
+
+    void contractMulAdds(KernelIR& ir) {
+        std::vector<U64> uses(ir.nextValueId);
+        collectUses(ir.body, uses);
+        if (contractMulAddsBlock(ir.body, uses)) {
+            dce(ir);
+        }
     }
 
  private:
@@ -1315,37 +1323,81 @@ class Optimizer {
         blk = std::move(out);
     }
 
-    static void collectUses(const Block& blk, std::unordered_set<ValueId>& uses) {
+    // Only contract a product whose sole consumer is an add in the same straight-line
+    // region. A second use anywhere in the kernel can observe the rounded product.
+    static bool contractMulAddsBlock(Block& blk, const std::vector<U64>& uses) {
+        std::unordered_map<ValueId, const Inst*> products;
+        bool changed = false;
+        for (auto& s : blk) {
+            if (s.kind != Stmt::Kind::Inst || s.inst.op == OpCode::Barrier) {
+                products.clear();
+                if (s.kind == Stmt::Kind::If) {
+                    changed |= contractMulAddsBlock(s.thenBlock, uses);
+                    changed |= contractMulAddsBlock(s.elseBlock, uses);
+                } else if (s.kind == Stmt::Kind::While) {
+                    changed |= contractMulAddsBlock(s.condBlock, uses);
+                    changed |= contractMulAddsBlock(s.bodyBlock, uses);
+                }
+                continue;
+            }
+
+            auto& in = s.inst;
+            if (in.type != IRType::F32 && in.type != IRType::F64) {
+                continue;
+            }
+            if (in.op == OpCode::Mul && uses[in.id] == 1) {
+                products.emplace(in.id, &in);
+            } else if (in.op == OpCode::Add) {
+                for (U64 i = 0; i < 2; ++i) {
+                    const auto it = products.find(in.args[i]);
+                    if (it == products.end()) {
+                        continue;
+                    }
+                    const auto& product = *it->second;
+                    in.op = OpCode::MulAdd;
+                    in.args = {product.args[0], product.args[1], in.args[1 - i]};
+                    changed = true;
+                    break;
+                }
+            }
+        }
+
+        return changed;
+    }
+
+    static void collectUses(const Block& blk, std::vector<U64>& uses) {
         for (const auto& s : blk) {
             if (s.kind == Stmt::Kind::Inst) {
                 for (const ValueId a : s.inst.args) {
-                    uses.insert(a);
+                    ++uses[a];
                 }
             } else if (s.kind == Stmt::Kind::If) {
-                uses.insert(s.cond);
+                ++uses[s.cond];
                 collectUses(s.thenBlock, uses);
                 collectUses(s.elseBlock, uses);
             } else if (s.kind == Stmt::Kind::While) {
                 collectUses(s.condBlock, uses);
-                uses.insert(s.whileCond);
+                if (s.whileCond != kInvalidValue) {
+                    ++uses[s.whileCond];
+                }
                 collectUses(s.bodyBlock, uses);
             }
         }
     }
 
     static bool pruneUnused(Block& blk,
-                            const std::unordered_set<ValueId>& uses,
+                            const std::vector<U64>& uses,
                             const std::unordered_set<U32>& readLocals) {
         bool removed = false;
         Block out;
         out.reserve(blk.size());
         for (auto& s : blk) {
             if (s.kind == Stmt::Kind::Inst) {
-                if (IsPureOp(s.inst.op) && s.inst.id != kInvalidValue && !uses.contains(s.inst.id)) {
+                if (IsPureOp(s.inst.op) && s.inst.id != kInvalidValue && uses[s.inst.id] == 0) {
                     removed = true;
                     continue;
                 }
-                if (s.inst.op == OpCode::LocalLoad && s.inst.id != kInvalidValue && !uses.contains(s.inst.id)) {
+                if (s.inst.op == OpCode::LocalLoad && s.inst.id != kInvalidValue && uses[s.inst.id] == 0) {
                     removed = true;
                     continue;
                 }
@@ -1369,7 +1421,7 @@ class Optimizer {
 
     void dce(KernelIR& ir) {
         while (true) {
-            std::unordered_set<ValueId> uses;
+            std::vector<U64> uses(ir.nextValueId);
             std::unordered_set<U32> readLocals;
             collectUses(ir.body, uses);
             collectReadLocals(ir.body, readLocals);
@@ -1385,6 +1437,13 @@ class Optimizer {
 Result OptimizeIR(KernelIR& ir) {
     Optimizer opt;
     opt.run(ir);
+
+    return Result::SUCCESS;
+}
+
+Result ContractMulAdds(KernelIR& ir) {
+    Optimizer opt;
+    opt.contractMulAdds(ir);
 
     return Result::SUCCESS;
 }

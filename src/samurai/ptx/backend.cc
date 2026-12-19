@@ -143,6 +143,7 @@ TargetCaps Backend::caps(const Samurai::Options& options) const {
         .nativePrmt = true,
         .nativeHypot = true,
         .nativeFrexp = false,
+        .nativeMulAdd = true,
     };
 }
 

@@ -2884,6 +2884,89 @@ TEST_CASE("Samurai executes nested data-dependent loops, U64 clamped subtracts, 
     RunLoopsAndU64Parity<DeviceType::Metal>();
 }
 
+TEST_CASE("Samurai contracts single-use floating products on either side of an add",
+          "[core][samurai][compiler][mul-add]") {
+    constexpr const char* kMulAddKernel = R"samurai(
+(kernel mul_add
+  (workgroup 1 1 1)
+  (params (out (MutBuf F32)) (wide (MutBuf F64))
+          (a F32) (b F32) (c F32) (x F64) (y F64) (z F64))
+  (store out gid.x (+ (* a b) c))
+  (store wide gid.x (+ z (* x y))))
+)samurai";
+    for (const auto target : {Samurai::Target::PTX, Samurai::Target::SPIRV, Samurai::Target::MSL}) {
+        for (const bool optimize : {false, true}) {
+            CAPTURE(target, optimize);
+            Samurai::Options options;
+            options.target = target;
+            options.optimize = optimize;
+            options.useCache = false;
+            Samurai::Artifact artifact;
+            REQUIRE(Samurai::Compile(kMulAddKernel, {}, options, artifact) == Result::SUCCESS);
+            if (target == Samurai::Target::PTX) {
+                for (const std::string suffix : {".f32", ".f64"}) {
+                    CAPTURE(suffix);
+                    CHECK((artifact.ptx.find("fma.rn" + suffix) != std::string::npos) == optimize);
+                    CHECK((artifact.ptx.find("mul.rn" + suffix) == std::string::npos) == optimize);
+                    CHECK((artifact.ptx.find("add.rn" + suffix) == std::string::npos) == optimize);
+                }
+            } else if (target == Samurai::Target::SPIRV) {
+                CHECK(CountSpirvGlslExtInst(artifact.spirv, spv::GLSL_Fma) == (optimize ? 2 : 0));
+                CHECK(CountSpirvOpcode(artifact.spirv, spv::OpFMul) == (optimize ? 0 : 2));
+                CHECK(CountSpirvOpcode(artifact.spirv, spv::OpFAdd) == (optimize ? 0 : 2));
+                CHECK(CountSpirvDecoration(artifact.spirv, spv::DecNoContraction) == (optimize ? 0 : 4));
+            } else {
+                CHECK(artifact.msl.find("= samurai_f64_mul(") != std::string::npos);
+                CHECK(artifact.msl.find("= samurai_f64_add(") != std::string::npos);
+            }
+        }
+    }
+}
+
+TEST_CASE("Samurai preserves rounded products across reuse, subtraction and control flow",
+          "[core][samurai][compiler][mul-add]") {
+    constexpr const char* kRoundedProductsKernel = R"samurai(
+(kernel rounded_products
+  (workgroup 1 1 1)
+  (params (out (MutBuf F32)) (a F32) (b F32) (c F32) (n U32))
+  (let ((p (* a b)) (q (* b c)) (r (* a c)) (beforeBranch (* (- a) b)))
+    (store out 0 (+ p c))
+    (store out 1 (+ q q))
+    (store out 2 (+ r b))
+    (when (< gid.x n) (store out 3 p))
+    (store out 4 (+ beforeBranch c))
+    (let ((beforeLoop (* a (- b))))
+      (for (i 0u32 n) (store out (+ i 9u32) r))
+      (store out 5 (+ beforeLoop c))))
+  (store out 6 (- (* a a) c))
+  (store out 7 (- c (* b b)))
+  (let ((s (* c c)))
+    (barrier)
+    (store out 8 (+ s a))))
+)samurai";
+    for (const auto target : {Samurai::Target::PTX, Samurai::Target::SPIRV}) {
+        CAPTURE(target);
+        Samurai::Options options;
+        options.target = target;
+        options.optimize = true;
+        options.useCache = false;
+        Samurai::Artifact artifact;
+        REQUIRE(Samurai::Compile(kRoundedProductsKernel, {}, options, artifact) == Result::SUCCESS);
+        if (target == Samurai::Target::PTX) {
+            CHECK(artifact.ptx.find("fma.") == std::string::npos);
+            CHECK(artifact.ptx.find("mul.rn.f32") != std::string::npos);
+            CHECK(artifact.ptx.find("add.rn.f32") != std::string::npos);
+            CHECK(artifact.ptx.find("sub.rn.f32") != std::string::npos);
+        } else {
+            CHECK(CountSpirvGlslExtInst(artifact.spirv, spv::GLSL_Fma) == 0);
+            CHECK(CountSpirvOpcode(artifact.spirv, spv::OpFMul) == 8);
+            CHECK(CountSpirvOpcode(artifact.spirv, spv::OpFAdd) == 6);
+            CHECK(CountSpirvOpcode(artifact.spirv, spv::OpFSub) == 2);
+            CHECK(CountSpirvDecoration(artifact.spirv, spv::DecNoContraction) == 16);
+        }
+    }
+}
+
 namespace {
 
 constexpr const char* kF16ComputeKernel = R"samurai(

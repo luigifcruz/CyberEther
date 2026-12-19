@@ -97,7 +97,7 @@ enum class OpCode : U8 {
     ScalarParam,
 
     // Arithmetic / Bitwise / Logical
-    Add, Sub, Mul, Div, Mod, Neg,
+    Add, Sub, Mul, MulAdd, Div, Mod, Neg,
     BitAnd, BitOr, BitXor, Shl, Shr, Popcount,
     LogNot, LogAnd, LogOr,
 

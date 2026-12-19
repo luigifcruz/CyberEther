@@ -1050,6 +1050,7 @@ class Emitter {
                 }
                 break;
 
+            case OpCode::MulAdd:
             case OpCode::Hypot:
             case OpCode::FrexpFrac:
             case OpCode::FrexpExp:

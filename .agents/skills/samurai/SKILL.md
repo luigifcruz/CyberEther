@@ -17,17 +17,18 @@ Samurai compiles one small S-expression kernel language to PTX (CUDA), SPIR-V (V
 | Stage | File | Entry point |
 |---|---|---|
 | Public API and cache | `include/jetstream/samurai.hh`, `src/samurai/samurai.cc` | `Samurai::Compile(source, specs, options, artifact)` |
-| Reader | `src/samurai/sexpr.{hh,cc}` | `ParseSExprs(source, expressions)` |
-| Frontend (forms to IR, specs applied) | `src/samurai/frontend.{hh,cc}`, `ir.hh`, `types.hh` | `CompileToIR(source, specs, optimize, ir)` |
-| Optimizer | `src/samurai/optimizer.{hh,cc}` | `OptimizeIR(ir)` |
+| Reader | `src/samurai/sexpr.{hh,cc}` | `ParseSExprs(source, forms, diagnostic)` |
+| Frontend (forms to IR, specs applied) | `src/samurai/frontend.{hh,cc}`, `ir.hh`, `types.hh` | `CompileToIR(source, specs, optimize, ir, diagnostic)` |
+| Optimizer | `src/samurai/optimizer.{hh,cc}` | `OptimizeIR(ir)`, `ContractMulAdds(ir)` |
+| Dispatch fusion | `src/samurai/fusion.{hh,cc}` | `PrepareFusion(ir, options)`, `CompileFusion(fusion, artifact)` |
 | Legalizer | `src/samurai/legalize.{hh,cc}` | `LegalizeIR(ir, caps, changed)` |
-| Backend interface | `src/samurai/backend.hh` | `Backend::caps(options)`, `Backend::lower(ir, options, artifact)` |
+| Backend interface | `src/samurai/backend.{hh,cc}` | `LowerIR(ir, options, artifact)`, `Backend::caps(options)`, `Backend::lower(ir, options, artifact)` |
 | PTX backend | `src/samurai/ptx/`: `backend`, `context`, `analysis`, `lower_arith`, `lower_control`, `lower_memory`, `lower_intrinsics`, `lower_warp` | |
 | SPIR-V backend | `src/samurai/spirv/backend.{hh,cc}`, named constants in `src/samurai/spirv/constants.hh` | |
 | MSL backend | `src/samurai/msl/backend.{hh,cc}` | |
 | Runtime loading | `src/runtime/samurai/context.cc` | `SamuraiRuntimeContext<D>` (see the `runtime` skill) |
 | meson | `src/samurai/meson.build` sets `JETSTREAM_SAMURAI_AVAILABLE` when CUDA, Vulkan, or Metal is available | |
-| Tests | `tests/core/samurai/compiler.cc` | |
+| Tests | `tests/core/samurai/compiler.cc`, `tests/core/samurai/fusion.cc`, `src/domains/core/samurai/module_tests.cc` | |
 
 Everything private is in `namespace Jetstream::detail::samurai`, with `::Ptx`, `::Spirv`, and `::Msl` for the backends. The lowercase `samurai` namespace stays as it is.
 
@@ -49,6 +50,7 @@ struct TargetCaps {
     bool nativePrmt = false;
     bool nativeHypot = false;
     bool nativeFrexp = false;
+    bool nativeMulAdd = false;
 };
 
 class Backend {
@@ -63,6 +65,8 @@ class Backend {
                          const Samurai::Options& options,
                          Samurai::Artifact& artifact) = 0;
 };
+
+Result LowerIR(KernelIR& ir, const Samurai::Options& options, Samurai::Artifact& artifact);
 
 }  // namespace Jetstream::detail::samurai
 
@@ -83,16 +87,26 @@ class Backend final : public samurai::Backend {
 }  // namespace Jetstream::detail::samurai::Ptx
 ```
 
-Every stage returns `Result` and writes its output through a reference. The `optimize` option that `samurai.cc` passes today is kept:
+Compilation stages return `Result` and write their outputs through references. The frontend takes the caller's `optimize` setting.
 
 ```cpp
-Result ParseSExprs(const std::string& source, std::vector<SExpr>& expressions);
+Result ParseSExprs(const std::string& source, std::vector<SExpr>& forms, Samurai::Diagnostic& diagnostic);
 Result CompileToIR(const std::string& source,
                    const Samurai::SpecMap& specs,
                    bool optimize,
-                   KernelIR& ir);
+                   KernelIR& ir,
+                   Samurai::Diagnostic& diagnostic);
 Result OptimizeIR(KernelIR& ir);
+Result ContractMulAdds(KernelIR& ir);
 ```
+
+### Multiply-add contraction
+
+Standalone and fused kernels share `LowerIR`. Keep `ContractMulAdds` after legalization and the last optimization pass so it counts uses in the final kernel. It runs only when `options.optimize` and `caps.nativeMulAdd` are both true. The PTX and SPIR-V backends enable this capability. The MSL backend leaves it disabled.
+
+The pass replaces a scalar F32 or F64 product and its sole use in an addition with the internal `OpCode::MulAdd`. The product may appear on either side of the addition. Keep reused products and subtractions separate. Never contract across a branch, loop, or barrier.
+
+The PTX backend emits `fma.rn` and the SPIR-V backend emits `GLSL.std.450 Fma`. For the remaining floating-point additions, subtractions, and multiplications, keep explicit `.rn` rounding in PTX and `NoContraction` in SPIR-V. Vulkan drivers can still round `Fma` twice.
 
 ## Names
 
@@ -129,7 +143,9 @@ Result OptimizeIR(KernelIR& ir);
 
 ## Tests
 
-Tests live in `tests/core/samurai/compiler.cc`, tagged `[core][samurai][<topic>]`. Kernels used by tests are `k`-named raw strings (`kScaleKernel`). Cover every new form for PTX, SPIR-V, and MSL. When a device is available and the runtime supports the kernel, run it and compare against a CPU reference (or assert `Result::ERROR` where a runtime rejects it). When a device is not available, skip at run time (see the `testing` skill).
+Compiler tests live in `tests/core/samurai/compiler.cc`, tagged `[core][samurai][<topic>]`. Kernels used by tests are `k`-named raw strings (`kScaleKernel`). Cover every new form for PTX, SPIR-V, and MSL. When a device is available and the runtime supports the kernel, run it and compare against a CPU reference (or assert `Result::ERROR` where a runtime rejects it). When a device is not available, skip at run time (see the `testing` skill).
+
+For contraction changes, run `[mul-add]` in both the Samurai core and module test binaries. The compiler tests check generated instructions with optimization on and off. The module test checks rounding on supported devices. Its `gid.x` index requires `shaderInt64` on Vulkan.
 
 ## Mistakes already made
 

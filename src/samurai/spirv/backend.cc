@@ -867,6 +867,10 @@ class Emitter {
                                                 {emitIndexU32(in.args[0]), emitIndexU32(in.args[1])});
                 }
                 break;
+            case OpCode::MulAdd:
+                res = emitOp(spv::OpExtInst, getType(in.type),
+                             {glslExt, spv::GLSL_Fma, val(in.args[0]), val(in.args[1]), val(in.args[2])});
+                break;
             case OpCode::Div: {
                 if (in.type == IRType::U64) {
                     res = emitU64FastDivMod(in.args[0], in.args[1], false);
@@ -1195,6 +1199,10 @@ class Emitter {
 };
 
 }  // namespace
+
+TargetCaps Backend::caps(const Samurai::Options& /*options*/) const {
+    return {.nativeMulAdd = true};
+}
 
 Result Backend::lower(const KernelIR& ir,
                            const Samurai::Options& /*options*/,
