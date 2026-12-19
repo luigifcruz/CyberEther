@@ -633,6 +633,7 @@ Vulkan::Vulkan(const Config& _config) : config(_config), cache({}) {
         cache.supportsShaderFloat16 = float16Int8Features.shaderFloat16;
         cache.supportsStorageBuffer16BitAccess = storage16Features.storageBuffer16BitAccess;
         cache.supportsShaderRoundingModeRTEFloat16 = false;
+        cache.supportsShaderDenormPreserveFloat16 = false;
         if (properties.apiVersion >= VK_API_VERSION_1_2) {
             VkPhysicalDeviceFloatControlsProperties floatControlsProperties{};
             floatControlsProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES;
@@ -641,6 +642,7 @@ Vulkan::Vulkan(const Config& _config) : config(_config), cache({}) {
             deviceProperties2.pNext = &floatControlsProperties;
             vkGetPhysicalDeviceProperties2(physicalDevice, &deviceProperties2);
             cache.supportsShaderRoundingModeRTEFloat16 = floatControlsProperties.shaderRoundingModeRTEFloat16;
+            cache.supportsShaderDenormPreserveFloat16 = floatControlsProperties.shaderDenormPreserveFloat16;
         }
 
         subgroupExtTypesFeatures.pNext = devicePNext;
@@ -879,6 +881,10 @@ bool Vulkan::supportsStorageBuffer16BitAccess() const {
 
 bool Vulkan::supportsShaderRoundingModeRTEFloat16() const {
     return cache.supportsShaderRoundingModeRTEFloat16;
+}
+
+bool Vulkan::supportsShaderDenormPreserveFloat16() const {
+    return cache.supportsShaderDenormPreserveFloat16;
 }
 
 bool Vulkan::supportsShaderFloat64() const {

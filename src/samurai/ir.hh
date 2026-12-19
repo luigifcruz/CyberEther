@@ -169,6 +169,11 @@ struct Inst {
     BuiltInKind builtIn = BuiltInKind::GidX;
 };
 
+inline bool IsHalfArithmetic(const Inst& in) {
+    return (in.type == IRType::F16 || in.type == IRType::F16x2) &&
+           (in.op == OpCode::Add || in.op == OpCode::Sub || in.op == OpCode::Mul || in.op == OpCode::MulAdd);
+}
+
 struct Stmt;
 using Block = std::vector<Stmt>;
 

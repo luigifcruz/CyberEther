@@ -818,6 +818,36 @@ TEST_CASE("Samurai preserves each output across a two-pass transform", "[core][s
     CheckTransformExecution<DeviceType::Metal>();
 }
 
+TEST_CASE("Samurai fuses packed half arithmetic with compatible float controls", "[core][samurai][fusion][f16x2]") {
+    using detail::samurai::CompileFusion;
+    using detail::samurai::Fusion;
+
+    constexpr const char* kPackedGain = R"samurai(
+(kernel packed_gain
+  (workgroup 64 1 1)
+  (params (input (Buf U32)) (output (MutBuf U32)))
+  (store output gid.x (f16x2-mul (load input gid.x) (pack-f16x2 1.5f -2.0f))))
+)samurai";
+
+    for (const auto& [target, name] : kTargets) {
+        DYNAMIC_SECTION("Target: " << name) {
+            Samurai::Options options{.target = target};
+            const auto gain = CompileProgram(options, kPackedGain);
+            Fusion pair{{{gain, kGroups, {}, 1}, {gain, kGroups, 0, {}}}};
+            Samurai::Artifact combined;
+            REQUIRE(CompileFusion(pair, combined) == Result::SUCCESS);
+            CHECK(combined.params.size() == 3);
+            if (target == Samurai::Target::SPIRV) {
+                options.preserveFloat16Denorms = true;
+                pair.dispatches.back().program = CompileProgram(options, kPackedGain);
+                CHECK(CompileFusion(pair, combined) == Result::SKIP);
+                pair.dispatches.front().program = pair.dispatches.back().program;
+                REQUIRE(CompileFusion(pair, combined) == Result::SUCCESS);
+            }
+        }
+    }
+}
+
 TEST_CASE("Samurai vertically fuses F16 and CF16 stages", "[core][samurai][fusion][f16][cf16]") {
     using detail::samurai::CompileFusion;
     using detail::samurai::Fusion;

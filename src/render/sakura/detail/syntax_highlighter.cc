@@ -205,6 +205,7 @@ constexpr std::string_view kSamuraiIntrinsics[] = {
     "sin", "cos", "tanh", "sqrt", "rint", "abs", "norm2",
     "frexp", "min", "max", "isfinite", "popcount",
     "ballot", "shfl", "shfl-xor", "prmt", "dp4a",
+    "pack-f16x2", "unpack-f16x2", "f16x2-add", "f16x2-sub", "f16x2-mul", "f16x2-mul-add",
     "subgroup-add", "subgroup-min", "subgroup-max", "subgroup-inclusive-add", "subgroup-exclusive-add",
 };
 

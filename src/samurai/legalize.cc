@@ -68,6 +68,16 @@ class Legalizer {
         return kernelIr.emit(blk, std::move(inst));
     }
 
+    ValueId lowerHalfMath(Block& blk, const Inst& in) {
+        // Round the result before subsequent arithmetic can observe a wider value.
+        auto args = in.args;
+        for (auto& arg : args) {
+            arg = emitOp(blk, OpCode::Cast, IRType::F32, {arg});
+        }
+        const ValueId wide = emitOp(blk, in.op, IRType::F32, std::move(args));
+        return emitOp(blk, OpCode::Cast, IRType::F16, {wide});
+    }
+
     ValueId lowerHypot(Block& blk, const Inst& in) {
         const IRType t = in.type;
         const ValueId a = in.args[0];
@@ -161,7 +171,11 @@ class Legalizer {
                     }
 
                     ValueId replacement = kInvalidValue;
-                    if (in.op == OpCode::Hypot && !targetCaps.nativeHypot) {
+                    if (in.type == IRType::F16 &&
+                        (in.op == OpCode::Div || in.op == OpCode::Sqrt || in.op == OpCode::Rint ||
+                         in.op == OpCode::Min || in.op == OpCode::Max)) {
+                        replacement = lowerHalfMath(out, in);
+                    } else if (in.op == OpCode::Hypot && !targetCaps.nativeHypot) {
                         replacement = lowerHypot(out, in);
                     } else if (in.op == OpCode::FrexpFrac && !targetCaps.nativeFrexp) {
                         replacement = lowerFrexpFrac(out, in);

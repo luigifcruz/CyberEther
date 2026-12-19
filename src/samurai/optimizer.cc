@@ -150,6 +150,12 @@ class Optimizer {
 
         // Pass 6: Dead Code Elimination (pure values and dead local stores).
         dce(ir);
+
+        // Pass 7: Pair live half lanes and fold redundant extracts and repacks.
+        if (ir.usesFloat16 && packHalfBlock(ir.body)) {
+            runFoldAndCse(ir.body);
+            dce(ir);
+        }
     }
 
     void contractMulAdds(KernelIR& ir) {
@@ -1321,6 +1327,88 @@ class Optimizer {
         }
 
         blk = std::move(out);
+    }
+
+    // Find a point where both sets of inputs are available and neither result
+    // has been used. Only arithmetic moves, never the intervening loads or stores.
+    static bool canPackHalf(const Block& blk, U64 lo, U64 hi, U64& at) {
+        const auto& first = blk[lo].inst;
+        const auto& second = blk[hi].inst;
+        if (first.op != second.op || std::ranges::find(second.args, first.id) != second.args.end()) {
+            return false;
+        }
+
+        at = lo + 1;
+        U64 firstUse = hi;
+        for (U64 i = at; i < hi; ++i) {
+            const auto& in = blk[i].inst;
+            if (std::ranges::find(in.args, first.id) != in.args.end()) {
+                firstUse = std::min(firstUse, i);
+            }
+            if (std::ranges::find(second.args, in.id) != second.args.end()) {
+                at = i + 1;
+            }
+        }
+        return at <= firstUse;
+    }
+
+    bool packHalfBlock(Block& blk) {
+        Block out;
+        U64 start = 0;
+        U64 pending = blk.size();
+        bool changed = false;
+        for (U64 i = 0; i < blk.size(); ++i) {
+            auto& s = blk[i];
+            if (s.kind != Stmt::Kind::Inst || s.inst.op == OpCode::Barrier) {
+                pending = blk.size();
+                if (s.kind == Stmt::Kind::If) {
+                    changed |= packHalfBlock(s.thenBlock);
+                    changed |= packHalfBlock(s.elseBlock);
+                } else if (s.kind == Stmt::Kind::While) {
+                    changed |= packHalfBlock(s.condBlock);
+                    changed |= packHalfBlock(s.bodyBlock);
+                }
+                continue;
+            }
+            if (s.inst.type != IRType::F16 || !IsHalfArithmetic(s.inst)) {
+                continue;
+            }
+            U64 at;
+            if (pending == blk.size() || !canPackHalf(blk, pending, i, at)) {
+                pending = i;
+                continue;
+            }
+
+            auto& lo = blk[pending];
+            for (U64 j = start; j < at; ++j) {
+                if (j != pending) {
+                    out.push_back(std::move(blk[j]));
+                }
+            }
+            Inst pair{kInvalidValue, s.inst.op, IRType::F16x2};
+            for (U64 j = 0; j < s.inst.args.size(); ++j) {
+                Inst lanes{kInvalidValue, OpCode::VecMake, IRType::F16x2, {lo.inst.args[j], s.inst.args[j]}};
+                pair.args.push_back(kernelIr->emit(out, std::move(lanes)));
+            }
+            const ValueId result = kernelIr->emit(out, std::move(pair));
+            lo.inst = Inst{lo.inst.id, OpCode::VecExtract, IRType::F16, {result}, 0};
+            s.inst = Inst{s.inst.id, OpCode::VecExtract, IRType::F16, {result}, 1};
+            out.push_back(std::move(lo));
+            out.push_back(std::move(s));
+            for (U64 j = at; j < i; ++j) {
+                out.push_back(std::move(blk[j]));
+            }
+            start = i + 1;
+            pending = blk.size();
+            changed = true;
+        }
+        if (start != 0) {
+            for (U64 i = start; i < blk.size(); ++i) {
+                out.push_back(std::move(blk[i]));
+            }
+            blk = std::move(out);
+        }
+        return changed;
     }
 
     // Only contract a product whose sole consumer is an add in the same straight-line

@@ -689,6 +689,7 @@ class Emitter {
         }
 
         simdHelpers.clear();
+        floatQuotients.clear();
 
         if (!ir.scalarParams.empty()) {
             out << "\nstruct __attribute__((packed)) SamuraiPushConstants {\n";
@@ -765,6 +766,7 @@ class Emitter {
     const KernelIR* kernelIr = nullptr;
     std::ostringstream out;
     std::set<std::pair<OpCode, IRType>> simdHelpers;
+    std::set<ValueId> floatQuotients;
 
     static std::string Indent(const U32 depth) {
         return std::string(depth * 4, ' ');
@@ -911,6 +913,9 @@ class Emitter {
                 if (in.type == IRType::F64) {
                     expr = jst::fmt::format("samurai_f64_div({}, {})", Val(in.args[0]), Val(in.args[1]));
                 } else {
+                    if (in.type == IRType::F32 && kernelIr->usesFloat16) {
+                        floatQuotients.insert(in.id);
+                    }
                     expr = jst::fmt::format("({} / {})", Val(in.args[0]), Val(in.args[1]));
                 }
                 break;
@@ -1026,6 +1031,12 @@ class Emitter {
                 const IRType dst = in.type;
                 if (src == dst) {
                     expr = Val(in.args[0]);
+                } else if (dst == IRType::F16 && floatQuotients.contains(in.args[0])) {
+                    // Without an observable float result, Metal can fold the widened division
+                    // back to half and round the reciprocal before multiplying.
+                    const auto quotient = jst::fmt::format("quotient_{}", in.id);
+                    out << ind << "const volatile float " << quotient << " = " << Val(in.args[0]) << ";\n";
+                    expr = jst::fmt::format("static_cast<half>({})", quotient);
                 } else if (src == IRType::F64) {
                     if (dst == IRType::F16) {
                         expr = jst::fmt::format("samurai_f64_to_f16({})", Val(in.args[0]));
@@ -1071,7 +1082,7 @@ class Emitter {
             case OpCode::Abs:
                 if (in.type == IRType::F64) {
                     expr = jst::fmt::format("samurai_f64_abs({})", Val(in.args[0]));
-                } else if (in.type == IRType::F32) {
+                } else if (IsIRFloat(in.type)) {
                     expr = jst::fmt::format("fabs({})", Val(in.args[0]));
                 } else if (IsIRSigned(in.type)) {
                     expr = jst::fmt::format("abs({})", Val(in.args[0]));
@@ -1125,6 +1136,11 @@ class Emitter {
                 break;
 
             case OpCode::MulAdd:
+                if (in.type == IRType::F16x2) {
+                    expr = jst::fmt::format("fma({}, {}, {})", Val(in.args[0]), Val(in.args[1]), Val(in.args[2]));
+                    break;
+                }
+                [[fallthrough]];
             case OpCode::Hypot:
             case OpCode::FrexpFrac:
             case OpCode::FrexpExp:

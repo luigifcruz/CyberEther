@@ -39,6 +39,7 @@ class JETSTREAM_API Samurai {
         std::string arch = "sm_80";
         bool optimize = true;
         bool useCache = true;
+        bool preserveFloat16Denorms = false;
     };
 
     struct Diagnostic {

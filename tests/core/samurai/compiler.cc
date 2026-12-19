@@ -726,14 +726,22 @@ TEST_CASE("Samurai rejects ambiguous declarations and malformed expressions on e
         "(kernel k (subgroup-max 1u32 2u32))",
         "(kernel k (subgroup-inclusive-add (cf32 1.0f 2.0f)))",
         "(kernel k (subgroup-exclusive-add true))",
+        "(kernel k (pack-f16x2 1.0f))",
+        "(kernel k (pack-f16x2 true 1.0f))",
+        "(kernel k (unpack-f16x2 1i32))",
+        "(kernel k (f16x2-add 1u32 2.0f))",
+        "(kernel k (f16x2-sub (cast U16 1u32) 2u32))",
+        "(kernel k (f16x2-mul 1u32 2u64))",
+        "(kernel k (f16x2-mul-add 1u32 2u32))",
+        "(kernel k (f16x2-mul-add 1u32 2u32 (cf32 0.0f 0.0f)))",
         "(kernel k (params (in (Buf I16))) (subgroup-min (load in 0u64)))",
         "(kernel k (shfl-xor 1.0f))",
         "(kernel k (params (x F16)) (barrier))",
-        "(fn bad_arg ((x F16)) F32 x) (kernel k (barrier))",
+        "(fn bad_arg ((x CF16)) CF32 x) (kernel k (barrier))",
         "(fn bad_ret ((x F32)) CF16 (cf32 x x)) (kernel k (barrier))",
-        "(fn bad_tuple_arg ((t (Tuple F16 F32))) F32 1.0f) (kernel k (barrier))",
+        "(fn bad_tuple_arg ((t (Tuple CF16 F32))) F32 1.0f) (kernel k (barrier))",
         "(fn bad_tuple_ret ((x F32)) (Tuple CF16 F32) (tuple (cf32 x x) x)) (kernel k (barrier))",
-        "(kernel k (local a (Array F16 4)) (barrier))",
+        "(kernel k (local a (Array F16 4)) (set! (at a 0u64) true))",
         "(kernel k (local a (Array CF16 4)) (barrier))",
         "(kernel k (params (out (MutBuf F16))) (atomic-add out 0u64 1.0f))",
         "(kernel k (params (in (Buf U16))) (let ((x (bitcast F16 (load in 0u64)))) (barrier)))",
@@ -3466,6 +3474,26 @@ TEST_CASE("Samurai compiles native F16 and CF16 kernels to PTX, SPIR-V, and MSL"
   (store outC gid.x (load inC gid.x)))
 )samurai";
 
+    constexpr const char* kF16TupleKernel = R"samurai(
+(fn widen ((pair (Tuple (Tuple F32) (Tuple F16)))) (Tuple (Tuple F32) (Tuple F32)) pair)
+(kernel f16_tuple
+  (workgroup 64 1 1)
+  (params (input (Buf F16)) (output (MutBuf F32)))
+  (let ((i (* 2u64 gid.x)) (j (+ i 1u64))
+        ((left right) (widen (tuple (tuple (load input i)) (tuple (load input j)))))
+        ((x) left) ((y) right))
+    (store output i x)
+    (store output j y)))
+)samurai";
+
+    constexpr const char* kF16DivideKernel = R"samurai(
+(kernel f16_divide
+  (workgroup 64 1 1)
+  (params (input (Buf F16)) (output (MutBuf F16)))
+  (let ((i (* 2u64 gid.x)))
+    (store output gid.x (/ (load input i) (load input (+ i 1u64))))))
+)samurai";
+
     constexpr const char* kF16CastAndDoubleKernel = R"samurai(
 (kernel f16_cast_f64
   (workgroup 64 1 1)
@@ -3502,9 +3530,11 @@ TEST_CASE("Samurai compiles native F16 and CF16 kernels to PTX, SPIR-V, and MSL"
   (spec (S F64))
   (params
     (outH (MutBuf F16))
-    (outF (MutBuf F32)))
+    (outF (MutBuf F32))
+    (outP (MutBuf U32)))
   (store outH gid.x S)
-  (store outF gid.x (cast F16 S)))
+  (store outF gid.x (cast F16 S))
+  (store outP gid.x (pack-f16x2 S S)))
 )samurai";
 
     for (const auto target : {Samurai::Target::PTX, Samurai::Target::SPIRV, Samurai::Target::MSL}) {
@@ -3561,12 +3591,32 @@ TEST_CASE("Samurai compiles native F16 and CF16 kernels to PTX, SPIR-V, and MSL"
         REQUIRE(Samurai::Compile(kScaleKernel, {{"N", U64{256}}, {"T", DataType::F16}}, options, artifact) == Result::SUCCESS);
         REQUIRE(Samurai::Compile(kScaleKernel, {{"N", U64{256}}, {"T", DataType::CF16}}, options, artifact) == Result::SUCCESS);
 
+        options.preserveFloat16Denorms = true;
+        for (const bool optimize : {false, true}) {
+            CAPTURE(optimize);
+            auto divideOptions = options;
+            divideOptions.optimize = optimize;
+            REQUIRE(Samurai::Compile(kF16DivideKernel, {}, divideOptions, artifact) == Result::SUCCESS);
+            if (target == Samurai::Target::SPIRV) {
+                CHECK(HasSpirvCapability(artifact.spirv, spv::CapDenormPreserve));
+            } else if (target == Samurai::Target::MSL) {
+                CHECK(artifact.msl.find("const volatile float quotient_") != std::string::npos);
+                CHECK(artifact.msl.find("static_cast<half>(quotient_") != std::string::npos);
+            }
+        }
+
+        REQUIRE(Samurai::Compile(kF16TupleKernel, {}, options, artifact) == Result::SUCCESS);
+        if (target == Samurai::Target::SPIRV) {
+            CHECK(CountSpirvOpcode(artifact.spirv, spv::OpFConvert) == 2);
+        }
+
         REQUIRE(Samurai::Compile(kF16CopyKernel, {}, options, artifact) == Result::SUCCESS);
         if (target == Samurai::Target::PTX) {
             CHECK(artifact.ptx.find("cvt.f32.f16") == std::string::npos);
             CHECK(artifact.ptx.find("cvt.rn.f16.f32") == std::string::npos);
         } else if (target == Samurai::Target::SPIRV) {
             CHECK_FALSE(HasSpirvCapability(artifact.spirv, spv::CapRoundingModeRTE));
+            CHECK_FALSE(HasSpirvCapability(artifact.spirv, spv::CapDenormPreserve));
         }
 
         const F64 doubleRoundHazard = 1.0 + std::ldexp(1.0, -11) + std::ldexp(1.0, -40);
@@ -3581,6 +3631,149 @@ TEST_CASE("Samurai compiles native F16 and CF16 kernels to PTX, SPIR-V, and MSL"
             CHECK(artifact.msl.find("0x3f802000u") != std::string::npos);
         }
     }
+}
+
+TEST_CASE("Samurai pairs independent half expressions and preserves scalar dependencies",
+          "[core][samurai][compiler][f16][f16x2]") {
+    constexpr const char* kHalfKernel = R"samurai(
+(fn square ((x F16)) F16 (* x x))
+(fn offset ((x F32)) F32 (+ x 0.25f))
+(fn pair ((xy (Tuple F16 F32))) (Tuple F16 F32) xy)
+(kernel half_math
+  (workgroup 32 1 1)
+  (params (input (Buf F16)) (output (MutBuf F32)))
+  (let ((i (* gid.x 2u64)) (j (+ i 1u64))
+        (a (load-streaming input i)) (b (load input j))
+        (p (square a)) (q (square b))
+        (one (cast F16 1.0f))
+        (x (+ p one)) (y (+ q one))
+        ((lo hi) (pair (tuple (abs (- x y)) y))))
+    (store output i (offset lo))
+    (store output j hi)))
+)samurai";
+    constexpr const char* kOrderedKernel = R"samurai(
+(kernel ordered
+  (workgroup 32 1 1)
+  (params (data (MutBuf F16)))
+  (let ((i gid.x) (a (load data i)) (b (cast F16 1.0f))
+        (x (+ a b)) (y (+ x b)))
+    (store data i y)
+    (store data i (+ (load data i) b))
+    (barrier)
+    (store data i (+ a a))))
+)samurai";
+    for (const auto target : {Samurai::Target::PTX, Samurai::Target::SPIRV, Samurai::Target::MSL}) {
+        for (const bool optimize : {false, true}) {
+            CAPTURE(target, optimize);
+            Samurai::Options options;
+            options.target = target;
+            options.optimize = optimize;
+            Samurai::Artifact artifact;
+            REQUIRE(Samurai::Compile(kHalfKernel, {}, options, artifact) == Result::SUCCESS);
+            if (target == Samurai::Target::PTX) {
+                CHECK(artifact.ptx.find(optimize ? "mul.rn.f16x2 " : "mul.rn.f16 ") != std::string::npos);
+                CHECK(artifact.ptx.find(optimize ? "add.rn.f16x2 " : "add.rn.f16 ") != std::string::npos);
+                CHECK(artifact.ptx.find("sub.rn.f16 ") != std::string::npos);
+                CHECK(artifact.ptx.find("abs.f16 ") != std::string::npos);
+                CHECK(artifact.ptx.find("add.rn.f32 ") != std::string::npos);
+            } else if (target == Samurai::Target::SPIRV) {
+                CHECK(HasSpirvCapability(artifact.spirv, spv::CapFloat16));
+                CHECK(HasSpirvCapability(artifact.spirv, spv::CapStorageBuffer16BitAccess));
+                CHECK(CountSpirvOpcode(artifact.spirv, spv::OpFMul) == (optimize ? 1 : 2));
+                CHECK(CountSpirvOpcode(artifact.spirv, spv::OpFAdd) == (optimize ? 2 : 3));
+                CHECK(CountSpirvOpcode(artifact.spirv, spv::OpFSub) == 1);
+            } else {
+                CHECK((artifact.msl.find("const half2 ") != std::string::npos) == optimize);
+                CHECK(artifact.msl.find("const half ") != std::string::npos);
+                CHECK(artifact.msl.find("fabs(") != std::string::npos);
+            }
+
+            REQUIRE(Samurai::Compile(kOrderedKernel, {}, options, artifact) == Result::SUCCESS);
+            if (target == Samurai::Target::PTX) {
+                CHECK(artifact.ptx.find("add.rn.f16x2") == std::string::npos);
+            } else if (target == Samurai::Target::SPIRV) {
+                CHECK(CountSpirvOpcode(artifact.spirv, spv::OpFAdd) == 4);
+            } else {
+                CHECK(artifact.msl.find("half2") == std::string::npos);
+            }
+        }
+    }
+}
+
+TEST_CASE("Samurai lowers packed half arithmetic without half storage", "[core][samurai][compiler][f16x2]") {
+    constexpr const char* kPackedKernel = R"samurai(
+(kernel packed
+  (workgroup 32 1 1)
+  (params (input (Buf U32)) (output (MutBuf U32)))
+  (let ((a (load input gid.x)) (b (load input (+ gid.x 1u64)))
+        (sum (f16x2-add a b)) (diff (f16x2-sub a b))
+        (product (f16x2-mul sum diff))
+        (result (f16x2-mul-add a b product))
+        ((lo hi) (unpack-f16x2 result)))
+    (store output gid.x (pack-f16x2 hi lo))))
+)samurai";
+
+    for (const bool optimize : {false, true}) {
+        CAPTURE(optimize);
+        Samurai::Options options;
+        options.optimize = optimize;
+        options.useCache = false;
+        Samurai::Artifact artifact;
+        options.target = Samurai::Target::PTX;
+        options.arch = "sm_52";
+        REQUIRE(Samurai::Compile(kPackedKernel, {}, options, artifact) == Result::ERROR);
+        options.arch = "sm_53";
+        REQUIRE(Samurai::Compile(kPackedKernel, {}, options, artifact) == Result::SUCCESS);
+        CHECK(artifact.ptx.find("add.rn.f16x2") != std::string::npos);
+        CHECK(artifact.ptx.find("sub.rn.f16x2") != std::string::npos);
+        CHECK(artifact.ptx.find("mul.rn.f16x2") != std::string::npos);
+        CHECK(artifact.ptx.find("fma.rn.f16x2") != std::string::npos);
+
+        options.target = Samurai::Target::SPIRV;
+        REQUIRE(Samurai::Compile(kPackedKernel, {}, options, artifact) == Result::SUCCESS);
+        CHECK(HasSpirvCapability(artifact.spirv, spv::CapFloat16));
+        CHECK(HasSpirvCapability(artifact.spirv, spv::CapRoundingModeRTE));
+        CHECK_FALSE(HasSpirvCapability(artifact.spirv, spv::CapStorageBuffer16BitAccess));
+        CHECK_FALSE(HasSpirvCapability(artifact.spirv, spv::CapDenormPreserve));
+        CHECK(CountSpirvOpcode(artifact.spirv, spv::OpFAdd) == 1);
+        CHECK(CountSpirvOpcode(artifact.spirv, spv::OpFSub) == 1);
+        CHECK(CountSpirvOpcode(artifact.spirv, spv::OpFMul) == 1);
+        CHECK(CountSpirvDecoration(artifact.spirv, spv::DecNoContraction) == (optimize ? 3 : 5));
+        CHECK(CountSpirvGlslExtInst(artifact.spirv, spv::GLSL_Fma) == 1);
+
+        options.target = Samurai::Target::MSL;
+        REQUIRE(Samurai::Compile(kPackedKernel, {}, options, artifact) == Result::SUCCESS);
+        CHECK(artifact.msl.find("as_type<half2>") != std::string::npos);
+        CHECK(artifact.msl.find("as_type<uint32_t>") != std::string::npos);
+        CHECK(artifact.msl.find("fma(") != std::string::npos);
+    }
+
+    constexpr const char* kPackedOnlyKernel = R"samurai(
+(kernel packed_square
+  (workgroup 32 1 1)
+  (params (input (Buf U32)) (output (MutBuf U32)))
+  (let ((a (load input gid.x)))
+    (store output gid.x (f16x2-mul a a))))
+)samurai";
+    Samurai compiler;
+    Samurai::Options options;
+    options.target = Samurai::Target::SPIRV;
+    Samurai::Artifact portable;
+    Samurai::Artifact preserved;
+    REQUIRE(compiler.compile(kPackedOnlyKernel, {}, options, portable) == Result::SUCCESS);
+    CHECK(CountSpirvOpcode(portable.spirv, spv::OpFConvert) == 0);
+    CHECK(HasSpirvCapability(portable.spirv, spv::CapFloat16));
+    CHECK(HasSpirvCapability(portable.spirv, spv::CapRoundingModeRTE));
+    CHECK_FALSE(HasSpirvCapability(portable.spirv, spv::CapDenormPreserve));
+    options.preserveFloat16Denorms = true;
+    REQUIRE(compiler.compile(kPackedOnlyKernel, {}, options, preserved) == Result::SUCCESS);
+    CHECK(HasSpirvCapability(preserved.spirv, spv::CapDenormPreserve));
+    CHECK(CountSpirvOpcode(preserved.spirv, spv::OpExecutionMode) ==
+          CountSpirvOpcode(portable.spirv, spv::OpExecutionMode) + 1);
+    CHECK(preserved.hash != portable.hash);
+    CHECK(compiler.cacheStats().entries == 2);
+    REQUIRE(compiler.compile(kF16SharedAndCopyKernel, {}, options, preserved) == Result::SUCCESS);
+    CHECK(HasSpirvCapability(preserved.spirv, spv::CapDenormPreserve));
 }
 
 TEST_CASE("Samurai executes native F16 and CF16 kernels across GPU backends",

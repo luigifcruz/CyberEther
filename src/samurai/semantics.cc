@@ -43,6 +43,9 @@ const std::unordered_map<std::string_view, Signature> kOperators = {
     {"subgroup-inclusive-add", {1, 1, Operand::Number}},
     {"subgroup-exclusive-add", {1, 1, Operand::Number}},
     {"prmt", {3, 3, Operand::Integer}}, {"dp4a", {3, 3, Operand::Integer}},
+    {"pack-f16x2", {2, 2, Operand::Number}}, {"unpack-f16x2", {1, 1, Operand::U32}},
+    {"f16x2-add", {2, 2, Operand::U32}}, {"f16x2-sub", {2, 2, Operand::U32}},
+    {"f16x2-mul", {2, 2, Operand::U32}}, {"f16x2-mul-add", {3, 3, Operand::U32}},
     {"cf32", {2, 2, Operand::Number}}, {"cf64", {2, 2, Operand::Number}},
     {"cf32x2", {2, 2, Operand::CF32}}, {"tuple", {1, kVariadic}},
     {"cast", {2, 2, Operand::Arithmetic}}, {"bitcast", {2, 2, Operand::Number}},
@@ -62,17 +65,13 @@ const std::unordered_map<std::string_view, Signature> kOperators = {
     {"<=", {2, 2, Operand::Number}}, {">", {2, 2, Operand::Number}}, {">=", {2, 2, Operand::Number}},
 };
 
-bool ContainsHalfPrecision(const Type& type, ValueType& halfType) {
-    if (type.kind == Type::Kind::Data &&
-        (type.dt == ValueType::F16 || type.dt == ValueType::CF16)) {
-        halfType = type.dt;
-        return true;
+bool ContainsCF16(const Type& type) {
+    if (type.kind == Type::Kind::Data) {
+        return type.dt == ValueType::CF16;
     }
-    if (type.kind == Type::Kind::Tuple) {
-        for (const auto& element : type.tupleElems) {
-            if (ContainsHalfPrecision(element, halfType)) {
-                return true;
-            }
+    for (const auto& element : type.tupleElems) {
+        if (ContainsCF16(element)) {
+            return true;
         }
     }
     return false;
@@ -188,13 +187,8 @@ class Validator {
                  IsComplex(type.dt) || type.dt == ValueType::CF32x2)) {
                 return fail(entry.list[1], "Unsupported kernel parameter type '{}' for '{}'.", TypeName(type), name);
             }
-            ValueType halfType = ValueType::Void;
-            if (!kernelParams && ContainsHalfPrecision(type, halfType)) {
-                return fail(entry.list[1],
-                            "Half-precision type '{}' is storage-only. Use '{}' for function parameter '{}'.",
-                            TypeName(Type::Data(halfType)),
-                            halfType == ValueType::F16 ? "F32" : "CF32",
-                            name);
+            if (!kernelParams && ContainsCF16(type)) {
+                return fail(entry.list[1], "Half-precision type 'CF16' is storage-only. Use 'CF32' for function parameter '{}'.", name);
             }
             params.push_back({name, std::move(type)});
         }
@@ -259,13 +253,8 @@ class Validator {
         std::unordered_set<std::string> names;
         JST_CHECK(parameters(items[2], false, names, fn.params));
         JST_CHECK(ResolveType(items[3], specs, fn.returnType, diagnostic));
-        ValueType halfType = ValueType::Void;
-        if (ContainsHalfPrecision(fn.returnType, halfType)) {
-            return fail(items[3],
-                        "Half-precision type '{}' is storage-only. Use '{}' as the return type of '{}'.",
-                        TypeName(Type::Data(halfType)),
-                        halfType == ValueType::F16 ? "F32" : "CF32",
-                        name);
+        if (ContainsCF16(fn.returnType)) {
+            return fail(items[3], "Half-precision type 'CF16' is storage-only. Use 'CF32' as the return type of '{}'.", name);
         }
         fn.body = std::span(items).subspan(kFunctionBody);
 
@@ -419,6 +408,11 @@ Result CheckOperand(const SExpr& expr, const Type& type, Operand expected, Samur
         case Operand::Integer:
             if (!IsInt(data)) {
                 requirement = "an integer";
+            }
+            break;
+        case Operand::U32:
+            if (data != ValueType::U32) {
+                requirement = "U32";
             }
             break;
         case Operand::Number:

@@ -530,6 +530,7 @@ Result CompileFusion(const Fusion& fusion, Samurai::Artifact& artifact) {
         buffers += program.ir.bufParams.size();
         scalarBytes = ScalarBase(scalarBytes, program) + program.ir.pushConstantBytes;
         if (program.options.target != options.target || program.options.arch != options.arch ||
+            program.options.preserveFloat16Denorms != options.preserveFloat16Denorms ||
             buffers > Fusion::MaxBuffers || scalarBytes > kMaxFusionScalars ||
             (shared && !program.ir.sharedVars.empty())) {
             return Result::SKIP;
