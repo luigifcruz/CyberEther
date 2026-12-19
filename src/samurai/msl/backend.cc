@@ -538,37 +538,57 @@ const char* SimdFunction(const OpCode op) {
     }
 }
 
-std::string SimdFunction64(const OpCode op, const IRType type) {
+std::string SimdHelperName(const OpCode op, const IRType type) {
     return jst::fmt::format("samurai_{}_{}", SimdFunction(op), IRTypeName(type));
 }
 
-// Metal shuffles 64-bit values as two words. Keep software F64 arithmetic
-// and wrapping signed addition identical to their scalar counterparts.
-std::string SimdHelper64(const OpCode op, const IRType type) {
-    const std::string name = SimdFunction64(op, type);
-    const std::string scalar = MslType(type);
-    std::string combine;
+std::string SimdCombine(const OpCode op, const IRType type) {
     if (op == OpCode::SubgroupMin || op == OpCode::SubgroupMax) {
         const char* fn = op == OpCode::SubgroupMin ? "min" : "max";
         if (type == IRType::F64) {
-            combine = jst::fmt::format("samurai_f64_{}(acc, peer)", fn);
-        } else {
-            combine = op == OpCode::SubgroupMin ? "acc < peer ? acc : peer" : "acc > peer ? acc : peer";
+            return jst::fmt::format("samurai_f64_{}(acc, peer)", fn);
         }
-    } else {
-        combine = type == IRType::F64 ? "samurai_f64_add(acc, peer)" : FormatWrappingIntOp(type, "+", "acc", "peer");
+        if (type == IRType::F32) {
+            return jst::fmt::format("{}(acc, peer)", fn);
+        }
+        return op == OpCode::SubgroupMin ? "acc < peer ? acc : peer" : "acc > peer ? acc : peer";
     }
+    if (type == IRType::F32) {
+        return "acc + peer";
+    }
+    return type == IRType::F64 ? "samurai_f64_add(acc, peer)" : FormatWrappingIntOp(type, "+", "acc", "peer");
+}
 
-    if (IsSubgroupScan(op)) {
-        return jst::fmt::format(R"msl(
-inline {0} {1}({0} v, uint32_t lane) {{
-    const bool exclusive = {3};
-    uint32_t mask = static_cast<uint32_t>(static_cast<simd_vote::vote_t>(simd_ballot(true)));
+std::string SimdHelper(const OpCode op, const IRType type) {
+    const std::string scalar = MslType(type);
+    const std::string combine = SimdCombine(op, type);
+    const bool scan = IsSubgroupScan(op);
+    std::string helper = jst::fmt::format("\ninline {} {}({} v{}) {{\n",
+                                          scalar,
+                                          SimdHelperName(op, type),
+                                          scalar,
+                                          scan ? ", uint32_t lane" : "");
+    if (scan) {
+        helper += jst::fmt::format("    const bool exclusive = {};\n", op == OpCode::SubgroupExclusiveAdd);
+    }
+    helper += "    uint32_t mask = static_cast<uint32_t>(static_cast<simd_vote::vote_t>(simd_ballot(true)));";
+
+    // In a divergent branch simd_min(float) can return the full group's minimum.
+    // Use native F32 collectives only when all lanes participate.
+    if (type == IRType::F32) {
+        helper += jst::fmt::format(R"msl(
+    if (mask == 0xffffffffu) {{
+        return {}(v);
+    }}
+)msl",
+                                   SimdFunction(op));
+    } else if (scan) {
+        helper += jst::fmt::format(R"msl(
     if ((mask & (mask + 1u)) == 0u) {{
         {0} acc = v;
         for (uint16_t delta = 1u; delta < 32u; delta <<= 1) {{
             {0} peer = as_type<{0}>(simd_shuffle_up(as_type<uint2>(acc), delta));
-            if (lane >= delta) {{ acc = {2}; }}
+            if (lane >= delta) {{ acc = {1}; }}
         }}
         if (exclusive) {{
             uint2 previous = simd_shuffle_up(as_type<uint2>(acc), uint16_t(1));
@@ -576,46 +596,58 @@ inline {0} {1}({0} v, uint32_t lane) {{
         }}
         return acc;
     }}
-    {0} acc = 0;
+)msl",
+                                   scalar,
+                                   combine);
+    } else {
+        helper += jst::fmt::format(R"msl(
+    if (mask == 0xffffffffu) {{
+        {0} acc = v;
+        for (uint16_t delta = 16u; delta > 0u; delta >>= 1) {{
+            {0} peer = as_type<{0}>(simd_shuffle_xor(as_type<uint2>(acc), delta));
+            acc = {1};
+        }}
+        return acc;
+    }}
+)msl",
+                                   scalar,
+                                   combine);
+    }
+
+    // All active lanes shuffle every source, even after their prefix ends.
+    const char* source = scan ? "source" : "static_cast<uint16_t>(ctz(mask))";
+    const auto shuffle = type == IRType::F32 ? jst::fmt::format("simd_shuffle(v, {})", source) :
+                                               jst::fmt::format("as_type<{}>(simd_shuffle(as_type<uint2>(v), {}))", scalar, source);
+    if (scan) {
+        helper += jst::fmt::format(R"msl(    {0} acc = 0;
     while (mask != 0u) {{
         uint16_t source = static_cast<uint16_t>(ctz(mask));
-        {0} peer = as_type<{0}>(simd_shuffle(as_type<uint2>(v), source));
+        {0} peer = {1};
         if (exclusive ? source < lane : source <= lane) {{ acc = {2}; }}
         mask &= mask - 1u;
     }}
     return acc;
 }}
 )msl",
-                                scalar,
-                                name,
-                                combine,
-                                op == OpCode::SubgroupExclusiveAdd);
-    }
-
-    return jst::fmt::format(R"msl(
-inline {0} {1}({0} v) {{
-    uint32_t mask = static_cast<uint32_t>(static_cast<simd_vote::vote_t>(simd_ballot(true)));
-    if (mask == 0xffffffffu) {{
-        {0} acc = v;
-        for (uint16_t delta = 16u; delta > 0u; delta >>= 1) {{
-            {0} peer = as_type<{0}>(simd_shuffle_xor(as_type<uint2>(acc), delta));
-            acc = {2};
-        }}
-        return acc;
-    }}
-    {0} acc = as_type<{0}>(simd_shuffle(as_type<uint2>(v), static_cast<uint16_t>(ctz(mask))));
+                                   scalar,
+                                   shuffle,
+                                   combine);
+    } else {
+        helper += jst::fmt::format(R"msl(    {0} acc = {1};
     mask &= mask - 1u;
     while (mask != 0u) {{
-        {0} peer = as_type<{0}>(simd_shuffle(as_type<uint2>(v), static_cast<uint16_t>(ctz(mask))));
+        {0} peer = {1};
         acc = {2};
         mask &= mask - 1u;
     }}
     return acc;
 }}
 )msl",
-                            scalar,
-                            name,
-                            combine);
+                                   scalar,
+                                   shuffle,
+                                   combine);
+    }
+    return helper;
 }
 
 class Emitter {
@@ -695,7 +727,7 @@ class Emitter {
             const U32 scalarBinding = static_cast<U32>(ir.bufParams.size());
             out << "    constant SamuraiPushConstants& pc [[buffer(" << scalarBinding << ")]],\n";
         }
-        if (ir.usesSubgroupArith && (ir.usesInt64 || usesF64)) {
+        if (ir.usesSubgroupArith) {
             out << "    uint32_t _lane [[thread_index_in_simdgroup]],\n";
         }
         out << "    uint3 _gid [[thread_position_in_grid]],\n"
@@ -722,7 +754,7 @@ class Emitter {
             mslOut += kSoftF64Helpers;
         }
         for (const auto& [op, type] : simdHelpers) {
-            mslOut += SimdHelper64(op, type);
+            mslOut += SimdHelper(op, type);
         }
         mslOut += out.str();
 
@@ -1151,10 +1183,10 @@ class Emitter {
             case OpCode::SubgroupMax:
             case OpCode::SubgroupInclusiveAdd:
             case OpCode::SubgroupExclusiveAdd:
-                if (IRTypeSize(in.type) == 8) {
+                if (in.type == IRType::F32 || IRTypeSize(in.type) == 8) {
                     simdHelpers.emplace(in.op, in.type);
                     expr = jst::fmt::format("{}({}{})",
-                                            SimdFunction64(in.op, in.type),
+                                            SimdHelperName(in.op, in.type),
                                             Val(in.args[0]),
                                             IsSubgroupScan(in.op) ? ", _lane" : "");
                 } else {

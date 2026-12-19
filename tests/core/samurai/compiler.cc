@@ -2993,11 +2993,54 @@ TEST_CASE("Samurai lowers active-lane reductions and prefix sums on every target
 
                 options.target = Samurai::Target::MSL;
                 REQUIRE(Samurai::Compile(source, specs, options, artifact) == Result::SUCCESS);
-                const bool wide = DataTypeSize(type) == sizeof(U64);
-                const auto call = wide ? jst::fmt::format("= samurai_{}_", intrinsic.msl) :
-                                         jst::fmt::format("= {}(", intrinsic.msl);
-                CHECK(artifact.msl.find(call) != std::string::npos);
+                const auto& msl = artifact.msl;
+                const bool usesHelper = type == DataType::F32 || DataTypeSize(type) == sizeof(U64);
+                const auto call = usesHelper ? jst::fmt::format("= samurai_{}_", intrinsic.msl) :
+                                               jst::fmt::format("= {}(", intrinsic.msl);
+                CHECK(msl.find(call) != std::string::npos);
+                if (type == DataType::F32) {
+                    const auto mask = msl.find("simd_ballot(true)");
+                    const auto full = msl.find("if (mask == 0xffffffffu)", mask);
+                    const auto native = msl.find(jst::fmt::format("return {}(v);", intrinsic.msl), full);
+                    const auto shuffle = msl.find("simd_shuffle(v,", native);
+                    REQUIRE(mask != std::string::npos);
+                    REQUIRE(full != std::string::npos);
+                    REQUIRE(native < msl.find('}', full));
+                    REQUIRE(shuffle != std::string::npos);
+                    CHECK(msl.find("ctz(mask)", native) != std::string::npos);
+                    CHECK(msl.find("mask &= mask - 1u;", shuffle) != std::string::npos);
+                    if (!reduce) {
+                        CHECK(msl.find("_lane [[thread_index_in_simdgroup]]") != std::string::npos);
+                        CHECK(msl.find(", _lane)") != std::string::npos);
+                    }
+                }
             }
+        }
+    }
+}
+
+TEST_CASE("Samurai keeps F32 subgroup operations inside their active branches on Metal",
+          "[core][samurai][compiler][subgroup]") {
+    for (const bool optimize : {false, true}) {
+        CAPTURE(optimize);
+        Samurai::Options options;
+        options.target = Samurai::Target::MSL;
+        options.optimize = optimize;
+        options.useCache = false;
+        Samurai::Artifact artifact;
+        REQUIRE(Samurai::Compile(kSubgroupArithmeticKernel, {{"T", DataType::F32}}, options, artifact) == Result::SUCCESS);
+        const auto& msl = artifact.msl;
+        const auto entry = msl.find("kernel void _samurai_entry");
+        const auto branch = msl.find("if (v", entry);
+        const auto end = msl.find('}', branch);
+        REQUIRE(entry != std::string::npos);
+        REQUIRE(branch != std::string::npos);
+        REQUIRE(end != std::string::npos);
+        for (const auto* operation : {"min", "max", "sum", "prefix_inclusive_sum", "prefix_exclusive_sum"}) {
+            CAPTURE(operation);
+            const auto call = jst::fmt::format("= samurai_simd_{}_f32(", operation);
+            CHECK(msl.find(call, entry) < branch);
+            CHECK(msl.find(call, branch) < end);
         }
     }
 }
