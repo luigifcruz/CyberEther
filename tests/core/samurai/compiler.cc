@@ -3549,9 +3549,17 @@ TEST_CASE("Samurai compiles native F16 and CF16 kernels to PTX, SPIR-V, and MSL"
         REQUIRE(Samurai::Compile(kScaleKernel, {{"N", U64{256}}, {"T", DataType::CF16}}, options, artifact) == Result::SUCCESS);
 
         options.preserveFloat16Denorms = true;
-        REQUIRE(Samurai::Compile(kF16DivideKernel, {}, options, artifact) == Result::SUCCESS);
-        if (target == Samurai::Target::SPIRV) {
-            CHECK(HasSpirvCapability(artifact.spirv, spv::CapDenormPreserve));
+        for (const bool optimize : {false, true}) {
+            CAPTURE(optimize);
+            auto divideOptions = options;
+            divideOptions.optimize = optimize;
+            REQUIRE(Samurai::Compile(kF16DivideKernel, {}, divideOptions, artifact) == Result::SUCCESS);
+            if (target == Samurai::Target::SPIRV) {
+                CHECK(HasSpirvCapability(artifact.spirv, spv::CapDenormPreserve));
+            } else if (target == Samurai::Target::MSL) {
+                CHECK(artifact.msl.find("const volatile float quotient_") != std::string::npos);
+                CHECK(artifact.msl.find("static_cast<half>(quotient_") != std::string::npos);
+            }
         }
 
         REQUIRE(Samurai::Compile(kF16TupleKernel, {}, options, artifact) == Result::SUCCESS);
