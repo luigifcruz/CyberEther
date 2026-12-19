@@ -204,7 +204,8 @@ constexpr std::string_view kSamuraiIntrinsics[] = {
     "cast", "bitcast", "select", "tuple", "cf32", "cf32x2",
     "sin", "cos", "tanh", "sqrt", "rint", "abs", "norm2",
     "frexp", "min", "max", "isfinite", "popcount",
-    "ballot", "shfl", "shfl-xor", "subgroup-add", "prmt", "dp4a",
+    "ballot", "shfl", "shfl-xor", "prmt", "dp4a",
+    "subgroup-add", "subgroup-min", "subgroup-max", "subgroup-inclusive-add", "subgroup-exclusive-add",
 };
 
 constexpr std::string_view kSamuraiFields[] = {

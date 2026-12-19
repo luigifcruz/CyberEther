@@ -240,7 +240,13 @@ Result NativeVulkanRuntimeContext::createKernelFromSpirv(const std::string& name
             } else if ((op == spv::OpGroupNonUniformShuffle ||
                         op == spv::OpGroupNonUniformShuffleXor ||
                         op == spv::OpGroupNonUniformIAdd ||
-                        op == spv::OpGroupNonUniformFAdd) &&
+                        op == spv::OpGroupNonUniformFAdd ||
+                        op == spv::OpGroupNonUniformSMin ||
+                        op == spv::OpGroupNonUniformUMin ||
+                        op == spv::OpGroupNonUniformFMin ||
+                        op == spv::OpGroupNonUniformSMax ||
+                        op == spv::OpGroupNonUniformUMax ||
+                        op == spv::OpGroupNonUniformFMax) &&
                        wc >= 3 && extendedTypes.contains(spirv[idx + 1])) {
                 needsSubgroupExtended = true;
             }

@@ -30,6 +30,14 @@ constexpr I64 kMaxInteger = std::numeric_limits<I64>::max();
 
 using ComptimeInteger = std::variant<I64, U64>;
 
+const std::unordered_map<std::string, OpCode> kSubgroupArithmeticOps = {
+    {"subgroup-add", OpCode::SubgroupAdd},
+    {"subgroup-min", OpCode::SubgroupMin},
+    {"subgroup-max", OpCode::SubgroupMax},
+    {"subgroup-inclusive-add", OpCode::SubgroupInclusiveAdd},
+    {"subgroup-exclusive-add", OpCode::SubgroupExclusiveAdd},
+};
+
 bool CanAdd(I64 lhs, I64 rhs) {
     return rhs >= 0 ? lhs <= kMaxInteger - rhs : lhs >= kMinInteger - rhs;
 }
@@ -1334,7 +1342,7 @@ class FrontendCompiler {
             return Result::SUCCESS;
         }
 
-        if (head == "subgroup-add") {
+        if (const auto it = kSubgroupArithmeticOps.find(head); it != kSubgroupArithmeticOps.end()) {
             FrontendVal v;
             JST_CHECK(compileArgument(expr, 1, blk, v));
             const IRType vt = ir.typeOf(v.vals[0]);
@@ -1342,11 +1350,12 @@ class FrontendCompiler {
                 vt != IRType::I64 && vt != IRType::U64 &&
                 vt != IRType::F32 && vt != IRType::F64) {
                 return fail(expr.list[1],
-                            "'subgroup-add' requires a 32-bit or 64-bit numeric type, got {}.",
+                            "'{}' requires a 32-bit or 64-bit numeric type, got {}.",
+                            head,
                             TypeName(v.type));
             }
-            Inst sum{kInvalidValue, OpCode::SubgroupAdd, vt, {v.vals[0]}};
-            out = FrontendVal::Scalar(v.type.dt, ir.emit(blk, std::move(sum)));
+            Inst arithmetic{kInvalidValue, it->second, vt, {v.vals[0]}};
+            out = FrontendVal::Scalar(v.type.dt, ir.emit(blk, std::move(arithmetic)));
             return Result::SUCCESS;
         }
 
@@ -1714,7 +1723,7 @@ class FrontendCompiler {
                 const std::string& h = node.list[0].atom;
                 if (h == "barrier" || h == "return" || h == "for" || h == "unroll" ||
                     h == "shared" || h == "local" || h == "atomic-add" ||
-                    h == "shfl" || h == "shfl-xor" || h == "ballot" || h == "subgroup-add" ||
+                    h == "shfl" || h == "shfl-xor" || h == "ballot" || kSubgroupArithmeticOps.contains(h) ||
                     h == "/" || h == "%" ||
                     program.functions.contains(h)) {
                     allowUnroll = false;

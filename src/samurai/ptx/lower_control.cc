@@ -9,7 +9,7 @@ namespace {
 
 bool IsSubgroupOp(const OpCode op) {
     return op == OpCode::Shfl || op == OpCode::ShflXor ||
-           op == OpCode::Ballot || op == OpCode::SubgroupAdd;
+           op == OpCode::Ballot || IsSubgroupArithmetic(op);
 }
 
 bool BlockHasSubgroupOp(const Block& blk) {

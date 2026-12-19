@@ -110,6 +110,12 @@ inline constexpr U16 OpGroupNonUniformShuffle = 345;
 inline constexpr U16 OpGroupNonUniformShuffleXor = 346;
 inline constexpr U16 OpGroupNonUniformIAdd = 349;
 inline constexpr U16 OpGroupNonUniformFAdd = 350;
+inline constexpr U16 OpGroupNonUniformSMin = 353;
+inline constexpr U16 OpGroupNonUniformUMin = 354;
+inline constexpr U16 OpGroupNonUniformFMin = 355;
+inline constexpr U16 OpGroupNonUniformSMax = 356;
+inline constexpr U16 OpGroupNonUniformUMax = 357;
+inline constexpr U16 OpGroupNonUniformFMax = 358;
 
 inline constexpr U32 CapShader = 1;
 inline constexpr U32 CapFloat16 = 9;
@@ -180,6 +186,8 @@ inline constexpr U32 ScopeDevice = 1;
 inline constexpr U32 ScopeWorkgroup = 2;
 inline constexpr U32 ScopeSubgroup = 3;
 inline constexpr U32 GroupOpReduce = 0;
+inline constexpr U32 GroupOpInclusiveScan = 1;
+inline constexpr U32 GroupOpExclusiveScan = 2;
 inline constexpr U32 SemAcquireReleaseWorkgroup = 0x108;
 inline constexpr U32 SemNone = 0;
 

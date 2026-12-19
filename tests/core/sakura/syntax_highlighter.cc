@@ -234,6 +234,25 @@ TEST_CASE("Samurai highlighter handles Complex, signed numbers, nested bindings,
     CHECK(styles[8][3] == Highlighter::Function);
 }
 
+TEST_CASE("Samurai highlighter recognizes subgroup reductions and scans",
+          "[core][sakura][syntax][samurai]") {
+    Highlighter highlighter;
+    const std::vector<std::string> lines = {
+        "(kernel prefixes",
+        "  (subgroup-add lid.x)",
+        "  (subgroup-min lid.x)",
+        "  (subgroup-max lid.x)",
+        "  (subgroup-inclusive-add lid.x)",
+        "  (subgroup-exclusive-add lid.x))",
+    };
+    const auto styles = highlighter.highlight(lines, Highlighter::Language::Samurai);
+
+    REQUIRE(styles.size() == lines.size());
+    for (U64 i = 1; i < lines.size(); ++i) {
+        CHECK(styles[i][3] == Highlighter::Function);
+    }
+}
+
 TEST_CASE("Samurai highlighter distinguishes body-start atoms, let bindings, cast types, and workgroup intrinsics",
           "[core][sakura][syntax][samurai]") {
     Highlighter highlighter;

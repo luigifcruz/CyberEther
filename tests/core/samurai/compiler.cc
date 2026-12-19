@@ -9,6 +9,7 @@
 #include <locale>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -721,6 +722,11 @@ TEST_CASE("Samurai rejects ambiguous declarations and malformed expressions on e
         "(kernel k (params (in (Buf U16))) (let ((x (subgroup-add (load in 0u64)))) (barrier)))",
         "(kernel k (params (in (Buf I8))) (let ((x (subgroup-add (load in 0u64)))) (barrier)))",
         "(kernel k (subgroup-add true))",
+        "(kernel k (subgroup-min))",
+        "(kernel k (subgroup-max 1u32 2u32))",
+        "(kernel k (subgroup-inclusive-add (cf32 1.0f 2.0f)))",
+        "(kernel k (subgroup-exclusive-add true))",
+        "(kernel k (params (in (Buf I16))) (subgroup-min (load in 0u64)))",
         "(kernel k (shfl-xor 1.0f))",
         "(kernel k (params (x F16)) (barrier))",
         "(fn bad_arg ((x F16)) F32 x) (kernel k (barrier))",
@@ -1692,6 +1698,78 @@ constexpr const char* kDivergentSubgroupKernel = R"samurai(
         (store outSum idx (subgroup-add (+ lid.x 1u64)))))))
 )samurai";
 
+constexpr const char* kSubgroupArithmeticKernel = R"samurai(
+(kernel subgroup_arithmetic
+  (workgroup 48 1 1)
+  (spec (T Type))
+  (params (output (MutBuf T)))
+  (let ((idx lid.x)
+        (v (cast T (+ (cast I64 (% (* idx 13u64) 31u64)) -15)))
+        (base (* idx 10u64)))
+    (store output base (subgroup-min v))
+    (store output (+ base 1u64) (subgroup-max v))
+    (store output (+ base 2u64) (subgroup-add v))
+    (store output (+ base 3u64) (subgroup-inclusive-add v))
+    (store output (+ base 4u64) (subgroup-exclusive-add v))
+    (when (>= (% idx 6u64) 3u64)
+      (store output (+ base 5u64) (subgroup-min v))
+      (store output (+ base 6u64) (subgroup-max v))
+      (store output (+ base 7u64) (subgroup-add v))
+      (store output (+ base 8u64) (subgroup-inclusive-add v))
+      (store output (+ base 9u64) (subgroup-exclusive-add v)))))
+)samurai";
+
+constexpr DataType kSubgroupTypes[] = {
+    DataType::I32, DataType::U32, DataType::F32, DataType::I64, DataType::U64, DataType::F64,
+};
+constexpr U64 kArithmeticLanes = 48;
+constexpr U64 kSubgroupResults = 5;
+constexpr U64 kArithmeticStride = 2 * kSubgroupResults;
+
+template<typename T>
+void CheckSubgroupArithmetic(const std::unordered_map<std::string, Tensor>& outputs) {
+    const auto& output = outputs.at(std::string(DataTypeToName(TypeToDataType<T>())));
+    constexpr U64 kWarpSize = 32;
+    // Skip both signed and unsigned extrema in the full and partial groups.
+    const auto inactive = [](U64 i) { return i % 6 < 3; };
+    const auto value = [](U64 i) {
+        return static_cast<T>(static_cast<I64>((i * 13) % 31) - 15);
+    };
+    Tensor host(DeviceType::CPU, output);
+    CAPTURE(output.dtype());
+    REQUIRE(host.shape() == Shape{kArithmeticLanes * kArithmeticStride});
+    for (const bool sparse : {false, true}) {
+        for (U64 start = 0; start < kArithmeticLanes; start += kWarpSize) {
+            const U64 end = std::min(start + kWarpSize, kArithmeticLanes);
+            T minimum = std::numeric_limits<T>::max();
+            T maximum = std::numeric_limits<T>::lowest();
+            T sum = 0;
+            for (U64 i = start; i < end; ++i) {
+                if (sparse && inactive(i)) {
+                    continue;
+                }
+                minimum = std::min(minimum, value(i));
+                maximum = std::max(maximum, value(i));
+                sum += value(i);
+            }
+            T prefix = 0;
+            for (U64 i = start; i < end; ++i) {
+                if (sparse && inactive(i)) {
+                    continue;
+                }
+                CAPTURE(sparse, i);
+                const U64 base = i * kArithmeticStride + (sparse ? kSubgroupResults : 0);
+                REQUIRE(host.at<T>(base) == minimum);
+                REQUIRE(host.at<T>(base + 1) == maximum);
+                REQUIRE(host.at<T>(base + 2) == sum);
+                REQUIRE(host.at<T>(base + 4) == prefix);
+                prefix += value(i);
+                REQUIRE(host.at<T>(base + 3) == prefix);
+            }
+        }
+    }
+}
+
 struct SubgroupAndOptimizerConfig : public Module::Config {
     JST_MODULE_TYPE(test_subgroup_opt);
     JST_MODULE_PARAMS();
@@ -1732,6 +1810,8 @@ struct SubgroupAndOptimizerRunner : public Module::Impl,
     Tensor partialOutF32;
     Tensor divergentOutXor;
     Tensor divergentOutSum;
+    std::unordered_map<std::string, Tensor> arithmeticOutputs;
+    std::vector<std::string> arithmeticKernels;
 
     Result define() override {
         return this->defineTaint(Module::Taint::STATELESS);
@@ -1761,6 +1841,13 @@ struct SubgroupAndOptimizerRunner : public Module::Impl,
         JST_CHECK(partialOutF32.create(D, DataType::F32, {kPartialLanes}, shared));
         JST_CHECK(divergentOutXor.create(D, DataType::U32, {kWarpSize}, shared));
         JST_CHECK(divergentOutSum.create(D, DataType::U64, {kWarpSize}, shared));
+        for (const auto type : kSubgroupTypes) {
+            if (type == DataType::F64 && !this->supportsFloat64()) {
+                continue;
+            }
+            const std::string name(DataTypeToName(type));
+            JST_CHECK(arithmeticOutputs[name].create(D, type, {kArithmeticLanes * kArithmeticStride}, shared));
+        }
 
         return Result::SUCCESS;
     }
@@ -1771,6 +1858,10 @@ struct SubgroupAndOptimizerRunner : public Module::Impl,
         JST_CHECK(this->createKernel("bitwise_fold", kBitwiseFoldKernel));
         JST_CHECK(this->createKernel("partial_subgroup", kPartialSubgroupKernel));
         JST_CHECK(this->createKernel("divergent_subgroup", kDivergentSubgroupKernel));
+        for (const auto& [name, output] : arithmeticOutputs) {
+            JST_CHECK(this->createKernel(name, kSubgroupArithmeticKernel, {{"T", output.dtype()}}));
+            arithmeticKernels.push_back(name);
+        }
 
         return Result::SUCCESS;
     }
@@ -1797,6 +1888,9 @@ struct SubgroupAndOptimizerRunner : public Module::Impl,
         plan.dispatch("divergent_subgroup",
                       {1, 1, 1},
                       {&divergentOutXor, &divergentOutSum});
+        for (const auto& name : arithmeticKernels) {
+            plan.dispatch(name, {1, 1, 1}, {&arithmeticOutputs.at(name)});
+        }
     }
 
     Result computeDeinitialize() override {
@@ -1805,6 +1899,10 @@ struct SubgroupAndOptimizerRunner : public Module::Impl,
         JST_CHECK(this->destroyKernel("bitwise_fold"));
         JST_CHECK(this->destroyKernel("partial_subgroup"));
         JST_CHECK(this->destroyKernel("divergent_subgroup"));
+        for (const auto& name : arithmeticKernels) {
+            JST_CHECK(this->destroyKernel(name));
+        }
+        arithmeticKernels.clear();
 
         return Result::SUCCESS;
     }
@@ -1820,12 +1918,14 @@ void RunSubgroupAndOptimizerParity() {
             if (!SupportsSubgroupParity<D>(*impl)) {
                 SKIP("Device does not support required subgroup or 64-bit integer shader features.");
             }
+            // The module owns the runner. Its context and staged config point back to it.
+            const std::shared_ptr<SubgroupAndOptimizerRunner<D>> borrowed(std::shared_ptr<void>{}, impl.get());
             auto context = std::make_shared<Module::Context>(
-                std::static_pointer_cast<Runtime::Context>(impl),
-                std::static_pointer_cast<Scheduler::Context>(impl),
+                std::static_pointer_cast<Runtime::Context>(borrowed),
+                std::static_pointer_cast<Scheduler::Context>(borrowed),
                 nullptr,
                 nullptr);
-            auto staged = std::static_pointer_cast<Module::Config>(impl);
+            auto staged = std::static_pointer_cast<Module::Config>(borrowed);
             auto candidate = std::static_pointer_cast<Module::Config>(impl->candidate());
             auto module = std::make_shared<Module>(D, RuntimeType::NATIVE, "samurai", impl, context, staged, candidate);
             Parser::Map config;
@@ -1962,6 +2062,15 @@ void RunSubgroupAndOptimizerParity() {
                     REQUIRE(divergentOutXorHost.at<U32>(lane) == 0u);
                     REQUIRE(divergentOutSumHost.at<U64>(lane) == 0ULL);
                 }
+            }
+
+            CheckSubgroupArithmetic<I32>(impl->arithmeticOutputs);
+            CheckSubgroupArithmetic<U32>(impl->arithmeticOutputs);
+            CheckSubgroupArithmetic<F32>(impl->arithmeticOutputs);
+            CheckSubgroupArithmetic<I64>(impl->arithmeticOutputs);
+            CheckSubgroupArithmetic<U64>(impl->arithmeticOutputs);
+            if (impl->supportsFloat64()) {
+                CheckSubgroupArithmetic<F64>(impl->arithmeticOutputs);
             }
 
             REQUIRE(runtime.destroy() == Result::SUCCESS);
@@ -2804,6 +2913,134 @@ TEST_CASE("Samurai compiles portable warp and subgroup intrinsics across PTX, SP
             REQUIRE(shflLineEnd != std::string::npos);
             const std::string shflLine = artifact.ptx.substr(shflPos, shflLineEnd - shflPos);
             CHECK(shflLine.find(", %wm1;") != std::string::npos);
+        }
+    }
+}
+
+TEST_CASE("Samurai lowers active-lane reductions and prefix sums on every target",
+          "[core][samurai][compiler][subgroup]") {
+    constexpr const char* kActiveLanesKernel = R"samurai(
+(kernel active_lanes
+  (workgroup 32 1 1)
+  (spec (T Type))
+  (params (input (Buf T)) (output (MutBuf T)))
+  (when (!= lid.x 0u64)
+    (store output lid.x ({} (load input lid.x)))))
+)samurai";
+    struct Intrinsic {
+        const char* name;
+        const char* ptx;
+        const char* msl;
+        U16 signedOp;
+        U16 unsignedOp;
+        U16 floatOp;
+        U32 operation;
+    };
+    constexpr Intrinsic kIntrinsics[] = {
+        {"subgroup-add", "add", "simd_sum",
+         spv::OpGroupNonUniformIAdd, spv::OpGroupNonUniformIAdd, spv::OpGroupNonUniformFAdd, spv::GroupOpReduce},
+        {"subgroup-min", "min", "simd_min",
+         spv::OpGroupNonUniformSMin, spv::OpGroupNonUniformUMin, spv::OpGroupNonUniformFMin, spv::GroupOpReduce},
+        {"subgroup-max", "max", "simd_max",
+         spv::OpGroupNonUniformSMax, spv::OpGroupNonUniformUMax, spv::OpGroupNonUniformFMax, spv::GroupOpReduce},
+        {"subgroup-inclusive-add", "add", "simd_prefix_inclusive_sum",
+         spv::OpGroupNonUniformIAdd, spv::OpGroupNonUniformIAdd, spv::OpGroupNonUniformFAdd, spv::GroupOpInclusiveScan},
+        {"subgroup-exclusive-add", "add", "simd_prefix_exclusive_sum",
+         spv::OpGroupNonUniformIAdd, spv::OpGroupNonUniformIAdd, spv::OpGroupNonUniformFAdd, spv::GroupOpExclusiveScan},
+    };
+    constexpr U64 kGroupOperationIndex = 4;
+    for (const auto& intrinsic : kIntrinsics) {
+        const auto source = jst::fmt::format(kActiveLanesKernel, intrinsic.name);
+        const bool reduce = intrinsic.operation == spv::GroupOpReduce;
+        for (const auto type : kSubgroupTypes) {
+            const Samurai::SpecMap specs = {{"T", type}};
+            const bool isFloat = type == DataType::F32 || type == DataType::F64;
+            const bool isSigned = type == DataType::I32 || type == DataType::I64;
+            for (const bool optimize : {false, true}) {
+                CAPTURE(intrinsic.name, type, optimize);
+                Samurai::Options options;
+                options.optimize = optimize;
+                options.useCache = false;
+                Samurai::Artifact artifact;
+
+                options.target = Samurai::Target::PTX;
+                for (const auto* arch : {"sm_75", "sm_80"}) {
+                    options.arch = arch;
+                    CAPTURE(options.arch);
+                    REQUIRE(Samurai::Compile(source, specs, options, artifact) == Result::SUCCESS);
+                    REQUIRE(artifact.usesSubgroupOps);
+                    const auto& ptx = artifact.ptx;
+                    CHECK(ptx.find("vote.sync.ballot.b32 %wm1") != std::string::npos);
+                    if (reduce && options.arch == "sm_80" && (type == DataType::I32 || type == DataType::U32)) {
+                        const auto opcode = jst::fmt::format("redux.sync.{}.{}", intrinsic.ptx, isSigned ? "s32" : "u32");
+                        CHECK(ptx.find(opcode) != std::string::npos);
+                        CHECK(ptx.find(", %wm1;") != std::string::npos);
+                        CHECK(ptx.find("shfl.sync.") == std::string::npos);
+                    } else {
+                        CHECK(ptx.find("redux.sync.") == std::string::npos);
+                        CHECK(ptx.find(reduce ? "shfl.sync.bfly." : "shfl.sync.up.") != std::string::npos);
+                        CHECK(ptx.find("shfl.sync.idx.") != std::string::npos);
+                    }
+                }
+
+                options.target = Samurai::Target::SPIRV;
+                REQUIRE(Samurai::Compile(source, specs, options, artifact) == Result::SUCCESS);
+                REQUIRE(HasSpirvCapability(artifact.spirv, spv::CapGroupNonUniformArithmetic));
+                const U16 op = isFloat ? intrinsic.floatOp : isSigned ? intrinsic.signedOp : intrinsic.unsignedOp;
+                const U64 offset = FindSpirvOpcodeOffset(artifact.spirv, op);
+                REQUIRE(offset + kGroupOperationIndex < artifact.spirv.size());
+                CHECK(artifact.spirv[offset + kGroupOperationIndex] == intrinsic.operation);
+
+                options.target = Samurai::Target::MSL;
+                REQUIRE(Samurai::Compile(source, specs, options, artifact) == Result::SUCCESS);
+                const auto& msl = artifact.msl;
+                const bool usesHelper = type == DataType::F32 || DataTypeSize(type) == sizeof(U64);
+                const auto call = usesHelper ? jst::fmt::format("= samurai_{}_", intrinsic.msl) :
+                                               jst::fmt::format("= {}(", intrinsic.msl);
+                CHECK(msl.find(call) != std::string::npos);
+                if (type == DataType::F32) {
+                    const auto mask = msl.find("simd_ballot(true)");
+                    const auto full = msl.find("if (mask == 0xffffffffu)", mask);
+                    const auto native = msl.find(jst::fmt::format("return {}(v);", intrinsic.msl), full);
+                    const auto shuffle = msl.find("simd_shuffle(v,", native);
+                    REQUIRE(mask != std::string::npos);
+                    REQUIRE(full != std::string::npos);
+                    REQUIRE(native < msl.find('}', full));
+                    REQUIRE(shuffle != std::string::npos);
+                    CHECK(msl.find("ctz(mask)", native) != std::string::npos);
+                    CHECK(msl.find("mask &= mask - 1u;", shuffle) != std::string::npos);
+                    if (!reduce) {
+                        CHECK(msl.find("_lane [[thread_index_in_simdgroup]]") != std::string::npos);
+                        CHECK(msl.find(", _lane)") != std::string::npos);
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("Samurai keeps F32 subgroup operations inside their active branches on Metal",
+          "[core][samurai][compiler][subgroup]") {
+    for (const bool optimize : {false, true}) {
+        CAPTURE(optimize);
+        Samurai::Options options;
+        options.target = Samurai::Target::MSL;
+        options.optimize = optimize;
+        options.useCache = false;
+        Samurai::Artifact artifact;
+        REQUIRE(Samurai::Compile(kSubgroupArithmeticKernel, {{"T", DataType::F32}}, options, artifact) == Result::SUCCESS);
+        const auto& msl = artifact.msl;
+        const auto entry = msl.find("kernel void _samurai_entry");
+        const auto branch = msl.find("if (v", entry);
+        const auto end = msl.find('}', branch);
+        REQUIRE(entry != std::string::npos);
+        REQUIRE(branch != std::string::npos);
+        REQUIRE(end != std::string::npos);
+        for (const auto* operation : {"min", "max", "sum", "prefix_inclusive_sum", "prefix_exclusive_sum"}) {
+            CAPTURE(operation);
+            const auto call = jst::fmt::format("= samurai_simd_{}_f32(", operation);
+            CHECK(msl.find(call, entry) < branch);
+            CHECK(msl.find(call, branch) < end);
         }
     }
 }

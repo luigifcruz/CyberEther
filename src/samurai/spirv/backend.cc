@@ -1086,10 +1086,27 @@ class Emitter {
                 res = emitOp(spv::OpCompositeExtract, getType(IRType::U32), {v4, 0});
                 break;
             }
-            case OpCode::SubgroupAdd: {
-                const U16 op = IsIRFloat(in.type) ? spv::OpGroupNonUniformFAdd : spv::OpGroupNonUniformIAdd;
-                res = emitOp(op, getType(in.type),
-                             {getConstU32(spv::ScopeSubgroup), spv::GroupOpReduce, val(in.args[0])});
+            case OpCode::SubgroupAdd:
+            case OpCode::SubgroupMin:
+            case OpCode::SubgroupMax:
+            case OpCode::SubgroupInclusiveAdd:
+            case OpCode::SubgroupExclusiveAdd: {
+                U16 op = IsIRFloat(in.type) ? spv::OpGroupNonUniformFAdd : spv::OpGroupNonUniformIAdd;
+                U32 operation = spv::GroupOpReduce;
+                if (in.op == OpCode::SubgroupMin) {
+                    op = IsIRFloat(in.type) ? spv::OpGroupNonUniformFMin :
+                         IsIRSigned(in.type) ? spv::OpGroupNonUniformSMin : spv::OpGroupNonUniformUMin;
+                } else if (in.op == OpCode::SubgroupMax) {
+                    op = IsIRFloat(in.type) ? spv::OpGroupNonUniformFMax :
+                         IsIRSigned(in.type) ? spv::OpGroupNonUniformSMax : spv::OpGroupNonUniformUMax;
+                } else if (in.op == OpCode::SubgroupInclusiveAdd) {
+                    operation = spv::GroupOpInclusiveScan;
+                } else if (in.op == OpCode::SubgroupExclusiveAdd) {
+                    operation = spv::GroupOpExclusiveScan;
+                }
+                res = emitOp(op,
+                             getType(in.type),
+                             {getConstU32(spv::ScopeSubgroup), operation, val(in.args[0])});
                 break;
             }
             case OpCode::VecMake: {
