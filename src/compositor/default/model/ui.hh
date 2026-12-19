@@ -36,6 +36,7 @@ enum class IntelligencePage : I32 {
     Overview = 0,
     Provider,
     AddModel,
+    Connector,
 };
 
 enum class WelcomeSection : I32 {

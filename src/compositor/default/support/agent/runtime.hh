@@ -1,6 +1,7 @@
 #ifndef JETSTREAM_COMPOSITOR_IMPL_DEFAULT_SUPPORT_AGENT_RUNTIME_HH
 #define JETSTREAM_COMPOSITOR_IMPL_DEFAULT_SUPPORT_AGENT_RUNTIME_HH
 
+#include "connectors.hh"
 #include "executor.hh"
 #include "mcp.hh"
 #include "../../model/state.hh"
@@ -26,7 +27,8 @@ class AgentRuntime {
         Agent::Session::AudioFactory audio;
     };
 
-    AgentRuntime(DefaultCompositorState& state, const DefaultCompositorCallbacks& callbacks, Voice voice = {});
+    AgentRuntime(DefaultCompositorState& state, const DefaultCompositorCallbacks& callbacks, Voice voice = {},
+                 AgentConnectors::Vault vault = AgentConnectors::Vault::Keychain());
     ~AgentRuntime();
 
     AgentRuntime(const AgentRuntime&) = delete;
@@ -41,6 +43,7 @@ class AgentRuntime {
     void setMuted(bool value);
     Agent::Session& session();
     AgentExecutor& executor();
+    AgentConnectors& connectors();
 
     static Agent::Session::Config Chat(const DefaultCompositorState::AgentState& agent,
                                        Agent::Session::ToolExecutor executeTool);
@@ -49,7 +52,8 @@ class AgentRuntime {
                                        Agent::Session::ToolExecutor executeTool);
     static std::vector<Agent::Tools::Definition> Definitions(bool captureSupported);
     static std::vector<Agent::Provider::Function> Functions(bool captureSupported);
-    static std::string SystemPrompt();
+    static std::vector<Agent::Provider::Function> Functions(const DefaultCompositorState::AgentState& agent);
+    static std::string SystemPrompt(const DefaultCompositorState::AgentState& agent);
     static std::string McpPrompt();
     static std::string VoicePrompt();
 
@@ -61,12 +65,14 @@ class AgentRuntime {
     std::shared_ptr<Mute> mute;
     Agent::Session conversation;
     AgentExecutor tools;
+    AgentConnectors external;
     Agent::Session::Cursor cursor;
     AgentMcp mcp;
     std::optional<std::pair<std::string, U64>> served;
 
     void publish();
     void serve();
+    void link();
 
     static Agent::Session::AudioFactory MuteAudio(Agent::Session::AudioFactory factory, std::shared_ptr<Mute> mute);
 };

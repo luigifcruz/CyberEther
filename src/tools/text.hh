@@ -86,6 +86,13 @@ inline std::string TrimBlank(const std::string& text) {
     return text.substr(begin, end - begin + 1);
 }
 
+inline std::string Sentence(std::string text) {
+    if (!text.empty() && std::string_view(".!?").find(text.back()) == std::string_view::npos) {
+        text += '.';
+    }
+    return text;
+}
+
 inline void AppendParagraph(std::string& text, const std::string& paragraph) {
     if (paragraph.empty()) {
         return;
