@@ -17,6 +17,8 @@ struct FftImpl : public Block::Impl, public DynamicConfig<Blocks::Fft> {
 Result FftImpl::configure() {
     fftConfig->forward = forward;
     fftConfig->complexOutput = complexOutput;
+    fftConfig->realOutput = realOutput;
+    fftConfig->oddOutput = oddOutput;
 
     return Result::SUCCESS;
 }
@@ -51,6 +53,24 @@ Result FftImpl::define() {
                                         "Complex Output",
                                         "Output N/2 + 1 complex frequency bins.",
                                         {{"type", "bool"}}));
+    }
+
+    if (!config.forward &&
+        input != inputs().end() &&
+        input->second.resolved() &&
+        (input->second.tensor.dtype() == DataType::CF32 ||
+         input->second.tensor.dtype() == DataType::CF64)) {
+        JST_CHECK(defineInterfaceConfig("realOutput",
+                                        "Real Output",
+                                        "Output real samples from an N/2 + 1 complex half spectrum.",
+                                        {{"type", "bool"}}));
+
+        if (config.realOutput) {
+            JST_CHECK(defineInterfaceConfig("oddOutput",
+                                            "Odd Output",
+                                            "Output an odd number of real samples instead of an even number.",
+                                            {{"type", "bool"}}));
+        }
     }
 
     return Result::SUCCESS;

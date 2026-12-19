@@ -464,7 +464,7 @@ bool CanForward(const Fusion::Dispatch& from, const Fusion::Dispatch& to) {
 }  // namespace
 
 std::shared_ptr<const Kernel> PrepareFusion(const KernelIR& ir, const Samurai::Options& options) {
-    if (ir.body.empty() || ir.usesPtrMemory || ir.usesBallot || ir.usesShfl ||
+    if (ir.body.empty() || ir.usesPtrMemory || ir.usesBallot || ir.usesShfl || ir.usesSubgroupArith ||
         !ir.wgX || ir.wgY != 1 || ir.wgZ != 1 || ir.nextValueId > kMaxFusionValues ||
         ir.pushConstantBytes > kMaxFusionScalars || ir.bufParams.size() > Fusion::MaxBuffers) {
         return {};

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "jetstream/logger.hh"
@@ -32,7 +33,9 @@ class Emitter {
         constU64.clear();
         constF32.clear();
         valId.clear();
-        u64AddArgs.clear();
+        u32IndexVal.clear();
+        u32IndexShiftAmounts.clear();
+        u32IndexNeeded.clear();
         bufVarIds.clear();
         sharedVarIds.clear();
         localVarIds.clear();
@@ -72,10 +75,17 @@ class Emitter {
             pushOp(caps, spv::OpCapability, {spv::CapPhysicalStorageBufferAddresses});
             pushOpStr(exts, spv::OpExtension, "SPV_KHR_physical_storage_buffer");
         }
-        if (ir.usesShfl || ir.usesBallot) {
+        if (ir.usesShfl || ir.usesBallot || ir.usesSubgroupArith) {
             pushOp(caps, spv::OpCapability, {spv::CapGroupNonUniform});
-            if (ir.usesBallot) pushOp(caps, spv::OpCapability, {spv::CapGroupNonUniformBallot});
-            if (ir.usesShfl)   pushOp(caps, spv::OpCapability, {spv::CapGroupNonUniformShuffle});
+            if (ir.usesBallot) {
+                pushOp(caps, spv::OpCapability, {spv::CapGroupNonUniformBallot});
+            }
+            if (ir.usesShfl) {
+                pushOp(caps, spv::OpCapability, {spv::CapGroupNonUniformShuffle});
+            }
+            if (ir.usesSubgroupArith) {
+                pushOp(caps, spv::OpCapability, {spv::CapGroupNonUniformArithmetic});
+            }
         }
 
         glslExt = allocId();
@@ -108,16 +118,26 @@ class Emitter {
             pushOp(types, spv::OpTypeRuntimeArray, {rArr, elemT});
             pushOp(decs, spv::OpDecorate, {rArr, spv::DecArrayStride, IRTypeSize(bp.elemType)});
 
+            constexpr U32 kMinNonWritableElemBytes = 4;
+            const bool decorateNonWritable = !bp.isMut && IRTypeSize(bp.elemType) >= kMinNonWritableElemBytes;
             const U32 st = allocId();
             pushOp(types, spv::OpTypeStruct, {st, rArr});
             pushOp(decs, spv::OpDecorate, {st, spv::DecBlock});
             pushOp(decs, spv::OpMemberDecorate, {st, 0, spv::DecOffset, 0});
+            if (decorateNonWritable) {
+                // Keep 8/16-bit storage buffers undecorated: NVIDIA Vulkan 580.95.05 miscompiles
+                // NonWritable loads on sub-32-bit buffers (reproduced in dsp/ldpc_decoder).
+                pushOp(decs, spv::OpMemberDecorate, {st, 0, spv::DecNonWritable});
+            }
 
             const U32 ptrSt = getPtrType(spv::SCStorageBuffer, st);
             const U32 var = allocId();
             pushOp(globals, spv::OpVariable, {ptrSt, var, spv::SCStorageBuffer});
             pushOp(decs, spv::OpDecorate, {var, spv::DecDescriptorSet, 0});
             pushOp(decs, spv::OpDecorate, {var, spv::DecBinding, bp.binding});
+            if (decorateNonWritable) {
+                pushOp(decs, spv::OpDecorate, {var, spv::DecNonWritable});
+            }
             bufVarIds.push_back(var);
             interfaceIds.push_back(var);
         }
@@ -161,6 +181,8 @@ class Emitter {
             pushOp(fnBody, spv::OpVariable, {ptrT, var, spv::SCFunction});
             localVarIds.push_back(var);
         }
+
+        collectU32IndexNeeds(ir);
 
         JST_CHECK(emitBlock(ir.body));
         pushOp(fnBody, spv::OpReturn, {});
@@ -221,33 +243,81 @@ class Emitter {
     std::unordered_map<U64, U32> constU64;
     std::unordered_map<U32, U32> constF32;
     std::unordered_map<ValueId, U32> valId;
-    std::unordered_map<ValueId, std::pair<ValueId, ValueId>> u64AddArgs;
+    std::unordered_map<ValueId, U32> u32IndexVal;
+    std::unordered_map<ValueId, U32> u32IndexShiftAmounts;
+    std::unordered_set<ValueId> u32IndexNeeded;
     std::unordered_map<U32, U32> builtinVars;
     std::vector<U32> bufVarIds, sharedVarIds, localVarIds, interfaceIds;
 
     U32 allocId() { return nextId++; }
 
-    U32 emitIndexU32(const ValueId v) {
-        std::unordered_map<ValueId, U32> memo;
-        return emitIndexU32Impl(v, memo);
+    static constexpr U64 kU32BitWidth = 32;
+
+    void collectU32IndexNeeds(const KernelIR& ir) {
+        std::unordered_map<ValueId, const Inst*> defs;
+        std::vector<ValueId> roots;
+        auto scan = [&](const auto& self, const Block& blk) -> void {
+            for (const auto& s : blk) {
+                if (s.kind == Stmt::Kind::Inst) {
+                    const auto& in = s.inst;
+                    if (in.id != kInvalidValue) {
+                        defs[in.id] = &in;
+                    }
+                    if (in.op == OpCode::BufLoad || in.op == OpCode::BufLoadStreaming ||
+                        in.op == OpCode::BufStore || in.op == OpCode::BufAtomicAdd ||
+                        in.op == OpCode::SharedLoad || in.op == OpCode::SharedStore) {
+                        if (!in.args.empty() && ir.typeOf(in.args[0]) == IRType::U64) {
+                            roots.push_back(in.args[0]);
+                        }
+                    }
+                } else if (s.kind == Stmt::Kind::If) {
+                    self(self, s.thenBlock);
+                    self(self, s.elseBlock);
+                } else if (s.kind == Stmt::Kind::While) {
+                    self(self, s.condBlock);
+                    self(self, s.bodyBlock);
+                }
+            }
+        };
+        scan(scan, ir.body);
+
+        while (!roots.empty()) {
+            const ValueId v = roots.back();
+            roots.pop_back();
+            if (!u32IndexNeeded.insert(v).second) {
+                continue;
+            }
+            const auto it = defs.find(v);
+            if (it == defs.end()) {
+                continue;
+            }
+            const Inst& in = *it->second;
+            if (in.op == OpCode::Add || in.op == OpCode::Sub || in.op == OpCode::Mul) {
+                if (ir.typeOf(in.args[0]) == IRType::U64) {
+                    roots.push_back(in.args[0]);
+                }
+                if (ir.typeOf(in.args[1]) == IRType::U64) {
+                    roots.push_back(in.args[1]);
+                }
+            } else if (in.op == OpCode::Shl) {
+                const auto cit = defs.find(in.args[1]);
+                if (cit != defs.end() && cit->second->op == OpCode::ConstInt &&
+                    cit->second->immU64 < kU32BitWidth && ir.typeOf(in.args[0]) == IRType::U64) {
+                    u32IndexShiftAmounts[v] = static_cast<U32>(cit->second->immU64);
+                    roots.push_back(in.args[0]);
+                }
+            }
+        }
     }
 
-    U32 emitIndexU32Impl(const ValueId v, std::unordered_map<ValueId, U32>& memo) {
-        if (const auto mit = memo.find(v); mit != memo.end()) {
-            return mit->second;
-        }
-        U32 out = 0;
+    U32 emitIndexU32(const ValueId v) {
         if (kernelIr->typeOf(v) == IRType::U32) {
-            out = val(v);
-        } else if (const auto it = u64AddArgs.find(v); it != u64AddArgs.end()) {
-            const U32 a32 = emitIndexU32Impl(it->second.first, memo);
-            const U32 b32 = emitIndexU32Impl(it->second.second, memo);
-            out = emitOp(spv::OpIAdd, getType(IRType::U32), {a32, b32});
-        } else {
-            out = emitOp(spv::OpUConvert, getType(IRType::U32), {val(v)});
+            return val(v);
         }
-        memo[v] = out;
-        return out;
+        if (const auto it = u32IndexVal.find(v); it != u32IndexVal.end()) {
+            return it->second;
+        }
+        return emitOp(spv::OpUConvert, getType(IRType::U32), {val(v)});
     }
 
     static void append(std::vector<U32>& dst, const std::vector<U32>& src) {
@@ -432,7 +502,12 @@ class Emitter {
             case OpCode::ConstInt: {
                 if (in.type == IRType::U32) res = getConstU32(static_cast<U32>(in.immU64));
                 else if (in.type == IRType::I32) res = getConstI32(static_cast<I32>(in.immU64));
-                else if (in.type == IRType::U64) res = getConstU64(in.immU64);
+                else if (in.type == IRType::U64) {
+                    res = getConstU64(in.immU64);
+                    if (in.id != kInvalidValue) {
+                        u32IndexVal[in.id] = getConstU32(static_cast<U32>(in.immU64));
+                    }
+                }
                 else if (in.type == IRType::I64) {
                     res = allocId();
                     pushOp(types, spv::OpConstant, {getType(IRType::I64), res,
@@ -482,6 +557,9 @@ class Emitter {
                 const U32 vec = emitOp(spv::OpLoad, tUvec3, {builtinVars.at(bi)});
                 const U32 u32v = emitOp(spv::OpCompositeExtract, getType(IRType::U32), {vec, lane});
                 res = emitOp(spv::OpUConvert, getType(IRType::U64), {u32v});
+                if (in.id != kInvalidValue) {
+                    u32IndexVal[in.id] = u32v;
+                }
                 break;
             }
             case OpCode::ScalarParam: {
@@ -493,17 +571,26 @@ class Emitter {
             case OpCode::Add:
                 res = emitOp(IsIRFloat(in.type) ? spv::OpFAdd : spv::OpIAdd,
                              getType(in.type), {val(in.args[0]), val(in.args[1])});
-                if (in.type == IRType::U64 && in.id != kInvalidValue) {
-                    u64AddArgs[in.id] = {in.args[0], in.args[1]};
+                if (in.type == IRType::U64 && in.id != kInvalidValue && u32IndexNeeded.contains(in.id)) {
+                    u32IndexVal[in.id] = emitOp(spv::OpIAdd, getType(IRType::U32),
+                                                {emitIndexU32(in.args[0]), emitIndexU32(in.args[1])});
                 }
                 break;
             case OpCode::Sub:
                 res = emitOp(IsIRFloat(in.type) ? spv::OpFSub : spv::OpISub,
                              getType(in.type), {val(in.args[0]), val(in.args[1])});
+                if (in.type == IRType::U64 && in.id != kInvalidValue && u32IndexNeeded.contains(in.id)) {
+                    u32IndexVal[in.id] = emitOp(spv::OpISub, getType(IRType::U32),
+                                                {emitIndexU32(in.args[0]), emitIndexU32(in.args[1])});
+                }
                 break;
             case OpCode::Mul:
                 res = emitOp(IsIRFloat(in.type) ? spv::OpFMul : spv::OpIMul,
                              getType(in.type), {val(in.args[0]), val(in.args[1])});
+                if (in.type == IRType::U64 && in.id != kInvalidValue && u32IndexNeeded.contains(in.id)) {
+                    u32IndexVal[in.id] = emitOp(spv::OpIMul, getType(IRType::U32),
+                                                {emitIndexU32(in.args[0]), emitIndexU32(in.args[1])});
+                }
                 break;
             case OpCode::Div: {
                 const U16 op = IsIRFloat(in.type) ? spv::OpFDiv :
@@ -530,6 +617,12 @@ class Emitter {
                 break;
             case OpCode::Shl:
                 res = emitOp(spv::OpShiftLeftLogical, getType(in.type), {val(in.args[0]), val(in.args[1])});
+                if (in.type == IRType::U64 && in.id != kInvalidValue) {
+                    if (const auto sit = u32IndexShiftAmounts.find(in.id); sit != u32IndexShiftAmounts.end()) {
+                        u32IndexVal[in.id] = emitOp(spv::OpShiftLeftLogical, getType(IRType::U32),
+                                                    {emitIndexU32(in.args[0]), getConstU32(sit->second)});
+                    }
+                }
                 break;
             case OpCode::Shr:
                 res = emitOp(IsIRSigned(in.type) ? spv::OpShiftRightArithmetic : spv::OpShiftRightLogical,
@@ -595,7 +688,12 @@ class Emitter {
                 else if (IsIRFloat(src) && IsIRUnsigned(dst)) res = emitOp(spv::OpConvertFToU, dt, {v});
                 else if (IRTypeSize(src) == IRTypeSize(dst)) res = emitOp(spv::OpBitcast, dt, {v});
                 else if (IsIRSigned(src) && IsIRSigned(dst)) res = emitOp(spv::OpSConvert, dt, {v});
-                else if (IsIRUnsigned(src) && IsIRUnsigned(dst)) res = emitOp(spv::OpUConvert, dt, {v});
+                else if (IsIRUnsigned(src) && IsIRUnsigned(dst)) {
+                    res = emitOp(spv::OpUConvert, dt, {v});
+                    if (dst == IRType::U64 && src == IRType::U32 && in.id != kInvalidValue) {
+                        u32IndexVal[in.id] = v;
+                    }
+                }
                 else if (IsIRSigned(src) && IsIRUnsigned(dst)) {
                     const IRType sameSigned = (dst == IRType::U8) ? IRType::I8 :
                                               (dst == IRType::U16) ? IRType::I16 :
@@ -680,10 +778,20 @@ class Emitter {
                 res = emitOp(spv::OpGroupNonUniformShuffle, getType(in.type),
                              {getConstU32(spv::ScopeSubgroup), val(in.args[0]), val(in.args[1])});
                 break;
+            case OpCode::ShflXor:
+                res = emitOp(spv::OpGroupNonUniformShuffleXor, getType(in.type),
+                             {getConstU32(spv::ScopeSubgroup), val(in.args[0]), val(in.args[1])});
+                break;
             case OpCode::Ballot: {
                 const U32 v4 = emitOp(spv::OpGroupNonUniformBallot, getType(IRType::U32x4),
                                       {getConstU32(spv::ScopeSubgroup), val(in.args[0])});
                 res = emitOp(spv::OpCompositeExtract, getType(IRType::U32), {v4, 0});
+                break;
+            }
+            case OpCode::SubgroupAdd: {
+                const U16 op = IsIRFloat(in.type) ? spv::OpGroupNonUniformFAdd : spv::OpGroupNonUniformIAdd;
+                res = emitOp(op, getType(in.type),
+                             {getConstU32(spv::ScopeSubgroup), spv::GroupOpReduce, val(in.args[0])});
                 break;
             }
             case OpCode::VecMake: {

@@ -50,6 +50,10 @@ inline bool IsIRUnsigned(const IRType t) {
     return t == IRType::U8 || t == IRType::U16 || t == IRType::U32 || t == IRType::U64;
 }
 inline bool IsIRInt(const IRType t) { return IsIRSigned(t) || IsIRUnsigned(t); }
+inline bool IsIRVector(const IRType t) {
+    return t == IRType::U32x2 || t == IRType::U32x4 ||
+           t == IRType::F32x2 || t == IRType::F32x4;
+}
 
 inline std::string IRTypeName(const IRType t) {
     switch (t) {
@@ -113,7 +117,9 @@ enum class OpCode : U8 {
     Prmt,
     Dp4a,
     Shfl,
+    ShflXor,
     Ballot,
+    SubgroupAdd,
 
     // Vector construct / extract
     VecMake,
@@ -221,6 +227,7 @@ struct KernelIR {
     bool usesDp4a = false;
     bool usesShfl = false;
     bool usesBallot = false;
+    bool usesSubgroupArith = false;
 
     std::vector<SharedVar> sharedVars;
     std::vector<LocalVar> localVars;
@@ -250,8 +257,13 @@ struct KernelIR {
         }
         if (inst.op == OpCode::PtrLoad || inst.op == OpCode::PtrStore) usesPtrMemory = true;
         if (inst.op == OpCode::Dp4a) usesDp4a = true;
-        if (inst.op == OpCode::Shfl) usesShfl = true;
+        if (inst.op == OpCode::Shfl || inst.op == OpCode::ShflXor) {
+            usesShfl = true;
+        }
         if (inst.op == OpCode::Ballot) usesBallot = true;
+        if (inst.op == OpCode::SubgroupAdd) {
+            usesSubgroupArith = true;
+        }
         const ValueId id = inst.id;
         Stmt s;
         s.kind = Stmt::Kind::Inst;

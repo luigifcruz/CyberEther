@@ -8,9 +8,11 @@ namespace Jetstream::Modules {
 struct Fft : public Module::Config {
     bool forward = true;
     bool complexOutput = false;
+    bool realOutput = false;
+    bool oddOutput = false;
 
     JST_MODULE_TYPE(fft);
-    JST_MODULE_PARAMS(forward, complexOutput);
+    JST_MODULE_PARAMS(forward, complexOutput, realOutput, oddOutput);
 };
 
 }  // namespace Jetstream::Modules

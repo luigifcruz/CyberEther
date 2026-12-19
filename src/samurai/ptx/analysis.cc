@@ -2,6 +2,13 @@
 
 namespace Jetstream::detail::samurai::Ptx {
 
+namespace {
+
+constexpr I64 kMinAddrImmBytes = -32768;
+constexpr I64 kMaxAddrImmBytes = 32767;
+
+}  // namespace
+
 Analysis::Analysis(const KernelIR& ir) {
     collectBlock(ir.body);
 }
@@ -40,10 +47,14 @@ std::string Analysis::immOrReg(const Context& ctx, const ValueId id) const {
 }
 
 std::pair<ValueId, I64> Analysis::splitAddrOffset(const ValueId idx, const U32 elemSize) const {
+    if (elemSize == 0) {
+        return {idx, 0};
+    }
     if (const auto it = addImms.find(idx); it != addImms.end()) {
-        const I64 bytes = it->second.second * static_cast<I64>(elemSize);
-        if (bytes >= -32768 && bytes <= 32767) {
-            return {it->second.first, bytes};
+        const I64 elemOffset = it->second.second;
+        const I64 stride = static_cast<I64>(elemSize);
+        if (elemOffset >= kMinAddrImmBytes / stride && elemOffset <= kMaxAddrImmBytes / stride) {
+            return {it->second.first, elemOffset * stride};
         }
     }
     return {idx, 0};

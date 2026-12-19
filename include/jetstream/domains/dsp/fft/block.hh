@@ -8,10 +8,12 @@ namespace Jetstream::Blocks {
 struct Fft : public Block::Config {
     bool forward = true;
     bool complexOutput = false;
+    bool realOutput = false;
+    bool oddOutput = false;
 
     JST_BLOCK_TYPE(fft);
     JST_BLOCK_DOMAIN("DSP");
-    JST_BLOCK_PARAMS(forward, complexOutput);
+    JST_BLOCK_PARAMS(forward, complexOutput, realOutput, oddOutput);
     JST_BLOCK_DESCRIPTION(
         "FFT",
         "Performs the Fast Fourier Transform.",
@@ -35,9 +37,9 @@ struct Fft : public Block::Config {
         "| **Input** (in) | F32, CF32, F64, or CF64 | Needs a `sampleAxis`, implied for"
         " one-dimensional input. A `batchAxis`, a `channelAxis`, and any other axis are"
         " transformed independently. |\n"
-        "| **Output** (out) | Same precision as input | Complex input stays complex. "
-        "Only forward real input with **Complex Output** changes to CF32 or CF64 "
-        "with floor(length / 2) + 1 bins along `sampleAxis`. |\n"
+        "| **Output** (out) | Same precision as input | Forward real input with **Complex"
+        " Output** produces CF32 or CF64 with floor(length / 2) + 1 bins. Inverse complex"
+        " input with **Real Output** produces F32 or F64 real samples. |\n"
         "\n"
         "## Settings\n"
         "\n"
@@ -48,6 +50,12 @@ struct Fft : public Block::Config {
         "| **Complex Output** | Off | On, Off | Outputs complex bins from DC to half "
         "the rate instead of packed real values. Shown only for real input with "
         "**Direction** set to Forward. |\n"
+        "| **Real Output** | Off | On, Off | Outputs real samples from a half spectrum "
+        "of complex bins. Shown only for complex input with **Direction** set to "
+        "Inverse. |\n"
+        "| **Odd Output** | Off | On, Off | Produces an odd sample count instead of "
+        "an even count, except a single bin always gives 1 sample. Shown only when "
+        "**Real Output** is on. |\n"
         "\n"
         "## Recipes\n"
         "\n"
@@ -57,8 +65,8 @@ struct Fft : public Block::Config {
         " bins, DC first |\n"
         "| Half spectrum of a real signal | Complex Output on | 1,024 real samples | "
         "513 complex bins |\n"
-        "| Packed real transform | Defaults | 1,024 real samples | 1,024 real values in"
-        " packed order |\n"
+        "| Real samples from half spectrum | Inverse, Real Output on | 513 complex bins"
+        " | 1,024 real samples, scaled by 1,024 |\n"
         "| Back to samples | Inverse | 8,192 complex bins | 8,192 complex samples, "
         "scaled by 8,192 |\n"
         "| Batched spectra | Defaults | 8 batches x 1,024 complex samples | 8 batches x"
@@ -91,18 +99,18 @@ struct Fft : public Block::Config {
         "```python\n"
         "import numpy as np\n"
         "\n"
-        "def fft(x, forward=True, complex_output=False):\n"
+        "def fft(x, forward=True, complex_output=False, real_output=False, odd_output=False):\n"
         "    n = len(x)\n"
         "    if np.iscomplexobj(x):\n"
+        "        m = 1 if n == 1 else 2 * (n - 1) + int(odd_output)\n"
+        "        if not forward and real_output:\n"
+        "            return np.fft.irfft(x, m) * m\n"
         "        return np.fft.fft(x) if forward else np.fft.ifft(x) * n\n"
         "    if not forward:\n"
         "        q = np.append(x[1:], 0)[:n // 2 * 2]\n"
         "        return np.fft.irfft(np.append(x[0], q[0::2] + 1j * q[1::2]), n) * n\n"
-        "    spectrum = np.fft.rfft(x)\n"
-        "    if complex_output:\n"
-        "        return spectrum\n"
-        "    pairs = np.column_stack((spectrum.real, spectrum.imag))[1:].ravel()\n"
-        "    return np.append(spectrum[0].real, pairs)[:n]\n"
+        "    s = np.fft.rfft(x)\n"
+        "    return s if complex_output else np.r_[s[0].real, s[1:].view(s.real.dtype)][:n]\n"
         "```\n"
         "\n"
         "## See Also\n"

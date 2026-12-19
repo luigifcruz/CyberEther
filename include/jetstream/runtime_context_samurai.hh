@@ -93,6 +93,8 @@ struct JETSTREAM_API SamuraiRuntimeContext<DeviceType::CUDA> : public NativeCuda
 
     Extent3D<U64> maxGridSize() const;
     U64 maxStorageBufferRange() const;
+    U64 maxSharedMemoryBytes() const;
+    U64 maxWorkgroupSize() const;
     U64 copyAlignment() const;
     bool supportsInt64() const;
     bool supportsFloat16() const;
@@ -141,6 +143,8 @@ struct JETSTREAM_API SamuraiRuntimeContext<DeviceType::Vulkan> : public NativeVu
 
     Extent3D<U64> maxGridSize() const;
     U64 maxStorageBufferRange() const;
+    U64 maxSharedMemoryBytes() const;
+    U64 maxWorkgroupSize() const;
     U64 copyAlignment() const;
     bool supportsInt64() const;
     bool supportsFloat16() const;
@@ -189,6 +193,8 @@ struct JETSTREAM_API SamuraiRuntimeContext<DeviceType::Metal> : public NativeMet
 
     Extent3D<U64> maxGridSize() const;
     U64 maxStorageBufferRange() const;
+    U64 maxSharedMemoryBytes() const;
+    U64 maxWorkgroupSize() const;
     U64 copyAlignment() const;
     bool supportsInt64() const;
     bool supportsFloat16() const;
