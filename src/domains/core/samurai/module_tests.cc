@@ -25,6 +25,31 @@ using namespace Jetstream;
 namespace {
 
 constexpr U64 kElementCount = 64;
+constexpr U64 kSubgroupSize = 32;
+
+bool SupportsSubgroupArithmetic(const DeviceType device) {
+    if (device != DeviceType::Vulkan) {
+        return true;
+    }
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+    const auto& state = Backend::State<DeviceType::Vulkan>();
+    VkPhysicalDeviceSubgroupProperties subgroupProps{};
+    subgroupProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES;
+    VkPhysicalDeviceProperties2 props2{};
+    props2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+    props2.pNext = &subgroupProps;
+    vkGetPhysicalDeviceProperties2(state->getPhysicalDevice(), &props2);
+
+    constexpr VkSubgroupFeatureFlags kRequiredOps = VK_SUBGROUP_FEATURE_BASIC_BIT |
+                                                    VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
+    return state->supportsShaderInt64() &&
+           subgroupProps.subgroupSize == kSubgroupSize &&
+           (subgroupProps.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0 &&
+           (subgroupProps.supportedOperations & kRequiredOps) == kRequiredOps;
+#else
+    return false;
+#endif
+}
 
 bool IsDeviceAvailable(const DeviceType device) {
     try {
@@ -369,7 +394,8 @@ TEST_CASE("Samurai - Documentation Reference Kernels Compile and Run", "[modules
     }
 
     const auto docKernels = ExtractSamuraiDocKernels();
-    REQUIRE(docKernels.size() == 5);
+    constexpr U64 kDocKernelCount = 6;
+    REQUIRE(docKernels.size() == kDocKernelCount);
 
     for (const auto& impl : implementations) {
         DYNAMIC_SECTION("Device: " << impl.device
@@ -487,6 +513,42 @@ TEST_CASE("Samurai - Documentation Reference Kernels Compile and Run", "[modules
                 CHECK(ctx.output("output0").at<F32>(255) == Catch::Approx(0.0f));
                 CHECK(ctx.output("output0").at<F32>(256) == Catch::Approx(269.0f));
                 CHECK(ctx.output("output0").at<F32>(269) == Catch::Approx(256.0f));
+            }
+
+            if (!SupportsSubgroupArithmetic(impl.device)) {
+                SKIP("The subgroup example requires shaderInt64 and arithmetic on 32-lane compute subgroups.");
+            }
+
+            {
+                constexpr U64 kCount = kSubgroupSize + kSubgroupSize / 2;
+                TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
+                Modules::Samurai config;
+                config.outputCount = 2;
+                config.outputTensorSpecs = {{.shape = "[48]", .dtype = "U32"},
+                                            {.shape = "[48]", .dtype = "U32"}};
+                config.code = docKernels[5];
+                ctx.setConfig(config);
+
+                Tensor input = ctx.createTensor<U32>({kCount});
+                for (U64 i = 0; i < kCount; ++i) {
+                    input.at<U32>(i) = static_cast<U32>(i + 1);
+                }
+                ctx.setInput("input0", input);
+
+                REQUIRE(ctx.run() == Result::SUCCESS);
+                const Tensor& offsets = ctx.output("output0");
+                const Tensor& totals = ctx.output("output1");
+                REQUIRE(offsets.shape() == Shape{kCount});
+                REQUIRE(totals.shape() == Shape{kCount});
+                U32 total = 0;
+                for (U64 i = 0; i < kCount; ++i) {
+                    if (i % kSubgroupSize == 0) {
+                        total = 0;
+                    }
+                    CHECK(offsets.at<U32>(i) == total);
+                    total += input.at<U32>(i);
+                    CHECK(totals.at<U32>(i) == total);
+                }
             }
         }
     }

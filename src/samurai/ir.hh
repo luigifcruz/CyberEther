@@ -120,6 +120,10 @@ enum class OpCode : U8 {
     ShflXor,
     Ballot,
     SubgroupAdd,
+    SubgroupMin,
+    SubgroupMax,
+    SubgroupInclusiveAdd,
+    SubgroupExclusiveAdd,
 
     // Vector construct / extract
     VecMake,
@@ -144,6 +148,15 @@ enum class OpCode : U8 {
     LocalLoad,
     LocalStore,
 };
+
+inline bool IsSubgroupScan(const OpCode op) {
+    return op == OpCode::SubgroupInclusiveAdd || op == OpCode::SubgroupExclusiveAdd;
+}
+
+inline bool IsSubgroupArithmetic(const OpCode op) {
+    return op == OpCode::SubgroupAdd || op == OpCode::SubgroupMin ||
+           op == OpCode::SubgroupMax || IsSubgroupScan(op);
+}
 
 struct Inst {
     ValueId id = kInvalidValue;
@@ -261,7 +274,7 @@ struct KernelIR {
             usesShfl = true;
         }
         if (inst.op == OpCode::Ballot) usesBallot = true;
-        if (inst.op == OpCode::SubgroupAdd) {
+        if (IsSubgroupArithmetic(inst.op)) {
             usesSubgroupArith = true;
         }
         const ValueId id = inst.id;

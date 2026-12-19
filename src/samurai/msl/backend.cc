@@ -3,8 +3,10 @@
 #include <bit>
 #include <cstdint>
 #include <locale>
+#include <set>
 #include <sstream>
 #include <string>
+#include <utility>
 
 #include "jetstream/logger.hh"
 #include "jetstream/macros.hh"
@@ -474,54 +476,6 @@ inline int64_t samurai_f64_to_i64(uint64_t a) {
 }
 )msl";
 
-constexpr const char* kSimdSumI64Helpers = R"msl(
-inline uint64_t samurai_simd_sum_u64(uint64_t v) {
-    uint32_t mask = static_cast<uint32_t>(static_cast<simd_vote::vote_t>(simd_ballot(true)));
-    if (mask == 0xffffffffu) {
-        for (uint16_t delta = 16u; delta > 0u; delta >>= 1) {
-            v += as_type<uint64_t>(simd_shuffle_xor(as_type<uint2>(v), delta));
-        }
-        return v;
-    }
-    uint32_t rem = mask;
-    uint16_t lane = static_cast<uint16_t>(ctz(rem));
-    uint64_t acc = as_type<uint64_t>(simd_shuffle(as_type<uint2>(v), lane));
-    rem &= (rem - 1u);
-    while (rem != 0u) {
-        lane = static_cast<uint16_t>(ctz(rem));
-        acc += as_type<uint64_t>(simd_shuffle(as_type<uint2>(v), lane));
-        rem &= (rem - 1u);
-    }
-    return acc;
-}
-
-inline int64_t samurai_simd_sum_i64(int64_t v) {
-    return as_type<int64_t>(samurai_simd_sum_u64(as_type<uint64_t>(v)));
-}
-)msl";
-
-constexpr const char* kSimdSumF64Helpers = R"msl(
-inline uint64_t samurai_simd_sum_f64(uint64_t v) {
-    uint32_t mask = static_cast<uint32_t>(static_cast<simd_vote::vote_t>(simd_ballot(true)));
-    if (mask == 0xffffffffu) {
-        for (uint16_t delta = 16u; delta > 0u; delta >>= 1) {
-            v = samurai_f64_add(v, as_type<uint64_t>(simd_shuffle_xor(as_type<uint2>(v), delta)));
-        }
-        return v;
-    }
-    uint32_t rem = mask;
-    uint16_t lane = static_cast<uint16_t>(ctz(rem));
-    uint64_t acc = as_type<uint64_t>(simd_shuffle(as_type<uint2>(v), lane));
-    rem &= (rem - 1u);
-    while (rem != 0u) {
-        lane = static_cast<uint16_t>(ctz(rem));
-        acc = samurai_f64_add(acc, as_type<uint64_t>(simd_shuffle(as_type<uint2>(v), lane)));
-        rem &= (rem - 1u);
-    }
-    return acc;
-}
-)msl";
-
 std::string MslType(const IRType t) {
     switch (t) {
         case IRType::Void:  return "void";
@@ -574,6 +528,96 @@ std::string FormatWrappingIntOp(const IRType t, const char* op, const std::strin
     return jst::fmt::format("static_cast<{}>({})", MslType(t), expr);
 }
 
+const char* SimdFunction(const OpCode op) {
+    switch (op) {
+        case OpCode::SubgroupMin:          return "simd_min";
+        case OpCode::SubgroupMax:          return "simd_max";
+        case OpCode::SubgroupInclusiveAdd: return "simd_prefix_inclusive_sum";
+        case OpCode::SubgroupExclusiveAdd: return "simd_prefix_exclusive_sum";
+        default:                           return "simd_sum";
+    }
+}
+
+std::string SimdFunction64(const OpCode op, const IRType type) {
+    return jst::fmt::format("samurai_{}_{}", SimdFunction(op), IRTypeName(type));
+}
+
+// Metal shuffles 64-bit values as two words. Keep software F64 arithmetic
+// and wrapping signed addition identical to their scalar counterparts.
+std::string SimdHelper64(const OpCode op, const IRType type) {
+    const std::string name = SimdFunction64(op, type);
+    const std::string scalar = MslType(type);
+    std::string combine;
+    if (op == OpCode::SubgroupMin || op == OpCode::SubgroupMax) {
+        const char* fn = op == OpCode::SubgroupMin ? "min" : "max";
+        if (type == IRType::F64) {
+            combine = jst::fmt::format("samurai_f64_{}(acc, peer)", fn);
+        } else {
+            combine = op == OpCode::SubgroupMin ? "acc < peer ? acc : peer" : "acc > peer ? acc : peer";
+        }
+    } else {
+        combine = type == IRType::F64 ? "samurai_f64_add(acc, peer)" : FormatWrappingIntOp(type, "+", "acc", "peer");
+    }
+
+    if (IsSubgroupScan(op)) {
+        return jst::fmt::format(R"msl(
+inline {0} {1}({0} v, uint32_t lane) {{
+    const bool exclusive = {3};
+    uint32_t mask = static_cast<uint32_t>(static_cast<simd_vote::vote_t>(simd_ballot(true)));
+    if ((mask & (mask + 1u)) == 0u) {{
+        {0} acc = v;
+        for (uint16_t delta = 1u; delta < 32u; delta <<= 1) {{
+            {0} peer = as_type<{0}>(simd_shuffle_up(as_type<uint2>(acc), delta));
+            if (lane >= delta) {{ acc = {2}; }}
+        }}
+        if (exclusive) {{
+            uint2 previous = simd_shuffle_up(as_type<uint2>(acc), uint16_t(1));
+            return lane == 0u ? {0}(0) : as_type<{0}>(previous);
+        }}
+        return acc;
+    }}
+    {0} acc = 0;
+    while (mask != 0u) {{
+        uint16_t source = static_cast<uint16_t>(ctz(mask));
+        {0} peer = as_type<{0}>(simd_shuffle(as_type<uint2>(v), source));
+        if (exclusive ? source < lane : source <= lane) {{ acc = {2}; }}
+        mask &= mask - 1u;
+    }}
+    return acc;
+}}
+)msl",
+                                scalar,
+                                name,
+                                combine,
+                                op == OpCode::SubgroupExclusiveAdd);
+    }
+
+    return jst::fmt::format(R"msl(
+inline {0} {1}({0} v) {{
+    uint32_t mask = static_cast<uint32_t>(static_cast<simd_vote::vote_t>(simd_ballot(true)));
+    if (mask == 0xffffffffu) {{
+        {0} acc = v;
+        for (uint16_t delta = 16u; delta > 0u; delta >>= 1) {{
+            {0} peer = as_type<{0}>(simd_shuffle_xor(as_type<uint2>(acc), delta));
+            acc = {2};
+        }}
+        return acc;
+    }}
+    {0} acc = as_type<{0}>(simd_shuffle(as_type<uint2>(v), static_cast<uint16_t>(ctz(mask))));
+    mask &= mask - 1u;
+    while (mask != 0u) {{
+        {0} peer = as_type<{0}>(simd_shuffle(as_type<uint2>(v), static_cast<uint16_t>(ctz(mask))));
+        acc = {2};
+        mask &= mask - 1u;
+    }}
+    return acc;
+}}
+)msl",
+                            scalar,
+                            name,
+                            combine);
+}
+
 class Emitter {
  public:
     Result emit(const KernelIR& ir, std::string& mslOut) {
@@ -612,20 +656,7 @@ class Emitter {
             }
         }
 
-        out << "#include <metal_stdlib>\n"
-            << "using namespace metal;\n";
-
-        if (usesF64) {
-            out << kSoftF64Helpers;
-        }
-        if (ir.usesSubgroupArith) {
-            if (ir.usesInt64) {
-                out << kSimdSumI64Helpers;
-            }
-            if (usesF64) {
-                out << kSimdSumF64Helpers;
-            }
-        }
+        simdHelpers.clear();
 
         if (!ir.scalarParams.empty()) {
             out << "\nstruct __attribute__((packed)) SamuraiPushConstants {\n";
@@ -664,6 +695,9 @@ class Emitter {
             const U32 scalarBinding = static_cast<U32>(ir.bufParams.size());
             out << "    constant SamuraiPushConstants& pc [[buffer(" << scalarBinding << ")]],\n";
         }
+        if (ir.usesSubgroupArith && (ir.usesInt64 || usesF64)) {
+            out << "    uint32_t _lane [[thread_index_in_simdgroup]],\n";
+        }
         out << "    uint3 _gid [[thread_position_in_grid]],\n"
             << "    uint3 _lid [[thread_position_in_threadgroup]],\n"
             << "    uint3 _wid [[threadgroup_position_in_grid]])\n"
@@ -683,7 +717,14 @@ class Emitter {
         JST_CHECK(emitBlock(ir.body, 1));
 
         out << "}\n";
-        mslOut = out.str();
+        mslOut = "#include <metal_stdlib>\nusing namespace metal;\n";
+        if (usesF64) {
+            mslOut += kSoftF64Helpers;
+        }
+        for (const auto& [op, type] : simdHelpers) {
+            mslOut += SimdHelper64(op, type);
+        }
+        mslOut += out.str();
 
         return Result::SUCCESS;
     }
@@ -691,6 +732,7 @@ class Emitter {
  private:
     const KernelIR* kernelIr = nullptr;
     std::ostringstream out;
+    std::set<std::pair<OpCode, IRType>> simdHelpers;
 
     static std::string Indent(const U32 depth) {
         return std::string(depth * 4, ' ');
@@ -1105,14 +1147,18 @@ class Emitter {
                 break;
 
             case OpCode::SubgroupAdd:
-                if (in.type == IRType::F64) {
-                    expr = jst::fmt::format("samurai_simd_sum_f64({})", Val(in.args[0]));
-                } else if (in.type == IRType::U64) {
-                    expr = jst::fmt::format("samurai_simd_sum_u64({})", Val(in.args[0]));
-                } else if (in.type == IRType::I64) {
-                    expr = jst::fmt::format("samurai_simd_sum_i64({})", Val(in.args[0]));
+            case OpCode::SubgroupMin:
+            case OpCode::SubgroupMax:
+            case OpCode::SubgroupInclusiveAdd:
+            case OpCode::SubgroupExclusiveAdd:
+                if (IRTypeSize(in.type) == 8) {
+                    simdHelpers.emplace(in.op, in.type);
+                    expr = jst::fmt::format("{}({}{})",
+                                            SimdFunction64(in.op, in.type),
+                                            Val(in.args[0]),
+                                            IsSubgroupScan(in.op) ? ", _lane" : "");
                 } else {
-                    expr = jst::fmt::format("simd_sum({})", Val(in.args[0]));
+                    expr = jst::fmt::format("{}({})", SimdFunction(in.op), Val(in.args[0]));
                 }
                 break;
 

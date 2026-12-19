@@ -100,6 +100,14 @@ Result OptimizeIR(KernelIR& ir);
 Result ContractMulAdds(KernelIR& ir);
 ```
 
+### Subgroup arithmetic
+
+The unary forms `subgroup-add`, `subgroup-min`, `subgroup-max`, `subgroup-inclusive-add`, and `subgroup-exclusive-add` preserve the scalar type (I32, U32, I64, U64, F32, or F64). Reductions broadcast to all active lanes. Prefix sums follow subgroup lane order and skip inactive lanes. The exclusive sum starts at zero.
+
+Keep these operations inside their original control flow. Their results depend on which lanes participate, so they must stay out of speculative optimization and dispatch fusion. On SM 80 and newer, PTX uses the current warp mask with `redux.sync` for I32 and U32 reductions. The shuffle fallback and scans must keep every participating lane at each shuffle. The SPIR-V backend emits subgroup arithmetic instructions. Include new extended-type opcodes in the Vulkan runtime check. Metal uses SIMD-group intrinsics for 32-bit values and shuffles pairs of words for 64-bit values.
+
+Run the core `[subgroup]` cases for lowering and GPU parity on full, partial, and sparse groups. Keep the Samurai block reference and syntax highlighter in sync with the supported forms.
+
 ### Multiply-add contraction
 
 Standalone and fused kernels share `LowerIR`. Keep `ContractMulAdds` after legalization and the last optimization pass so it counts uses in the final kernel. It runs only when `options.optimize` and `caps.nativeMulAdd` are both true. The PTX and SPIR-V backends enable this capability. The MSL backend leaves it disabled.
