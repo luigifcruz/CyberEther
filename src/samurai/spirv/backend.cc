@@ -112,21 +112,27 @@ class Emitter {
         builtinVars[spv::BILocalInvocationId]  = declBuiltin(spv::BILocalInvocationId);
         builtinVars[spv::BIWorkgroupId]        = declBuiltin(spv::BIWorkgroupId);
 
-        for (const auto& bp : ir.bufParams) {
+        std::vector<bool> nestedLoopLoads(ir.bufParams.size());
+        collectMemoryAccesses(ir, nestedLoopLoads);
+
+        for (U32 i = 0; i < ir.bufParams.size(); ++i) {
+            const auto& bp = ir.bufParams[i];
             const U32 elemT = getType(bp.elemType);
             const U32 rArr = allocId();
             pushOp(types, spv::OpTypeRuntimeArray, {rArr, elemT});
             pushOp(decs, spv::OpDecorate, {rArr, spv::DecArrayStride, IRTypeSize(bp.elemType)});
 
+            // NVIDIA Vulkan 580.95.05 miscompiles NonWritable on narrow buffers (LDPC)
+            // and can lose the device on nested loop loads (Olympica gridder).
+            // Either the member or the variable decoration alone triggers the latter.
             constexpr U32 kMinNonWritableElemBytes = 4;
-            const bool decorateNonWritable = !bp.isMut && IRTypeSize(bp.elemType) >= kMinNonWritableElemBytes;
+            const bool decorateNonWritable = !bp.isMut && IRTypeSize(bp.elemType) >= kMinNonWritableElemBytes &&
+                                             !nestedLoopLoads[i];
             const U32 st = allocId();
             pushOp(types, spv::OpTypeStruct, {st, rArr});
             pushOp(decs, spv::OpDecorate, {st, spv::DecBlock});
             pushOp(decs, spv::OpMemberDecorate, {st, 0, spv::DecOffset, 0});
             if (decorateNonWritable) {
-                // Keep 8/16-bit storage buffers undecorated: NVIDIA Vulkan 580.95.05 miscompiles
-                // NonWritable loads on sub-32-bit buffers (reproduced in dsp/ldpc_decoder).
                 pushOp(decs, spv::OpMemberDecorate, {st, 0, spv::DecNonWritable});
             }
 
@@ -181,8 +187,6 @@ class Emitter {
             pushOp(fnBody, spv::OpVariable, {ptrT, var, spv::SCFunction});
             localVarIds.push_back(var);
         }
-
-        collectU32IndexNeeds(ir);
 
         JST_CHECK(emitBlock(ir.body));
         pushOp(fnBody, spv::OpReturn, {});
@@ -253,33 +257,36 @@ class Emitter {
 
     static constexpr U64 kU32BitWidth = 32;
 
-    void collectU32IndexNeeds(const KernelIR& ir) {
+    void collectMemoryAccesses(const KernelIR& ir, std::vector<bool>& nestedLoopLoads) {
         std::unordered_map<ValueId, const Inst*> defs;
         std::vector<ValueId> roots;
-        auto scan = [&](const auto& self, const Block& blk) -> void {
+        auto scan = [&](const auto& self, const Block& blk, const U32 loopDepth) -> void {
             for (const auto& s : blk) {
                 if (s.kind == Stmt::Kind::Inst) {
                     const auto& in = s.inst;
                     if (in.id != kInvalidValue) {
                         defs[in.id] = &in;
                     }
-                    if (in.op == OpCode::BufLoad || in.op == OpCode::BufLoadStreaming ||
-                        in.op == OpCode::BufStore || in.op == OpCode::BufAtomicAdd ||
+                    const bool bufferLoad = in.op == OpCode::BufLoad || in.op == OpCode::BufLoadStreaming;
+                    if (bufferLoad && loopDepth > 1) {
+                        nestedLoopLoads[in.paramIndex] = true;
+                    }
+                    if (bufferLoad || in.op == OpCode::BufStore || in.op == OpCode::BufAtomicAdd ||
                         in.op == OpCode::SharedLoad || in.op == OpCode::SharedStore) {
                         if (!in.args.empty() && ir.typeOf(in.args[0]) == IRType::U64) {
                             roots.push_back(in.args[0]);
                         }
                     }
                 } else if (s.kind == Stmt::Kind::If) {
-                    self(self, s.thenBlock);
-                    self(self, s.elseBlock);
+                    self(self, s.thenBlock, loopDepth);
+                    self(self, s.elseBlock, loopDepth);
                 } else if (s.kind == Stmt::Kind::While) {
-                    self(self, s.condBlock);
-                    self(self, s.bodyBlock);
+                    self(self, s.condBlock, loopDepth + 1);
+                    self(self, s.bodyBlock, loopDepth + 1);
                 }
             }
         };
-        scan(scan, ir.body);
+        scan(scan, ir.body, 0);
 
         while (!roots.empty()) {
             const ValueId v = roots.back();
