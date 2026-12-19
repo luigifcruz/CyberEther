@@ -146,6 +146,19 @@ struct DefaultCompositorState {
             U64 welcomeAccepted = 0;
         };
 
+        struct ScheduledPrompt {
+            U64 id = 0;
+            std::string prompt;
+            std::chrono::steady_clock::time_point due;
+            U64 repeatSeconds = 0;
+            U64 runs = 0;
+        };
+
+        struct ScheduleState {
+            std::vector<ScheduledPrompt> prompts;
+            U64 nextId = 1;
+        };
+
         struct VoiceState {
             Agent::Session::Phase phase = Agent::Session::Phase::Idle;
             F32 input = 0.0f;
@@ -172,6 +185,7 @@ struct DefaultCompositorState {
         CatalogState catalog;
         ProviderTestState providerTest;
         ChatState chat;
+        ScheduleState schedule;
         VoiceState voice;
         UiState ui;
         McpState mcp;

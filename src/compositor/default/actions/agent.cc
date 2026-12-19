@@ -16,6 +16,7 @@ Result AgentActions::handle(const MailSetAgentEnabled& msg) {
 
     if (!msg.value) {
         agent.ui.visible = false;
+        agent.schedule.prompts.clear();
         hideVoice();
         runtime.session().cancel();
         cancel();
@@ -97,6 +98,8 @@ Result AgentActions::handle(const MailCancelAgentChat&) {
 
 Result AgentActions::handle(const MailClearAgentChat&) {
     runtime.session().clear();
+    state.agent.schedule.prompts.clear();
+
     return Result::SUCCESS;
 }
 
@@ -109,6 +112,14 @@ Result AgentActions::handle(const MailResumeAgentChat&) {
     if (state.agent.settings.enabled && !state.agent.ui.voiceVisible) {
         runtime.submit({});
     }
+    return Result::SUCCESS;
+}
+
+Result AgentActions::handle(const MailCancelAgentScheduledPrompt& msg) {
+    std::erase_if(state.agent.schedule.prompts, [&](const auto& entry) {
+        return entry.id == msg.id;
+    });
+
     return Result::SUCCESS;
 }
 

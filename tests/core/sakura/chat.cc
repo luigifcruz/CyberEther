@@ -301,6 +301,111 @@ TEST_CASE("Chats center a placeholder in the transcript area only while the conv
     CHECK(Find<Probe>(chat).empty());
 }
 
+TEST_CASE("Chats place an accessory between the transcript and the composer while it is set",
+          "[core][sakura][chat]") {
+    Scene scene;
+    Sakura::Chat chat;
+    Probe accessory({200.0f, 60.0f});
+    Host host(chat);
+    chat.update({.id = "chat", .snapshot = Conversation(2), .accessory = &accessory});
+    host.place(scene.ctx, kChatRect);
+
+    const auto composer = Peek::Frame(*Find<Sakura::ChatComposer>(chat).at(0));
+    const auto transcript = Peek::Frame(*Find<Transcript>(chat).at(0));
+    REQUIRE(accessory.visible());
+    CHECK(accessory.laidFrame.x == composer.x);
+    CHECK(accessory.laidFrame.width == composer.width);
+    CHECK(accessory.laidFrame.height == 60.0f);
+    CHECK(accessory.laidFrame.bottom() == Approx(composer.y - 8.0f));
+    CHECK(transcript.y == 8.0f);
+    CHECK(transcript.bottom() == Approx(accessory.laidFrame.y - 8.0f));
+
+    accessory.resize({200.0f, 1000.0f});
+    host.place(scene.ctx, kChatRect);
+    CHECK(accessory.laidFrame.y == 8.0f);
+    CHECK(accessory.laidFrame.bottom() == Approx(composer.y - 8.0f));
+    CHECK(Peek::Frame(*Find<Transcript>(chat).at(0)).height == 0.0f);
+
+    chat.update({.id = "chat", .snapshot = Conversation(2)});
+    host.place(scene.ctx, kChatRect);
+    CHECK_FALSE(accessory.visible());
+    CHECK(Peek::Frame(*Find<Transcript>(chat).at(0)).bottom() == Approx(composer.y - 8.0f));
+}
+
+TEST_CASE("Chats remount an accessory that came back from another owner", "[core][sakura][chat]") {
+    Scene scene;
+    Sakura::Chat chat;
+    Probe thief;
+    Probe accessory({200.0f, 60.0f});
+    Host host(chat);
+    chat.update({.id = "chat", .snapshot = Conversation(2), .accessory = &accessory});
+    host.place(scene.ctx, kChatRect);
+    REQUIRE(Find<Probe>(chat).size() == 1);
+
+    thief.adopt(accessory);
+    REQUIRE(Find<Probe>(chat).empty());
+
+    chat.update({.id = "chat", .snapshot = Conversation(2), .accessory = &accessory});
+    host.place(scene.ctx, kChatRect);
+    const auto probes = Find<Probe>(chat);
+    REQUIRE(probes.size() == 1);
+    CHECK(probes.front() == &accessory);
+    CHECK(accessory.visible());
+}
+
+TEST_CASE("Chats keep a parked accessory mounted and show it again as a repaint",
+          "[core][sakura][chat][retention]") {
+    Scene scene;
+    Sakura::Chat chat;
+    Sakura::Text accessory;
+    accessory.update({.str = "Runs in 1m"});
+    Place place(chat, kChatRect);
+    Frames frames(place, kScreen, scene.context());
+    const auto snapshot = Conversation(2);
+    Sakura::Component* current = &accessory;
+    const auto update = [&] {
+        chat.update({.id = "chat", .snapshot = snapshot, .accessory = current});
+    };
+    REQUIRE(frames.settle(update));
+    CHECK(accessory.visible());
+    CHECK(Retains(frames, update));
+    const U64 restructures = frames.restructures;
+    const U64 rebuilds = frames.rebuilds;
+
+    current = nullptr;
+    CHECK(RepaintOnly(frames.run(update)));
+    CHECK(Retains(frames, update));
+    CHECK_FALSE(accessory.visible());
+    const auto& children = Peek::Children(chat);
+    CHECK(std::find(children.begin(), children.end(), &accessory) != children.end());
+
+    current = &accessory;
+    CHECK(RepaintOnly(frames.run(update)));
+    CHECK(Retains(frames, update));
+    CHECK(accessory.visible());
+    CHECK(frames.restructures == restructures);
+    CHECK(frames.rebuilds == rebuilds);
+}
+
+TEST_CASE("Chats scale the gaps around an accessory with the pixel ratio", "[core][sakura][chat]") {
+    Scene scene;
+    Sakura::Chat chat;
+    Probe accessory({200.0f, 60.0f});
+    Host host(chat);
+    auto ctx = scene.ctx;
+    ctx.pixelRatio = 2.0f;
+    chat.update({.id = "chat", .snapshot = Conversation(2), .accessory = &accessory});
+    host.place(ctx, {0.0f, 0.0f, 800.0f, 600.0f});
+
+    const auto composer = Peek::Frame(*Find<Sakura::ChatComposer>(chat).at(0));
+    const auto transcript = Peek::Frame(*Find<Transcript>(chat).at(0));
+    CHECK(accessory.laidFrame.x == 16.0f);
+    CHECK(accessory.laidFrame.width == composer.width);
+    CHECK(accessory.laidFrame.height == 60.0f);
+    CHECK(accessory.laidFrame.bottom() == Approx(composer.y - 16.0f));
+    CHECK(transcript.bottom() == Approx(accessory.laidFrame.y - 16.0f));
+}
+
 TEST_CASE("Chats remount a placeholder that came back from another owner", "[core][sakura][chat]") {
     Scene scene;
     Sakura::Chat chat;

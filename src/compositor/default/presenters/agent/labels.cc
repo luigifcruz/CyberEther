@@ -2,6 +2,13 @@
 
 namespace Jetstream {
 
+namespace {
+
+constexpr U64 kSecondsPerMinute = 60;
+constexpr U64 kSecondsPerHour = 60 * kSecondsPerMinute;
+
+}  // namespace
+
 std::string AgentLabels::Model(const Settings::Intelligence::Model& model) {
     if (!model.name.empty()) {
         return model.name;
@@ -50,6 +57,20 @@ std::string AgentLabels::Effort(const std::string& effort) {
         label.front() = static_cast<char>(std::toupper(static_cast<unsigned char>(label.front())));
     }
     return label;
+}
+
+std::string AgentLabels::Duration(const U64 seconds) {
+    if (seconds < kSecondsPerMinute) {
+        return jst::fmt::format("{}s", seconds);
+    }
+    if (seconds < kSecondsPerHour) {
+        const U64 rest = seconds % kSecondsPerMinute;
+        return rest == 0 ? jst::fmt::format("{}m", seconds / kSecondsPerMinute)
+                         : jst::fmt::format("{}m {}s", seconds / kSecondsPerMinute, rest);
+    }
+    const U64 rest = (seconds % kSecondsPerHour) / kSecondsPerMinute;
+    return rest == 0 ? jst::fmt::format("{}h", seconds / kSecondsPerHour)
+                     : jst::fmt::format("{}h {}m", seconds / kSecondsPerHour, rest);
 }
 
 std::string AgentLabels::Tokens(const U64 tokens) {

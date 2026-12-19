@@ -115,6 +115,35 @@ AgentChatView::Config AgentChatPresenter::build() const {
         enqueue(MailSetAgentVoiceVisible{.value = true});
     };
     config.placeholder = placeholder();
+    config.schedule = schedule();
+    return config;
+}
+
+AgentChatSchedule::Config AgentChatPresenter::schedule() const {
+    const auto enqueue = context.callbacks.enqueueMail;
+    auto prompts = context.state.agent.schedule.prompts;
+    std::sort(prompts.begin(), prompts.end(), [](const auto& a, const auto& b) {
+        return a.due < b.due;
+    });
+
+    const auto now = AgentSchedule::Clock::now();
+    AgentChatSchedule::Config config;
+    for (const auto& prompt : prompts) {
+        const U64 seconds = AgentSchedule::DueIn(prompt.due, now);
+        const auto next = seconds == 0 ? std::string("when the chat is idle")
+                                       : jst::fmt::format("in {}", AgentLabels::Duration(seconds));
+        config.prompts.push_back({
+            .id = prompt.id,
+            .text = Text::Join(Text::SplitLines(prompt.prompt), " "),
+            .timing = prompt.repeatSeconds > 0
+                ? jst::fmt::format("Every {}, next {}", AgentLabels::Duration(prompt.repeatSeconds), next)
+                : jst::fmt::format("Runs {}", next),
+            .repeats = prompt.repeatSeconds > 0,
+        });
+    }
+    config.onCancel = [enqueue](U64 id) {
+        enqueue(MailCancelAgentScheduledPrompt{.id = id});
+    };
     return config;
 }
 

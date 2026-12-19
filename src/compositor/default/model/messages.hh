@@ -62,6 +62,10 @@ struct MailWithdrawAgentChat {
 
 struct MailResumeAgentChat {};
 
+struct MailCancelAgentScheduledPrompt {
+    U64 id = 0;
+};
+
 struct MailSelectAgentModel {
     std::string provider;
     std::string model;
@@ -941,6 +945,7 @@ struct Mail final : TaggedBox<MailInlineBytes,
                           MailClearAgentChat,
                           MailWithdrawAgentChat,
                           MailResumeAgentChat,
+                          MailCancelAgentScheduledPrompt,
                           MailSelectAgentModel,
                           MailSetAgentReasoningEffort,
                           MailOpenAgentModelPicker,

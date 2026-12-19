@@ -6,6 +6,7 @@
 #include "../context.hh"
 #include "../../support/agent/chatgpt.hh"
 #include "../../support/agent/providers.hh"
+#include "../../support/agent/schedule.hh"
 #include "../../views/agent/chat.hh"
 
 #include <algorithm>
@@ -25,6 +26,7 @@ struct AgentChatPresenter {
 
  private:
     AgentChatPlaceholder::Config placeholder() const;
+    AgentChatSchedule::Config schedule() const;
 };
 
 }  // namespace Jetstream

@@ -21,6 +21,8 @@ void AgentChatView::update(Config config) {
     config.chat.voiceHint = AssistantComposer::VoiceHint;
     placeholder.update(std::move(config.placeholder));
     config.chat.placeholder = &placeholder.component();
+    schedule.update(std::move(config.schedule));
+    config.chat.accessory = schedule.empty() ? nullptr : &schedule.component();
     auto onClear = config.chat.onClear;
     chat.update(std::move(config.chat));
 

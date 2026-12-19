@@ -2,6 +2,7 @@
 
 #include "flowgraphs.hh"
 #include "providers.hh"
+#include "schedule.hh"
 #include "tiles.hh"
 
 #include "jetstream/agent/tools.hh"
@@ -223,6 +224,9 @@ void AgentRuntime::shutdown() {
 }
 
 void AgentRuntime::poll() {
+    AgentSchedule(state, callbacks).poll(AgentSchedule::Clock::now(), [this](const std::string& text) {
+        return conversation.snapshot().pending.empty() && submit(text);
+    });
     serve();
     tools.poll();
     for (const auto& error : conversation.poll()) {
@@ -328,6 +332,10 @@ Agent::Session::Config AgentRuntime::Chat(const DefaultCompositorState::AgentSta
         .tools = Functions(agent.captureSupported),
         .executeTool = std::move(executeTool),
     };
+
+    for (auto& definition : AgentSchedule::Definitions()) {
+        config.tools.push_back(std::move(definition.function));
+    }
 
     for (const auto& model : settings.models) {
         if (!AgentProviders::Same(model, settings.provider, settings.model)) {

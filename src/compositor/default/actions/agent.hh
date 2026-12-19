@@ -42,6 +42,7 @@ struct AgentActions {
     Result handle(const MailClearAgentChat&);
     Result handle(const MailWithdrawAgentChat& msg);
     Result handle(const MailResumeAgentChat&);
+    Result handle(const MailCancelAgentScheduledPrompt& msg);
     Result handle(const MailSelectAgentModel& msg);
     Result handle(const MailSetAgentReasoningEffort& msg);
     Result handle(const MailOpenAgentModelPicker&);

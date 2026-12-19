@@ -1,5 +1,6 @@
 #include "executor.hh"
 #include "flowgraphs.hh"
+#include "schedule.hh"
 #include "tiles.hh"
 
 #include "../../model/callbacks.hh"
@@ -263,6 +264,14 @@ struct AgentExecutor::Shared final : Agent::Tools::Host {
                        DefaultCompositorState& state,
                        const DefaultCompositorCallbacks& callbacks,
                        const Request& request) {
+        if (AgentSchedule::Handles(request.name)) {
+            if (request.start()) {
+                const auto now = AgentSchedule::Clock::now();
+                request.finish(AgentSchedule(state, callbacks).execute(request.name, request.args, now));
+            }
+            return;
+        }
+
         auto target = shared->focused;
         if (request.binding) {
             std::lock_guard lock(request.binding->mutex);

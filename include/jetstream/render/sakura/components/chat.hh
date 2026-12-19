@@ -109,6 +109,7 @@ struct Chat : public Component {
         std::string surfaceColorKey = "background";
         ComposerStyle composer{.minLines = 2.0f};
         Component* placeholder = nullptr;
+        Component* accessory = nullptr;
         Callback<void(const std::string&)> onSubmit;
         Callback<void()> onCancel;
         Callback<void()> onClear;
