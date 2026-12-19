@@ -6,6 +6,7 @@
 #include "compositor/default/support/agent/providers.hh"
 #include "compositor/default/support/agent/runtime.hh"
 #include "compositor/default/support/agent/executor.hh"
+#include "compositor/default/support/agent/schedule.hh"
 #include "compositor/default/model/callbacks.hh"
 #include "compositor/default/model/state.hh"
 #include "compositor/default/model/tiles.hh"
@@ -1276,6 +1277,49 @@ TEST_CASE("Voice mode refuses chat submits instead of steering", "[agent][compos
     REQUIRE(rig.idle(2));
     rig.settle();
     CHECK(rig.provider.received().size() == 1);
+}
+
+TEST_CASE("A due scheduled prompt waits for the running turn and then starts its own",
+          "[core][compositor][agent][schedule]") {
+    ChatSteerRig rig;
+    rig.submit("alpha");
+    REQUIRE(rig.requested(1));
+
+    const auto past = AgentSchedule::Clock::now() - 2s;
+    const auto scheduled = AgentSchedule(rig.state, rig.callbacks).execute("schedule_prompt",
+                                                                           R"({"prompt":"check the spectrum","delay_seconds":1})",
+                                                                           past);
+    REQUIRE_FALSE(scheduled.error);
+    rig.settle();
+    CHECK(rig.provider.received().size() == 1);
+    CHECK(rig.pending().empty());
+
+    rig.provider.release(200);
+    REQUIRE(rig.requested(2));
+    CHECK(rig.asked(1, "[Scheduled prompt 1] check the spectrum"));
+    CHECK(rig.state.agent.schedule.prompts.empty());
+    rig.provider.release(200);
+    REQUIRE(rig.idle(4));
+    rig.settle();
+    CHECK(rig.provider.received().size() == 2);
+}
+
+TEST_CASE("A due scheduled prompt leaves paused messages for the user to resume",
+          "[core][compositor][agent][schedule]") {
+    ChatSteerRig rig;
+    rig.submit("alpha");
+    REQUIRE(rig.requested(1));
+    rig.submit("bravo");
+
+    const AgentSchedule schedule(rig.state, rig.callbacks);
+    const auto past = AgentSchedule::Clock::now() - 2s;
+    REQUIRE_FALSE(schedule.execute("schedule_prompt", R"({"prompt":"check","delay_seconds":1})", past).error);
+    REQUIRE(rig.actions.handle(MailCancelAgentChat{}) == Result::SUCCESS);
+    REQUIRE(rig.idle(2));
+    rig.settle();
+    CHECK(rig.provider.received().size() == 1);
+    CHECK(rig.pending() == std::vector<std::string>{"bravo"});
+    CHECK(rig.state.agent.schedule.prompts.size() == 1);
 }
 
 #endif

@@ -5,5 +5,6 @@ src_lst += files([
     'mcp.cc',
     'providers.cc',
     'runtime.cc',
+    'schedule.cc',
     'tiles.cc',
 ])

@@ -77,6 +77,9 @@ void Chat::update(Config config) {
         children.push_back(&impl->transcript);
     }
     children.push_back(&impl->cover);
+    if (current.accessory) {
+        children.push_back(current.accessory);
+    }
     children.push_back(&impl->composer);
     if (current.placeholder && impl->empty()) {
         children.push_back(current.placeholder);
@@ -143,7 +146,16 @@ void Chat::layout(const Context& ctx) {
     const F32 composerHeight = measureChild(state.composer, inner, {column, kUnbounded}).y;
     const Rect composerRect = {columnX, bounds.bottom() - pad - composerHeight, column, composerHeight};
     const F32 top = bounds.y + pad;
-    const Rect transcriptRect = {columnX, top, column, std::max(0.0f, composerRect.y - pad - top)};
+    F32 transcriptBottom = composerRect.y - pad;
+    if (config.accessory && hasChild(*config.accessory)) {
+        const F32 limit = std::max(0.0f, transcriptBottom - top);
+        const F32 height = std::min(measureChild(*config.accessory, inner, {column, kUnbounded}).y, limit);
+        transcriptBottom -= height;
+        const Rect accessoryRect = {columnX, transcriptBottom, column, height};
+        layoutChild(inner, *config.accessory, accessoryRect, accessoryRect);
+        transcriptBottom -= pad;
+    }
+    const Rect transcriptRect = {columnX, top, column, std::max(0.0f, transcriptBottom - top)};
     const F32 opacity = std::clamp(config.transcriptOpacity, 0.0f, 1.0f);
     const bool shown = opacity > 0.0f;
     layoutChild(inner, state.transcript, transcriptRect);

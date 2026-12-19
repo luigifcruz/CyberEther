@@ -25,6 +25,7 @@ class AgentLabels {
     static std::string Title(const std::string& id);
     static std::string Effort(const std::string& effort);
     static std::string Tokens(const U64 tokens);
+    static std::string Duration(U64 seconds);
     static std::string Price(F64 dollars);
     static AgentProviderStatus Health(Agent::Provider::Error::Kind kind);
     static AgentProviderStatus Status(const DefaultCompositorState::AgentState& agent,

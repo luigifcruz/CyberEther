@@ -63,13 +63,14 @@ Open the **Assistant** tile (**Cmd/Ctrl + L**) to ask questions or modify your a
 
 ### Available Tool Groups
 
-Both the built-in Assistant and the MCP server expose the same toolset:
+Both the built-in Assistant and the MCP server expose the same toolset, except for scheduled prompts, which only the Assistant chat has:
 
 - **Workspace and flowgraphs:** List and open favorite or recent files (`list_flowgraphs` and `open_flowgraph`, restricted to exact paths returned by `list_flowgraphs`), list or focus open tabs (`list_open_flowgraphs` and `focus_flowgraph`), and inspect or arrange dock tiles (`inspect_tiles` and `arrange_tiles`).
 - **Catalog and examples:** Search built-in and plugin blocks (`search_blocks`), read per-block docs (`get_block_docs`), and browse or open gallery examples (`list_examples`, `get_example`, `open_example`).
 - **Inspection and diagnostics:** Inspect graph structure (`inspect_flowgraph`), block configs and metrics (`inspect_block`, `read_block_text`), CPU tensor values (`inspect_tensor`), environment keys (`inspect_environment`), rendered surface snapshots (`inspect_block_view`, when the renderer supports capture), valid wiring options (`find_connection_options`), validation state (`validate_flowgraph`), and logs (`read_log`).
 - **Editing:** Apply structured edits with `apply_flowgraph_patch` (creating, reconfiguring, deleting, connecting, and laying out blocks, or creating a new flowgraph). Patches run sequentially rather than atomically, so if a later operation fails, earlier changes remain applied. Inspect the graph before retrying.
 - **Documentation:** Search and read this bundled documentation set (`search_docs` and `read_docs`).
+- **Scheduled prompts (Assistant chat only):** Schedule a follow-up to run later as a new chat turn, once or at a repeating interval (`schedule_prompt`), and list or cancel scheduled prompts (`list_scheduled_prompts` and `cancel_scheduled_prompt`). A due prompt appears in the chat as a message starting with `[Scheduled prompt <id>]` and waits while a turn or voice session is running or queued messages are paused. It acts on the flowgraph active when it runs. Pending prompts are listed above the composer with the time until they run, and the **X** next to one cancels it. Clearing the chat or turning off Intelligence cancels every scheduled prompt.
 
 ## Built-In MCP Server
 

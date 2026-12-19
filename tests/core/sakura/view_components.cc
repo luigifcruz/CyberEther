@@ -12,6 +12,7 @@
 #include "harness.hh"
 #include "scene.hh"
 
+#include "compositor/default/views/agent/schedule.hh"
 #include "compositor/default/views/components/card_button.hh"
 #include "compositor/default/views/components/compact_button.hh"
 #include "compositor/default/views/components/file_field.hh"
@@ -579,4 +580,84 @@ TEST_CASE("Danger compact buttons are outlined red pills", "[core][sakura][view-
     auto* label = ShownText(button, "Remove");
     REQUIRE(label != nullptr);
     CHECK(label->config().colorKey == "tint_red_text");
+}
+
+TEST_CASE("Scheduled prompt rows keep a held cancel press on their own prompt when the order changes",
+          "[core][sakura][view-components]") {
+    Scene scene;
+    AgentChatSchedule schedule;
+    std::vector<U64> cancelled;
+    std::vector<AgentChatSchedule::Prompt> prompts = {
+        {.id = 1, .text = "read the power", .timing = "Runs in 1s", .repeats = true},
+        {.id = 2, .text = "check the spectrum", .timing = "Runs in 5s"},
+    };
+    const auto update = [&] {
+        schedule.update({.prompts = prompts, .onCancel = [&](U64 id) { cancelled.push_back(id); }});
+    };
+    update();
+    Place place(schedule.component(), {20.0f, 20.0f, 360.0f, 120.0f});
+    Frames frames(place, kScreen, scene.context());
+    REQUIRE(frames.settle(update));
+    CHECK(Retains(frames, update));
+
+    const auto first = [&] {
+        const auto buttons = Find<CardButton>(schedule.component());
+        REQUIRE(!buttons.empty());
+        return Middle(**std::min_element(buttons.begin(), buttons.end(), [](const auto* a, const auto* b) {
+            return Peek::Frame(*a).y < Peek::Frame(*b).y;
+        }));
+    };
+    const auto point = first();
+    place.send(Mouse(MouseEventType::Click, point.x, point.y));
+    std::swap(prompts[0], prompts[1]);
+    frames.run(update);
+    place.send(Mouse(MouseEventType::Release, point.x, point.y));
+    CHECK(cancelled.empty());
+
+    REQUIRE(frames.settle(update));
+    place.send(Mouse(MouseEventType::Click, point.x, point.y));
+    prompts.erase(prompts.begin());
+    frames.run(update);
+    place.send(Mouse(MouseEventType::Release, point.x, point.y));
+    CHECK(cancelled.empty());
+
+    REQUIRE(frames.settle(update));
+    CHECK(ClickAt(place, first()));
+    CHECK(cancelled == std::vector<U64>{1});
+}
+
+TEST_CASE("Scheduled prompt lists stop growing at their height limit and scroll to the last row",
+          "[core][sakura][view-components]") {
+    Scene scene;
+    AgentChatSchedule schedule;
+    std::vector<AgentChatSchedule::Prompt> prompts;
+    for (U64 id = 1; id <= 8; ++id) {
+        prompts.push_back({.id = id, .text = "check the spectrum", .timing = "Runs in 5s"});
+    }
+    std::vector<U64> cancelled;
+    const auto update = [&] {
+        schedule.update({.prompts = prompts, .onCancel = [&](U64 id) { cancelled.push_back(id); }});
+    };
+    update();
+    {
+        Host host(schedule.component());
+        CHECK(host.measureOf(scene.ctx, {360.0f, kInfinite}).y ==
+              AgentChatSchedule::MaxListHeight + 2.0f * Sakura::Spacing::Small);
+    }
+
+    const Rect bounds = {20.0f, 20.0f, 360.0f, 120.0f};
+    Place place(schedule.component(), bounds);
+    Frames frames(place, kScreen, scene.context());
+    REQUIRE(frames.settle(update));
+    const auto buttons = Find<CardButton>(schedule.component());
+    REQUIRE(!buttons.empty());
+    const F32 x = Middle(*buttons.front()).x;
+    for (U64 i = 0; i < 20; ++i) {
+        place.send(Wheel(x, bounds.y + 60.0f, -5.0f));
+        frames.run(update);
+    }
+    REQUIRE(frames.settle(update, 200));
+
+    CHECK(ClickAt(place, {x, bounds.bottom() - Sakura::Spacing::Small - AgentChatSchedule::CancelSize * 0.5f}));
+    CHECK(cancelled == std::vector<U64>{8});
 }

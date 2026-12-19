@@ -146,6 +146,7 @@ if not jst_is_windows
             'compositor/agent_bridge.cc',
             'compositor/agent_providers.cc',
             'compositor/agent_responsiveness.cc',
+            'compositor/agent_schedule.cc',
         ],
     }
 endif

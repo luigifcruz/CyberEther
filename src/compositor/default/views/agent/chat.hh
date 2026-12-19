@@ -2,6 +2,7 @@
 #define JETSTREAM_COMPOSITOR_IMPL_DEFAULT_VIEWS_AGENT_CHAT_HH
 
 #include "placeholder.hh"
+#include "schedule.hh"
 #include "../components/assistant_composer.hh"
 
 #include "jetstream/render/sakura/components/chat.hh"
@@ -22,6 +23,7 @@ struct AgentChatView {
         U64 focusRequest = 0;
         Sakura::Callback<void()> onClose;
         AgentChatPlaceholder::Config placeholder;
+        AgentChatSchedule::Config schedule;
         Sakura::Chat::Config chat;
     };
 
@@ -33,6 +35,7 @@ struct AgentChatView {
     static constexpr F32 kMaxContentWidth = 760.0f;
 
     AgentChatPlaceholder placeholder;
+    AgentChatSchedule schedule;
     Sakura::Chat chat;
     Sakura::Dock dock;
     bool hidden = true;
