@@ -7,36 +7,37 @@
 #include <fstream>
 #include <limits>
 #include <locale>
+#include <memory>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
+#include <jetstream/backend/base.hh>
 #include <jetstream/config.hh>
+#include <jetstream/detail/module_impl.hh>
+#include <jetstream/memory/tensor.hh>
+#include <jetstream/module.hh>
+#include <jetstream/module_context.hh>
+#include <jetstream/runtime.hh>
+#include <jetstream/runtime_context_samurai.hh>
 #include <jetstream/samurai.hh>
+#include <jetstream/scheduler_context.hh>
 
 #include "samurai/spirv/constants.hh"
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
 #include <cuda.h>
 #include <cuda_runtime.h>
-#include <jetstream/backend/base.hh>
 #include <jetstream/runtime_context_native_cuda.hh>
 #endif
 
 #ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
-#include <jetstream/backend/base.hh>
 #include <jetstream/backend/devices/vulkan/helpers.hh>
-#include <jetstream/memory/tensor.hh>
 #include <jetstream/runtime_context_native_vulkan.hh>
 #endif
 
 #ifdef JETSTREAM_BACKEND_METAL_AVAILABLE
-#include <jetstream/backend/base.hh>
-#include <jetstream/detail/module_impl.hh>
-#include <jetstream/module.hh>
-#include <jetstream/module_context.hh>
-#include <jetstream/runtime.hh>
 #include <jetstream/runtime_context_native_metal.hh>
-#include <jetstream/scheduler_context.hh>
 #endif
 
 using namespace Jetstream;
@@ -717,6 +718,10 @@ TEST_CASE("Samurai rejects ambiguous declarations and malformed expressions on e
         "(kernel k (params (v (Buf F32x2))) (let ((x (load v 0))) x.z))",
         "(kernel k 256u8)",
         "(kernel k 1x)",
+        "(kernel k (params (in (Buf U16))) (let ((x (subgroup-add (load in 0u64)))) (barrier)))",
+        "(kernel k (params (in (Buf I8))) (let ((x (subgroup-add (load in 0u64)))) (barrier)))",
+        "(kernel k (subgroup-add true))",
+        "(kernel k (shfl-xor 1.0f))",
     };
 
     for (const auto target : {Samurai::Target::PTX, Samurai::Target::SPIRV, Samurai::Target::MSL}) {
@@ -1417,4 +1422,942 @@ TEST_CASE("Samurai MSL kernels run on the native Metal runtime context",
 
     commandQueue->release();
 #endif
+}
+
+namespace {
+
+bool HasSpirvCapability(const std::vector<U32>& words, const U32 capability) {
+    for (U64 i = spv::HeaderWordCount; i < words.size();) {
+        const U32 count = words[i] >> spv::WordCountShift;
+        if (count == 0 || i + count > words.size()) {
+            return false;
+        }
+        if ((words[i] & spv::OpCodeMask) == spv::OpCapability && count == 2 && words[i + 1] == capability) {
+            return true;
+        }
+        i += count;
+    }
+    return false;
+}
+
+U64 CountSpirvOpcode(const std::vector<U32>& words, const U16 opcode) {
+    U64 total = 0;
+    for (U64 i = spv::HeaderWordCount; i < words.size();) {
+        const U32 count = words[i] >> spv::WordCountShift;
+        if (count == 0 || i + count > words.size()) {
+            return total;
+        }
+        if ((words[i] & spv::OpCodeMask) == opcode) {
+            ++total;
+        }
+        i += count;
+    }
+    return total;
+}
+
+U64 CountSpirvDecoration(const std::vector<U32>& words, const U32 decoration) {
+    U64 total = 0;
+    for (U64 i = spv::HeaderWordCount; i < words.size();) {
+        const U32 count = words[i] >> spv::WordCountShift;
+        if (count == 0 || i + count > words.size()) {
+            return total;
+        }
+        const U16 op = static_cast<U16>(words[i] & spv::OpCodeMask);
+        if ((op == spv::OpDecorate && count >= 3 && words[i + 2] == decoration) ||
+            (op == spv::OpMemberDecorate && count >= 4 && words[i + 3] == decoration)) {
+            ++total;
+        }
+        i += count;
+    }
+    return total;
+}
+
+U64 FindSpirvOpcodeOffset(const std::vector<U32>& words, const U16 opcode) {
+    for (U64 i = spv::HeaderWordCount; i < words.size();) {
+        const U32 count = words[i] >> spv::WordCountShift;
+        if (count == 0 || i + count > words.size()) {
+            return words.size();
+        }
+        if ((words[i] & spv::OpCodeMask) == opcode) {
+            return i;
+        }
+        i += count;
+    }
+    return words.size();
+}
+
+bool HasSpirvU32Constant(const std::vector<U32>& words, const U32 expected) {
+    constexpr U32 kSpirvU32Width = 32;
+    U32 u32TypeId = 0;
+    for (U64 i = spv::HeaderWordCount; i < words.size();) {
+        const U32 count = words[i] >> spv::WordCountShift;
+        if (count == 0 || i + count > words.size()) {
+            return false;
+        }
+        const U16 op = static_cast<U16>(words[i] & spv::OpCodeMask);
+        if (op == spv::OpTypeInt && count == 4 && words[i + 2] == kSpirvU32Width && words[i + 3] == 0u) {
+            u32TypeId = words[i + 1];
+        } else if (op == spv::OpConstant && count == 4 && u32TypeId != 0 &&
+                   words[i + 1] == u32TypeId && words[i + 3] == expected) {
+            return true;
+        }
+        i += count;
+    }
+    return false;
+}
+
+template<DeviceType D>
+bool SupportsSubgroupParity(const SamuraiRuntimeContext<D>& context) {
+    if (!context.supportsInt64()) {
+        return false;
+    }
+    if constexpr (D == DeviceType::Vulkan) {
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+        constexpr U32 kRequiredSubgroupSize = 32;
+        constexpr U32 kSubgroupKernelBindings = 15;
+        const auto& state = Backend::State<DeviceType::Vulkan>();
+        VkPhysicalDeviceSubgroupProperties subgroupProps{};
+        subgroupProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES;
+        VkPhysicalDeviceProperties2 props2{};
+        props2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        props2.pNext = &subgroupProps;
+        vkGetPhysicalDeviceProperties2(state->getPhysicalDevice(), &props2);
+
+        const VkSubgroupFeatureFlags requiredOps = VK_SUBGROUP_FEATURE_BASIC_BIT |
+                                                   VK_SUBGROUP_FEATURE_ARITHMETIC_BIT |
+                                                   VK_SUBGROUP_FEATURE_BALLOT_BIT |
+                                                   VK_SUBGROUP_FEATURE_SHUFFLE_BIT;
+        if ((subgroupProps.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) == 0 ||
+            (subgroupProps.supportedOperations & requiredOps) != requiredOps ||
+            subgroupProps.subgroupSize != kRequiredSubgroupSize ||
+            props2.properties.limits.maxPerStageDescriptorStorageBuffers < kSubgroupKernelBindings ||
+            props2.properties.limits.maxDescriptorSetStorageBuffers < kSubgroupKernelBindings ||
+            props2.properties.limits.maxPerStageResources < kSubgroupKernelBindings) {
+            return false;
+        }
+
+        VkPhysicalDeviceShaderSubgroupExtendedTypesFeatures subgroupExtended{};
+        subgroupExtended.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SUBGROUP_EXTENDED_TYPES_FEATURES;
+        VkPhysicalDeviceFeatures2 features2{};
+        features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        features2.pNext = &subgroupExtended;
+        vkGetPhysicalDeviceFeatures2(state->getPhysicalDevice(), &features2);
+        return subgroupExtended.shaderSubgroupExtendedTypes == VK_TRUE;
+#endif
+    }
+    return true;
+}
+
+template<DeviceType D>
+void RequireGpuDevice() {
+    try {
+        if (Backend::Initialize<D>({}) != Result::SUCCESS || !Backend::State<D>()->isAvailable()) {
+            SKIP("GPU backend unavailable on this host.");
+        }
+    } catch (Result) {
+        SKIP("GPU backend unavailable on this host.");
+    }
+}
+
+constexpr const char* kSubgroupParityKernel = R"samurai(
+(kernel subgroup_parity
+  (workgroup 64 1 1)
+  (params
+    (inF32       (Buf F32))
+    (inU64       (Buf U64))
+    (inI32       (Buf I32))
+    (outShflF32  (MutBuf F32))
+    (outShflU64  (MutBuf U64))
+    (outShflBool (MutBuf U32))
+    (outXorF32   (MutBuf F32))
+    (outXorU64   (MutBuf U64))
+    (outXorBool  (MutBuf U32))
+    (outBallot   (MutBuf U32))
+    (outSumI32   (MutBuf I32))
+    (outSumU32   (MutBuf U32))
+    (outSumI64   (MutBuf I64))
+    (outSumU64   (MutBuf U64))
+    (outSumF32   (MutBuf F32)))
+  (let ((idx gid.x)
+        (lane (cast U32 (& idx 31u64)))
+        (vf (load inF32 idx))
+        (vu (load inU64 idx))
+        (vi (load inI32 idx))
+        (pred (== (& lane 1u32) 0u32))
+        (partner (cast U32 (- 31u32 lane))))
+    (store outShflF32 idx (shfl vf partner))
+    (store outShflU64 idx (shfl vu partner))
+    (store outShflBool idx (select (shfl pred partner) 1u32 0u32))
+    (store outXorF32 idx (shfl-xor vf 1u32))
+    (store outXorU64 idx (shfl-xor vu 3u32))
+    (store outXorBool idx (select (shfl-xor pred 1u32) 1u32 0u32))
+    (store outBallot idx (ballot pred))
+    (store outSumI32 idx (subgroup-add vi))
+    (store outSumU32 idx (subgroup-add (+ lane 1u32)))
+    (store outSumI64 idx (subgroup-add (cast I64 vi)))
+    (store outSumU64 idx (subgroup-add vu))
+    (store outSumF32 idx (subgroup-add vf))))
+)samurai";
+
+constexpr const char* kOptimizedArgmaxKernel = R"samurai(
+(kernel optimized_argmax
+  (workgroup 1 1 1)
+  (params
+    (input  (Buf F32))
+    (output (MutBuf F32))
+    (stride U64))
+  (let ((base (* gid.x stride))
+        (bestValue 0.0f)
+        (bestIndex 0u32)
+        (runningSum 0.0f)
+        (runningPower 0.0f))
+    (for (i 0u32 263u32)
+      (let ((sample (load input (+ base (cast U64 i)))))
+        (when (> (abs sample) (abs bestValue))
+          (set! bestValue sample)
+          (set! bestIndex i))
+        (+= runningSum sample)
+        (+= runningPower (* sample sample))))
+    (store output (* gid.x 4u64) bestValue)
+    (store output (+ (* gid.x 4u64) 1u64) (cast F32 bestIndex))
+    (store output (+ (* gid.x 4u64) 2u64) runningSum)
+    (store output (+ (* gid.x 4u64) 3u64) runningPower)))
+)samurai";
+
+constexpr const char* kBitwiseFoldKernel = R"samurai(
+(kernel bitwise_fold
+  (workgroup 1 1 1)
+  (params (output (MutBuf U32)))
+  (let ((a 6u32)
+        (b 3u32))
+    (store output 0u64 (| a b))
+    (store output 1u64 (^ a b))
+    (store output 2u64 (& a b))))
+)samurai";
+
+constexpr const char* kPartialSubgroupKernel = R"samurai(
+(kernel partial_subgroup
+  (workgroup 16 1 1)
+  (params (outU64 (MutBuf U64)) (outF32 (MutBuf F32)))
+  (let ((idx gid.x))
+    (store outU64 idx (subgroup-add 1u64))
+    (store outF32 idx (subgroup-add (cast F32 (+ idx 1u64))))))
+)samurai";
+
+constexpr const char* kDivergentSubgroupKernel = R"samurai(
+(kernel divergent_subgroup
+  (workgroup 32 1 1)
+  (params (outXor (MutBuf U32)) (outSum (MutBuf U64)))
+  (let ((idx gid.x))
+    (store outXor idx 0u32)
+    (store outSum idx 0u64)
+    (when (< lid.x 16u64)
+      (let ((lane (cast U32 lid.x)))
+        (store outXor idx (shfl-xor lane 1u32))
+        (store outSum idx (subgroup-add (+ lid.x 1u64)))))))
+)samurai";
+
+struct SubgroupAndOptimizerConfig : public Module::Config {
+    JST_MODULE_TYPE(test_subgroup_opt);
+    JST_MODULE_PARAMS();
+};
+
+template<DeviceType D>
+struct SubgroupAndOptimizerRunner : public Module::Impl,
+                                    public DynamicConfig<SubgroupAndOptimizerConfig>,
+                                    public SamuraiRuntimeContext<D>,
+                                    public Scheduler::Context {
+    static constexpr U64 kLanes = 64;
+    static constexpr U64 kWarpSize = 32;
+    static constexpr U64 kPartialLanes = 16;
+    static constexpr U64 kArgmaxBatches = 4;
+    static constexpr U64 kArgmaxStride = 263;
+    static constexpr U64 kArgmaxOutputsPerBatch = 4;
+    static constexpr U64 kBitwiseFoldOutputs = 3;
+
+    Tensor inF32;
+    Tensor inU64;
+    Tensor inI32;
+    Tensor outShflF32;
+    Tensor outShflU64;
+    Tensor outShflBool;
+    Tensor outXorF32;
+    Tensor outXorU64;
+    Tensor outXorBool;
+    Tensor outBallot;
+    Tensor outSumI32;
+    Tensor outSumU32;
+    Tensor outSumI64;
+    Tensor outSumU64;
+    Tensor outSumF32;
+    Tensor argmaxInput;
+    Tensor argmaxOutput;
+    Tensor bitwiseOutput;
+    Tensor partialOutU64;
+    Tensor partialOutF32;
+    Tensor divergentOutXor;
+    Tensor divergentOutSum;
+
+    Result define() override {
+        return this->defineTaint(Module::Taint::STATELESS);
+    }
+
+    Result create() override {
+        const Buffer::Config shared{.residency = Residency::Shared};
+        JST_CHECK(inF32.create(D, DataType::F32, {kLanes}, shared));
+        JST_CHECK(inU64.create(D, DataType::U64, {kLanes}, shared));
+        JST_CHECK(inI32.create(D, DataType::I32, {kLanes}, shared));
+        JST_CHECK(outShflF32.create(D, DataType::F32, {kLanes}, shared));
+        JST_CHECK(outShflU64.create(D, DataType::U64, {kLanes}, shared));
+        JST_CHECK(outShflBool.create(D, DataType::U32, {kLanes}, shared));
+        JST_CHECK(outXorF32.create(D, DataType::F32, {kLanes}, shared));
+        JST_CHECK(outXorU64.create(D, DataType::U64, {kLanes}, shared));
+        JST_CHECK(outXorBool.create(D, DataType::U32, {kLanes}, shared));
+        JST_CHECK(outBallot.create(D, DataType::U32, {kLanes}, shared));
+        JST_CHECK(outSumI32.create(D, DataType::I32, {kLanes}, shared));
+        JST_CHECK(outSumU32.create(D, DataType::U32, {kLanes}, shared));
+        JST_CHECK(outSumI64.create(D, DataType::I64, {kLanes}, shared));
+        JST_CHECK(outSumU64.create(D, DataType::U64, {kLanes}, shared));
+        JST_CHECK(outSumF32.create(D, DataType::F32, {kLanes}, shared));
+        JST_CHECK(argmaxInput.create(D, DataType::F32, {kArgmaxBatches * kArgmaxStride}, shared));
+        JST_CHECK(argmaxOutput.create(D, DataType::F32, {kArgmaxBatches * kArgmaxOutputsPerBatch}, shared));
+        JST_CHECK(bitwiseOutput.create(D, DataType::U32, {kBitwiseFoldOutputs}, shared));
+        JST_CHECK(partialOutU64.create(D, DataType::U64, {kPartialLanes}, shared));
+        JST_CHECK(partialOutF32.create(D, DataType::F32, {kPartialLanes}, shared));
+        JST_CHECK(divergentOutXor.create(D, DataType::U32, {kWarpSize}, shared));
+        JST_CHECK(divergentOutSum.create(D, DataType::U64, {kWarpSize}, shared));
+
+        return Result::SUCCESS;
+    }
+
+    Result computeInitialize() override {
+        JST_CHECK(this->createKernel("subgroup_parity", kSubgroupParityKernel));
+        JST_CHECK(this->createKernel("optimized_argmax", kOptimizedArgmaxKernel));
+        JST_CHECK(this->createKernel("bitwise_fold", kBitwiseFoldKernel));
+        JST_CHECK(this->createKernel("partial_subgroup", kPartialSubgroupKernel));
+        JST_CHECK(this->createKernel("divergent_subgroup", kDivergentSubgroupKernel));
+
+        return Result::SUCCESS;
+    }
+
+    void computePlan(Samurai::Plan& plan) const override {
+        plan.dispatch("subgroup_parity",
+                      {1, 1, 1},
+                      {&inF32, &inU64, &inI32,
+                       &outShflF32, &outShflU64, &outShflBool,
+                       &outXorF32, &outXorU64, &outXorBool,
+                       &outBallot,
+                       &outSumI32, &outSumU32, &outSumI64, &outSumU64, &outSumF32});
+        const U64 stride = kArgmaxStride;
+        plan.dispatch("optimized_argmax",
+                      {kArgmaxBatches, 1, 1},
+                      {&argmaxInput, &argmaxOutput},
+                      stride);
+        plan.dispatch("bitwise_fold",
+                      {1, 1, 1},
+                      {&bitwiseOutput});
+        plan.dispatch("partial_subgroup",
+                      {1, 1, 1},
+                      {&partialOutU64, &partialOutF32});
+        plan.dispatch("divergent_subgroup",
+                      {1, 1, 1},
+                      {&divergentOutXor, &divergentOutSum});
+    }
+
+    Result computeDeinitialize() override {
+        JST_CHECK(this->destroyKernel("subgroup_parity"));
+        JST_CHECK(this->destroyKernel("optimized_argmax"));
+        JST_CHECK(this->destroyKernel("bitwise_fold"));
+        JST_CHECK(this->destroyKernel("partial_subgroup"));
+        JST_CHECK(this->destroyKernel("divergent_subgroup"));
+
+        return Result::SUCCESS;
+    }
+};
+
+template<DeviceType D>
+void RunSubgroupAndOptimizerParity() {
+    if constexpr (Backend::GetBackend<D>::enabled) {
+        DYNAMIC_SECTION("Device: " << D << " Runtime: " << RuntimeType::NATIVE << " Provider: samurai") {
+            RequireGpuDevice<D>();
+
+            auto impl = std::make_shared<SubgroupAndOptimizerRunner<D>>();
+            if (!SupportsSubgroupParity<D>(*impl)) {
+                SKIP("Device does not support required subgroup or 64-bit integer shader features.");
+            }
+            auto context = std::make_shared<Module::Context>(
+                std::static_pointer_cast<Runtime::Context>(impl),
+                std::static_pointer_cast<Scheduler::Context>(impl),
+                nullptr,
+                nullptr);
+            auto staged = std::static_pointer_cast<Module::Config>(impl);
+            auto candidate = std::static_pointer_cast<Module::Config>(impl->candidate());
+            auto module = std::make_shared<Module>(D, RuntimeType::NATIVE, "samurai", impl, context, staged, candidate);
+            Parser::Map config;
+            REQUIRE(module->create("subgroup_opt_test", config, {}) == Result::SUCCESS);
+
+            constexpr U64 kLanes = SubgroupAndOptimizerRunner<D>::kLanes;
+            constexpr U64 kWarpSize = SubgroupAndOptimizerRunner<D>::kWarpSize;
+            constexpr U64 kArgmaxBatches = SubgroupAndOptimizerRunner<D>::kArgmaxBatches;
+            constexpr U64 kArgmaxStride = SubgroupAndOptimizerRunner<D>::kArgmaxStride;
+            constexpr U64 kArgmaxOutputsPerBatch = SubgroupAndOptimizerRunner<D>::kArgmaxOutputsPerBatch;
+
+            Tensor hostF32(DeviceType::CPU, DataType::F32, {kLanes});
+            Tensor hostU64(DeviceType::CPU, DataType::U64, {kLanes});
+            Tensor hostI32(DeviceType::CPU, DataType::I32, {kLanes});
+            for (U64 i = 0; i < kLanes; ++i) {
+                hostF32.at<F32>(i) = static_cast<F32>(static_cast<I64>(i) - 20) * 0.5f;
+                hostU64.at<U64>(i) = ((i + 1ULL) << 33) | (i * 17ULL + 3ULL);
+                hostI32.at<I32>(i) = static_cast<I32>(i) - 30;
+            }
+
+            Tensor hostArgmaxIn(DeviceType::CPU, DataType::F32, {kArgmaxBatches * kArgmaxStride});
+            for (U64 batch = 0; batch < kArgmaxBatches; ++batch) {
+                for (U64 i = 0; i < kArgmaxStride; ++i) {
+                    const F32 sign = ((i + batch) % 2 == 0) ? 1.0f : -1.0f;
+                    hostArgmaxIn.at<F32>(batch * kArgmaxStride + i) = sign * static_cast<F32>((i * 13 + batch * 7) % 97) * 0.25f;
+                }
+                hostArgmaxIn.at<F32>(batch * kArgmaxStride + 40 + batch * 19) = -50.5f - static_cast<F32>(batch);
+            }
+
+            REQUIRE(impl->inF32.copyFrom(hostF32) == Result::SUCCESS);
+            REQUIRE(impl->inU64.copyFrom(hostU64) == Result::SUCCESS);
+            REQUIRE(impl->inI32.copyFrom(hostI32) == Result::SUCCESS);
+            REQUIRE(impl->argmaxInput.copyFrom(hostArgmaxIn) == Result::SUCCESS);
+
+            Runtime runtime("subgroup_opt_runtime", D, RuntimeType::NATIVE);
+            REQUIRE(runtime.create({{"subgroup_opt_test", module}}) == Result::SUCCESS);
+            std::unordered_set<std::string> skipped;
+            std::unordered_set<std::string> stalled;
+            std::unordered_set<std::string> failed;
+            REQUIRE(runtime.compute({"subgroup_opt_test"}, skipped, stalled, failed) == Result::SUCCESS);
+            REQUIRE(failed.empty());
+
+            Tensor outShflF32Host(DeviceType::CPU, impl->outShflF32);
+            Tensor outShflU64Host(DeviceType::CPU, impl->outShflU64);
+            Tensor outShflBoolHost(DeviceType::CPU, impl->outShflBool);
+            Tensor outXorF32Host(DeviceType::CPU, impl->outXorF32);
+            Tensor outXorU64Host(DeviceType::CPU, impl->outXorU64);
+            Tensor outXorBoolHost(DeviceType::CPU, impl->outXorBool);
+            Tensor outBallotHost(DeviceType::CPU, impl->outBallot);
+            Tensor outSumI32Host(DeviceType::CPU, impl->outSumI32);
+            Tensor outSumU32Host(DeviceType::CPU, impl->outSumU32);
+            Tensor outSumI64Host(DeviceType::CPU, impl->outSumI64);
+            Tensor outSumU64Host(DeviceType::CPU, impl->outSumU64);
+            Tensor outSumF32Host(DeviceType::CPU, impl->outSumF32);
+            Tensor argmaxOutHost(DeviceType::CPU, impl->argmaxOutput);
+            Tensor bitwiseOutHost(DeviceType::CPU, impl->bitwiseOutput);
+            Tensor partialOutU64Host(DeviceType::CPU, impl->partialOutU64);
+            Tensor partialOutF32Host(DeviceType::CPU, impl->partialOutF32);
+            Tensor divergentOutXorHost(DeviceType::CPU, impl->divergentOutXor);
+            Tensor divergentOutSumHost(DeviceType::CPU, impl->divergentOutSum);
+
+            constexpr U32 kEvenLaneBallotMask = 0x55555555u;
+            for (U64 warp = 0; warp < kLanes / kWarpSize; ++warp) {
+                const U64 warpBase = warp * kWarpSize;
+                I32 expectedI32 = 0;
+                U32 expectedU32 = 0;
+                I64 expectedI64 = 0;
+                U64 expectedU64 = 0;
+                F32 expectedF32 = 0.0f;
+                for (U64 lane = 0; lane < kWarpSize; ++lane) {
+                    expectedI32 += hostI32.at<I32>(warpBase + lane);
+                    expectedU32 += static_cast<U32>(lane + 1);
+                    expectedI64 += static_cast<I64>(hostI32.at<I32>(warpBase + lane));
+                    expectedU64 += hostU64.at<U64>(warpBase + lane);
+                    expectedF32 += hostF32.at<F32>(warpBase + lane);
+                }
+
+                for (U64 lane = 0; lane < kWarpSize; ++lane) {
+                    const U64 idx = warpBase + lane;
+                    const U64 partner = warpBase + (kWarpSize - 1 - lane);
+                    const U64 xor1 = warpBase + (lane ^ 1ULL);
+                    const U64 xor3 = warpBase + (lane ^ 3ULL);
+                    REQUIRE(outShflF32Host.at<F32>(idx) == hostF32.at<F32>(partner));
+                    REQUIRE(outShflU64Host.at<U64>(idx) == hostU64.at<U64>(partner));
+                    REQUIRE(outShflBoolHost.at<U32>(idx) == (((kWarpSize - 1 - lane) & 1ULL) == 0ULL ? 1u : 0u));
+                    REQUIRE(outXorF32Host.at<F32>(idx) == hostF32.at<F32>(xor1));
+                    REQUIRE(outXorU64Host.at<U64>(idx) == hostU64.at<U64>(xor3));
+                    REQUIRE(outXorBoolHost.at<U32>(idx) == (((lane ^ 1ULL) & 1ULL) == 0ULL ? 1u : 0u));
+                    REQUIRE(outBallotHost.at<U32>(idx) == kEvenLaneBallotMask);
+                    REQUIRE(outSumI32Host.at<I32>(idx) == expectedI32);
+                    REQUIRE(outSumU32Host.at<U32>(idx) == expectedU32);
+                    REQUIRE(outSumI64Host.at<I64>(idx) == expectedI64);
+                    REQUIRE(outSumU64Host.at<U64>(idx) == expectedU64);
+                    REQUIRE(std::abs(outSumF32Host.at<F32>(idx) - expectedF32) <= 1e-4f);
+                }
+            }
+
+            for (U64 batch = 0; batch < kArgmaxBatches; ++batch) {
+                F32 expectedBest = 0.0f;
+                U32 expectedIndex = 0;
+                F32 expectedSum = 0.0f;
+                F32 expectedPower = 0.0f;
+                for (U64 i = 0; i < kArgmaxStride; ++i) {
+                    const F32 sample = hostArgmaxIn.at<F32>(batch * kArgmaxStride + i);
+                    if (std::abs(sample) > std::abs(expectedBest)) {
+                        expectedBest = sample;
+                        expectedIndex = static_cast<U32>(i);
+                    }
+                    expectedSum += sample;
+                    expectedPower += sample * sample;
+                }
+                const U64 outputBase = batch * kArgmaxOutputsPerBatch;
+                REQUIRE(argmaxOutHost.at<F32>(outputBase) == expectedBest);
+                REQUIRE(argmaxOutHost.at<F32>(outputBase + 1) == static_cast<F32>(expectedIndex));
+                REQUIRE(std::abs(argmaxOutHost.at<F32>(outputBase + 2) - expectedSum) <= 1e-3f);
+                REQUIRE(std::abs(argmaxOutHost.at<F32>(outputBase + 3) - expectedPower) <= 1e-2f);
+            }
+
+            REQUIRE(bitwiseOutHost.at<U32>(0) == 7u);
+            REQUIRE(bitwiseOutHost.at<U32>(1) == 5u);
+            REQUIRE(bitwiseOutHost.at<U32>(2) == 2u);
+
+            constexpr U64 kPartialLanes = SubgroupAndOptimizerRunner<D>::kPartialLanes;
+            constexpr U64 kExpectedPartialLinearSum = (kPartialLanes * (kPartialLanes + 1)) / 2;
+            for (U64 lane = 0; lane < kPartialLanes; ++lane) {
+                REQUIRE(partialOutU64Host.at<U64>(lane) == kPartialLanes);
+                REQUIRE(std::abs(partialOutF32Host.at<F32>(lane) - static_cast<F32>(kExpectedPartialLinearSum)) <= 1e-4f);
+            }
+            for (U64 lane = 0; lane < kWarpSize; ++lane) {
+                if (lane < kPartialLanes) {
+                    REQUIRE(divergentOutXorHost.at<U32>(lane) == static_cast<U32>(lane ^ 1ULL));
+                    REQUIRE(divergentOutSumHost.at<U64>(lane) == kExpectedPartialLinearSum);
+                } else {
+                    REQUIRE(divergentOutXorHost.at<U32>(lane) == 0u);
+                    REQUIRE(divergentOutSumHost.at<U64>(lane) == 0ULL);
+                }
+            }
+
+            REQUIRE(runtime.destroy() == Result::SUCCESS);
+            REQUIRE(module->destroy() == Result::SUCCESS);
+        }
+    }
+}
+
+}  // namespace
+
+TEST_CASE("Samurai optimizes if-conversion, local promotion, LICM, and index folding",
+          "[core][samurai][optimizer]") {
+    constexpr const char* kLicmWithConstKernel = R"samurai(
+(kernel licm_const
+  (workgroup 64 1 1)
+  (params (input (Buf F32)) (output (MutBuf F32)) (n U64) (row U64))
+  (let ((acc 0.0f) (stride 256u64))
+    (for (bit 0u32 4u32)
+      (let ((chunks (/ (+ n 255u64) 256u64))
+            (rowBase (+ (* row stride) 7u64)))
+        (for (i 0u64 chunks)
+          (+= acc (load input (+ rowBase i))))))
+    (store output gid.x acc)))
+)samurai";
+
+    constexpr const char* kGuardedLoadKernel = R"samurai(
+(kernel guarded_load
+  (workgroup 64 1 1)
+  (params (input (Buf F32)) (output (MutBuf F32)) (n U64))
+  (let ((acc 0.0f))
+    (when (< gid.x n)
+      (set! acc (load input gid.x)))
+    (store output gid.x acc)))
+)samurai";
+
+    constexpr const char* kSpirvU32IndexKernel = R"samurai(
+(kernel spirv_u32_index
+  (workgroup 64 1 1)
+  (params (input (Buf F32)) (output (MutBuf F32)) (stride U64) (row U64))
+  (let ((base (+ (* gid.x stride) (<< row 2u64)))
+        (acc 0.0f))
+    (unroll (k 0u64 8u64)
+      (+= acc (load input (+ base k))))
+    (store output gid.x acc)))
+)samurai";
+
+    constexpr const char* kMediumBodyLoopKernel = R"samurai(
+(kernel medium_unroll
+  (workgroup 64 1 1)
+  (params (input (Buf F32)) (output (MutBuf F32)) (stride U64))
+  (let ((base (* gid.x stride))
+        (a 0.0f)
+        (b 0.0f)
+        (c 0.0f))
+    (for (i 0u32 37u32)
+      (let ((v (load input (+ base (cast U64 i))))
+            (s (* v v))
+            (t (+ (* s 0.5f) (* v 0.25f))))
+        (+= a (+ v t))
+        (+= b (- s t))
+        (+= c (+ (* a 0.125f) (* b 0.125f)))))
+    (store output gid.x (+ (+ a b) c))))
+)samurai";
+
+    for (const auto target : {Samurai::Target::PTX, Samurai::Target::SPIRV, Samurai::Target::MSL}) {
+        for (const bool optimize : {false, true}) {
+            CAPTURE(target, optimize);
+            Samurai::Options options;
+            options.target = target;
+            options.optimize = optimize;
+            options.useCache = false;
+            Samurai::Artifact artifact;
+
+            REQUIRE(Samurai::Compile(kOptimizedArgmaxKernel, {}, options, artifact) == Result::SUCCESS);
+            if (optimize) {
+                if (target == Samurai::Target::PTX) {
+                    CHECK(artifact.ptx.find("L_endif_") == std::string::npos);
+                    CHECK(artifact.ptx.find("selp.b32") != std::string::npos);
+                    CHECK(artifact.ptx.find("[%td1+4]") != std::string::npos);
+                    CHECK(artifact.ptx.find("[%td1+60]") != std::string::npos);
+                } else if (target == Samurai::Target::SPIRV) {
+                    CHECK(CountSpirvOpcode(artifact.spirv, spv::OpSelect) > 0);
+                    CHECK(CountSpirvOpcode(artifact.spirv, spv::OpSelectionMerge) == 0);
+                } else {
+                    CHECK(artifact.msl.find(" ? ") != std::string::npos);
+                    CHECK(artifact.msl.find("if (v") == std::string::npos);
+                }
+            }
+
+            REQUIRE(Samurai::Compile(kMediumBodyLoopKernel, {}, options, artifact) == Result::SUCCESS);
+            if (optimize && target == Samurai::Target::PTX) {
+                CHECK(artifact.ptx.find("[%td1+12]") != std::string::npos);
+                CHECK(artifact.ptx.find("[%td1+16]") == std::string::npos);
+            }
+
+            REQUIRE(Samurai::Compile(kLicmWithConstKernel, {}, options, artifact) == Result::SUCCESS);
+            if (optimize) {
+                if (target == Samurai::Target::PTX) {
+                    const auto loopPos = artifact.ptx.find("L_loop_0:");
+                    const auto shrPos = artifact.ptx.find("shr.u64");
+                    const auto addPos = artifact.ptx.find("255;");
+                    REQUIRE(loopPos != std::string::npos);
+                    REQUIRE(shrPos != std::string::npos);
+                    REQUIRE(addPos != std::string::npos);
+                    CHECK(shrPos < loopPos);
+                    CHECK(addPos < loopPos);
+                } else if (target == Samurai::Target::SPIRV) {
+                    const U64 loopPos = FindSpirvOpcodeOffset(artifact.spirv, spv::OpLoopMerge);
+                    const U64 shiftPos = FindSpirvOpcodeOffset(artifact.spirv, spv::OpShiftRightLogical);
+                    REQUIRE(loopPos < artifact.spirv.size());
+                    REQUIRE(shiftPos < artifact.spirv.size());
+                    CHECK(shiftPos < loopPos);
+                } else {
+                    const auto loopPos = artifact.msl.find("while (true)");
+                    const auto shiftPos = artifact.msl.find(" >> ");
+                    REQUIRE(loopPos != std::string::npos);
+                    REQUIRE(shiftPos != std::string::npos);
+                    CHECK(shiftPos < loopPos);
+                }
+            }
+
+            REQUIRE(Samurai::Compile(kGuardedLoadKernel, {}, options, artifact) == Result::SUCCESS);
+            if (optimize) {
+                // Memory loads inside a guard must never be speculated by if-conversion.
+                if (target == Samurai::Target::PTX) {
+                    const auto braPos = artifact.ptx.find("bra L_endif_");
+                    const auto loadPos = artifact.ptx.find("ld.global");
+                    const auto endifPos = artifact.ptx.find("L_endif_0:");
+                    REQUIRE(braPos != std::string::npos);
+                    REQUIRE(loadPos != std::string::npos);
+                    REQUIRE(endifPos != std::string::npos);
+                    CHECK(braPos < loadPos);
+                    CHECK(loadPos < endifPos);
+                } else if (target == Samurai::Target::SPIRV) {
+                    const U64 mergePos = FindSpirvOpcodeOffset(artifact.spirv, spv::OpSelectionMerge);
+                    REQUIRE(mergePos < artifact.spirv.size());
+                    const U32 mergeLabelId = artifact.spirv[mergePos + 1];
+                    U64 bufLoadPos = artifact.spirv.size();
+                    U64 mergeLabelPos = artifact.spirv.size();
+                    for (U64 i = spv::HeaderWordCount; i < artifact.spirv.size();) {
+                        const U32 count = artifact.spirv[i] >> spv::WordCountShift;
+                        if (count == 0 || i + count > artifact.spirv.size()) {
+                            break;
+                        }
+                        const U16 op = static_cast<U16>(artifact.spirv[i] & spv::OpCodeMask);
+                        if (op == spv::OpAccessChain && count == 6 && bufLoadPos == artifact.spirv.size()) {
+                            bufLoadPos = i;
+                        } else if (op == spv::OpLabel && count == 2 && artifact.spirv[i + 1] == mergeLabelId) {
+                            mergeLabelPos = i;
+                        }
+                        i += count;
+                    }
+                    CHECK(CountSpirvOpcode(artifact.spirv, spv::OpSelectionMerge) == 1);
+                    CHECK(mergePos < bufLoadPos);
+                    CHECK(bufLoadPos < mergeLabelPos);
+                } else {
+                    const auto ifPos = artifact.msl.find("if (v");
+                    const auto loadPos = artifact.msl.find("buf0[");
+                    REQUIRE(ifPos != std::string::npos);
+                    REQUIRE(loadPos != std::string::npos);
+                    CHECK(ifPos < loadPos);
+                }
+            }
+
+            // Reassociated large shift offset must not overflow signed byte-offset calculation in PTX.
+            constexpr const char* kLargeShiftOffsetKernel = R"samurai(
+(kernel large_shift_offset
+  (workgroup 1 1 1)
+  (params (output (MutBuf U32)) (x U64))
+  (store output (<< (+ x 1u64) 61u64) 1u32))
+)samurai";
+            REQUIRE(Samurai::Compile(kLargeShiftOffsetKernel, {}, options, artifact) == Result::SUCCESS);
+            if (optimize && target == Samurai::Target::PTX) {
+                CHECK(artifact.ptx.find("st.global.u32 [%td1],") != std::string::npos);
+            }
+
+            // Signed division by -1 in a potentially zero-trip loop must not be speculated by LICM.
+            constexpr const char* kSignedDivNegOneKernel = R"samurai(
+(kernel signed_div_neg_one
+  (workgroup 1 1 1)
+  (params (output (MutBuf I32)) (x I32) (n U32))
+  (for (i 0u32 n)
+    (store output (cast U64 i) (/ x -1i32))))
+)samurai";
+            REQUIRE(Samurai::Compile(kSignedDivNegOneKernel, {}, options, artifact) == Result::SUCCESS);
+            if (optimize && target == Samurai::Target::PTX) {
+                const auto loopPos = artifact.ptx.find("L_loop_0:");
+                const auto divPos = artifact.ptx.find("div.s32");
+                REQUIRE(loopPos != std::string::npos);
+                REQUIRE(divPos != std::string::npos);
+                CHECK(divPos > loopPos);
+            }
+
+            // Narrow integer arithmetic and shifts must wrap to their declared width in PTX.
+            constexpr const char* kNarrowI8AddKernel = R"samurai(
+(kernel narrow_i8_add
+  (workgroup 1 1 1)
+  (params (input (Buf I8)) (output (MutBuf I32)))
+  (let ((x (load input 0u64))
+        (c (cast I8 100i32)))
+    (store output 0u64 (cast I32 (+ (+ x c) c)))))
+)samurai";
+            REQUIRE(Samurai::Compile(kNarrowI8AddKernel, {}, options, artifact) == Result::SUCCESS);
+            if (target == Samurai::Target::PTX) {
+                CHECK(artifact.ptx.find("cvt.s32.s8") != std::string::npos);
+                if (optimize) {
+                    CHECK(artifact.ptx.find("-56") == std::string::npos);
+                }
+            }
+
+            constexpr const char* kNarrowU8ShiftKernel = R"samurai(
+(kernel narrow_u8_shift
+  (workgroup 1 1 1)
+  (params (input (Buf U8)) (output (MutBuf U32)))
+  (let ((x (load input 0u64))
+        (eq (== (<< x (cast U8 1u32)) (<< (cast U8 128u32) (cast U8 1u32)))))
+    (store output 0u64 (select eq 1u32 0u32))))
+)samurai";
+            REQUIRE(Samurai::Compile(kNarrowU8ShiftKernel, {}, options, artifact) == Result::SUCCESS);
+            if (target == Samurai::Target::PTX) {
+                const auto shlPos = artifact.ptx.find("shl.b32 ");
+                REQUIRE(shlPos != std::string::npos);
+                const auto dstStart = shlPos + std::string("shl.b32 ").size();
+                const auto dstEnd = artifact.ptx.find(',', dstStart);
+                REQUIRE(dstEnd != std::string::npos);
+                const std::string shlDst = artifact.ptx.substr(dstStart, dstEnd - dstStart);
+                CHECK(artifact.ptx.find("and.b32 " + shlDst + ", " + shlDst + ", 255;") != std::string::npos);
+            }
+
+            constexpr const char* kNarrowI8AbsKernel = R"samurai(
+(kernel narrow_i8_abs
+  (workgroup 1 1 1)
+  (params (input (Buf I8)) (output (MutBuf I32)))
+  (let ((x (load input 0u64)))
+    (store output 0u64 (cast I32 (<< (abs x) (cast I8 0i32))))))
+)samurai";
+            REQUIRE(Samurai::Compile(kNarrowI8AbsKernel, {}, options, artifact) == Result::SUCCESS);
+            if (target == Samurai::Target::PTX) {
+                const auto absPos = artifact.ptx.find("abs.s32 ");
+                REQUIRE(absPos != std::string::npos);
+                const auto dstStart = absPos + std::string("abs.s32 ").size();
+                const auto dstEnd = artifact.ptx.find(',', dstStart);
+                REQUIRE(dstEnd != std::string::npos);
+                const std::string absDst = artifact.ptx.substr(dstStart, dstEnd - dstStart);
+                CHECK(artifact.ptx.find("cvt.s32.s8 " + absDst + ", " + absDst + ";") != std::string::npos);
+            }
+
+            constexpr const char* kNarrowI8DivKernel = R"samurai(
+(kernel narrow_i8_div
+  (workgroup 1 1 1)
+  (params (input (Buf I8)) (output (MutBuf I32)))
+  (let ((x (load input 0u64)))
+    (store output 0u64 (cast I32 (<< (/ x (cast I8 -1i32)) (cast I8 0i32))))))
+)samurai";
+            REQUIRE(Samurai::Compile(kNarrowI8DivKernel, {}, options, artifact) == Result::SUCCESS);
+            if (target == Samurai::Target::PTX) {
+                const auto divPos = artifact.ptx.find("div.s32 ");
+                REQUIRE(divPos != std::string::npos);
+                const auto dstStart = divPos + std::string("div.s32 ").size();
+                const auto dstEnd = artifact.ptx.find(',', dstStart);
+                REQUIRE(dstEnd != std::string::npos);
+                const std::string divDst = artifact.ptx.substr(dstStart, dstEnd - dstStart);
+                CHECK(artifact.ptx.find("cvt.s32.s8 " + divDst + ", " + divDst + ";") != std::string::npos);
+            }
+
+            // Float-to-integer casts in potentially zero-trip loops must not be hoisted by LICM.
+            constexpr const char* kFloatToIntLoopKernel = R"samurai(
+(kernel float_to_int_loop
+  (workgroup 1 1 1)
+  (params (output (MutBuf I32)) (x F32) (n U32))
+  (for (i 0u32 n)
+    (store output (cast U64 i) (cast I32 x))))
+)samurai";
+            REQUIRE(Samurai::Compile(kFloatToIntLoopKernel, {}, options, artifact) == Result::SUCCESS);
+            if (optimize && target == Samurai::Target::PTX) {
+                const auto loopPos = artifact.ptx.find("L_loop_0:");
+                const auto cvtPos = artifact.ptx.find("cvt.rzi.s32.f32");
+                REQUIRE(loopPos != std::string::npos);
+                REQUIRE(cvtPos != std::string::npos);
+                CHECK(cvtPos > loopPos);
+            }
+
+            REQUIRE(Samurai::Compile(kBitwiseFoldKernel, {}, options, artifact) == Result::SUCCESS);
+            if (target == Samurai::Target::PTX) {
+                if (optimize) {
+                    CHECK(artifact.ptx.find("or.b32") == std::string::npos);
+                    CHECK(artifact.ptx.find("xor.b32") == std::string::npos);
+                    CHECK(artifact.ptx.find("and.b32") == std::string::npos);
+                    CHECK(artifact.ptx.find("7;") != std::string::npos);
+                    CHECK(artifact.ptx.find("5;") != std::string::npos);
+                    CHECK(artifact.ptx.find("2;") != std::string::npos);
+                } else {
+                    CHECK(artifact.ptx.find("or.b32") != std::string::npos);
+                    CHECK(artifact.ptx.find("xor.b32") != std::string::npos);
+                    CHECK(artifact.ptx.find("and.b32") != std::string::npos);
+                }
+            } else if (target == Samurai::Target::SPIRV) {
+                if (optimize) {
+                    CHECK(CountSpirvOpcode(artifact.spirv, spv::OpBitwiseOr) == 0);
+                    CHECK(CountSpirvOpcode(artifact.spirv, spv::OpBitwiseXor) == 0);
+                    CHECK(CountSpirvOpcode(artifact.spirv, spv::OpBitwiseAnd) == 0);
+                    CHECK(HasSpirvU32Constant(artifact.spirv, 7u));
+                    CHECK(HasSpirvU32Constant(artifact.spirv, 5u));
+                    CHECK(HasSpirvU32Constant(artifact.spirv, 2u));
+                } else {
+                    CHECK(CountSpirvOpcode(artifact.spirv, spv::OpBitwiseOr) == 1);
+                    CHECK(CountSpirvOpcode(artifact.spirv, spv::OpBitwiseXor) == 1);
+                    CHECK(CountSpirvOpcode(artifact.spirv, spv::OpBitwiseAnd) == 1);
+                }
+            } else {
+                if (optimize) {
+                    CHECK(artifact.msl.find(" | ") == std::string::npos);
+                    CHECK(artifact.msl.find(" ^ ") == std::string::npos);
+                    CHECK(artifact.msl.find(" & ") == std::string::npos);
+                    CHECK(artifact.msl.find("uint32_t(0x7u)") != std::string::npos);
+                    CHECK(artifact.msl.find("uint32_t(0x5u)") != std::string::npos);
+                    CHECK(artifact.msl.find("uint32_t(0x2u)") != std::string::npos);
+                } else {
+                    CHECK(artifact.msl.find(" | ") != std::string::npos);
+                    CHECK(artifact.msl.find(" ^ ") != std::string::npos);
+                    CHECK(artifact.msl.find(" & ") != std::string::npos);
+                }
+            }
+
+            if (target == Samurai::Target::SPIRV && optimize) {
+                REQUIRE(Samurai::Compile(kSpirvU32IndexKernel, {}, options, artifact) == Result::SUCCESS);
+                CHECK(CountSpirvDecoration(artifact.spirv, spv::DecNonWritable) == 2);
+                CHECK(CountSpirvOpcode(artifact.spirv, spv::OpAccessChain) >= 9);
+                // Def-site U32 index lowering narrows stride and row once instead of per load.
+                constexpr U64 kMaxDefSiteIndexConversions = 4;
+                CHECK(CountSpirvOpcode(artifact.spirv, spv::OpUConvert) <= kMaxDefSiteIndexConversions);
+
+                constexpr const char* kNarrowReadOnlyKernel = R"samurai(
+(kernel narrow_readonly
+  (workgroup 64 1 1)
+  (params (input (Buf I16)) (output (MutBuf I32)))
+  (store output gid.x (cast I32 (load input gid.x))))
+)samurai";
+                REQUIRE(Samurai::Compile(kNarrowReadOnlyKernel, {}, options, artifact) == Result::SUCCESS);
+                CHECK(CountSpirvDecoration(artifact.spirv, spv::DecNonWritable) == 0);
+            }
+        }
+    }
+}
+
+TEST_CASE("Samurai compiles portable warp and subgroup intrinsics across PTX, SPIR-V, and MSL",
+          "[core][samurai][compiler][subgroup]") {
+    constexpr const char* kSubgroupF64Kernel = R"samurai(
+(kernel subgroup_f64
+  (workgroup 64 1 1)
+  (params (inD (Buf F64)) (outD (MutBuf F64)))
+  (let ((v (load inD gid.x)))
+    (store outD gid.x (+ (subgroup-add v) (shfl-xor v 1u32)))))
+)samurai";
+
+    for (const auto target : {Samurai::Target::PTX, Samurai::Target::SPIRV, Samurai::Target::MSL}) {
+        CAPTURE(target);
+        Samurai::Options options;
+        options.target = target;
+        options.useCache = false;
+        Samurai::Artifact artifact;
+
+        REQUIRE(Samurai::Compile(kSubgroupParityKernel, {}, options, artifact) == Result::SUCCESS);
+        REQUIRE(artifact.usesSubgroupOps);
+        if (target == Samurai::Target::PTX) {
+            CHECK(artifact.ptx.find("activemask.b32") != std::string::npos);
+            CHECK(artifact.ptx.find("shfl.sync.idx.b32") != std::string::npos);
+            CHECK(artifact.ptx.find("shfl.sync.bfly.b32") != std::string::npos);
+            CHECK(artifact.ptx.find("vote.sync.ballot.b32") != std::string::npos);
+            CHECK(artifact.ptx.find("mov.b64 {%tu0, %tu1}") != std::string::npos);
+        } else if (target == Samurai::Target::SPIRV) {
+            CHECK(HasSpirvCapability(artifact.spirv, spv::CapGroupNonUniform));
+            CHECK(HasSpirvCapability(artifact.spirv, spv::CapGroupNonUniformBallot));
+            CHECK(HasSpirvCapability(artifact.spirv, spv::CapGroupNonUniformShuffle));
+            CHECK(HasSpirvCapability(artifact.spirv, spv::CapGroupNonUniformArithmetic));
+            CHECK(CountSpirvOpcode(artifact.spirv, spv::OpGroupNonUniformShuffleXor) > 0);
+            CHECK(CountSpirvOpcode(artifact.spirv, spv::OpGroupNonUniformIAdd) > 0);
+            CHECK(CountSpirvOpcode(artifact.spirv, spv::OpGroupNonUniformFAdd) > 0);
+        } else {
+            CHECK(artifact.msl.find("simd_shuffle(") != std::string::npos);
+            CHECK(artifact.msl.find("simd_shuffle_xor(") != std::string::npos);
+            CHECK(artifact.msl.find("simd_ballot(") != std::string::npos);
+            CHECK(artifact.msl.find("= simd_sum(") != std::string::npos);
+            CHECK(artifact.msl.find("= samurai_simd_sum_u64(") != std::string::npos);
+            CHECK(artifact.msl.find("= samurai_simd_sum_i64(") != std::string::npos);
+        }
+
+        REQUIRE(Samurai::Compile(kSubgroupF64Kernel, {}, options, artifact) == Result::SUCCESS);
+        REQUIRE(artifact.usesSubgroupOps);
+        if (target == Samurai::Target::PTX) {
+            CHECK(artifact.ptx.find("add.f64 %tdf0, %tdf0, %tdf1;") != std::string::npos);
+        } else if (target == Samurai::Target::SPIRV) {
+            CHECK(HasSpirvCapability(artifact.spirv, spv::CapGroupNonUniformArithmetic));
+            CHECK(HasSpirvCapability(artifact.spirv, spv::CapFloat64));
+            CHECK(CountSpirvOpcode(artifact.spirv, spv::OpGroupNonUniformFAdd) > 0);
+            CHECK(CountSpirvOpcode(artifact.spirv, spv::OpGroupNonUniformShuffleXor) > 0);
+        } else {
+            CHECK(artifact.msl.find("= samurai_simd_sum_f64(") != std::string::npos);
+        }
+
+        REQUIRE(Samurai::Compile(kDivergentSubgroupKernel, {}, options, artifact) == Result::SUCCESS);
+        REQUIRE(artifact.usesSubgroupOps);
+        if (target == Samurai::Target::PTX) {
+            // Participation mask must be established via ballot before branching into divergent ops.
+            const auto entryMaskPos = artifact.ptx.find("activemask.b32 %wm0;");
+            const auto ballotPos = artifact.ptx.find("vote.sync.ballot.b32 %wm1,");
+            const auto branchPos = artifact.ptx.find("bra L_endif_");
+            const auto shflPos = artifact.ptx.find("shfl.sync.bfly.b32");
+            REQUIRE(entryMaskPos != std::string::npos);
+            REQUIRE(ballotPos != std::string::npos);
+            REQUIRE(branchPos != std::string::npos);
+            REQUIRE(shflPos != std::string::npos);
+            CHECK(entryMaskPos < ballotPos);
+            CHECK(ballotPos < branchPos);
+            CHECK(branchPos < shflPos);
+            const auto shflLineEnd = artifact.ptx.find('\n', shflPos);
+            REQUIRE(shflLineEnd != std::string::npos);
+            const std::string shflLine = artifact.ptx.substr(shflPos, shflLineEnd - shflPos);
+            CHECK(shflLine.find(", %wm1;") != std::string::npos);
+        }
+    }
+}
+
+TEST_CASE("Samurai executes subgroup intrinsics and optimized loops across GPU backends",
+          "[core][samurai][subgroup][optimizer][parity]") {
+    if constexpr (!Backend::GetBackend<DeviceType::CUDA>::enabled &&
+                  !Backend::GetBackend<DeviceType::Vulkan>::enabled &&
+                  !Backend::GetBackend<DeviceType::Metal>::enabled) {
+        SKIP("No Samurai GPU backend is enabled in this build.");
+    }
+    RunSubgroupAndOptimizerParity<DeviceType::CUDA>();
+    RunSubgroupAndOptimizerParity<DeviceType::Vulkan>();
+    RunSubgroupAndOptimizerParity<DeviceType::Metal>();
 }

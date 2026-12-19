@@ -439,6 +439,54 @@ inline int64_t samurai_f64_to_i64(uint64_t a) {
 }
 )msl";
 
+constexpr const char* kSimdSumI64Helpers = R"msl(
+inline uint64_t samurai_simd_sum_u64(uint64_t v) {
+    uint32_t mask = static_cast<uint32_t>(static_cast<simd_vote::vote_t>(simd_ballot(true)));
+    if (mask == 0xffffffffu) {
+        for (uint16_t delta = 16u; delta > 0u; delta >>= 1) {
+            v += as_type<uint64_t>(simd_shuffle_xor(as_type<uint2>(v), delta));
+        }
+        return v;
+    }
+    uint32_t rem = mask;
+    uint16_t lane = static_cast<uint16_t>(ctz(rem));
+    uint64_t acc = as_type<uint64_t>(simd_shuffle(as_type<uint2>(v), lane));
+    rem &= (rem - 1u);
+    while (rem != 0u) {
+        lane = static_cast<uint16_t>(ctz(rem));
+        acc += as_type<uint64_t>(simd_shuffle(as_type<uint2>(v), lane));
+        rem &= (rem - 1u);
+    }
+    return acc;
+}
+
+inline int64_t samurai_simd_sum_i64(int64_t v) {
+    return as_type<int64_t>(samurai_simd_sum_u64(as_type<uint64_t>(v)));
+}
+)msl";
+
+constexpr const char* kSimdSumF64Helpers = R"msl(
+inline uint64_t samurai_simd_sum_f64(uint64_t v) {
+    uint32_t mask = static_cast<uint32_t>(static_cast<simd_vote::vote_t>(simd_ballot(true)));
+    if (mask == 0xffffffffu) {
+        for (uint16_t delta = 16u; delta > 0u; delta >>= 1) {
+            v = samurai_f64_add(v, as_type<uint64_t>(simd_shuffle_xor(as_type<uint2>(v), delta)));
+        }
+        return v;
+    }
+    uint32_t rem = mask;
+    uint16_t lane = static_cast<uint16_t>(ctz(rem));
+    uint64_t acc = as_type<uint64_t>(simd_shuffle(as_type<uint2>(v), lane));
+    rem &= (rem - 1u);
+    while (rem != 0u) {
+        lane = static_cast<uint16_t>(ctz(rem));
+        acc = samurai_f64_add(acc, as_type<uint64_t>(simd_shuffle(as_type<uint2>(v), lane)));
+        rem &= (rem - 1u);
+    }
+    return acc;
+}
+)msl";
+
 std::string MslType(const IRType t) {
     switch (t) {
         case IRType::Void:  return "void";
@@ -532,6 +580,14 @@ class Emitter {
 
         if (usesF64) {
             out << kSoftF64Helpers;
+        }
+        if (ir.usesSubgroupArith) {
+            if (ir.usesInt64) {
+                out << kSimdSumI64Helpers;
+            }
+            if (usesF64) {
+                out << kSimdSumF64Helpers;
+            }
         }
 
         if (!ir.scalarParams.empty()) {
@@ -988,21 +1044,36 @@ class Emitter {
                 break;
 
             case OpCode::Shfl:
+            case OpCode::ShflXor: {
+                const char* fn = (in.op == OpCode::Shfl) ? "simd_shuffle" : "simd_shuffle_xor";
                 if (in.type == IRType::Bool) {
-                    expr = jst::fmt::format("(simd_shuffle(static_cast<uint32_t>({}), static_cast<uint16_t>({})) != 0u)",
-                                            Val(in.args[0]), Val(in.args[1]));
+                    expr = jst::fmt::format("({}(static_cast<uint32_t>({}), static_cast<uint16_t>({})) != 0u)",
+                                            fn, Val(in.args[0]), Val(in.args[1]));
                 } else if (IRTypeSize(in.type) == 8) {
-                    expr = jst::fmt::format("as_type<{}>(simd_shuffle(as_type<uint2>({}), static_cast<uint16_t>({})))",
-                                            MslType(in.type), Val(in.args[0]), Val(in.args[1]));
+                    expr = jst::fmt::format("as_type<{}>({}(as_type<uint2>({}), static_cast<uint16_t>({})))",
+                                            MslType(in.type), fn, Val(in.args[0]), Val(in.args[1]));
                 } else {
-                    expr = jst::fmt::format("simd_shuffle({}, static_cast<uint16_t>({}))",
-                                            Val(in.args[0]), Val(in.args[1]));
+                    expr = jst::fmt::format("{}({}, static_cast<uint16_t>({}))",
+                                            fn, Val(in.args[0]), Val(in.args[1]));
                 }
                 break;
+            }
 
             case OpCode::Ballot:
                 expr = jst::fmt::format("static_cast<uint32_t>(static_cast<simd_vote::vote_t>(simd_ballot({})))",
                                         Val(in.args[0]));
+                break;
+
+            case OpCode::SubgroupAdd:
+                if (in.type == IRType::F64) {
+                    expr = jst::fmt::format("samurai_simd_sum_f64({})", Val(in.args[0]));
+                } else if (in.type == IRType::U64) {
+                    expr = jst::fmt::format("samurai_simd_sum_u64({})", Val(in.args[0]));
+                } else if (in.type == IRType::I64) {
+                    expr = jst::fmt::format("samurai_simd_sum_i64({})", Val(in.args[0]));
+                } else {
+                    expr = jst::fmt::format("simd_sum({})", Val(in.args[0]));
+                }
                 break;
 
             case OpCode::VecMake: {

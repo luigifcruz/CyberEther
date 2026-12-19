@@ -9,6 +9,7 @@ bool LowerIntrinsic(Context& ctx, const Analysis& /*analysis*/, const Inst& in) 
         case OpCode::Abs:
             out << "    abs" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
                 << ", " << ctx.reg(in.args[0]) << ";\n";
+            EmitNarrowWrap(ctx, in.type, ctx.reg(in.id));
             return true;
 
         case OpCode::Sqrt:

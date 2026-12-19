@@ -2,6 +2,19 @@
 
 namespace Jetstream::detail::samurai::Ptx {
 
+void EmitNarrowWrap(Context& ctx, const IRType type, const std::string& reg) {
+    auto& out = ctx.out();
+    if (type == IRType::U8) {
+        out << "    and.b32 " << reg << ", " << reg << ", 255;\n";
+    } else if (type == IRType::U16) {
+        out << "    and.b32 " << reg << ", " << reg << ", 65535;\n";
+    } else if (type == IRType::I8) {
+        out << "    cvt.s32.s8 " << reg << ", " << reg << ";\n";
+    } else if (type == IRType::I16) {
+        out << "    cvt.s32.s16 " << reg << ", " << reg << ";\n";
+    }
+}
+
 bool LowerArith(Context& ctx, const Analysis& analysis, const Inst& in) {
     auto& out = ctx.out();
     const auto& ir = ctx.ir();
@@ -70,11 +83,13 @@ bool LowerArith(Context& ctx, const Analysis& analysis, const Inst& in) {
         case OpCode::Add:
             out << "    add" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
                 << ", " << ctx.reg(in.args[0]) << ", " << analysis.immOrReg(ctx, in.args[1]) << ";\n";
+            EmitNarrowWrap(ctx, in.type, ctx.reg(in.id));
             return true;
 
         case OpCode::Sub:
             out << "    sub" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
                 << ", " << analysis.immOrReg(ctx, in.args[0]) << ", " << analysis.immOrReg(ctx, in.args[1]) << ";\n";
+            EmitNarrowWrap(ctx, in.type, ctx.reg(in.id));
             return true;
 
         case OpCode::Mul:
@@ -84,6 +99,7 @@ bool LowerArith(Context& ctx, const Analysis& analysis, const Inst& in) {
             } else {
                 out << "    mul.lo" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
                     << ", " << ctx.reg(in.args[0]) << ", " << analysis.immOrReg(ctx, in.args[1]) << ";\n";
+                EmitNarrowWrap(ctx, in.type, ctx.reg(in.id));
             }
             return true;
 
@@ -111,6 +127,7 @@ bool LowerArith(Context& ctx, const Analysis& analysis, const Inst& in) {
             } else {
                 out << "    div" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
                     << ", " << ctx.reg(in.args[0]) << ", " << analysis.immOrReg(ctx, in.args[1]) << ";\n";
+                EmitNarrowWrap(ctx, in.type, ctx.reg(in.id));
             }
             return true;
 
@@ -139,8 +156,14 @@ bool LowerArith(Context& ctx, const Analysis& analysis, const Inst& in) {
             return true;
 
         case OpCode::Neg:
-            out << "    neg" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
-                << ", " << ctx.reg(in.args[0]) << ";\n";
+            if (IsIRUnsigned(in.type)) {
+                out << "    sub" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
+                    << ", 0, " << ctx.reg(in.args[0]) << ";\n";
+            } else {
+                out << "    neg" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
+                    << ", " << ctx.reg(in.args[0]) << ";\n";
+            }
+            EmitNarrowWrap(ctx, in.type, ctx.reg(in.id));
             return true;
 
         case OpCode::BitAnd:
@@ -180,6 +203,7 @@ bool LowerArith(Context& ctx, const Analysis& analysis, const Inst& in) {
             }
             out << "    shl" << Context::BitSuffix(in.type) << " " << ctx.reg(in.id)
                 << ", " << ctx.reg(in.args[0]) << ", " << amt << ";\n";
+            EmitNarrowWrap(ctx, in.type, ctx.reg(in.id));
             return true;
         }
 
@@ -248,14 +272,8 @@ bool LowerArith(Context& ctx, const Analysis& analysis, const Inst& in) {
                 else if (dst == IRType::F32 && src == IRType::F64) rnd = ".rn";
                 out << "    cvt" << rnd << dfx << sfx << " " << ctx.reg(in.id)
                     << ", " << ctx.reg(in.args[0]) << ";\n";
-                if (dst == IRType::U8 && IRTypeSize(src) > 1) {
-                    out << "    and.b32 " << ctx.reg(in.id) << ", " << ctx.reg(in.id) << ", 255;\n";
-                } else if (dst == IRType::U16 && IRTypeSize(src) > 2) {
-                    out << "    and.b32 " << ctx.reg(in.id) << ", " << ctx.reg(in.id) << ", 65535;\n";
-                } else if (dst == IRType::I8 && IRTypeSize(src) > 1) {
-                    out << "    cvt.s32.s8 " << ctx.reg(in.id) << ", " << ctx.reg(in.id) << ";\n";
-                } else if (dst == IRType::I16 && IRTypeSize(src) > 2) {
-                    out << "    cvt.s32.s16 " << ctx.reg(in.id) << ", " << ctx.reg(in.id) << ";\n";
+                if (src != dst) {
+                    EmitNarrowWrap(ctx, dst, ctx.reg(in.id));
                 }
             }
             return true;
@@ -264,6 +282,7 @@ bool LowerArith(Context& ctx, const Analysis& analysis, const Inst& in) {
         case OpCode::Bitcast:
             out << "    mov" << Context::BitSuffix(in.type) << " " << ctx.reg(in.id)
                 << ", " << ctx.reg(in.args[0]) << ";\n";
+            EmitNarrowWrap(ctx, in.type, ctx.reg(in.id));
             return true;
 
         case OpCode::VecMake:

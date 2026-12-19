@@ -1,5 +1,6 @@
 #include "samurai/ptx/backend.hh"
 
+#include <algorithm>
 #include <vector>
 
 #include "jetstream/macros.hh"
@@ -10,6 +11,20 @@
 namespace Jetstream::detail::samurai::Ptx {
 
 namespace {
+
+U32 MaxControlDepth(const Block& blk) {
+    U32 maxDepth = 0;
+    for (const auto& s : blk) {
+        if (s.kind == Stmt::Kind::If) {
+            const U32 child = std::max(MaxControlDepth(s.thenBlock), MaxControlDepth(s.elseBlock));
+            maxDepth = std::max(maxDepth, 1u + child);
+        } else if (s.kind == Stmt::Kind::While) {
+            const U32 child = std::max(MaxControlDepth(s.condBlock), MaxControlDepth(s.bodyBlock));
+            maxDepth = std::max(maxDepth, 1u + child);
+        }
+    }
+    return maxDepth;
+}
 
 void EmitModuleHeader(Context& ctx) {
     auto& out = ctx.out();
@@ -95,7 +110,15 @@ void EmitDeclarations(Context& ctx) {
     out << "    .reg .u64 %td<16>;\n";
     out << "    .reg .f32 %tf<8>;\n";
     out << "    .reg .f64 %tdf<4>;\n";
-    out << "    .reg .pred %tp<8>;\n\n";
+    out << "    .reg .pred %tp<8>;\n";
+    if (ctx.usesWarpMask()) {
+        out << "    .reg .u32 %wm<" << (MaxControlDepth(ir.body) + 1u) << ">;\n";
+    }
+    out << "\n";
+
+    if (ctx.usesWarpMask()) {
+        out << "    activemask.b32 %wm0;\n";
+    }
 
     for (U32 i = 0; i < ir.bufParams.size(); ++i) {
         out << "    ld.param.u64 %buf" << i << ", [param_" << ir.bufParams[i].cudaArgIndex << "];\n";

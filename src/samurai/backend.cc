@@ -47,7 +47,7 @@ Result LowerIR(KernelIR& ir, const Samurai::Options& options, Samurai::Artifact&
     artifact.workgroupSize = {ir.wgX, ir.wgY, ir.wgZ};
     artifact.sharedMemoryBytes = ir.totalSharedBytes();
     artifact.pushConstantBytes = ir.pushConstantBytes;
-    artifact.usesSubgroupOps = ir.usesShfl || ir.usesBallot;
+    artifact.usesSubgroupOps = ir.usesShfl || ir.usesBallot || ir.usesSubgroupArith;
     artifact.usesPointerMemory = ir.usesPtrMemory;
 
     artifact.params.reserve(ir.bufParams.size() + ir.scalarParams.size());
