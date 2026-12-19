@@ -82,6 +82,7 @@ Result SdrImpl::configure() {
     moduleConfig->frequency = frequency;
     moduleConfig->sampleRate = sampleRate;
     moduleConfig->bandwidth = bandwidth;
+    moduleConfig->loOffset = loOffset;
     moduleConfig->sampleFormat = sampleFormat;
     moduleConfig->automaticGain = automaticGain;
     moduleConfig->manualGain = manualGain;
@@ -128,6 +129,14 @@ Result SdrImpl::define() {
                                         "SoapySDR stream arguments as key=value pairs separated by commas. "
                                         "Changes restart the receiver.",
                                         {{"type", "text"}, {"advanced", true}}));
+        JST_CHECK(defineInterfaceConfig("loOffset",
+                                        "LO Offset",
+                                        "Tune the local oscillator this far from the frequency and let the "
+                                        "radio's DSP shift the band back, so the DC offset and LO leakage "
+                                        "line leaves the center. A few MHz is enough; the band edges move by "
+                                        "the same amount. 0 disables it. Changes restart the receiver.",
+                                        {{"type", "float"}, {"unit", "MHz"}, {"scale", 1.0e6f},
+                                         {"precision", 3}, {"advanced", true}}));
     }
 
     if (soapy || config.channels > 1 || Radio::Device::ReceiveChannels(config.deviceString) > 1) {
