@@ -38,6 +38,7 @@ namespace {
 namespace spv = detail::samurai::Spirv::spv;
 
 constexpr U32 kSetsPerDescriptorPool = 32;
+constexpr U32 kRequiredSubgroupSize = 32;
 constexpr U32 kSubgroupNativeIntWidth = 32;
 constexpr U32 kHalfFloatWidth = 16;
 
@@ -193,6 +194,7 @@ Result NativeVulkanRuntimeContext::createKernelFromSpirv(const std::string& name
     bool needsPushConst16 = false;
     bool needsPushConst8 = false;
     bool needsSubgroupBasic = false;
+    bool needsSubgroupArithmetic = false;
     bool needsSubgroupBallot = false;
     bool needsSubgroupShuffle = false;
     bool needsSubgroupExtended = false;
@@ -214,6 +216,7 @@ Result NativeVulkanRuntimeContext::createKernelFromSpirv(const std::string& name
                     case spv::CapInt16: needsInt16 = true; break;
                     case spv::CapInt8: needsInt8 = true; break;
                     case spv::CapGroupNonUniform: needsSubgroupBasic = true; break;
+                    case spv::CapGroupNonUniformArithmetic: needsSubgroupArithmetic = true; break;
                     case spv::CapGroupNonUniformBallot: needsSubgroupBallot = true; break;
                     case spv::CapGroupNonUniformShuffle: needsSubgroupShuffle = true; break;
                     case spv::CapStorageBuffer16BitAccess: needsBuf16 = true; break;
@@ -226,7 +229,11 @@ Result NativeVulkanRuntimeContext::createKernelFromSpirv(const std::string& name
             } else if (wc >= 3 && ((op == spv::OpTypeInt && spirv[idx + 2] != kSubgroupNativeIntWidth) ||
                                    (op == spv::OpTypeFloat && spirv[idx + 2] == kHalfFloatWidth))) {
                 extendedTypes.insert(spirv[idx + 1]);
-            } else if (op == spv::OpGroupNonUniformShuffle && wc >= 3 && extendedTypes.contains(spirv[idx + 1])) {
+            } else if ((op == spv::OpGroupNonUniformShuffle ||
+                        op == spv::OpGroupNonUniformShuffleXor ||
+                        op == spv::OpGroupNonUniformIAdd ||
+                        op == spv::OpGroupNonUniformFAdd) &&
+                       wc >= 3 && extendedTypes.contains(spirv[idx + 1])) {
                 needsSubgroupExtended = true;
             }
             idx += wc;
@@ -248,7 +255,7 @@ Result NativeVulkanRuntimeContext::createKernelFromSpirv(const std::string& name
             needsPushConst16 = true;
         }
     }
-    if (needsSubgroupBasic || needsSubgroupBallot || needsSubgroupShuffle) {
+    if (needsSubgroupBasic || needsSubgroupArithmetic || needsSubgroupBallot || needsSubgroupShuffle) {
         VkPhysicalDeviceSubgroupProperties subgroupProps{};
         subgroupProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES;
         VkPhysicalDeviceProperties2 props2{};
@@ -258,9 +265,11 @@ Result NativeVulkanRuntimeContext::createKernelFromSpirv(const std::string& name
         const bool computeStage = (subgroupProps.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0;
         if (!computeStage ||
             (needsSubgroupBasic && !(subgroupProps.supportedOperations & VK_SUBGROUP_FEATURE_BASIC_BIT)) ||
+            (needsSubgroupArithmetic && !(subgroupProps.supportedOperations & VK_SUBGROUP_FEATURE_ARITHMETIC_BIT)) ||
             (needsSubgroupBallot && !(subgroupProps.supportedOperations & VK_SUBGROUP_FEATURE_BALLOT_BIT)) ||
             (needsSubgroupShuffle && !(subgroupProps.supportedOperations & VK_SUBGROUP_FEATURE_SHUFFLE_BIT)) ||
-            ((needsSubgroupBallot || needsSubgroupShuffle) && subgroupProps.subgroupSize != 32u)) {
+            ((needsSubgroupArithmetic || needsSubgroupBallot || needsSubgroupShuffle) &&
+             subgroupProps.subgroupSize != kRequiredSubgroupSize)) {
             JST_ERROR("[RUNTIME_CONTEXT_NATIVE_VULKAN] Device lacks required subgroup features for '{}'.", name);
             return Result::ERROR;
         }

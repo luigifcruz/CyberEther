@@ -1284,14 +1284,31 @@ class FrontendCompiler {
             return Result::SUCCESS;
         }
 
-        if (head == "shfl") {
+        if (head == "shfl" || head == "shfl-xor") {
             FrontendVal v;
             JST_CHECK(compileArgument(expr, 1, blk, v));
-            ValueId lane;
-            JST_CHECK(compileScalarArg(expr, 2, blk, IRType::U32, lane));
+            ValueId laneOrMask;
+            JST_CHECK(compileScalarArg(expr, 2, blk, IRType::U32, laneOrMask));
             const IRType vt = ir.typeOf(v.vals[0]);
-            Inst sh{kInvalidValue, OpCode::Shfl, vt, {v.vals[0], lane}};
+            const OpCode op = (head == "shfl") ? OpCode::Shfl : OpCode::ShflXor;
+            Inst sh{kInvalidValue, op, vt, {v.vals[0], laneOrMask}};
             out = FrontendVal::Scalar(v.type.dt, ir.emit(blk, std::move(sh)));
+            return Result::SUCCESS;
+        }
+
+        if (head == "subgroup-add") {
+            FrontendVal v;
+            JST_CHECK(compileArgument(expr, 1, blk, v));
+            const IRType vt = ir.typeOf(v.vals[0]);
+            if (vt != IRType::I32 && vt != IRType::U32 &&
+                vt != IRType::I64 && vt != IRType::U64 &&
+                vt != IRType::F32 && vt != IRType::F64) {
+                return fail(expr.list[1],
+                            "'subgroup-add' requires a 32-bit or 64-bit numeric type, got {}.",
+                            TypeName(v.type));
+            }
+            Inst sum{kInvalidValue, OpCode::SubgroupAdd, vt, {v.vals[0]}};
+            out = FrontendVal::Scalar(v.type.dt, ir.emit(blk, std::move(sum)));
             return Result::SUCCESS;
         }
 
@@ -1628,14 +1645,20 @@ class FrontendCompiler {
         const ValueId startVal = emitCast(blk, startV.vals[0], lt);
         const ValueId endVal = emitCast(blk, endV.vals[0], lt);
 
-        // Auto-unroll simple leaf (for ...) loops by 8x for memory-level parallelism.
-        constexpr U64 kAutoUnrollFactor = 8;
-        constexpr std::size_t kMaxUnrollAstNodes = 48;
-        std::size_t astNodes = 0;
+        // Auto-unroll simple leaf (for ...) loops for memory-level parallelism:
+        // 16x for single-warp/single-thread small loops (no occupancy trade-off),
+        // 8x for multi-warp small bodies (<= 48 AST nodes), 4x for medium bodies (<= 96 AST nodes).
+        constexpr U64 kAutoUnrollFactorTinyWorkgroup = 16;
+        constexpr U64 kAutoUnrollFactorSmall = 8;
+        constexpr U64 kAutoUnrollFactorMedium = 4;
+        constexpr U64 kSingleWarpThreads = 32;
+        constexpr U64 kMaxUnrollAstNodesSmall = 48;
+        constexpr U64 kMaxUnrollAstNodesMedium = 96;
+        U64 astNodes = 0;
         bool allowUnroll = true;
         const auto inspectBody = [&](const auto& self, const SExpr& node) -> void {
             if (!allowUnroll) return;
-            if (++astNodes > kMaxUnrollAstNodes) {
+            if (++astNodes > kMaxUnrollAstNodesMedium) {
                 allowUnroll = false;
                 return;
             }
@@ -1644,7 +1667,8 @@ class FrontendCompiler {
                 const std::string& h = node.list[0].atom;
                 if (h == "barrier" || h == "return" || h == "for" || h == "unroll" ||
                     h == "shared" || h == "local" || h == "atomic-add" ||
-                    h == "shfl" || h == "ballot" || h == "/" || h == "%" ||
+                    h == "shfl" || h == "shfl-xor" || h == "ballot" || h == "subgroup-add" ||
+                    h == "/" || h == "%" ||
                     program.functions.contains(h)) {
                     allowUnroll = false;
                     return;
@@ -1662,6 +1686,10 @@ class FrontendCompiler {
         for (std::size_t i = 2; i < expr.list.size(); ++i) {
             inspectBody(inspectBody, expr.list[i]);
         }
+        const U64 workgroupThreads = static_cast<U64>(ir.wgX) * static_cast<U64>(ir.wgY) * static_cast<U64>(ir.wgZ);
+        const U64 unrollFactor = (astNodes <= kMaxUnrollAstNodesSmall)
+            ? (workgroupThreads <= kSingleWarpThreads ? kAutoUnrollFactorTinyWorkgroup : kAutoUnrollFactorSmall)
+            : kAutoUnrollFactorMedium;
         scopes.emplace_back();
         LocalBinding lb;
         JST_CHECK(allocLocalBinding(var, Type::Data(ldt), lb));
@@ -1672,7 +1700,9 @@ class FrontendCompiler {
             const ValueId rawDiff = emitBinary(blk, OpCode::Sub, endVal, startVal, lt);
             const ValueId zero = emitConstInt(blk, lt, 0);
             const ValueId safeDiff = ir.emit(blk, Inst{kInvalidValue, OpCode::Select, lt, {hasIters, rawDiff, zero}});
-            const U64 maskBits = use32 ? 0xFFFFFFF8ULL : ~7ULL;
+            const U64 maskBits = use32
+                ? (0xFFFFFFFFULL & ~(unrollFactor - 1ULL))
+                : ~(unrollFactor - 1ULL);
             const ValueId alignedDiff = emitBinary(blk, OpCode::BitAnd, safeDiff, emitConstInt(blk, lt, maskBits), lt);
             const ValueId unrollEnd = emitBinary(blk, OpCode::Add, startVal, alignedDiff, lt);
 
@@ -1682,7 +1712,7 @@ class FrontendCompiler {
             wsMain.whileCond = emitBinary(wsMain.condBlock, OpCode::Lt, cur.vals[0], unrollEnd, IRType::Bool);
 
             const FrontendVal base = loadFromLocal(wsMain.bodyBlock, lb);
-            for (U64 u = 0; u < kAutoUnrollFactor; ++u) {
+            for (U64 u = 0; u < unrollFactor; ++u) {
                 const ValueId iterVal = (u == 0)
                     ? base.vals[0]
                     : emitBinary(wsMain.bodyBlock, OpCode::Add, base.vals[0],
@@ -1697,7 +1727,7 @@ class FrontendCompiler {
                 }
             }
             const ValueId nextChunk = emitBinary(wsMain.bodyBlock, OpCode::Add, base.vals[0],
-                                                 emitConstInt(wsMain.bodyBlock, lt, kAutoUnrollFactor), lt);
+                                                 emitConstInt(wsMain.bodyBlock, lt, unrollFactor), lt);
             JST_CHECK(storeToLocal(wsMain.bodyBlock, lb, FrontendVal::Scalar(ldt, nextChunk)));
             blk.push_back(std::move(wsMain));
 

@@ -26,6 +26,21 @@ class Context {
 
     U32 nextLabelId() { return labelCounter++; }
 
+    bool usesWarpMask() const {
+        return kernelIr.usesShfl || kernelIr.usesBallot || kernelIr.usesSubgroupArith;
+    }
+
+    std::string warpMaskReg(const U32 depth) const {
+        return "%wm" + std::to_string(depth);
+    }
+
+    std::string currentWarpMask() const {
+        return warpMaskReg(warpMaskDepth);
+    }
+
+    U32 currentWarpMaskDepth() const { return warpMaskDepth; }
+    void setWarpMaskDepth(const U32 depth) { warpMaskDepth = depth; }
+
     std::string reg(ValueId id) const;
 
     // Type helpers for scalar IR types. An unsupported type is reported once,
@@ -47,6 +62,7 @@ class Context {
     U32 smVer = 80;
     std::ostringstream stream;
     U32 labelCounter = 0;
+    U32 warpMaskDepth = 0;
     bool unsupportedType = false;
 
     std::string unsupported(const char* kind, IRType t);
