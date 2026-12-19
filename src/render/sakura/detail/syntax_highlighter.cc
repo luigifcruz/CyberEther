@@ -183,10 +183,10 @@ constexpr std::string_view kSamuraiTypes[] = {
     "Void", "Bool",
     "I8", "I16", "I32", "I64",
     "U8", "U16", "U32", "U64",
-    "F32", "F64",
+    "F16", "F32", "F64",
     "CI8", "CI16", "CI32", "CI64",
     "CU8", "CU16", "CU32", "CU64",
-    "CF32", "CF64",
+    "CF16", "CF32", "CF64",
     "U32x2", "U32x4", "F32x2", "F32x4", "CF32x2",
     "Buf", "MutBuf", "Ptr", "MutPtr", "Array", "Complex", "Type", "Tuple",
 };

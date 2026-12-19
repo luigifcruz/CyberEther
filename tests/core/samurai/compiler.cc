@@ -722,6 +722,15 @@ TEST_CASE("Samurai rejects ambiguous declarations and malformed expressions on e
         "(kernel k (params (in (Buf I8))) (let ((x (subgroup-add (load in 0u64)))) (barrier)))",
         "(kernel k (subgroup-add true))",
         "(kernel k (shfl-xor 1.0f))",
+        "(kernel k (params (x F16)) (barrier))",
+        "(fn bad_arg ((x F16)) F32 x) (kernel k (barrier))",
+        "(fn bad_ret ((x F32)) CF16 (cf32 x x)) (kernel k (barrier))",
+        "(fn bad_tuple_arg ((t (Tuple F16 F32))) F32 1.0f) (kernel k (barrier))",
+        "(fn bad_tuple_ret ((x F32)) (Tuple CF16 F32) (tuple (cf32 x x) x)) (kernel k (barrier))",
+        "(kernel k (local a (Array F16 4)) (barrier))",
+        "(kernel k (local a (Array CF16 4)) (barrier))",
+        "(kernel k (params (out (MutBuf F16))) (atomic-add out 0u64 1.0f))",
+        "(kernel k (params (in (Buf U16))) (let ((x (bitcast F16 (load in 0u64)))) (barrier)))",
     };
 
     for (const auto target : {Samurai::Target::PTX, Samurai::Target::SPIRV, Samurai::Target::MSL}) {
@@ -2360,4 +2369,395 @@ TEST_CASE("Samurai executes subgroup intrinsics and optimized loops across GPU b
     RunSubgroupAndOptimizerParity<DeviceType::CUDA>();
     RunSubgroupAndOptimizerParity<DeviceType::Vulkan>();
     RunSubgroupAndOptimizerParity<DeviceType::Metal>();
+}
+
+namespace {
+
+constexpr const char* kF16ComputeKernel = R"samurai(
+(kernel f16_compute
+  (workgroup 64 1 1)
+  (spec (N U64))
+  (params
+    (inHalf  (Buf F16))
+    (outHalf (MutBuf F16))
+    (outF32  (MutBuf F32))
+    (gain    F32)
+    (bias    F32))
+  (let ((i gid.x))
+    (when (< i N)
+      (let ((x (load-streaming inHalf i))
+            (y (+ (* x gain) bias)))
+        (store outHalf i y)
+        (store outF32 i y)))))
+)samurai";
+
+constexpr const char* kCf16ComputeKernel = R"samurai(
+(kernel cf16_compute
+  (workgroup 64 1 1)
+  (spec (N U64))
+  (params
+    (inHalf  (Buf CF16))
+    (outHalf (MutBuf CF16))
+    (outPow  (MutBuf F32))
+    (wRe     F32)
+    (wIm     F32))
+  (let ((i gid.x))
+    (when (< i N)
+      (let ((z (load inHalf i))
+            (w (cf32 wRe wIm))
+            (prod (* z w)))
+        (store outHalf i prod)
+        (store outPow i (norm2 prod))))))
+)samurai";
+
+constexpr const char* kF16SharedAndCopyKernel = R"samurai(
+(kernel f16_shared_copy
+  (workgroup 64 1 1)
+  (params
+    (inReal  (Buf F16))
+    (inCplx  (Buf CF16))
+    (outReal (MutBuf F16))
+    (outCplx (MutBuf CF16))
+    (copyR   (MutBuf F16))
+    (copyC   (MutBuf CF16)))
+  (shared tileR (Array F16 64))
+  (shared tileC (Array CF16 64))
+  (let ((lx (cast U32 lid.x))
+        (rev (- 63u32 lx)))
+    (store copyR lid.x (load inReal lid.x))
+    (store copyC lid.x (load inCplx lid.x))
+    (set! (at tileR lx) (load inReal lid.x))
+    (set! (at tileC lx) (load inCplx lid.x))
+    (barrier)
+    (store outReal lid.x (+ (at tileR rev) 0.5f))
+    (store outCplx lid.x (* (at tileC rev) 2.0f))))
+)samurai";
+
+struct HalfPrecisionTestConfig : public Module::Config {
+    JST_MODULE_TYPE(test_f16_samurai);
+    JST_MODULE_PARAMS();
+};
+
+template<DeviceType D>
+struct HalfPrecisionRunner : public Module::Impl,
+                             public DynamicConfig<HalfPrecisionTestConfig>,
+                             public SamuraiRuntimeContext<D>,
+                             public Scheduler::Context {
+    static constexpr U64 kCount = 256;
+    static constexpr U64 kWorkgroupSize = 64;
+    static constexpr U64 kGroups = (kCount + kWorkgroupSize - 1) / kWorkgroupSize;
+    static constexpr U64 kTileCount = 64;
+    static constexpr F32 kRealGain = 1.5f;
+    static constexpr F32 kRealBias = -0.25f;
+    static constexpr F32 kComplexWeightReal = 0.75f;
+    static constexpr F32 kComplexWeightImag = -0.5f;
+
+    Tensor inReal;
+    Tensor outRealHalf;
+    Tensor outRealF32;
+    Tensor inComplex;
+    Tensor outComplexHalf;
+    Tensor outComplexPower;
+    Tensor tileOutReal;
+    Tensor tileOutComplex;
+    Tensor copyOutReal;
+    Tensor copyOutComplex;
+
+    Result define() override {
+        return this->defineTaint(Module::Taint::STATELESS);
+    }
+
+    Result create() override {
+        const Buffer::Config shared{.residency = Residency::Shared};
+        JST_CHECK(inReal.create(D, DataType::F16, {kCount}, shared));
+        JST_CHECK(outRealHalf.create(D, DataType::F16, {kCount}, shared));
+        JST_CHECK(outRealF32.create(D, DataType::F32, {kCount}, shared));
+        JST_CHECK(inComplex.create(D, DataType::CF16, {kCount}, shared));
+        JST_CHECK(outComplexHalf.create(D, DataType::CF16, {kCount}, shared));
+        JST_CHECK(outComplexPower.create(D, DataType::F32, {kCount}, shared));
+        JST_CHECK(tileOutReal.create(D, DataType::F16, {kTileCount}, shared));
+        JST_CHECK(tileOutComplex.create(D, DataType::CF16, {kTileCount}, shared));
+        JST_CHECK(copyOutReal.create(D, DataType::F16, {kTileCount}, shared));
+        JST_CHECK(copyOutComplex.create(D, DataType::CF16, {kTileCount}, shared));
+
+        return Result::SUCCESS;
+    }
+
+    Result computeInitialize() override {
+        JST_CHECK(this->createKernel("f16_compute", kF16ComputeKernel, {{"N", kCount}}));
+        JST_CHECK(this->createKernel("cf16_compute", kCf16ComputeKernel, {{"N", kCount}}));
+        JST_CHECK(this->createKernel("f16_shared_copy", kF16SharedAndCopyKernel));
+
+        return Result::SUCCESS;
+    }
+
+    void computePlan(Samurai::Plan& plan) const override {
+        const struct {
+            F32 gain;
+            F32 bias;
+        } realScalars{kRealGain, kRealBias};
+        const struct {
+            F32 weightReal;
+            F32 weightImag;
+        } complexScalars{kComplexWeightReal, kComplexWeightImag};
+
+        plan.dispatch("f16_compute",
+                      {kGroups, 1, 1},
+                      {&inReal, &outRealHalf, &outRealF32},
+                      realScalars);
+        plan.dispatch("cf16_compute",
+                      {kGroups, 1, 1},
+                      {&inComplex, &outComplexHalf, &outComplexPower},
+                      complexScalars);
+        plan.dispatch("f16_shared_copy",
+                      {1, 1, 1},
+                      {&inReal, &inComplex, &tileOutReal, &tileOutComplex, &copyOutReal, &copyOutComplex});
+    }
+
+    Result computeDeinitialize() override {
+        JST_CHECK(this->destroyKernel("f16_compute"));
+        JST_CHECK(this->destroyKernel("cf16_compute"));
+        JST_CHECK(this->destroyKernel("f16_shared_copy"));
+
+        return Result::SUCCESS;
+    }
+};
+
+template<DeviceType D>
+void RunHalfPrecisionParity() {
+    if constexpr (Backend::GetBackend<D>::enabled) {
+        DYNAMIC_SECTION("Device: " << D << " Runtime: " << RuntimeType::NATIVE << " Provider: samurai") {
+            RequireGpuDevice<D>();
+
+            auto impl = std::make_shared<HalfPrecisionRunner<D>>();
+            if (!impl->supportsFloat16() || !impl->supportsInt64()) {
+                SKIP("Device does not support required half-precision or 64-bit integer features.");
+            }
+            auto context = std::make_shared<Module::Context>(
+                std::static_pointer_cast<Runtime::Context>(impl),
+                std::static_pointer_cast<Scheduler::Context>(impl),
+                nullptr,
+                nullptr);
+            auto staged = std::static_pointer_cast<Module::Config>(impl);
+            auto candidate = std::static_pointer_cast<Module::Config>(impl->candidate());
+            auto module = std::make_shared<Module>(D, RuntimeType::NATIVE, "samurai", impl, context, staged, candidate);
+            Parser::Map config;
+            REQUIRE(module->create("f16_test", config, {}) == Result::SUCCESS);
+
+            Tensor hostRealIn(DeviceType::CPU, DataType::F16, {HalfPrecisionRunner<D>::kCount});
+            Tensor hostComplexIn(DeviceType::CPU, DataType::CF16, {HalfPrecisionRunner<D>::kCount});
+            const std::vector<U16> specialBits = {
+                0x0000u, 0x8000u, 0x0001u, 0x8001u, 0x03FFu, 0x0400u, 0x3C00u, 0xBC00u, 0x7BFFu,
+            };
+            for (U64 i = 0; i < HalfPrecisionRunner<D>::kCount; ++i) {
+                if (i < specialBits.size()) {
+                    hostRealIn.at<F16>(i) = F16::FromBits(specialBits[i]);
+                } else {
+                    hostRealIn.at<F16>(i) = F16(static_cast<F32>(static_cast<I64>(i) - 128) * 0.125f);
+                }
+                const F32 realPart = static_cast<F32>(static_cast<I64>(i) - 100) * 0.25f;
+                const F32 imagPart = static_cast<F32>(120 - static_cast<I64>(i)) * 0.125f;
+                hostComplexIn.at<CF16>(i) = CF16(CF32(realPart, imagPart));
+            }
+            hostComplexIn.at<CF16>(0) = CF16(F16::FromBits(0x8000u), F16::FromBits(0x0001u));
+
+            REQUIRE(impl->inReal.copyFrom(hostRealIn) == Result::SUCCESS);
+            REQUIRE(impl->inComplex.copyFrom(hostComplexIn) == Result::SUCCESS);
+
+            Runtime runtime("f16_runtime", D, RuntimeType::NATIVE);
+            REQUIRE(runtime.create({{"f16_test", module}}) == Result::SUCCESS);
+            std::unordered_set<std::string> skipped;
+            std::unordered_set<std::string> stalled;
+            std::unordered_set<std::string> failed;
+            REQUIRE(runtime.compute({"f16_test"}, skipped, stalled, failed) == Result::SUCCESS);
+            REQUIRE(failed.empty());
+
+            Tensor outRealHalfHost(DeviceType::CPU, impl->outRealHalf);
+            Tensor outRealF32Host(DeviceType::CPU, impl->outRealF32);
+            Tensor outComplexHalfHost(DeviceType::CPU, impl->outComplexHalf);
+            Tensor outComplexPowerHost(DeviceType::CPU, impl->outComplexPower);
+            Tensor tileOutRealHost(DeviceType::CPU, impl->tileOutReal);
+            Tensor tileOutComplexHost(DeviceType::CPU, impl->tileOutComplex);
+            Tensor copyOutRealHost(DeviceType::CPU, impl->copyOutReal);
+            Tensor copyOutComplexHost(DeviceType::CPU, impl->copyOutComplex);
+
+            for (U64 i = 0; i < HalfPrecisionRunner<D>::kCount; ++i) {
+                const F32 inputSample = static_cast<F32>(hostRealIn.at<F16>(i));
+                const F32 expectedReal = inputSample * HalfPrecisionRunner<D>::kRealGain +
+                                         HalfPrecisionRunner<D>::kRealBias;
+                REQUIRE(outRealF32Host.at<F32>(i) == expectedReal);
+                REQUIRE(outRealHalfHost.at<F16>(i).bits == F16(expectedReal).bits);
+
+                const CF32 complexSample = static_cast<CF32>(hostComplexIn.at<CF16>(i));
+                const CF32 weight(HalfPrecisionRunner<D>::kComplexWeightReal,
+                                  HalfPrecisionRunner<D>::kComplexWeightImag);
+                const CF32 product = complexSample * weight;
+                const F32 power = product.real() * product.real() + product.imag() * product.imag();
+                REQUIRE(outComplexHalfHost.at<CF16>(i).real().bits == F16(product.real()).bits);
+                REQUIRE(outComplexHalfHost.at<CF16>(i).imag().bits == F16(product.imag()).bits);
+                REQUIRE(std::abs(outComplexPowerHost.at<F32>(i) - power) <= 1e-5f * std::max(1.0f, power));
+            }
+
+            for (U64 i = 0; i < HalfPrecisionRunner<D>::kTileCount; ++i) {
+                const U64 reverseIndex = HalfPrecisionRunner<D>::kTileCount - 1 - i;
+                REQUIRE(copyOutRealHost.at<F16>(i).bits == hostRealIn.at<F16>(i).bits);
+                REQUIRE(copyOutComplexHost.at<CF16>(i).real().bits == hostComplexIn.at<CF16>(i).real().bits);
+                REQUIRE(copyOutComplexHost.at<CF16>(i).imag().bits == hostComplexIn.at<CF16>(i).imag().bits);
+
+                const F32 expectedReal = static_cast<F32>(hostRealIn.at<F16>(reverseIndex)) + 0.5f;
+                REQUIRE(tileOutRealHost.at<F16>(i).bits == F16(expectedReal).bits);
+                const CF32 expectedComplex = static_cast<CF32>(hostComplexIn.at<CF16>(reverseIndex)) * 2.0f;
+                REQUIRE(tileOutComplexHost.at<CF16>(i).real().bits == F16(expectedComplex.real()).bits);
+                REQUIRE(tileOutComplexHost.at<CF16>(i).imag().bits == F16(expectedComplex.imag()).bits);
+            }
+
+            REQUIRE(runtime.destroy() == Result::SUCCESS);
+            REQUIRE(module->destroy() == Result::SUCCESS);
+        }
+    }
+}
+
+}  // namespace
+
+TEST_CASE("Samurai compiles native F16 and CF16 kernels to PTX, SPIR-V, and MSL",
+          "[core][samurai][compiler][f16][cf16]") {
+    constexpr const char* kF16CopyKernel = R"samurai(
+(kernel f16_copy
+  (workgroup 64 1 1)
+  (params
+    (inR  (Buf F16))
+    (outR (MutBuf F16))
+    (inC  (Buf CF16))
+    (outC (MutBuf CF16)))
+  (store outR gid.x (load inR gid.x))
+  (store outC gid.x (load inC gid.x)))
+)samurai";
+
+    constexpr const char* kF16CastAndDoubleKernel = R"samurai(
+(kernel f16_cast_f64
+  (workgroup 64 1 1)
+  (params
+    (inD  (Buf F64))
+    (inI  (Buf I32))
+    (outH (MutBuf F16))
+    (outC (MutBuf CF16)))
+  (let ((i gid.x))
+    (store outH i (+ (cast F16 (load inD i)) (cast F16 (load inI i))))
+    (store outC i (cast CF16 (load inD i)))))
+)samurai";
+
+    constexpr const char* kF16PtrKernel = R"samurai(
+(kernel f16_ptr
+  (workgroup 64 1 1)
+  (params
+    (srcR (Buf (Ptr F16)))
+    (dstR (Buf (MutPtr F16)))
+    (srcC (Buf (Ptr CF16)))
+    (dstC (Buf (MutPtr CF16))))
+  (let ((i gid.x)
+        (pr (load srcR 0u64))
+        (qr (load dstR 0u64))
+        (pc (load srcC 0u64))
+        (qc (load dstC 0u64)))
+    (store qr i (+ (load pr i) 1.0f))
+    (store qc i (* (load pc i) 2.0f))))
+)samurai";
+
+    constexpr const char* kF16SpecRoundingKernel = R"samurai(
+(kernel f16_spec_round
+  (workgroup 64 1 1)
+  (spec (S F64))
+  (params
+    (outH (MutBuf F16))
+    (outF (MutBuf F32)))
+  (store outH gid.x S)
+  (store outF gid.x (cast F16 S)))
+)samurai";
+
+    for (const auto target : {Samurai::Target::PTX, Samurai::Target::SPIRV, Samurai::Target::MSL}) {
+        CAPTURE(target);
+        Samurai::Options options;
+        options.target = target;
+        options.useCache = false;
+        Samurai::Artifact artifact;
+
+        REQUIRE(Samurai::Compile(kF16ComputeKernel, {{"N", U64{256}}}, options, artifact) == Result::SUCCESS);
+        REQUIRE(artifact.params.size() == 5);
+        REQUIRE(artifact.params[0].dataType == DataType::F16);
+        REQUIRE(artifact.params[1].dataType == DataType::F16);
+        if (target == Samurai::Target::PTX) {
+            CHECK(artifact.ptx.find("ld.global.cs.b16") != std::string::npos);
+            CHECK(artifact.ptx.find("cvt.f32.f16") != std::string::npos);
+            CHECK(artifact.ptx.find("cvt.rn.f16.f32") != std::string::npos);
+            CHECK(artifact.ptx.find("st.global.b16") != std::string::npos);
+        } else if (target == Samurai::Target::SPIRV) {
+            CHECK(HasSpirvCapability(artifact.spirv, spv::CapFloat16));
+            CHECK(HasSpirvCapability(artifact.spirv, spv::CapStorageBuffer16BitAccess));
+            CHECK(HasSpirvCapability(artifact.spirv, spv::CapRoundingModeRTE));
+            CHECK_FALSE(HasSpirvCapability(artifact.spirv, spv::CapFloat64));
+        } else {
+            CHECK(artifact.msl.find("const device half*") != std::string::npos);
+            CHECK(artifact.msl.find("device half*") != std::string::npos);
+        }
+
+        REQUIRE(Samurai::Compile(kCf16ComputeKernel, {{"N", U64{256}}}, options, artifact) == Result::SUCCESS);
+        REQUIRE(artifact.params[0].dataType == DataType::CF16);
+        REQUIRE(artifact.params[1].dataType == DataType::CF16);
+        if (target == Samurai::Target::PTX) {
+            CHECK(artifact.ptx.find("ld.global.v2.b16") != std::string::npos);
+            CHECK(artifact.ptx.find("st.global.v2.b16") != std::string::npos);
+        } else if (target == Samurai::Target::SPIRV) {
+            CHECK(HasSpirvCapability(artifact.spirv, spv::CapFloat16));
+            CHECK(HasSpirvCapability(artifact.spirv, spv::CapStorageBuffer16BitAccess));
+        } else {
+            CHECK(artifact.msl.find("const device half2*") != std::string::npos);
+            CHECK(artifact.msl.find("device half2*") != std::string::npos);
+        }
+
+        REQUIRE(Samurai::Compile(kF16SharedAndCopyKernel, {}, options, artifact) == Result::SUCCESS);
+        REQUIRE(Samurai::Compile(kF16CastAndDoubleKernel, {}, options, artifact) == Result::SUCCESS);
+        if (target == Samurai::Target::PTX) {
+            CHECK(artifact.ptx.find("cvt.rn.f16.f64") != std::string::npos);
+        } else if (target == Samurai::Target::MSL) {
+            CHECK(artifact.msl.find("samurai_f64_to_f16") != std::string::npos);
+        }
+
+        REQUIRE(Samurai::Compile(kF16PtrKernel, {}, options, artifact) == Result::SUCCESS);
+        REQUIRE(artifact.usesPointerMemory);
+
+        REQUIRE(Samurai::Compile(kScaleKernel, {{"N", U64{256}}, {"T", DataType::F16}}, options, artifact) == Result::SUCCESS);
+        REQUIRE(Samurai::Compile(kScaleKernel, {{"N", U64{256}}, {"T", DataType::CF16}}, options, artifact) == Result::SUCCESS);
+
+        REQUIRE(Samurai::Compile(kF16CopyKernel, {}, options, artifact) == Result::SUCCESS);
+        if (target == Samurai::Target::PTX) {
+            CHECK(artifact.ptx.find("cvt.f32.f16") == std::string::npos);
+            CHECK(artifact.ptx.find("cvt.rn.f16.f32") == std::string::npos);
+        } else if (target == Samurai::Target::SPIRV) {
+            CHECK_FALSE(HasSpirvCapability(artifact.spirv, spv::CapRoundingModeRTE));
+        }
+
+        const F64 doubleRoundHazard = 1.0 + std::ldexp(1.0, -11) + std::ldexp(1.0, -40);
+        REQUIRE(Samurai::Compile(kF16SpecRoundingKernel, {{"S", doubleRoundHazard}}, options, artifact) == Result::SUCCESS);
+        if (target == Samurai::Target::PTX) {
+            CHECK(artifact.ptx.find("0f3F802000") != std::string::npos);
+            CHECK(artifact.ptx.find("0f3F800000") == std::string::npos);
+        } else if (target == Samurai::Target::SPIRV) {
+            CHECK_FALSE(HasSpirvCapability(artifact.spirv, spv::CapFloat64));
+            CHECK(HasSpirvCapability(artifact.spirv, spv::CapRoundingModeRTE));
+        } else {
+            CHECK(artifact.msl.find("0x3f802000u") != std::string::npos);
+        }
+    }
+}
+
+TEST_CASE("Samurai executes native F16 and CF16 kernels across GPU backends",
+          "[core][samurai][f16][cf16][parity]") {
+    if constexpr (!Backend::GetBackend<DeviceType::CUDA>::enabled &&
+                  !Backend::GetBackend<DeviceType::Vulkan>::enabled &&
+                  !Backend::GetBackend<DeviceType::Metal>::enabled) {
+        SKIP("No Samurai GPU backend is enabled in this build.");
+    }
+    RunHalfPrecisionParity<DeviceType::CUDA>();
+    RunHalfPrecisionParity<DeviceType::Vulkan>();
+    RunHalfPrecisionParity<DeviceType::Metal>();
 }

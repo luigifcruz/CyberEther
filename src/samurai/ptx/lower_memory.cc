@@ -29,6 +29,9 @@ bool LowerMemory(Context& ctx, const Analysis& analysis, const Inst& in) {
                 out << "    ld.global" << cache << ".v4.f32 {"
                     << "%v" << in.id << "_0, %v" << in.id << "_1, %v" << in.id << "_2, %v" << in.id << "_3"
                     << "}, " << m << ";\n";
+            } else if (in.type == IRType::F16x2) {
+                out << "    ld.global" << cache << ".v2.b16 {"
+                    << "%v" << in.id << "_0, %v" << in.id << "_1}, " << m << ";\n";
             } else if (in.type == IRType::F32x2) {
                 out << "    ld.global" << cache << ".v2.f32 {"
                     << "%v" << in.id << "_0, %v" << in.id << "_1}, " << m << ";\n";
@@ -61,6 +64,8 @@ bool LowerMemory(Context& ctx, const Analysis& analysis, const Inst& in) {
                 out << "    st.global.v4.u32 " << m << ", {"
                     << "%v" << in.args[1] << "_0, %v" << in.args[1] << "_1, %v" << in.args[1] << "_2, %v" << in.args[1] << "_3"
                     << "};\n";
+            } else if (vt == IRType::F16x2) {
+                out << "    st.global.v2.b16 " << m << ", {%v" << in.args[1] << "_0, %v" << in.args[1] << "_1};\n";
             } else if (vt == IRType::F32x2) {
                 out << "    st.global.v2.f32 " << m << ", {%v" << in.args[1] << "_0, %v" << in.args[1] << "_1};\n";
             } else if (vt == IRType::U32x2) {
@@ -89,7 +94,9 @@ bool LowerMemory(Context& ctx, const Analysis& analysis, const Inst& in) {
                 out << "    shl.b64 %td0, " << ctx.reg(in.args[1]) << ", " << std::countr_zero(sz) << ";\n";
                 out << "    add.u64 %td1, " << ctx.reg(in.args[0]) << ", %td0;\n";
             }
-            if (in.type == IRType::F32x2) {
+            if (in.type == IRType::F16x2) {
+                out << "    ld.global.v2.b16 {%v" << in.id << "_0, %v" << in.id << "_1}, [%td1];\n";
+            } else if (in.type == IRType::F32x2) {
                 out << "    ld.global.v2.f32 {%v" << in.id << "_0, %v" << in.id << "_1}, [%td1];\n";
             } else {
                 out << "    ld.global" << ctx.memSuffix(in.type) << " " << ctx.reg(in.id) << ", [%td1];\n";
@@ -106,7 +113,9 @@ bool LowerMemory(Context& ctx, const Analysis& analysis, const Inst& in) {
                 out << "    shl.b64 %td0, " << ctx.reg(in.args[1]) << ", " << std::countr_zero(sz) << ";\n";
                 out << "    add.u64 %td1, " << ctx.reg(in.args[0]) << ", %td0;\n";
             }
-            if (vt == IRType::F32x2) {
+            if (vt == IRType::F16x2) {
+                out << "    st.global.v2.b16 [%td1], {%v" << in.args[2] << "_0, %v" << in.args[2] << "_1};\n";
+            } else if (vt == IRType::F32x2) {
                 out << "    st.global.v2.f32 [%td1], {%v" << in.args[2] << "_0, %v" << in.args[2] << "_1};\n";
             } else {
                 out << "    st.global" << ctx.memSuffix(vt) << " [%td1], " << ctx.reg(in.args[2]) << ";\n";

@@ -823,6 +823,23 @@ TEST_CASE("Tensor inspection defines real statistics and non-finite behavior", "
         CHECK(stats["real"]["mean"].get<F64>() == Approx(huge));
         CHECK(stats["power"] == "Infinity");
     }
+
+    SECTION("half precision values and non-finite entries") {
+        TensorGraph fixture(MakeTensor<F16>(DataType::F16, {5}, {
+            F16(nan), F16(inf), F16(-inf), F16(2.0f), F16(4.0f),
+        }));
+
+        const auto body = Inspect(fixture.graph, {{"name", "source"}, {"port", "out"}, {"values", 5}});
+        CHECK(body["values"] == Json::array({"NaN", "Infinity", "-Infinity", 2.0, 4.0}));
+        const auto& stats = body["stats"];
+        CHECK(stats["finite_elements"] == 2);
+        CHECK(stats["nan_elements"] == 1);
+        CHECK(stats["infinite_elements"] == 2);
+        CHECK(stats["real"]["min"].get<F64>() == 2.0);
+        CHECK(stats["real"]["max"].get<F64>() == 4.0);
+        CHECK(stats["real"]["mean"].get<F64>() == Approx(3.0));
+        CHECK(stats["power"].get<F64>() == Approx(10.0));
+    }
 }
 
 TEST_CASE("Tensor inspection defines complex statistics", "[agent][tools][tensor]") {
@@ -881,6 +898,32 @@ TEST_CASE("Tensor inspection defines complex statistics", "[agent][tools][tensor
         CHECK(body["values"] == Json::array({Json::array({0.0, 2.0}), Json::array({1.0, 2.0})}));
         CHECK(body["stats"]["imag"]["min"].get<F64>() == 2.0);
         CHECK(body["stats"]["real"]["max"].get<F64>() == 1.0);
+    }
+
+    SECTION("half precision complex samples and non-finite entries") {
+        TensorGraph fixture(MakeTensor<CF16>(DataType::CF16, {4}, {
+            CF16(F16(nan), F16(1.0f)),
+            CF16(F16(1.0f), F16(inf)),
+            CF16(CF32(3.0f, 4.0f)),
+            CF16(CF32(-1.0f, 0.0f)),
+        }));
+
+        const auto body = Inspect(fixture.graph, {{"name", "source"}, {"port", "out"}, {"values", 4}});
+        CHECK(body["values"][0] == Json::array({"NaN", 1.0}));
+        CHECK(body["values"][1] == Json::array({1.0, "Infinity"}));
+        CHECK(body["values"][2] == Json::array({3.0, 4.0}));
+        CHECK(body["values"][3] == Json::array({-1.0, 0.0}));
+        const auto& stats = body["stats"];
+        CHECK(stats["finite_elements"] == 2);
+        CHECK(stats["nan_elements"] == 1);
+        CHECK(stats["infinite_elements"] == 1);
+        CHECK(stats["real"]["min"].get<F64>() == -1.0);
+        CHECK(stats["real"]["max"].get<F64>() == 3.0);
+        CHECK(stats["imag"]["min"].get<F64>() == 0.0);
+        CHECK(stats["imag"]["max"].get<F64>() == 4.0);
+        CHECK(stats["magnitude"]["min"].get<F64>() == Approx(1.0));
+        CHECK(stats["magnitude"]["max"].get<F64>() == Approx(5.0));
+        CHECK(stats["power"].get<F64>() == Approx(13.0));
     }
 }
 

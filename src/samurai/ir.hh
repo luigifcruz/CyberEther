@@ -14,9 +14,9 @@ enum class IRType : U8 {
     Bool,
     I8, I16, I32, I64,
     U8, U16, U32, U64,
-    F32, F64,
+    F16, F32, F64,
     U32x2, U32x4,
-    F32x2, F32x4,
+    F16x2, F32x2, F32x4,
 };
 
 inline U32 IRTypeSize(const IRType t) {
@@ -24,8 +24,9 @@ inline U32 IRTypeSize(const IRType t) {
         case IRType::Void:  return 0;
         case IRType::Bool:
         case IRType::I8: case IRType::U8:   return 1;
-        case IRType::I16: case IRType::U16: return 2;
-        case IRType::I32: case IRType::U32: case IRType::F32: return 4;
+        case IRType::I16: case IRType::U16: case IRType::F16: return 2;
+        case IRType::I32: case IRType::U32: case IRType::F32:
+        case IRType::F16x2: return 4;
         case IRType::I64: case IRType::U64: case IRType::F64:
         case IRType::U32x2: case IRType::F32x2: return 8;
         case IRType::U32x4: case IRType::F32x4: return 16;
@@ -41,7 +42,7 @@ inline U32 AlignScalarOffset(const U32 offset, const U32 alignment) {
     return (offset + alignment - 1) & ~(alignment - 1);
 }
 
-inline bool IsIRFloat(const IRType t) { return t == IRType::F32 || t == IRType::F64; }
+inline bool IsIRFloat(const IRType t) { return t == IRType::F16 || t == IRType::F32 || t == IRType::F64; }
 inline bool IsIRSigned(const IRType t) {
     return t == IRType::I8 || t == IRType::I16 || t == IRType::I32 || t == IRType::I64;
 }
@@ -66,10 +67,12 @@ inline std::string IRTypeName(const IRType t) {
         case IRType::U16:   return "u16";
         case IRType::U32:   return "u32";
         case IRType::U64:   return "u64";
+        case IRType::F16:   return "f16";
         case IRType::F32:   return "f32";
         case IRType::F64:   return "f64";
         case IRType::U32x2: return "u32x2";
         case IRType::U32x4: return "u32x4";
+        case IRType::F16x2: return "f16x2";
         case IRType::F32x2: return "f32x2";
         case IRType::F32x4: return "f32x4";
     }
@@ -219,6 +222,7 @@ struct KernelIR {
     bool usesInt8 = false;
     bool usesInt16 = false;
     bool usesInt64 = false;
+    bool usesFloat16 = false;
     bool usesFloat64 = false;
     bool usesDp4a = false;
     bool usesShfl = false;
@@ -238,6 +242,7 @@ struct KernelIR {
         if (t == IRType::I8 || t == IRType::U8) usesInt8 = true;
         if (t == IRType::I16 || t == IRType::U16) usesInt16 = true;
         if (t == IRType::I64 || t == IRType::U64) usesInt64 = true;
+        if (t == IRType::F16 || t == IRType::F16x2) usesFloat16 = true;
         if (t == IRType::F64) usesFloat64 = true;
         return id;
     }

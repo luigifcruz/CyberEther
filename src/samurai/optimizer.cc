@@ -164,6 +164,8 @@ class Optimizer {
     std::unordered_map<ValueId, bool> boolConsts;
     std::unordered_map<ValueId, CmpInfo> cmps;
     std::unordered_map<ValueId, AddConstInfo> addConsts;
+    std::unordered_map<ValueId, ValueId> f16Promotions;
+    std::unordered_map<ValueId, std::pair<ValueId, U64>> vecExtracts;
 
     static ValueId resolveMap(const std::unordered_map<ValueId, ValueId>& map, ValueId v) {
         while (true) {
@@ -482,6 +484,8 @@ class Optimizer {
         boolConsts.clear();
         cmps.clear();
         addConsts.clear();
+        f16Promotions.clear();
+        vecExtracts.clear();
         std::unordered_map<CSEKey, ValueId, CSEKeyHash> cse;
         std::unordered_set<ValueId> fitsU32;
         std::unordered_map<ValueId, U64> u32Bounds;
@@ -1016,6 +1020,27 @@ class Optimizer {
                             in.args = {widenedBase, immU64};
                         }
                     }
+                }
+            } else if (in.op == OpCode::Cast && in.type == IRType::F32 &&
+                       kernelIr->typeOf(in.args[0]) == IRType::F16) {
+                f16Promotions[in.id] = in.args[0];
+            } else if (in.op == OpCode::Cast && in.type == IRType::F16 &&
+                       kernelIr->typeOf(in.args[0]) == IRType::F32) {
+                if (const auto pit = f16Promotions.find(in.args[0]); pit != f16Promotions.end()) {
+                    remap[in.id] = pit->second;
+                    continue;
+                }
+            } else if (in.op == OpCode::VecExtract) {
+                vecExtracts[in.id] = {in.args[0], in.immU64};
+            } else if (in.op == OpCode::VecMake && in.args.size() == 2) {
+                const auto e0 = vecExtracts.find(in.args[0]);
+                const auto e1 = vecExtracts.find(in.args[1]);
+                if (e0 != vecExtracts.end() && e1 != vecExtracts.end() &&
+                    e0->second.first == e1->second.first &&
+                    e0->second.second == 0 && e1->second.second == 1 &&
+                    kernelIr->typeOf(e0->second.first) == in.type) {
+                    remap[in.id] = e0->second.first;
+                    continue;
                 }
             }
 

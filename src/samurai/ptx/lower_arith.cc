@@ -251,6 +251,16 @@ bool LowerArith(Context& ctx, const Analysis& analysis, const Inst& in) {
         case OpCode::Cast: {
             const IRType src = ir.typeOf(in.args[0]);
             const IRType dst = in.type;
+            if (src == IRType::F16 || dst == IRType::F16) {
+                if (src == IRType::F16) {
+                    out << "    cvt" << ctx.arithSuffix(dst) << ".f16 " << ctx.reg(in.id)
+                        << ", " << ctx.reg(in.args[0]) << ";\n";
+                } else {
+                    out << "    cvt.rn.f16" << ctx.arithSuffix(src) << " " << ctx.reg(in.id)
+                        << ", " << ctx.reg(in.args[0]) << ";\n";
+                }
+                return true;
+            }
             const std::string sfx = ctx.arithSuffix(src);
             const std::string dfx = ctx.arithSuffix(dst);
             if (sfx == dfx) {
@@ -285,16 +295,19 @@ bool LowerArith(Context& ctx, const Analysis& analysis, const Inst& in) {
             EmitNarrowWrap(ctx, in.type, ctx.reg(in.id));
             return true;
 
-        case OpCode::VecMake:
+        case OpCode::VecMake: {
+            const char* sfx = (in.type == IRType::F16x2) ? ".b16" :
+                              (in.type == IRType::F32x4 || in.type == IRType::F32x2) ? ".f32" : ".u32";
             for (std::size_t l = 0; l < in.args.size(); ++l) {
-                out << "    mov" << ((in.type == IRType::F32x4 || in.type == IRType::F32x2) ? ".f32" : ".u32")
-                    << " %v" << in.id << "_" << l << ", " << ctx.reg(in.args[l]) << ";\n";
+                out << "    mov" << sfx << " %v" << in.id << "_" << l
+                    << ", " << ctx.reg(in.args[l]) << ";\n";
             }
             return true;
+        }
 
         case OpCode::VecExtract:
-            out << "    mov" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
-                << ", %v" << in.args[0] << "_" << in.immU64 << ";\n";
+            out << "    mov" << (in.type == IRType::F16 ? ".b16" : ctx.arithSuffix(in.type))
+                << " " << ctx.reg(in.id) << ", %v" << in.args[0] << "_" << in.immU64 << ";\n";
             return true;
 
         default:

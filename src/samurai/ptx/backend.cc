@@ -80,6 +80,8 @@ void EmitDeclarations(Context& ctx) {
             for (int l = 0; l < 4; ++l) out << "    .reg .f32 %v" << id << "_" << l << ";\n";
         } else if (t == IRType::U32x2) {
             for (int l = 0; l < 2; ++l) out << "    .reg .u32 %v" << id << "_" << l << ";\n";
+        } else if (t == IRType::F16x2) {
+            for (int l = 0; l < 2; ++l) out << "    .reg .b16 %v" << id << "_" << l << ";\n";
         } else if (t == IRType::F32x2) {
             for (int l = 0; l < 2; ++l) out << "    .reg .f32 %v" << id << "_" << l << ";\n";
         } else {

@@ -24,10 +24,12 @@ U64 ParamAlignment(const DataType dtype) {
             return 1;
         case DataType::I16:
         case DataType::U16:
+        case DataType::F16:
             return 2;
         case DataType::I32:
         case DataType::U32:
         case DataType::F32:
+        case DataType::CF16:
             return 4;
         case DataType::I64:
         case DataType::U64:

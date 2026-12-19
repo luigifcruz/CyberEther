@@ -86,6 +86,7 @@ TEST_CASE("Duplicate Module - F32", "[modules][duplicate][F32]") {
 }
 
 TEST_CASE("Duplicate Module - Full dtype coverage", "[modules][duplicate][all]") {
+    expectDuplicateSuccess<F16>("F16", {F16(1.0f), F16(-2.5f), F16(0.25f)});
     expectDuplicateSuccess<F64>("F64", {1.0, -2.0, 3.0});
     expectDuplicateSuccess<I8>("I8", {1, -2, 3, -4});
     expectDuplicateSuccess<I16>("I16", {1024, -2048, 4096});
@@ -95,6 +96,7 @@ TEST_CASE("Duplicate Module - Full dtype coverage", "[modules][duplicate][all]")
     expectDuplicateSuccess<U16>("U16", {1024, 2048, 4096});
     expectDuplicateSuccess<U32>("U32", {1024, 2048, 4096});
     expectDuplicateSuccess<U64>("U64", {1024, 2048, 4096});
+    expectDuplicateSuccess<CF16>("CF16", {CF16(CF32(1.0f, 2.0f)), CF16(CF32(3.5f, -4.25f))});
     expectDuplicateSuccess<CF32>("CF32", {{1.0f, 2.0f}, {3.0f, -4.0f}});
     expectDuplicateSuccess<CF64>("CF64", {{1.0, 2.0}, {3.0, -4.0}});
     expectDuplicateSuccess<CI8>("CI8", {{1, 2}, {3, -4}});

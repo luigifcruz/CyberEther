@@ -62,7 +62,7 @@ MODEL_LINE_CHARS = 85
 SEE_ALSO_WORDS = 10
 CELL_SENTENCES = 3
 CELL_WARN_CHARS = 60
-TYPE_NAMES = {"F32", "CF32", "F64", "CF64", "I8", "U8", "I16", "U16", "I32", "U32", "I64", "U64",
+TYPE_NAMES = {"F16", "CF16", "F32", "CF32", "F64", "CF64", "I8", "U8", "I16", "U16", "I32", "U32", "I64", "U64",
               "CI8", "CU8", "CI16", "CU16", "CI32", "CU32", "CI64", "CU64"}
 TABLE_SECTIONS = {"Ports", "Settings", "Readouts", "Recipes", "Troubleshooting", "Controls", "Setup"}
 

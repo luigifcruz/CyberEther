@@ -63,6 +63,7 @@ std::string Context::regType(const IRType t) {
         case IRType::U16:
         case IRType::U32:  return ".u32";
         case IRType::U64:  return ".u64";
+        case IRType::F16:  return ".b16";
         case IRType::F32:  return ".f32";
         case IRType::F64:  return ".f64";
         default:
@@ -108,6 +109,7 @@ std::string Context::memSuffix(const IRType t) {
         case IRType::U16:  return ".u16";
         case IRType::U32:  return ".u32";
         case IRType::U64:  return ".u64";
+        case IRType::F16:  return ".b16";
         case IRType::F32:  return ".f32";
         case IRType::F64:  return ".f64";
         default:
