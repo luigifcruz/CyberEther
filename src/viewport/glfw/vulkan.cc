@@ -125,8 +125,9 @@ void Implementation::setIntegratedTitlebar(bool enabled) {
 }
 
 Result Implementation::createSwapchain() {
-    auto& physicalDevice = Backend::State<DeviceType::Vulkan>()->getPhysicalDevice();
-    auto& device = Backend::State<DeviceType::Vulkan>()->getDevice();
+    const auto& backend = Backend::State<DeviceType::Vulkan>();
+    auto& physicalDevice = backend->getPhysicalDevice();
+    auto& device = backend->getDevice();
 
     // Save current swapchain.
 
@@ -147,7 +148,7 @@ Result Implementation::createSwapchain() {
     waitForPresentKHR = nullptr;
     presentId = 0;
     waitedPresentId = 0;
-    if (config.vsync && Backend::State<DeviceType::Vulkan>()->supportsPresentWait()) {
+    if (config.vsync && backend->supportsPresentWait()) {
         waitForPresentKHR = reinterpret_cast<PFN_vkWaitForPresentKHR>(
             vkGetDeviceProcAddr(device, "vkWaitForPresentKHR"));
     }
@@ -166,11 +167,8 @@ Result Implementation::createSwapchain() {
     createInfo.imageArrayLayers = 1;
     createInfo.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 
-    Backend::QueueFamilyIndices indices = Backend::FindQueueFamilies(physicalDevice);
-    uint32_t queueFamilyIndices[] = {indices.graphicFamily.value(), indices.presentFamily.value()};
-
-    if (indices.graphicFamily != indices.presentFamily ||
-        indices.graphicFamily != indices.computeFamily) {
+    const U32 queueFamilyIndices[] = {backend->getGraphicsQueueFamily(), backend->getPresentQueueFamily()};
+    if (queueFamilyIndices[0] != queueFamilyIndices[1]) {
         createInfo.imageSharingMode = VK_SHARING_MODE_CONCURRENT;
         createInfo.queueFamilyIndexCount = 2;
         createInfo.pQueueFamilyIndices = queueFamilyIndices;

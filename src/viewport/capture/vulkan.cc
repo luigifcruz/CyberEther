@@ -147,14 +147,12 @@ Result FrameCaptureVulkan::create(Generic* viewport, const DeviceType& outputDev
 
     pimpl->outputDevice = outputDevice;
 
-    auto& device = Backend::State<DeviceType::Vulkan>()->getDevice();
-    auto& physicalDevice = Backend::State<DeviceType::Vulkan>()->getPhysicalDevice();
+    const auto& state = Backend::State<DeviceType::Vulkan>();
+    auto& device = state->getDevice();
+    const U32 family = state->getGraphicsQueueFamily();
 
     const auto extent = pimpl->vulkanViewport->getSwapchainExtent();
     pimpl->extent = {static_cast<U32>(extent.x), static_cast<U32>(extent.y)};
-
-    Backend::QueueFamilyIndices indices = Backend::FindQueueFamilies(physicalDevice);
-    const U32 family = indices.graphicFamily.value();
 
     if (pimpl->exporting != Export::None) {
         if (outputDevice != DeviceType::Vulkan || !SupportsExport(pimpl->exporting)) {

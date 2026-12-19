@@ -100,8 +100,20 @@ class JETSTREAM_API Vulkan {
         return computeQueue;
     }
 
+    constexpr U32 getGraphicsQueueFamily() const {
+        return graphicsQueueFamily;
+    }
+
     constexpr U32 getComputeQueueFamily() const {
         return computeQueueFamily;
+    }
+
+    constexpr U32 getPresentQueueFamily() const {
+        return presentQueueFamily;
+    }
+
+    constexpr U32 getComputeTimestampValidBits() const {
+        return computeTimestampValidBits;
     }
 
     constexpr VkDescriptorPool& getDescriptorPool() {
@@ -120,7 +132,7 @@ class JETSTREAM_API Vulkan {
         return defaultCommandBuffer;
     }
 
-    std::mutex& getQueueMutex();
+    std::mutex& getQueueMutex(VkQueue queue);
 
  private:
     Config config;
@@ -168,6 +180,11 @@ class JETSTREAM_API Vulkan {
 
     VkDebugReportCallbackEXT debugReportCallback{};
     U32 computeQueueFamily = 0;
+    U32 graphicsQueueFamily = 0;
+    U32 presentQueueFamily = 0;
+    U32 computeTimestampValidBits = 0;
+    std::mutex graphicsQueueMutex;
+    std::mutex computeQueueMutex;
 
     std::set<std::string> getRequiredInstanceExtensions();
     std::set<std::string> getOptionalInstanceExtensions();

@@ -117,11 +117,13 @@ JETSTREAM_API VkResult QueueSubmit(VkQueue queue, const VkSubmitInfo& submitInfo
 JETSTREAM_API VkResult QueuePresent(VkQueue queue, const VkPresentInfoKHR& presentInfo);
 JETSTREAM_API VkResult QueueWaitIdle(VkQueue queue);
 JETSTREAM_API VkResult DeviceWaitIdle(VkDevice device);
+JETSTREAM_API std::optional<U32> QueueFamilyForQueue(VkDevice device, VkPhysicalDevice physicalDevice, VkQueue queue);
 
 struct QueueFamilyIndices {
     std::optional<uint32_t> graphicFamily;
     std::optional<uint32_t> computeFamily;
     std::optional<uint32_t> presentFamily;
+    U32 computeTimestampValidBits = 0;
 
     bool isComplete() const {
         return graphicFamily.has_value() &&
@@ -130,27 +132,43 @@ struct QueueFamilyIndices {
     }
 };
 
-inline QueueFamilyIndices FindQueueFamilies(const VkPhysicalDevice& device) {
+inline QueueFamilyIndices SelectQueueFamilies(const std::vector<VkQueueFamilyProperties>& families) {
     QueueFamilyIndices indices;
 
-    uint32_t queueFamilyCount = 0;
-    vkGetPhysicalDeviceQueueFamilyProperties(device, &queueFamilyCount, nullptr);
-    std::vector<VkQueueFamilyProperties> queueFamilies(queueFamilyCount);
-    vkGetPhysicalDeviceQueueFamilyProperties(device, &queueFamilyCount, queueFamilies.data());
+    for (U32 i = 0; i < families.size(); ++i) {
+        const auto& family = families[i];
+        if (family.queueCount == 0 || !(family.queueFlags & VK_QUEUE_COMPUTE_BIT)) {
+            continue;
+        }
 
-    constexpr VkQueueFlags required = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
-    for (uint32_t i = 0; i < queueFamilies.size(); ++i) {
-        const auto& queueFamily = queueFamilies[i];
-        if (queueFamily.queueCount > 0 &&
-            (queueFamily.queueFlags & required) == required) {
-            indices.graphicFamily = i;
+        // The renderer also dispatches compute work on its graphics queue.
+        if (family.queueFlags & VK_QUEUE_GRAPHICS_BIT) {
+            if (!indices.graphicFamily) {
+                indices.graphicFamily = i;
+                indices.presentFamily = i;
+            }
+        } else if (!indices.computeFamily ||
+                   (indices.computeTimestampValidBits == 0 && family.timestampValidBits > 0)) {
             indices.computeFamily = i;
-            indices.presentFamily = i;
-            break;
+            indices.computeTimestampValidBits = family.timestampValidBits;
         }
     }
 
+    if (!indices.computeFamily && indices.graphicFamily) {
+        indices.computeFamily = indices.graphicFamily;
+        indices.computeTimestampValidBits = families[*indices.graphicFamily].timestampValidBits;
+    }
+
     return indices;
+}
+
+inline QueueFamilyIndices FindQueueFamilies(const VkPhysicalDevice& device) {
+    U32 count = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(device, &count, nullptr);
+    std::vector<VkQueueFamilyProperties> families(count);
+    vkGetPhysicalDeviceQueueFamilyProperties(device, &count, families.data());
+
+    return SelectQueueFamilies(families);
 }
 
 inline bool HasMemoryType(const VkPhysicalDevice& device, const U32& typeFilter, const VkMemoryPropertyFlags& properties) {
@@ -288,9 +306,15 @@ inline Result SubmitOnce(VkDevice device,
         }
     } scope{device};
 
+    const auto family = QueueFamilyForQueue(device, physicalDevice, queue);
+    if (!family) {
+        JST_ERROR("[VULKAN] Can't identify the queue family for a one time submission.");
+        return Result::ERROR;
+    }
+
     VkCommandPoolCreateInfo poolInfo{};
     poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-    poolInfo.queueFamilyIndex = FindQueueFamilies(physicalDevice).graphicFamily.value();
+    poolInfo.queueFamilyIndex = *family;
     poolInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT |
                      VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     VkCommandPool createdPool = VK_NULL_HANDLE;

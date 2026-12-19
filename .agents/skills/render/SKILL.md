@@ -164,7 +164,7 @@ Build through the window, which dispatches to `Factory<D>` for the window's devi
 | Done | Do instead |
 |---|---|
 | `program.cc`, `surface.cc`, `window.cc` (Vulkan) and the viewports locked the queue mutex by hand around `vkQueueWaitIdle` and `vkQueueSubmit`, 8 sites | `QueueWaitIdle`, `QueueSubmit` |
-| Two accessors for that mutex used interchangeably (`Backend::VulkanQueueMutex()` and `backend->getQueueMutex()`) | `getQueueMutex()`, used only inside the backend helpers |
+| Two accessors for that mutex used interchangeably (`Backend::VulkanQueueMutex()` and `backend->getQueueMutex()`) | `getQueueMutex(queue)`, used only inside the backend helpers |
 | An example built a primitive with `window->build(buffer, {...})`, which cannot deduce | A typed `Render::Buffer::Config cfg` |
 
 ## Checklist

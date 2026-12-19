@@ -41,9 +41,9 @@ Result Implementation::unbindSurface(const std::shared_ptr<Surface>& surface) {
 Result Implementation::underlyingCreate() {
     JST_DEBUG("[VULKAN] Creating window.");
 
-    auto& device = Backend::State<DeviceType::Vulkan>()->getDevice();
-    auto& headless = Backend::State<DeviceType::Vulkan>()->headless();
-    auto& physicalDevice = Backend::State<DeviceType::Vulkan>()->getPhysicalDevice();
+    const auto& backend = Backend::State<DeviceType::Vulkan>();
+    auto& device = backend->getDevice();
+    auto& headless = backend->headless();
 
     transferEncoder.create(MAX_FRAMES_IN_FLIGHT);
 
@@ -97,11 +97,9 @@ Result Implementation::underlyingCreate() {
 
     // Create command pool.
 
-    Backend::QueueFamilyIndices indices = Backend::FindQueueFamilies(physicalDevice);
-
     VkCommandPoolCreateInfo poolInfo{};
     poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-    poolInfo.queueFamilyIndex = indices.graphicFamily.value();
+    poolInfo.queueFamilyIndex = backend->getGraphicsQueueFamily();
     poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
 
     VkCommandPool createdCommandPool = VK_NULL_HANDLE;
