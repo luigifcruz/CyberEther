@@ -400,6 +400,7 @@ struct Stage {
         kernel.usesInt8 |= source.usesInt8;
         kernel.usesInt16 |= source.usesInt16;
         kernel.usesInt64 |= source.usesInt64;
+        kernel.usesFloat16 |= source.usesFloat16;
         kernel.usesFloat64 |= source.usesFloat64;
     }
 

@@ -815,3 +815,52 @@ TEST_CASE("Samurai preserves each output across a two-pass transform", "[core][s
     CheckTransformExecution<DeviceType::Vulkan>();
     CheckTransformExecution<DeviceType::Metal>();
 }
+
+TEST_CASE("Samurai vertically fuses F16 and CF16 stages", "[core][samurai][fusion][f16][cf16]") {
+    using detail::samurai::CompileFusion;
+    using detail::samurai::Fusion;
+
+    constexpr const char* kProduceF16 = R"samurai(
+(kernel produce_f16
+  (workgroup 64 1 1)
+  (params (output (MutBuf F16)) (bias F32))
+  (store output gid.x (+ (* (cast F32 gid.x) 0.25f) bias)))
+)samurai";
+    constexpr const char* kConsumeF16 = R"samurai(
+(kernel consume_f16
+  (workgroup 64 1 1)
+  (params (input (Buf F16)) (output (MutBuf F16)) (scale F32))
+  (store output gid.x (* (load input gid.x) scale)))
+)samurai";
+    constexpr const char* kProduceCf16 = R"samurai(
+(kernel produce_cf16
+  (workgroup 64 1 1)
+  (params (output (MutBuf CF16)) (bias F32))
+  (store output gid.x (cf32 (+ (* (cast F32 gid.x) 0.25f) bias) (- bias (cast F32 gid.x)))))
+)samurai";
+    constexpr const char* kConsumeCf16 = R"samurai(
+(kernel consume_cf16
+  (workgroup 64 1 1)
+  (params (input (Buf CF16)) (output (MutBuf CF16)) (scale F32))
+  (store output gid.x (* (load input gid.x) scale)))
+)samurai";
+
+    for (const auto& [target, name] : kTargets) {
+        DYNAMIC_SECTION("Target: " << name) {
+            const Samurai::Options options{.target = target};
+            Samurai::Artifact combined;
+
+            const auto producerF16 = CompileProgram(options, kProduceF16);
+            const auto consumerF16 = CompileProgram(options, kConsumeF16);
+            const Fusion pairF16{{{producerF16, kGroups, {}, 0}, {consumerF16, kGroups, 0, {}}}};
+            REQUIRE(CompileFusion(pairF16, combined) == Result::SUCCESS);
+            REQUIRE(combined.params.size() == 4);
+
+            const auto producerCf16 = CompileProgram(options, kProduceCf16);
+            const auto consumerCf16 = CompileProgram(options, kConsumeCf16);
+            const Fusion pairCf16{{{producerCf16, kGroups, {}, 0}, {consumerCf16, kGroups, 0, {}}}};
+            REQUIRE(CompileFusion(pairCf16, combined) == Result::SUCCESS);
+            REQUIRE(combined.params.size() == 4);
+        }
+    }
+}

@@ -55,6 +55,22 @@ const std::unordered_map<std::string_view, Signature> kOperators = {
     {"<=", {2, 2, Operand::Number}}, {">", {2, 2, Operand::Number}}, {">=", {2, 2, Operand::Number}},
 };
 
+bool ContainsHalfPrecision(const Type& type, ValueType& halfType) {
+    if (type.kind == Type::Kind::Data &&
+        (type.dt == ValueType::F16 || type.dt == ValueType::CF16)) {
+        halfType = type.dt;
+        return true;
+    }
+    if (type.kind == Type::Kind::Tuple) {
+        for (const auto& element : type.tupleElems) {
+            if (ContainsHalfPrecision(element, halfType)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 bool IsName(const SExpr& expr) {
     if (!expr.isAtom() || expr.atom.empty() || expr.isAtom("true") || expr.isAtom("false")) {
         return false;
@@ -161,8 +177,17 @@ class Validator {
                 return fail(entry, "Parameter '{}' cannot have type Void.", name);
             }
             if (kernelParams && type.kind != Type::Kind::Buf &&
-                (type.kind != Type::Kind::Data || IsComplex(type.dt) || type.dt == ValueType::CF32x2)) {
+                (type.kind != Type::Kind::Data || type.dt == ValueType::F16 ||
+                 IsComplex(type.dt) || type.dt == ValueType::CF32x2)) {
                 return fail(entry.list[1], "Unsupported kernel parameter type '{}' for '{}'.", TypeName(type), name);
+            }
+            ValueType halfType = ValueType::Void;
+            if (!kernelParams && ContainsHalfPrecision(type, halfType)) {
+                return fail(entry.list[1],
+                            "Half-precision type '{}' is storage-only. Use '{}' for function parameter '{}'.",
+                            TypeName(Type::Data(halfType)),
+                            halfType == ValueType::F16 ? "F32" : "CF32",
+                            name);
             }
             params.push_back({name, std::move(type)});
         }
@@ -227,6 +252,14 @@ class Validator {
         std::unordered_set<std::string> names;
         JST_CHECK(parameters(items[2], false, names, fn.params));
         JST_CHECK(ResolveType(items[3], specs, fn.returnType, diagnostic));
+        ValueType halfType = ValueType::Void;
+        if (ContainsHalfPrecision(fn.returnType, halfType)) {
+            return fail(items[3],
+                        "Half-precision type '{}' is storage-only. Use '{}' as the return type of '{}'.",
+                        TypeName(Type::Data(halfType)),
+                        halfType == ValueType::F16 ? "F32" : "CF32",
+                        name);
+        }
         fn.body = std::span(items).subspan(kFunctionBody);
 
         return Result::SUCCESS;

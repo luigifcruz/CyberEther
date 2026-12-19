@@ -196,11 +196,29 @@ Result CastImplSamurai<D>::validate() {
     }
 
     const Tensor& candidateInput = inputs().at("buffer").tensor;
-    if (!candidateInput.validShape() || candidateInput.size() == 0) {
+    if (!candidateInput.validShape()) {
         return Result::SUCCESS;
     }
 
     if (validatedBypass) {
+        return Result::SUCCESS;
+    }
+
+    if (candidateInput.dtype() == DataType::F16 ||
+        candidateInput.dtype() == DataType::CF16) {
+        JST_ERROR("[MODULE_CAST_SAMURAI] Unsupported input data type '{}'.",
+                  candidateInput.dtype());
+        return Result::ERROR;
+    }
+
+    if (validatedOutputDtype == DataType::F16 ||
+        validatedOutputDtype == DataType::CF16) {
+        JST_ERROR("[MODULE_CAST_SAMURAI] Unsupported output data type '{}'.",
+                  validatedOutputDtype);
+        return Result::ERROR;
+    }
+
+    if (candidateInput.size() == 0) {
         return Result::SUCCESS;
     }
 

@@ -13,7 +13,7 @@ This guide covers tensor anatomy, zero-copy view operations, and how CyberEther 
 
 Every `Tensor` combines five pieces of information:
 
-- **Data type:** Signed integers (`I8` to `I64`), unsigned integers (`U8` to `U64`), floats (`F32`, `F64`), complex floats (`CF32`, `CF64`), and complex integers (`CI8` to `CI64`, `CU8` to `CU64`).
+- **Data type:** Signed integers (`I8` to `I64`), unsigned integers (`U8` to `U64`), floats (`F16`, `F32`, `F64`), complex floats (`CF16`, `CF32`, `CF64`), and complex integers (`CI8` to `CI64`, `CU8` to `CU64`).
 - **Device:** Where the underlying native buffer lives (`CPU`, `CUDA`, `Metal`, or `Vulkan`). WebGPU is a graphics-only backend and does not host tensor storage.
 - **Shape and strides:** The multidimensional layout of the handle. Storage is allocated once at creation. Reshaping, slicing, and broadcasting only adjust how a handle views that storage. Fresh tensors are contiguous, and `contiguous()` reports whether a tensor remains contiguous after view operations.
 - **Offset:** The starting element offset for views carved out of a larger parent buffer.

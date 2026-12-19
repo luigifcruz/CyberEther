@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <any>
 #include <array>
+#include <bit>
+#include <cmath>
 #include <limits>
 #include <numeric>
 #include <optional>
@@ -127,11 +129,11 @@ TEST_CASE("Tensor default and CPU creation state is coherent",
 }
 
 TEST_CASE("Tensor allocates every public data type", "[core][memory][tensor][dtype]") {
-    constexpr std::array<DataType, 20> dataTypes = {
-        DataType::F32, DataType::F64,
+    constexpr std::array<DataType, 22> dataTypes = {
+        DataType::F16, DataType::F32, DataType::F64,
         DataType::I8, DataType::I16, DataType::I32, DataType::I64,
         DataType::U8, DataType::U16, DataType::U32, DataType::U64,
-        DataType::CF32, DataType::CF64,
+        DataType::CF16, DataType::CF32, DataType::CF64,
         DataType::CI8, DataType::CI16, DataType::CI32, DataType::CI64,
         DataType::CU8, DataType::CU16, DataType::CU32, DataType::CU64,
     };
@@ -1617,6 +1619,110 @@ TEST_CASE("AutomaticIterator rejects incompatible tensor metadata before iterati
 
         REQUIRE(result == Result::ERROR);
         REQUIRE(invocations == 0);
+    }
+}
+
+TEST_CASE("F16 and CF16 host types match IEEE-754 binary16 and work in tensors",
+          "[core][memory][tensor][f16][cf16]") {
+    REQUIRE(sizeof(F16) == 2);
+    REQUIRE(sizeof(CF16) == 4);
+    REQUIRE(alignof(CF16) == 4);
+    REQUIRE(static_cast<U8>(DataType::F32) == 1);
+    REQUIRE(static_cast<U8>(DataType::CU64) == 20);
+    REQUIRE(DataTypeSize(DataType::F16) == 2);
+    REQUIRE(DataTypeSize(DataType::CF16) == 4);
+    REQUIRE_FALSE(IsDataTypeComplex(DataType::F16));
+    REQUIRE(IsDataTypeComplex(DataType::CF16));
+    REQUIRE(DataTypeToName(DataType::F16) == "F16");
+    REQUIRE(DataTypeToName(DataType::CF16) == "CF16");
+    REQUIRE(NameToDataType("F16") == DataType::F16);
+    REQUIRE(NameToDataType("CF16") == DataType::CF16);
+    REQUIRE(TypeToDataType<F16>() == DataType::F16);
+    REQUIRE(TypeToDataType<CF16>() == DataType::CF16);
+
+    SECTION("All 65,536 F16 bit patterns round-trip through F32") {
+        constexpr U32 kAllHalfPatterns = 65536u;
+        constexpr U16 kExpMask = 0x7C00u;
+        constexpr U16 kFracMask = 0x03FFu;
+        constexpr U16 kSignMask = 0x8000u;
+        constexpr U16 kQuietNaNMask = 0x7E00u;
+        for (U32 raw = 0; raw < kAllHalfPatterns; ++raw) {
+            const U16 bits = static_cast<U16>(raw);
+            const F16 half = F16::FromBits(bits);
+            const F32 wide = static_cast<F32>(half);
+            const F16 roundTrip(wide);
+            const bool isNaN = (bits & kExpMask) == kExpMask && (bits & kFracMask) != 0u;
+            if (isNaN) {
+                REQUIRE(std::isnan(wide));
+                REQUIRE((roundTrip.bits & kQuietNaNMask) == kQuietNaNMask);
+                REQUIRE((roundTrip.bits & kSignMask) == (bits & kSignMask));
+            } else {
+                REQUIRE(roundTrip.bits == bits);
+            }
+        }
+    }
+
+    SECTION("F32 to F16 round-to-nearest-even boundary cases") {
+        REQUIRE(F16(0.0f).bits == 0x0000u);
+        REQUIRE(F16(-0.0f).bits == 0x8000u);
+        REQUIRE(F16(1.0f).bits == 0x3C00u);
+        REQUIRE(F16(-2.0f).bits == 0xC000u);
+        REQUIRE(F16(65504.0f).bits == 0x7BFFu);
+        REQUIRE(F16(65519.0f).bits == 0x7BFFu);
+        REQUIRE(F16(65520.0f).bits == 0x7C00u);
+        REQUIRE(F16(-65520.0f).bits == 0xFC00u);
+        REQUIRE(F16(std::numeric_limits<F32>::infinity()).bits == 0x7C00u);
+        REQUIRE(F16(-std::numeric_limits<F32>::infinity()).bits == 0xFC00u);
+
+        const F32 halfMinSubnormal = std::ldexp(1.0f, -25);
+        REQUIRE(F16(halfMinSubnormal).bits == 0x0000u);
+        REQUIRE(F16(std::nextafter(halfMinSubnormal, 1.0f)).bits == 0x0001u);
+        REQUIRE(F16(std::ldexp(1.0f, -24)).bits == 0x0001u);
+        REQUIRE(static_cast<F32>(F16::FromBits(0x0001u)) == std::ldexp(1.0f, -24));
+        REQUIRE(F16(1.0f + std::ldexp(1.0f, -11)).bits == 0x3C00u);
+        REQUIRE(F16(1.0f + std::ldexp(3.0f, -11)).bits == 0x3C02u);
+    }
+
+    SECTION("F64 to F16 uses single rounding without double-rounding error") {
+        REQUIRE(F16(0.0).bits == 0x0000u);
+        REQUIRE(F16(-0.0).bits == 0x8000u);
+        REQUIRE(F16(1.0).bits == 0x3C00u);
+        REQUIRE(F16(65504.0).bits == 0x7BFFu);
+        REQUIRE(F16(65520.0).bits == 0x7C00u);
+        REQUIRE(F16(std::nextafter(65520.0, 0.0)).bits == 0x7BFFu);
+        REQUIRE(F16(std::numeric_limits<F64>::infinity()).bits == 0x7C00u);
+        REQUIRE(F16(-std::numeric_limits<F64>::infinity()).bits == 0xFC00u);
+
+        const F64 halfMinSubnormal = std::ldexp(1.0, -25);
+        REQUIRE(F16(halfMinSubnormal).bits == 0x0000u);
+        REQUIRE(F16(halfMinSubnormal + std::ldexp(1.0, -60)).bits == 0x0001u);
+        REQUIRE(F16(1.0 + std::ldexp(1.0, -11)).bits == 0x3C00u);
+        REQUIRE(F16(1.0 + std::ldexp(1.0, -11) + std::ldexp(1.0, -40)).bits == 0x3C01u);
+        REQUIRE(F16(1.0 + std::ldexp(3.0, -11)).bits == 0x3C02u);
+    }
+
+    SECTION("F16 and CF16 tensors support creation, slicing, and permutation") {
+        Tensor halfTensor;
+        REQUIRE(halfTensor.create(DeviceType::CPU, DataType::F16, {4, 3}) == Result::SUCCESS);
+        REQUIRE(halfTensor.sizeBytes() == 24);
+        for (U64 row = 0; row < 4; ++row) {
+            for (U64 col = 0; col < 3; ++col) {
+                halfTensor.at<F16>(row, col) = F16(static_cast<F32>(row * 3 + col) * 0.25f - 1.5f);
+            }
+        }
+        Tensor view = halfTensor.clone();
+        REQUIRE(view.permute({1, 0}) == Result::SUCCESS);
+        REQUIRE(view.at<F16>(2, 3).bits == halfTensor.at<F16>(3, 2).bits);
+
+        Tensor complexHalf;
+        REQUIRE(complexHalf.create(DeviceType::CPU, DataType::CF16, {8}) == Result::SUCCESS);
+        REQUIRE(complexHalf.sizeBytes() == 32);
+        for (U64 i = 0; i < 8; ++i) {
+            complexHalf.at<CF16>(i) = CF16(CF32(static_cast<F32>(i) * 0.5f, -static_cast<F32>(i) * 0.25f));
+        }
+        const CF32 decoded = static_cast<CF32>(complexHalf.at<CF16>(5));
+        REQUIRE(decoded.real() == 2.5f);
+        REQUIRE(decoded.imag() == -1.25f);
     }
 }
 

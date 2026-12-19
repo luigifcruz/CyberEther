@@ -630,6 +630,18 @@ Vulkan::Vulkan(const Config& _config) : config(_config), cache({}) {
         queryFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
         queryFeatures.pNext = &storage16Features;
         vkGetPhysicalDeviceFeatures2(physicalDevice, &queryFeatures);
+        cache.supportsShaderFloat16 = float16Int8Features.shaderFloat16;
+        cache.supportsStorageBuffer16BitAccess = storage16Features.storageBuffer16BitAccess;
+        cache.supportsShaderRoundingModeRTEFloat16 = false;
+        if (properties.apiVersion >= VK_API_VERSION_1_2) {
+            VkPhysicalDeviceFloatControlsProperties floatControlsProperties{};
+            floatControlsProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES;
+            VkPhysicalDeviceProperties2 deviceProperties2{};
+            deviceProperties2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+            deviceProperties2.pNext = &floatControlsProperties;
+            vkGetPhysicalDeviceProperties2(physicalDevice, &deviceProperties2);
+            cache.supportsShaderRoundingModeRTEFloat16 = floatControlsProperties.shaderRoundingModeRTEFloat16;
+        }
 
         subgroupExtTypesFeatures.pNext = devicePNext;
         float16Int8Features.pNext = &subgroupExtTypesFeatures;
@@ -855,6 +867,18 @@ bool Vulkan::supportsMultiDrawIndirect() const {
 
 bool Vulkan::supportsShaderInt64() const {
     return cache.supportsShaderInt64;
+}
+
+bool Vulkan::supportsShaderFloat16() const {
+    return cache.supportsShaderFloat16;
+}
+
+bool Vulkan::supportsStorageBuffer16BitAccess() const {
+    return cache.supportsStorageBuffer16BitAccess;
+}
+
+bool Vulkan::supportsShaderRoundingModeRTEFloat16() const {
+    return cache.supportsShaderRoundingModeRTEFloat16;
 }
 
 bool Vulkan::supportsShaderFloat64() const {

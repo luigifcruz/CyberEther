@@ -55,6 +55,7 @@ Result DuplicateImplNativeCpu::create() {
     JST_CHECK(DuplicateImpl::create());
 
     switch (input.dtype()) {
+        case DataType::F16:  kernel = [this]() { return kernelCopy<F16>();  }; break;
         case DataType::F32:  kernel = [this]() { return kernelCopy<F32>();  }; break;
         case DataType::F64:  kernel = [this]() { return kernelCopy<F64>();  }; break;
         case DataType::I8:   kernel = [this]() { return kernelCopy<I8>();   }; break;
@@ -65,6 +66,7 @@ Result DuplicateImplNativeCpu::create() {
         case DataType::U16:  kernel = [this]() { return kernelCopy<U16>();  }; break;
         case DataType::U32:  kernel = [this]() { return kernelCopy<U32>();  }; break;
         case DataType::U64:  kernel = [this]() { return kernelCopy<U64>();  }; break;
+        case DataType::CF16: kernel = [this]() { return kernelCopy<CF16>(); }; break;
         case DataType::CF32: kernel = [this]() { return kernelCopy<CF32>(); }; break;
         case DataType::CF64: kernel = [this]() { return kernelCopy<CF64>(); }; break;
         case DataType::CI8:  kernel = [this]() { return kernelCopy<CI8>();  }; break;

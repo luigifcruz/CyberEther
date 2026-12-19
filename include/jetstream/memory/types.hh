@@ -75,8 +75,79 @@ typedef std::complex<U16> CU16;
 typedef std::complex<U32> CU32;
 typedef std::complex<U64> CU64;
 
+struct JETSTREAM_API F16 {
+    U16 bits = 0;
+
+    constexpr F16() = default;
+
+    static constexpr F16 FromBits(const U16 raw) {
+        F16 value;
+        value.bits = raw;
+        return value;
+    }
+
+    explicit F16(F32 value);
+    explicit F16(F64 value);
+
+    explicit operator F32() const;
+    explicit operator F64() const {
+        return static_cast<F64>(static_cast<F32>(*this));
+    }
+
+    bool operator==(const F16& other) const {
+        return static_cast<F32>(*this) == static_cast<F32>(other);
+    }
+
+    bool operator!=(const F16& other) const {
+        return !(*this == other);
+    }
+};
+
+struct JETSTREAM_API CF16 {
+    constexpr CF16() = default;
+    constexpr CF16(const F16 realPart, const F16 imagPart = {})
+        : realValue(realPart), imagValue(imagPart) {}
+    explicit CF16(const CF32& value)
+        : realValue(F16(value.real())), imagValue(F16(value.imag())) {}
+
+    constexpr F16 real() const {
+        return realValue;
+    }
+
+    constexpr F16 imag() const {
+        return imagValue;
+    }
+
+    explicit operator CF32() const {
+        return {static_cast<F32>(realValue), static_cast<F32>(imagValue)};
+    }
+
+    bool operator==(const CF16& other) const {
+        return realValue == other.realValue && imagValue == other.imagValue;
+    }
+
+    bool operator!=(const CF16& other) const {
+        return !(*this == other);
+    }
+
+ private:
+    alignas(4) F16 realValue = {};
+    F16 imagValue = {};
+};
+
+static_assert(sizeof(F16) == 2 && alignof(F16) == 2);
+static_assert(sizeof(CF16) == 4 && alignof(CF16) == 4);
+
 template <typename T = void>
 struct JETSTREAM_API NumericTypeInfo;
+
+template<>
+struct JETSTREAM_API NumericTypeInfo<F16> {
+    using type = F16;
+    using subtype = F16;
+    using surtype = CF16;
+    inline static const char* name = "F16";
+};
 
 template<>
 struct JETSTREAM_API NumericTypeInfo<F32> {
@@ -156,6 +227,14 @@ struct JETSTREAM_API NumericTypeInfo<U64> {
     using subtype = U64;
     using surtype = CU64;
     inline static const char* name = "U64";
+};
+
+template<>
+struct JETSTREAM_API NumericTypeInfo<CF16> {
+    using type = CF16;
+    using subtype = F16;
+    using surtype = F16;
+    inline static const char* name = "CF16";
 };
 
 template<>
@@ -322,6 +401,8 @@ enum class DataType : uint8_t {
     CU16,
     CU32,
     CU64,
+    F16,
+    CF16,
 };
 
 JETSTREAM_API std::size_t DataTypeSize(const DataType& type);
@@ -338,6 +419,7 @@ inline constexpr DataType TypeToDataType() {
     return DataType::None; // Default case
 }
 
+template<> inline constexpr DataType TypeToDataType<F16>() { return DataType::F16; }
 template<> inline constexpr DataType TypeToDataType<F32>() { return DataType::F32; }
 template<> inline constexpr DataType TypeToDataType<F64>() { return DataType::F64; }
 template<> inline constexpr DataType TypeToDataType<I8>() { return DataType::I8; }
@@ -348,6 +430,7 @@ template<> inline constexpr DataType TypeToDataType<U8>() { return DataType::U8;
 template<> inline constexpr DataType TypeToDataType<U16>() { return DataType::U16; }
 template<> inline constexpr DataType TypeToDataType<U32>() { return DataType::U32; }
 template<> inline constexpr DataType TypeToDataType<U64>() { return DataType::U64; }
+template<> inline constexpr DataType TypeToDataType<CF16>() { return DataType::CF16; }
 template<> inline constexpr DataType TypeToDataType<CF32>() { return DataType::CF32; }
 template<> inline constexpr DataType TypeToDataType<CF64>() { return DataType::CF64; }
 template<> inline constexpr DataType TypeToDataType<CI8>() { return DataType::CI8; }
@@ -364,6 +447,7 @@ struct DataTypeToType {
     using type = void; // Default case
 };
 
+template<> struct DataTypeToType<DataType::F16> { using type = F16; };
 template<> struct DataTypeToType<DataType::F32> { using type = F32; };
 template<> struct DataTypeToType<DataType::F64> { using type = F64; };
 template<> struct DataTypeToType<DataType::I8> { using type = I8; };
@@ -374,6 +458,7 @@ template<> struct DataTypeToType<DataType::U8> { using type = U8; };
 template<> struct DataTypeToType<DataType::U16> { using type = U16; };
 template<> struct DataTypeToType<DataType::U32> { using type = U32; };
 template<> struct DataTypeToType<DataType::U64> { using type = U64; };
+template<> struct DataTypeToType<DataType::CF16> { using type = CF16; };
 template<> struct DataTypeToType<DataType::CF32> { using type = CF32; };
 template<> struct DataTypeToType<DataType::CF64> { using type = CF64; };
 template<> struct DataTypeToType<DataType::CI8> { using type = CI8; };

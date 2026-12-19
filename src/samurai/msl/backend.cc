@@ -400,6 +400,41 @@ inline float samurai_f64_to_f32(uint64_t a) {
     return as_type<float>(sign | (uint32_t(e32) << 23) | m32);
 }
 
+inline half samurai_f64_to_f16(uint64_t a) {
+    uint16_t sign = uint16_t((a >> 48) & 0x8000ULL);
+    int32_t exp = int32_t((a >> 52) & 0x7FFULL);
+    uint64_t frac = a & kF64FracMask;
+    if (exp == 0x7FF) {
+        if (frac != 0ULL) { return as_type<half>(uint16_t(sign | 0x7E00u | uint16_t(frac >> 42))); }
+        return as_type<half>(uint16_t(sign | 0x7C00u));
+    }
+    if (exp == 0) { return as_type<half>(sign); }
+    int32_t e16 = exp - 1008;
+    if (e16 >= 31) { return as_type<half>(uint16_t(sign | 0x7C00u)); }
+    if (e16 <= 0) {
+        int32_t shift = 42 + (1 - e16);
+        if (shift >= 54) { return as_type<half>(sign); }
+        uint64_t full = kF64Implicit | frac;
+        uint64_t halfBit = 1ULL << (shift - 1);
+        uint64_t mask = (1ULL << shift) - 1ULL;
+        uint64_t rem = full & mask;
+        uint16_t q = uint16_t(full >> shift);
+        if (rem > halfBit || (rem == halfBit && (q & 1u) != 0u)) { q += 1u; }
+        return as_type<half>(uint16_t(sign | q));
+    }
+    uint64_t rem = frac & 0x3FFFFFFFFFFULL;
+    uint16_t m16 = uint16_t(frac >> 42);
+    if (rem > 0x20000000000ULL || (rem == 0x20000000000ULL && (m16 & 1u) != 0u)) {
+        m16 += 1u;
+        if (m16 >= 0x400u) {
+            m16 = 0u;
+            e16 += 1;
+            if (e16 >= 31) { return as_type<half>(uint16_t(sign | 0x7C00u)); }
+        }
+    }
+    return as_type<half>(uint16_t(sign | (uint16_t(e16) << 10) | m16));
+}
+
 inline uint64_t samurai_f64_from_u64(uint64_t v) {
     if (v == 0ULL) { return 0ULL; }
     uint32_t lz = clz(v);
@@ -451,10 +486,12 @@ std::string MslType(const IRType t) {
         case IRType::U16:   return "uint16_t";
         case IRType::U32:   return "uint32_t";
         case IRType::U64:   return "uint64_t";
+        case IRType::F16:   return "half";
         case IRType::F32:   return "float";
         case IRType::F64:   return "uint64_t";
         case IRType::U32x2: return "uint2";
         case IRType::U32x4: return "uint4";
+        case IRType::F16x2: return "half2";
         case IRType::F32x2: return "float2";
         case IRType::F32x4: return "float4";
     }
@@ -860,7 +897,9 @@ class Emitter {
                 if (src == dst) {
                     expr = Val(in.args[0]);
                 } else if (src == IRType::F64) {
-                    if (dst == IRType::F32) {
+                    if (dst == IRType::F16) {
+                        expr = jst::fmt::format("samurai_f64_to_f16({})", Val(in.args[0]));
+                    } else if (dst == IRType::F32) {
                         expr = jst::fmt::format("samurai_f64_to_f32({})", Val(in.args[0]));
                     } else if (dst == IRType::Bool) {
                         expr = jst::fmt::format("(({} & ~kF64SignMask) != 0ULL)", Val(in.args[0]));

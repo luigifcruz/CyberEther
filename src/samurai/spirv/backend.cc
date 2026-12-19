@@ -39,15 +39,20 @@ class Emitter {
         interfaceIds.clear();
         builtinVars.clear();
         pushConstVar = 0;
+        usesFloat16Narrowing = false;
 
         pushOp(caps, spv::OpCapability, {spv::CapShader});
         if (ir.usesInt64 || ir.usesPtrMemory) pushOp(caps, spv::OpCapability, {spv::CapInt64});
+        if (ir.usesFloat16) pushOp(caps, spv::OpCapability, {spv::CapFloat16});
         if (ir.usesFloat64) pushOp(caps, spv::OpCapability, {spv::CapFloat64});
         bool usesBuf8 = false;
         bool usesBuf16 = false;
         for (const auto& bp : ir.bufParams) {
             if (bp.elemType == IRType::I8 || bp.elemType == IRType::U8) usesBuf8 = true;
-            if (bp.elemType == IRType::I16 || bp.elemType == IRType::U16) usesBuf16 = true;
+            if (bp.elemType == IRType::I16 || bp.elemType == IRType::U16 ||
+                bp.elemType == IRType::F16 || bp.elemType == IRType::F16x2) {
+                usesBuf16 = true;
+            }
         }
         if (ir.usesInt8) {
             pushOp(caps, spv::OpCapability, {spv::CapInt8});
@@ -161,6 +166,10 @@ class Emitter {
         pushOp(fnBody, spv::OpReturn, {});
         pushOp(fnBody, spv::OpFunctionEnd, {});
 
+        if (usesFloat16Narrowing) {
+            pushOp(caps, spv::OpCapability, {spv::CapRoundingModeRTE});
+        }
+
         mod.clear();
         mod.push_back(spv::MagicNumber);
         mod.push_back(spv::Version15);
@@ -181,6 +190,9 @@ class Emitter {
             pushOp(mod, spv::OpEntryPoint, ep);
         }
         pushOp(mod, spv::OpExecutionMode, {mainFnId, spv::ExecModeLocalSize, ir.wgX, ir.wgY, ir.wgZ});
+        if (usesFloat16Narrowing) {
+            pushOp(mod, spv::OpExecutionMode, {mainFnId, spv::ExecModeRoundingModeRTE, spv::Float16BitWidth});
+        }
 
         append(mod, decs);
         append(mod, types);
@@ -199,6 +211,7 @@ class Emitter {
     U32 tFnVoid = 0;
     U32 tUvec3 = 0;
     U32 pushConstVar = 0;
+    bool usesFloat16Narrowing = false;
 
     std::vector<U32> caps, exts, decs, types, globals, fnBody;
     std::unordered_map<U8, U32> typeIds;
@@ -286,10 +299,12 @@ class Emitter {
             case IRType::U32:   pushOp(types, spv::OpTypeInt, {id, 32, 0}); break;
             case IRType::I64:   pushOp(types, spv::OpTypeInt, {id, 64, 1}); break;
             case IRType::U64:   pushOp(types, spv::OpTypeInt, {id, 64, 0}); break;
+            case IRType::F16:   pushOp(types, spv::OpTypeFloat, {id, 16}); break;
             case IRType::F32:   pushOp(types, spv::OpTypeFloat, {id, 32}); break;
             case IRType::F64:   pushOp(types, spv::OpTypeFloat, {id, 64}); break;
             case IRType::U32x2: pushOp(types, spv::OpTypeVector, {id, getType(IRType::U32), 2}); break;
             case IRType::U32x4: pushOp(types, spv::OpTypeVector, {id, getType(IRType::U32), 4}); break;
+            case IRType::F16x2: pushOp(types, spv::OpTypeVector, {id, getType(IRType::F16), 2}); break;
             case IRType::F32x2: pushOp(types, spv::OpTypeVector, {id, getType(IRType::F32), 2}); break;
             case IRType::F32x4: pushOp(types, spv::OpTypeVector, {id, getType(IRType::F32), 4}); break;
             default: break;
@@ -430,8 +445,9 @@ class Emitter {
                 break;
             }
             case OpCode::ConstFloat: {
-                if (in.type == IRType::F32) res = getConstF32(static_cast<F32>(in.immF64));
-                else {
+                if (in.type == IRType::F32) {
+                    res = getConstF32(static_cast<F32>(in.immF64));
+                } else {
                     const U64 bits = std::bit_cast<U64>(in.immF64);
                     res = allocId();
                     pushOp(types, spv::OpConstant, {getType(IRType::F64), res,
@@ -567,7 +583,12 @@ class Emitter {
                 const U32 v = val(in.args[0]);
                 if (src == dst) { res = v; break; }
                 const U32 dt = getType(dst);
-                if (IsIRFloat(src) && IsIRFloat(dst)) res = emitOp(spv::OpFConvert, dt, {v});
+                if (IsIRFloat(src) && IsIRFloat(dst)) {
+                    if (dst == IRType::F16) {
+                        usesFloat16Narrowing = true;
+                    }
+                    res = emitOp(spv::OpFConvert, dt, {v});
+                }
                 else if (IsIRSigned(src) && IsIRFloat(dst)) res = emitOp(spv::OpConvertSToF, dt, {v});
                 else if (IsIRUnsigned(src) && IsIRFloat(dst)) res = emitOp(spv::OpConvertUToF, dt, {v});
                 else if (IsIRFloat(src) && IsIRSigned(dst)) res = emitOp(spv::OpConvertFToS, dt, {v});

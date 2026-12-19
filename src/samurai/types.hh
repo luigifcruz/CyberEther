@@ -17,10 +17,10 @@ enum class ValueType : U8 {
     Bool,
     I8, I16, I32, I64,
     U8, U16, U32, U64,
-    F32, F64,
+    F16, F32, F64,
     CI8, CI16, CI32, CI64,
     CU8, CU16, CU32, CU64,
-    CF32, CF64,
+    CF16, CF32, CF64,
     U32x2, U32x4,
     F32x2, F32x4,
     CF32x2,
@@ -29,6 +29,7 @@ enum class ValueType : U8 {
 inline ValueType FromDataType(const DataType dt) {
     switch (dt) {
         case DataType::None: return ValueType::Void;
+        case DataType::F16:  return ValueType::F16;
         case DataType::F32:  return ValueType::F32;
         case DataType::F64:  return ValueType::F64;
         case DataType::I8:   return ValueType::I8;
@@ -39,6 +40,7 @@ inline ValueType FromDataType(const DataType dt) {
         case DataType::U16:  return ValueType::U16;
         case DataType::U32:  return ValueType::U32;
         case DataType::U64:  return ValueType::U64;
+        case DataType::CF16: return ValueType::CF16;
         case DataType::CF32: return ValueType::CF32;
         case DataType::CF64: return ValueType::CF64;
         case DataType::CI8:  return ValueType::CI8;
@@ -55,6 +57,7 @@ inline ValueType FromDataType(const DataType dt) {
 
 inline DataType ToDataType(const ValueType vt) {
     switch (vt) {
+        case ValueType::F16:  return DataType::F16;
         case ValueType::F32:  return DataType::F32;
         case ValueType::F64:  return DataType::F64;
         case ValueType::I8:   return DataType::I8;
@@ -65,6 +68,7 @@ inline DataType ToDataType(const ValueType vt) {
         case ValueType::U16:  return DataType::U16;
         case ValueType::U32:  return DataType::U32;
         case ValueType::U64:  return DataType::U64;
+        case ValueType::CF16: return DataType::CF16;
         case ValueType::CF32: return DataType::CF32;
         case ValueType::CF64: return DataType::CF64;
         case ValueType::CI8:  return DataType::CI8;
@@ -93,6 +97,7 @@ inline ValueType ComplexScalar(const ValueType dt) {
         case ValueType::CU16: return ValueType::U16;
         case ValueType::CU32: return ValueType::U32;
         case ValueType::CU64: return ValueType::U64;
+        case ValueType::CF16: return ValueType::F16;
         case ValueType::CF32: return ValueType::F32;
         case ValueType::CF64: return ValueType::F64;
         default:              return dt;
@@ -109,6 +114,7 @@ inline ValueType ToComplex(const ValueType dt) {
         case ValueType::U16: return ValueType::CU16;
         case ValueType::U32: return ValueType::CU32;
         case ValueType::U64: return ValueType::CU64;
+        case ValueType::F16: return ValueType::CF16;
         case ValueType::F32: return ValueType::CF32;
         case ValueType::F64: return ValueType::CF64;
         default:             return dt;
@@ -116,7 +122,7 @@ inline ValueType ToComplex(const ValueType dt) {
 }
 
 inline bool IsFloat(const ValueType dt) {
-    return dt == ValueType::F32 || dt == ValueType::F64;
+    return dt == ValueType::F16 || dt == ValueType::F32 || dt == ValueType::F64;
 }
 
 inline bool IsVector(const ValueType dt) {

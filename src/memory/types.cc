@@ -1,10 +1,43 @@
 #include "jetstream/memory/types.hh"
 
+#include <algorithm>
+#include <bit>
 #include <complex>
 
 namespace Jetstream {
 
 namespace {
+
+constexpr U32 kF16SignShiftFromF32 = 16;
+constexpr U32 kF16SignShiftFromF64 = 48;
+constexpr U16 kF16SignMask = 0x8000u;
+constexpr U32 kF16ExpShift = 10;
+constexpr U32 kF16ExpMask = 0x1Fu;
+constexpr U32 kF16FracMask = 0x03FFu;
+constexpr I32 kF16Bias = 15;
+constexpr I32 kF16MinNormalExp = -14;
+constexpr I32 kF16MaxNormalExp = 15;
+constexpr I32 kF16MinSubnormalExp = -25;
+constexpr U16 kF16InfBits = 0x7C00u;
+constexpr U16 kF16QuietNaNBits = 0x7E00u;
+constexpr U32 kF16FracOverflow = 0x0400u;
+
+constexpr U32 kF32ExpShift = 23;
+constexpr U32 kF32InfBits = 0x7F800000u;
+constexpr U32 kF32QuietNaNBits = 0x7FC00000u;
+constexpr U32 kF32FracShift = 13;
+constexpr U32 kF32BiasDelta = 112u;
+constexpr U32 kF32SubnormalBaseExp = 113u;
+constexpr U32 kF32SubnormalLeadingBit = 21u;
+
+constexpr U32 kF64ExpShift = 52;
+constexpr U64 kF64ExpMask = 0x7FFu;
+constexpr U64 kF64FracMask = 0x000FFFFFFFFFFFFFull;
+constexpr U64 kF64ImplicitBit = 0x0010000000000000ull;
+constexpr I32 kF64Bias = 1023;
+constexpr U32 kF64FracShift = 42;
+constexpr U64 kF64RoundMask = (U64{1} << kF64FracShift) - 1u;
+constexpr U64 kF64RoundHalf = U64{1} << (kF64FracShift - 1u);
 
 const std::unordered_map<std::string, DeviceType>& DeviceNames() {
     static const std::unordered_map<std::string, DeviceType> deviceNames = {
@@ -25,6 +58,92 @@ std::string NormalizeDeviceName(const std::string& device) {
 }
 
 }  // namespace
+
+F16::F16(const F32 value) : F16(static_cast<F64>(value)) {}
+
+F16::F16(const F64 value) {
+    const U64 raw = std::bit_cast<U64>(value);
+    const U16 sign = static_cast<U16>((raw >> kF16SignShiftFromF64) & kF16SignMask);
+    const U64 exponent = (raw >> kF64ExpShift) & kF64ExpMask;
+    const U64 fraction = raw & kF64FracMask;
+
+    if (exponent == kF64ExpMask) {
+        if (fraction == 0u) {
+            bits = static_cast<U16>(sign | kF16InfBits);
+        } else {
+            const U16 payload = static_cast<U16>(fraction >> kF64FracShift);
+            bits = static_cast<U16>(sign | kF16QuietNaNBits | payload);
+        }
+        return;
+    }
+
+    const I32 unbiased = static_cast<I32>(exponent) - kF64Bias;
+    if (unbiased > kF16MaxNormalExp) {
+        bits = static_cast<U16>(sign | kF16InfBits);
+        return;
+    }
+
+    if (unbiased < kF16MinNormalExp) {
+        if (unbiased < kF16MinSubnormalExp) {
+            bits = sign;
+            return;
+        }
+        const U64 mantissa = kF64ImplicitBit | fraction;
+        const U32 shift = static_cast<U32>(kF16MinNormalExp - unbiased) + kF64FracShift;
+        const U64 half = U64{1} << (shift - 1u);
+        const U64 remainder = mantissa & ((U64{1} << shift) - 1u);
+        U64 subnormal = mantissa >> shift;
+        if (remainder > half || (remainder == half && (subnormal & 1u) != 0u)) {
+            subnormal += 1u;
+        }
+        bits = static_cast<U16>(sign | static_cast<U16>(subnormal));
+        return;
+    }
+
+    U32 halfExponent = static_cast<U32>(unbiased + kF16Bias);
+    const U64 remainder = fraction & kF64RoundMask;
+    U32 halfFraction = static_cast<U32>(fraction >> kF64FracShift);
+    if (remainder > kF64RoundHalf || (remainder == kF64RoundHalf && (halfFraction & 1u) != 0u)) {
+        halfFraction += 1u;
+        if (halfFraction == kF16FracOverflow) {
+            halfFraction = 0u;
+            halfExponent += 1u;
+        }
+    }
+
+    if (halfExponent >= kF16ExpMask) {
+        bits = static_cast<U16>(sign | kF16InfBits);
+        return;
+    }
+
+    bits = static_cast<U16>(sign | (halfExponent << kF16ExpShift) | halfFraction);
+}
+
+F16::operator F32() const {
+    const U32 sign = static_cast<U32>(bits & kF16SignMask) << kF16SignShiftFromF32;
+    const U32 exponent = (static_cast<U32>(bits) >> kF16ExpShift) & kF16ExpMask;
+    const U32 fraction = static_cast<U32>(bits) & kF16FracMask;
+
+    if (exponent == 0u) {
+        if (fraction == 0u) {
+            return std::bit_cast<F32>(sign);
+        }
+        const U32 shift = static_cast<U32>(std::countl_zero(fraction)) - kF32SubnormalLeadingBit;
+        const U32 normalizedFraction = (fraction << shift) & kF16FracMask;
+        const U32 f32Exponent = (kF32SubnormalBaseExp - shift) << kF32ExpShift;
+        return std::bit_cast<F32>(sign | f32Exponent | (normalizedFraction << kF32FracShift));
+    }
+
+    if (exponent == kF16ExpMask) {
+        if (fraction == 0u) {
+            return std::bit_cast<F32>(sign | kF32InfBits);
+        }
+        return std::bit_cast<F32>(sign | kF32QuietNaNBits | (fraction << kF32FracShift));
+    }
+
+    const U32 f32Exponent = (exponent + kF32BiasDelta) << kF32ExpShift;
+    return std::bit_cast<F32>(sign | f32Exponent | (fraction << kF32FracShift));
+}
 
 const char* GetDeviceName(const DeviceType& device) {
     static const std::unordered_map<DeviceType, const char*> deviceNames = {
@@ -106,6 +225,7 @@ Residency StringToResidency(const std::string& residency) {
 
 std::size_t DataTypeSize(const DataType& type) {
     switch (type) {
+        case DataType::F16:  return sizeof(F16);
         case DataType::F32:  return sizeof(F32);
         case DataType::F64:  return sizeof(F64);
         case DataType::I8:   return sizeof(I8);
@@ -116,6 +236,7 @@ std::size_t DataTypeSize(const DataType& type) {
         case DataType::U16:  return sizeof(U16);
         case DataType::U32:  return sizeof(U32);
         case DataType::U64:  return sizeof(U64);
+        case DataType::CF16: return sizeof(CF16);
         case DataType::CF32: return sizeof(CF32);
         case DataType::CF64: return sizeof(CF64);
         case DataType::CI8:  return sizeof(CI8);
@@ -134,6 +255,7 @@ std::size_t DataTypeSize(const DataType& type) {
 
 bool IsDataTypeComplex(const DataType& type) {
     switch (type) {
+        case DataType::CF16:
         case DataType::CF32:
         case DataType::CF64:
         case DataType::CI8:
@@ -153,6 +275,7 @@ bool IsDataTypeComplex(const DataType& type) {
 std::string_view DataTypeToName(const DataType& type) {
     static const std::unordered_map<DataType, std::string_view> names = {
         {DataType::None, "NONE"},
+        {DataType::F16,  "F16"},
         {DataType::F32,  "F32"},
         {DataType::F64,  "F64"},
         {DataType::I8,   "I8"},
@@ -163,6 +286,7 @@ std::string_view DataTypeToName(const DataType& type) {
         {DataType::U16,  "U16"},
         {DataType::U32,  "U32"},
         {DataType::U64,  "U64"},
+        {DataType::CF16, "CF16"},
         {DataType::CF32, "CF32"},
         {DataType::CF64, "CF64"},
         {DataType::CI8,  "CI8"},
@@ -184,6 +308,7 @@ std::string_view DataTypeToName(const DataType& type) {
 DataType NameToDataType(const std::string_view& name) {
     static const std::unordered_map<std::string_view, DataType> names = {
         {"NONE", DataType::None},
+        {"F16",  DataType::F16},
         {"F32",  DataType::F32},
         {"F64",  DataType::F64},
         {"I8",   DataType::I8},
@@ -194,6 +319,7 @@ DataType NameToDataType(const std::string_view& name) {
         {"U16",  DataType::U16},
         {"U32",  DataType::U32},
         {"U64",  DataType::U64},
+        {"CF16", DataType::CF16},
         {"CF32", DataType::CF32},
         {"CF64", DataType::CF64},
         {"CI8",  DataType::CI8},

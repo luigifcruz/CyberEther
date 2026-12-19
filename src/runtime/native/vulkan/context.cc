@@ -185,6 +185,8 @@ Result NativeVulkanRuntimeContext::createKernelFromSpirv(const std::string& name
     }
 
     bool needsInt64 = false;
+    bool needsFloat16 = false;
+    bool needsRoundingModeRte16 = false;
     bool needsFloat64 = false;
     bool needsInt16 = false;
     bool needsInt8 = false;
@@ -209,6 +211,7 @@ Result NativeVulkanRuntimeContext::createKernelFromSpirv(const std::string& name
             }
             if (op == spv::OpCapability && wc >= 2) {
                 switch (spirv[idx + 1]) {
+                    case spv::CapFloat16: needsFloat16 = true; break;
                     case spv::CapFloat64: needsFloat64 = true; break;
                     case spv::CapInt64: needsInt64 = true; break;
                     case spv::CapInt16: needsInt16 = true; break;
@@ -220,9 +223,14 @@ Result NativeVulkanRuntimeContext::createKernelFromSpirv(const std::string& name
                     case spv::CapStoragePushConstant16: needsPushConst16 = true; break;
                     case spv::CapStorageBuffer8BitAccess: needsBuf8 = true; break;
                     case spv::CapStoragePushConstant8: needsPushConst8 = true; break;
+                    case spv::CapRoundingModeRTE: needsRoundingModeRte16 = true; break;
                     case spv::CapPhysicalStorageBufferAddresses: needsPtrAddr = true; break;
                     default: break;
                 }
+            } else if (op == spv::OpExecutionMode && wc >= 4 &&
+                       spirv[idx + 2] == spv::ExecModeRoundingModeRTE &&
+                       spirv[idx + 3] == spv::Float16BitWidth) {
+                needsRoundingModeRte16 = true;
             } else if (wc >= 3 && ((op == spv::OpTypeInt && spirv[idx + 2] != kSubgroupNativeIntWidth) ||
                                    (op == spv::OpTypeFloat && spirv[idx + 2] == kHalfFloatWidth))) {
                 extendedTypes.insert(spirv[idx + 1]);
@@ -244,6 +252,7 @@ Result NativeVulkanRuntimeContext::createKernelFromSpirv(const std::string& name
             p.dataType == DataType::CI8 || p.dataType == DataType::CU8) {
             needsPushConst8 = true;
         } else if (p.dataType == DataType::I16 || p.dataType == DataType::U16 ||
+                   p.dataType == DataType::F16 || p.dataType == DataType::CF16 ||
                    p.dataType == DataType::CI16 || p.dataType == DataType::CU16) {
             needsPushConst16 = true;
         }
@@ -269,12 +278,24 @@ Result NativeVulkanRuntimeContext::createKernelFromSpirv(const std::string& name
         JST_ERROR("[RUNTIME_CONTEXT_NATIVE_VULKAN] Device lacks shaderInt64 for '{}'.", name);
         return Result::ERROR;
     }
+    if (needsFloat16 && !state->supportsShaderFloat16()) {
+        JST_ERROR("[RUNTIME_CONTEXT_NATIVE_VULKAN] Device lacks shaderFloat16 for '{}'.", name);
+        return Result::ERROR;
+    }
+    if (needsRoundingModeRte16 && !state->supportsShaderRoundingModeRTEFloat16()) {
+        JST_ERROR("[RUNTIME_CONTEXT_NATIVE_VULKAN] Device lacks shaderRoundingModeRTEFloat16 for '{}'.", name);
+        return Result::ERROR;
+    }
+    if (needsBuf16 && !state->supportsStorageBuffer16BitAccess()) {
+        JST_ERROR("[RUNTIME_CONTEXT_NATIVE_VULKAN] Device lacks storageBuffer16BitAccess for '{}'.", name);
+        return Result::ERROR;
+    }
     if (needsFloat64 && !state->supportsShaderFloat64()) {
         JST_ERROR("[RUNTIME_CONTEXT_NATIVE_VULKAN] Device lacks shaderFloat64 for '{}'.", name);
         return Result::ERROR;
     }
     if (needsInt16 || needsInt8 ||
-        needsBuf16 || needsBuf8 || needsPushConst8 || needsPushConst16 || needsSubgroupExtended) {
+        needsBuf8 || needsPushConst8 || needsPushConst16 || needsSubgroupExtended) {
         VkPhysicalDevice16BitStorageFeatures storage16{};
         storage16.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES;
         VkPhysicalDevice8BitStorageFeatures storage8{};
@@ -292,7 +313,6 @@ Result NativeVulkanRuntimeContext::createKernelFromSpirv(const std::string& name
         vkGetPhysicalDeviceFeatures2(state->getPhysicalDevice(), &feats2);
         if ((needsInt16 && !feats2.features.shaderInt16) ||
             (needsInt8 && !float16Int8.shaderInt8) ||
-            (needsBuf16 && !storage16.storageBuffer16BitAccess) ||
             (needsBuf8 && !storage8.storageBuffer8BitAccess) ||
             (needsPushConst16 && !storage16.storagePushConstant16) ||
             (needsPushConst8 && !storage8.storagePushConstant8) ||

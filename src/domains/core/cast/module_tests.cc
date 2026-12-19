@@ -198,11 +198,11 @@ TEST_CASE("Cast Module - CF32 bypass", "[modules][cast][CF32][bypass]") {
 
 TEST_CASE("Cast Module preserves every matching dtype bypass",
           "[modules][cast][bypass]") {
-    constexpr std::array<DataType, 20> kDataTypes = {
-        DataType::F32, DataType::F64,
+    constexpr std::array<DataType, 22> kDataTypes = {
+        DataType::F16, DataType::F32, DataType::F64,
         DataType::I8, DataType::I16, DataType::I32, DataType::I64,
         DataType::U8, DataType::U16, DataType::U32, DataType::U64,
-        DataType::CF32, DataType::CF64,
+        DataType::CF16, DataType::CF32, DataType::CF64,
         DataType::CI8, DataType::CI16, DataType::CI32, DataType::CI64,
         DataType::CU8, DataType::CU16, DataType::CU32, DataType::CU64,
     };
@@ -711,6 +711,38 @@ TEST_CASE("Cast Module validation rejects complex to real",
         for (const auto& pair : kInvalidPairs) {
             DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime
                             << " Pair: " << pair.input << " -> " << pair.output << " Provider: " << impl.provider) {
+                Modules::Cast config;
+                config.outputType = pair.output;
+                const Tensor input = MakeCastTensor(impl, pair.input, {2});
+                RequireCastValidationError(impl, config, input);
+            }
+        }
+    }
+}
+
+TEST_CASE("Cast Module validation rejects unsupported half-precision conversions",
+          "[modules][cast][validation][pair][f16][cf16]") {
+    struct InvalidPair {
+        DataType input;
+        const char* output;
+    };
+    constexpr std::array<InvalidPair, 6> kInvalidPairs = {{
+        {DataType::F16, "F32"},
+        {DataType::F32, "F16"},
+        {DataType::F16, "CF16"},
+        {DataType::CF16, "CF32"},
+        {DataType::CF32, "CF16"},
+        {DataType::F16, "I16"},
+    }};
+
+    const auto implementations = CastImplementations();
+    REQUIRE(!implementations.empty());
+
+    for (const auto& impl : implementations) {
+        for (const auto& pair : kInvalidPairs) {
+            DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime
+                            << " Pair: " << pair.input << " -> " << pair.output
+                            << " Provider: " << impl.provider) {
                 Modules::Cast config;
                 config.outputType = pair.output;
                 const Tensor input = MakeCastTensor(impl, pair.input, {2});

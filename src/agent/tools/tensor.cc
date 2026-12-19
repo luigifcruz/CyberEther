@@ -46,6 +46,18 @@ struct Scalar<std::complex<T>> {
     static constexpr bool Complex = true;
 };
 
+template<>
+struct Scalar<F16> {
+    using Part = F32;
+    static constexpr bool Complex = false;
+};
+
+template<>
+struct Scalar<CF16> {
+    using Part = F32;
+    static constexpr bool Complex = true;
+};
+
 template<typename T>
 Json Number(const T value) {
     if constexpr (std::is_floating_point_v<T>) {
@@ -147,10 +159,10 @@ Json Statistics(const T* data, const Tensor& view) {
         Part re;
         Part im = {};
         if constexpr (complex) {
-            re = value.real();
-            im = value.imag();
+            re = static_cast<Part>(value.real());
+            im = static_cast<Part>(value.imag());
         } else {
-            re = value;
+            re = static_cast<Part>(value);
         }
 
         if constexpr (std::is_floating_point_v<Part>) {
@@ -205,9 +217,12 @@ Json Values(const T* data, const Elements& elements, const U64 count) {
     for (U64 position = 0; position < count; ++position) {
         const T& value = data[elements.index(position)];
         if constexpr (Scalar<T>::Complex) {
-            values.push_back(Json::array({Number(value.real()), Number(value.imag())}));
+            values.push_back(Json::array({
+                Number(static_cast<typename Scalar<T>::Part>(value.real())),
+                Number(static_cast<typename Scalar<T>::Part>(value.imag())),
+            }));
         } else {
-            values.push_back(Number(value));
+            values.push_back(Number(static_cast<typename Scalar<T>::Part>(value)));
         }
     }
     return values;
@@ -228,6 +243,7 @@ void ReadElements(const Tensor& view, const Request& request, Json& result) {
 
 bool DispatchElements(const Tensor& view, const Request& request, Json& result) {
     switch (view.dtype()) {
+        case DataType::F16: ReadElements<F16>(view, request, result); return true;
         case DataType::F32: ReadElements<F32>(view, request, result); return true;
         case DataType::F64: ReadElements<F64>(view, request, result); return true;
         case DataType::I8: ReadElements<I8>(view, request, result); return true;
@@ -238,6 +254,7 @@ bool DispatchElements(const Tensor& view, const Request& request, Json& result) 
         case DataType::U16: ReadElements<U16>(view, request, result); return true;
         case DataType::U32: ReadElements<U32>(view, request, result); return true;
         case DataType::U64: ReadElements<U64>(view, request, result); return true;
+        case DataType::CF16: ReadElements<CF16>(view, request, result); return true;
         case DataType::CF32: ReadElements<CF32>(view, request, result); return true;
         case DataType::CF64: ReadElements<CF64>(view, request, result); return true;
         case DataType::CI8: ReadElements<CI8>(view, request, result); return true;

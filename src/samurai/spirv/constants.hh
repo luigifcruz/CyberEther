@@ -107,6 +107,7 @@ inline constexpr U16 OpGroupNonUniformBallot = 339;
 inline constexpr U16 OpGroupNonUniformShuffle = 345;
 
 inline constexpr U32 CapShader = 1;
+inline constexpr U32 CapFloat16 = 9;
 inline constexpr U32 CapFloat64 = 10;
 inline constexpr U32 CapInt64 = 11;
 inline constexpr U32 CapInt16 = 22;
@@ -118,6 +119,7 @@ inline constexpr U32 CapStorageBuffer16BitAccess = 4433;
 inline constexpr U32 CapStoragePushConstant16 = 4435;
 inline constexpr U32 CapStorageBuffer8BitAccess = 4448;
 inline constexpr U32 CapStoragePushConstant8 = 4450;
+inline constexpr U32 CapRoundingModeRTE = 4467;
 inline constexpr U32 CapPhysicalStorageBufferAddresses = 5347;
 
 inline constexpr U32 AddrLogical = 0;
@@ -126,6 +128,8 @@ inline constexpr U32 MemGLSL450 = 1;
 
 inline constexpr U32 ExecModelGLCompute = 5;
 inline constexpr U32 ExecModeLocalSize = 17;
+inline constexpr U32 ExecModeRoundingModeRTE = 4462;
+inline constexpr U32 Float16BitWidth = 16;
 
 inline constexpr U32 SCInput = 1;
 inline constexpr U32 SCWorkgroup = 4;

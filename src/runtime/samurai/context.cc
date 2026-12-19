@@ -589,6 +589,10 @@ bool SamuraiRuntimeContext<DeviceType::CUDA>::supportsInt64() const {
     return true;
 }
 
+bool SamuraiRuntimeContext<DeviceType::CUDA>::supportsFloat16() const {
+    return true;
+}
+
 bool SamuraiRuntimeContext<DeviceType::CUDA>::supportsFloat64() const {
     return true;
 }
@@ -676,6 +680,13 @@ U64 SamuraiRuntimeContext<DeviceType::Vulkan>::copyAlignment() const {
 
 bool SamuraiRuntimeContext<DeviceType::Vulkan>::supportsInt64() const {
     return Backend::State<DeviceType::Vulkan>()->supportsShaderInt64();
+}
+
+bool SamuraiRuntimeContext<DeviceType::Vulkan>::supportsFloat16() const {
+    const auto& state = Backend::State<DeviceType::Vulkan>();
+    return state->supportsShaderFloat16() &&
+           state->supportsStorageBuffer16BitAccess() &&
+           state->supportsShaderRoundingModeRTEFloat16();
 }
 
 bool SamuraiRuntimeContext<DeviceType::Vulkan>::supportsFloat64() const {
@@ -773,6 +784,10 @@ U64 SamuraiRuntimeContext<DeviceType::Metal>::copyAlignment() const {
 }
 
 bool SamuraiRuntimeContext<DeviceType::Metal>::supportsInt64() const {
+    return true;
+}
+
+bool SamuraiRuntimeContext<DeviceType::Metal>::supportsFloat16() const {
     return true;
 }
 
