@@ -100,8 +100,11 @@ Result FftImplNativeCpu::create() {
     outputStride.clear();
     axes.clear();
 
+    const bool isComplexToReal = IsDataTypeComplex(input.dtype()) &&
+                                 !IsDataTypeComplex(output.dtype());
+    const Shape& transformShape = isComplexToReal ? output.shape() : input.shape();
     for (Index i = 0; i < input.rank(); ++i) {
-        shape.push_back(static_cast<std::size_t>(input.shape(i)));
+        shape.push_back(static_cast<std::size_t>(transformShape[i]));
         inputStride.push_back(static_cast<std::ptrdiff_t>(input.stride(i) *
                                                           input.elementSize()));
         outputStride.push_back(static_cast<std::ptrdiff_t>(output.stride(i) *
@@ -129,7 +132,7 @@ template<typename T>
 Result FftImplNativeCpu::kernelTyped() {
     using Complex = typename NumericTypeInfo<T>::surtype;
 
-    if (IsDataTypeComplex(input.dtype())) {
+    if (IsDataTypeComplex(input.dtype()) && IsDataTypeComplex(output.dtype())) {
         pocketfft::c2c(shape,
                        inputStride,
                        outputStride,
@@ -137,6 +140,15 @@ Result FftImplNativeCpu::kernelTyped() {
                        forward,
                        input.data<Complex>(),
                        output.data<Complex>(),
+                       T{1});
+    } else if (IsDataTypeComplex(input.dtype())) {
+        pocketfft::c2r(shape,
+                       inputStride,
+                       outputStride,
+                       axes,
+                       forward,
+                       input.data<Complex>(),
+                       output.data<T>(),
                        T{1});
     } else if (IsDataTypeComplex(output.dtype())) {
         pocketfft::r2c(shape,

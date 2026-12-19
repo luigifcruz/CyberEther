@@ -35,6 +35,20 @@ Result FftImpl::validate() {
         validatedOutputDataType = inputTensor.dtype() == DataType::F64 ? DataType::CF64 : DataType::CF32;
         validatedOutputShape[*axes.sample] =
             (inputTensor.shape(*axes.sample) / 2) + 1;
+    } else if ((inputTensor.dtype() == DataType::CF32 || inputTensor.dtype() == DataType::CF64) &&
+               !config.forward && config.realOutput) {
+        const U64 spectrumLength = inputTensor.shape(*axes.sample);
+        U64 realLength = 1;
+        if (spectrumLength > 1) {
+            if (!detail::CheckedMultiply(spectrumLength - 1, U64{2}, realLength) ||
+                (config.oddOutput && !detail::CheckedAdd(realLength, U64{1}, realLength))) {
+                JST_ERROR("[MODULE_FFT] Output length exceeds the supported layout range.");
+                return Result::ERROR;
+            }
+        }
+
+        validatedOutputDataType = inputTensor.dtype() == DataType::CF64 ? DataType::F64 : DataType::F32;
+        validatedOutputShape[*axes.sample] = realLength;
     }
 
     U64 outputElementCount = 1;

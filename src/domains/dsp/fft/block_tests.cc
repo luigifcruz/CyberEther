@@ -208,3 +208,80 @@ TEST_CASE_METHOD(FlowgraphFixture,
     REQUIRE(inverseComplexOutput == inverse.interfaceConfigs.end());
     REQUIRE(inverse.outputs.at("signal").tensor.dtype() == DataType::F32);
 }
+
+TEST_CASE_METHOD(FlowgraphFixture,
+                 "FFT block exposes real output for inverse complex half spectrum",
+                 "[modules][dsp][fft][block][irfft]") {
+    Blocks::OnesTensor source;
+    source.shape = {4};
+    source.dataType = "F32";
+    REQUIRE(flowgraph->blockCreate("fft_rfft_src", source, {}) == Result::SUCCESS);
+
+    Blocks::Fft forwardConfig;
+    forwardConfig.forward = true;
+    forwardConfig.complexOutput = true;
+
+    TensorMap forwardInputs;
+    forwardInputs["signal"].requested("fft_rfft_src", "buffer");
+    REQUIRE(flowgraph->blockCreate("fft_rfft", forwardConfig, forwardInputs) == Result::SUCCESS);
+
+    Blocks::Fft inverseConfig;
+    inverseConfig.forward = false;
+    inverseConfig.realOutput = true;
+
+    TensorMap inverseInputs;
+    inverseInputs["signal"].requested("fft_rfft", "signal");
+    REQUIRE(flowgraph->blockCreate("fft_irfft", inverseConfig, inverseInputs) == Result::SUCCESS);
+
+    const auto block = viewBlock("fft_irfft");
+    REQUIRE(block.state == Block::State::Created);
+    REQUIRE(std::any_of(block.interfaceConfigs.begin(),
+                        block.interfaceConfigs.end(),
+                        [](const auto& field) { return field.name == "realOutput"; }));
+    REQUIRE(std::any_of(block.interfaceConfigs.begin(),
+                        block.interfaceConfigs.end(),
+                        [](const auto& field) { return field.name == "oddOutput"; }));
+    REQUIRE(std::none_of(block.interfaceConfigs.begin(),
+                         block.interfaceConfigs.end(),
+                         [](const auto& field) { return field.name == "complexOutput"; }));
+
+    const Tensor output = block.outputs.at("signal").tensor;
+    REQUIRE(output.dtype() == DataType::F32);
+    REQUIRE(output.shape() == Shape{4});
+
+    REQUIRE(flowgraph->compute() == Result::SUCCESS);
+    for (U64 index = 0; index < output.size(); ++index) {
+        REQUIRE_THAT(output.at<F32>(index), Catch::Matchers::WithinAbs(4.0f, 1e-4f));
+    }
+
+    Blocks::Fft oddConfig;
+    oddConfig.forward = false;
+    oddConfig.realOutput = true;
+    oddConfig.oddOutput = true;
+    REQUIRE(flowgraph->blockCreate("fft_irfft_odd", oddConfig, inverseInputs) == Result::SUCCESS);
+    REQUIRE(viewBlock("fft_irfft_odd").state == Block::State::Created);
+    REQUIRE(viewBlock("fft_irfft_odd").outputs.at("signal").tensor.shape() == Shape{5});
+
+    Blocks::Fft inverseComplexConfig;
+    inverseComplexConfig.forward = false;
+    inverseComplexConfig.realOutput = false;
+    REQUIRE(flowgraph->blockCreate("fft_ifft_complex", inverseComplexConfig, inverseInputs) == Result::SUCCESS);
+    const auto inverseComplexBlock = viewBlock("fft_ifft_complex");
+    REQUIRE(std::any_of(inverseComplexBlock.interfaceConfigs.begin(),
+                        inverseComplexBlock.interfaceConfigs.end(),
+                        [](const auto& field) { return field.name == "realOutput"; }));
+    REQUIRE(std::none_of(inverseComplexBlock.interfaceConfigs.begin(),
+                         inverseComplexBlock.interfaceConfigs.end(),
+                         [](const auto& field) { return field.name == "oddOutput"; }));
+
+    Blocks::Fft forwardComplexConfig;
+    forwardComplexConfig.forward = true;
+    REQUIRE(flowgraph->blockCreate("fft_fft_complex", forwardComplexConfig, inverseInputs) == Result::SUCCESS);
+    const auto forwardComplexBlock = viewBlock("fft_fft_complex");
+    REQUIRE(std::none_of(forwardComplexBlock.interfaceConfigs.begin(),
+                         forwardComplexBlock.interfaceConfigs.end(),
+                         [](const auto& field) { return field.name == "realOutput"; }));
+    REQUIRE(std::none_of(forwardComplexBlock.interfaceConfigs.begin(),
+                         forwardComplexBlock.interfaceConfigs.end(),
+                         [](const auto& field) { return field.name == "oddOutput"; }));
+}
