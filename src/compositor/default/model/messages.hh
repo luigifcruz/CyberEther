@@ -135,6 +135,32 @@ struct MailSetAgentMcp {
     Settings::Intelligence::Mcp value;
 };
 
+struct MailOpenAgentConnectorEditor {
+    std::optional<std::string> name;
+};
+
+struct MailSaveAgentConnector {
+    Settings::Intelligence::Connector value;
+    std::optional<std::string> replaceName;
+    std::string token;
+};
+
+struct MailRemoveAgentConnector {
+    std::string name;
+};
+
+struct MailSignInAgentConnector {
+    std::string name;
+};
+
+struct MailCancelAgentConnectorSignIn {
+    std::string name;
+};
+
+struct MailSignOutAgentConnector {
+    std::string name;
+};
+
 struct MailNewFlowgraph {};
 
 struct MailOpenStartTab {};
@@ -962,6 +988,12 @@ struct Mail final : TaggedBox<MailInlineBytes,
                           MailSetAgentVoiceModel,
                           MailSetAgentVoiceName,
                           MailSetAgentMcp,
+                          MailOpenAgentConnectorEditor,
+                          MailSaveAgentConnector,
+                          MailRemoveAgentConnector,
+                          MailSignInAgentConnector,
+                          MailCancelAgentConnectorSignIn,
+                          MailSignOutAgentConnector,
                           MailSetDebugTimingEnabled,
                           MailSetDebugRenderStatsEnabled,
                           MailSetDebugLogLevel,

@@ -437,7 +437,7 @@ TEST_CASE("Voice worker starts with fresh instructions and no conversation hando
     REQUIRE(connected);
     CHECK(preparationThread != std::this_thread::get_id());
     CHECK(prepared.instructions == AgentRuntime::VoicePrompt());
-    CHECK(prepared.backendInstructions == AgentRuntime::SystemPrompt());
+    CHECK(prepared.backendInstructions == AgentRuntime::SystemPrompt(harness.state.agent));
 
     const auto transcript = session.snapshot();
     REQUIRE_FALSE(transcript.messages.empty());

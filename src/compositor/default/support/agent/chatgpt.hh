@@ -5,7 +5,6 @@
 #include "jetstream/types.hh"
 
 #include <functional>
-#include <map>
 #include <optional>
 #include <string>
 
@@ -51,8 +50,6 @@ class AgentChatGpt {
         std::string message;
     };
 
-    static bool Available();
-    static I64 Now();
     static std::string NewHostId();
 
     using Opener = std::function<void(const std::string& url)>;
@@ -61,9 +58,7 @@ class AgentChatGpt {
     static RefreshResult Refresh(Credentials& credentials);
     static bool Revoke(const Credentials& credentials);
 
-    static std::string Challenge(const std::string& verifier);
     static std::string AuthorizeUrl(const Authorization& authorization);
-    static std::map<std::string, std::string> ParseQuery(const std::string& query);
 };
 
 }  // namespace Jetstream

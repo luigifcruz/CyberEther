@@ -16,6 +16,8 @@ namespace Jetstream {
 
 class AgentProviders {
  public:
+    static constexpr const char* KeyService = "CyberEther Intelligence";
+
     using Provider = Settings::Intelligence::Provider;
     using Model = Settings::Intelligence::Model;
     using Voice = Settings::Intelligence::Voice;

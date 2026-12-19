@@ -11,6 +11,12 @@ void IntelligenceSettingsView::update(Config config) {
         stack.update({.items = {{.child = &providerPage.content()}}});
         return;
     }
+    if (this->config.enabled && this->config.page == IntelligencePage::Connector) {
+        this->config.connector.onBack = back();
+        connectorPage.update(this->config.connector);
+        stack.update({.items = {{.child = &connectorPage.content()}}});
+        return;
+    }
     if (this->config.enabled && this->config.page == IntelligencePage::AddModel) {
         this->config.model.onBack = back();
         modelPage.update(this->config.model);
@@ -49,10 +55,12 @@ void IntelligenceSettingsView::update(Config config) {
         updateProviders();
         updateModels();
         updateVoice();
+        updateConnectors();
         updateMcp();
         items.push_back({.child = &providersGroup});
         items.push_back({.child = &modelsGroup});
         items.push_back({.child = &voiceGroup});
+        items.push_back({.child = &connectorsGroup});
         items.push_back({.child = &mcpGroup});
     }
     stack.update({
@@ -232,6 +240,107 @@ void IntelligenceSettingsView::updateVoice() {
                 .control = &voiceNameCombo,
             },
         },
+    });
+}
+
+void IntelligenceSettingsView::updateConnectors() {
+    while (connectorControls.size() < config.connectors.size()) {
+        connectorControls.push_back(std::make_unique<ConnectorControls>());
+    }
+    std::vector<Sakura::SettingCard::Row> rows;
+    rows.reserve(config.connectors.size());
+    for (U64 index = 0; index < config.connectors.size(); ++index) {
+        const auto& connector = config.connectors[index];
+        auto& controls = *connectorControls[index];
+        controls.status.update(connector.status);
+        controls.signIn.update({
+            .str = "Sign In",
+            .icon = ICON_LC_LOG_IN,
+            .tone = CompactButton::Tone::Primary,
+            .onClick = [this, name = connector.name]() {
+                if (config.onSignInConnector) {
+                    config.onSignInConnector(name);
+                }
+            },
+        });
+        controls.signOut.update({
+            .str = "Sign Out",
+            .icon = ICON_LC_LOG_OUT,
+            .onClick = [this, name = connector.name]() {
+                if (config.onSignOutConnector) {
+                    config.onSignOutConnector(name);
+                }
+            },
+        });
+        controls.cancel.update({
+            .str = "Cancel Sign-in",
+            .icon = ICON_LC_X,
+            .onClick = [this, name = connector.name]() {
+                if (config.onCancelConnectorSignIn) {
+                    config.onCancelConnectorSignIn(name);
+                }
+            },
+        });
+        controls.edit.update({
+            .str = "Edit",
+            .icon = ICON_LC_PENCIL,
+            .onClick = [this, name = connector.name]() {
+                if (config.onEditConnector) {
+                    config.onEditConnector(name);
+                }
+            },
+        });
+        controls.remove.update({
+            .str = "Remove",
+            .icon = ICON_LC_TRASH_2,
+            .tone = CompactButton::Tone::Danger,
+            .onClick = [this, name = connector.name]() {
+                if (config.onRemoveConnector) {
+                    config.onRemoveConnector(name);
+                }
+            },
+        });
+
+        std::vector<Sakura::Stack::Item> items = {{.child = &controls.status, .shrink = 1.0f}};
+        if (connector.signIn) {
+            items.push_back({.child = &controls.signIn});
+        }
+        if (connector.signOut) {
+            items.push_back({.child = &controls.signOut});
+        }
+        if (connector.cancel) {
+            items.push_back({.child = &controls.cancel});
+        }
+        items.push_back({.child = &controls.edit});
+        items.push_back({.child = &controls.remove});
+        controls.row.update({
+            .axis = Sakura::Stack::Axis::Horizontal,
+            .spacing = Sakura::Spacing::Small,
+            .items = std::move(items),
+        });
+        rows.push_back({
+            .label = connector.name,
+            .description = connector.description,
+            .control = &controls.row,
+            .wide = true,
+        });
+    }
+    addConnectorButton.update({
+        .str = "Add",
+        .icon = ICON_LC_PLUS,
+        .tone = CompactButton::Tone::Primary,
+        .onClick = [this]() {
+            if (config.onOpenAddConnector) {
+                config.onOpenAddConnector();
+            }
+        },
+    });
+    connectorsGroup.update({
+        .title = "External MCP Servers",
+        .description = "Servers that give the assistant more tools over the Model Context Protocol.",
+        .rows = std::move(rows),
+        .empty = "No servers added. Add one to give the assistant its tools.",
+        .action = &addConnectorButton,
     });
 }
 

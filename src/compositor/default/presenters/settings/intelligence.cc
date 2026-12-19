@@ -4,7 +4,8 @@ namespace Jetstream {
 
 IntelligenceSettingsPresenter::IntelligenceSettingsPresenter(const PresenterContext& context) : context(context),
                                                                                                 provider(context),
-                                                                                                model(context) {}
+                                                                                                model(context),
+                                                                                                connector(context) {}
 
 std::vector<std::string> IntelligenceSettingsPresenter::ModelTags(const Settings::Intelligence::Model& model) {
     std::vector<std::string> tags;
@@ -28,6 +29,54 @@ StatusBadge::Config IntelligenceSettingsPresenter::Badge(const AgentProviderStat
     };
 }
 
+IntelligenceSettingsView::ConnectorRow IntelligenceSettingsPresenter::Row(
+        const Settings::Intelligence::Connector& connector,
+        const DefaultCompositorState::AgentState::ConnectorStatus& status) {
+    using Phase = DefaultCompositorState::AgentState::ConnectorStatus::Phase;
+    using Tone = StatusBadge::Tone;
+
+    IntelligenceSettingsView::ConnectorRow row{
+        .name = connector.name,
+        .description = status.message.empty() ? connector.url : status.message,
+        .signIn = connector.enabled && status.phase == Phase::SignIn,
+        .signOut = connector.enabled && !connector.token && status.signedIn,
+        .cancel = status.phase == Phase::Authorizing,
+    };
+    if (!connector.enabled) {
+        row.status = {.label = "Off"};
+        row.description = connector.url;
+        return row;
+    }
+
+    switch (status.phase) {
+        case Phase::Off:
+        case Phase::Connecting:
+            row.status = {.label = "Connecting"};
+            break;
+        case Phase::Authorizing:
+            row.status = {.label = "Signing in"};
+            break;
+        case Phase::SignIn:
+            row.status = {.label = "Sign in needed", .tone = Tone::Warning};
+            break;
+        case Phase::Failed:
+            row.status = {.label = "Failed", .tone = Tone::Error};
+            break;
+        case Phase::Ready:
+            if (!connector.trusted) {
+                row.status = {.label = "Not trusted", .tone = Tone::Warning};
+                row.description = "Connected. Turn on Trusted to let the assistant use its tools.";
+            } else {
+                row.status = {
+                    .label = jst::fmt::format("{} {}", status.tools, status.tools == 1 ? "tool" : "tools"),
+                    .tone = Tone::Success,
+                };
+            }
+            break;
+    }
+    return row;
+}
+
 IntelligenceSettingsView::Config IntelligenceSettingsPresenter::build() const {
     const auto enqueue = context.callbacks.enqueueMail;
     const auto& agent = context.state.agent;
@@ -38,6 +87,8 @@ IntelligenceSettingsView::Config IntelligenceSettingsPresenter::build() const {
         config.provider = provider.build();
     } else if (config.page == IntelligencePage::AddModel) {
         config.model = model.build();
+    } else if (config.page == IntelligencePage::Connector) {
+        config.connector = connector.build();
     }
     config.enabled = agent.settings.enabled;
     config.onNavigate = [enqueue](IntelligencePage page) {
@@ -127,6 +178,31 @@ IntelligenceSettingsView::Config IntelligenceSettingsPresenter::build() const {
     };
     config.onMcpChange = [enqueue](const Settings::Intelligence::Mcp& value) {
         enqueue(MailSetAgentMcp{.value = value});
+    };
+
+    for (const auto& entry : agent.settings.connectors) {
+        const auto found = agent.connectors.status.find(entry.name);
+        config.connectors.push_back(Row(entry, found != agent.connectors.status.end()
+                                                   ? found->second
+                                                   : DefaultCompositorState::AgentState::ConnectorStatus{}));
+    }
+    config.onOpenAddConnector = [enqueue]() {
+        enqueue(MailOpenAgentConnectorEditor{});
+    };
+    config.onEditConnector = [enqueue](const std::string& name) {
+        enqueue(MailOpenAgentConnectorEditor{.name = name});
+    };
+    config.onRemoveConnector = [enqueue](const std::string& name) {
+        enqueue(MailRemoveAgentConnector{.name = name});
+    };
+    config.onSignInConnector = [enqueue](const std::string& name) {
+        enqueue(MailSignInAgentConnector{.name = name});
+    };
+    config.onCancelConnectorSignIn = [enqueue](const std::string& name) {
+        enqueue(MailCancelAgentConnectorSignIn{.name = name});
+    };
+    config.onSignOutConnector = [enqueue](const std::string& name) {
+        enqueue(MailSignOutAgentConnector{.name = name});
     };
 
     config.onOpenAddProvider = [enqueue]() {

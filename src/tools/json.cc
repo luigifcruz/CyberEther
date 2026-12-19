@@ -223,4 +223,26 @@ Result FromJson(const nlohmann::json& json, Parser::Map& data) {
     });
 }
 
+std::string StringField(const nlohmann::json& object, const char* name) {
+    if (!object.is_object()) {
+        return {};
+    }
+    const auto found = object.find(name);
+    return found != object.end() && found->is_string() ? found->get<std::string>() : std::string{};
+}
+
+std::vector<std::string> StringList(const nlohmann::json& object, const char* name) {
+    std::vector<std::string> values;
+    const auto found = object.is_object() ? object.find(name) : object.end();
+    if (found == object.end() || !found->is_array()) {
+        return values;
+    }
+    for (const auto& item : *found) {
+        if (item.is_string()) {
+            values.push_back(item.get<std::string>());
+        }
+    }
+    return values;
+}
+
 }  // namespace Jetstream::Value

@@ -179,6 +179,32 @@ struct DefaultCompositorState {
             std::string error;
         };
 
+        struct ConnectorStatus {
+            enum class Phase {
+                Off,
+                Connecting,
+                Authorizing,
+                SignIn,
+                Ready,
+                Failed,
+            };
+
+            Phase phase = Phase::Off;
+            U64 tools = 0;
+            bool signedIn = false;
+            std::string message;
+
+            bool operator==(const ConnectorStatus&) const = default;
+        };
+
+        struct ConnectorsState {
+            U64 revision = 0;
+            std::map<std::string, ConnectorStatus> status;
+            std::vector<Agent::Provider::Function> tools;
+            std::optional<Settings::Intelligence::Connector> editTarget;
+            U64 editSession = 0;
+        };
+
         Settings::Intelligence settings;
         bool captureSupported = false;
         ProvidersState providers;
@@ -189,6 +215,7 @@ struct DefaultCompositorState {
         VoiceState voice;
         UiState ui;
         McpState mcp;
+        ConnectorsState connectors;
     };
 
     struct SystemState {
