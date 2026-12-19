@@ -7,6 +7,7 @@
 #include <limits>
 #include <locale>
 #include <optional>
+#include <span>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -657,6 +658,9 @@ class FrontendCompiler {
     }
 
     ValueId emitConstFloat(Block& blk, const IRType t, const F64 v) {
+        if (t == IRType::F16) {
+            return emitCast(blk, emitConstFloat(blk, IRType::F32, v), IRType::F16);
+        }
         Inst inst;
         inst.op = OpCode::ConstFloat;
         inst.type = t;
@@ -673,8 +677,15 @@ class FrontendCompiler {
     }
 
     ValueId emitCast(Block& blk, const ValueId v, const IRType dst) {
-        if (ir.typeOf(v) == dst) {
+        const IRType src = ir.typeOf(v);
+        if (src == dst) {
             return v;
+        }
+        // F32 represents every half exactly. Use it for conversions without a
+        // portable direct instruction, but never double-round F64 to F16.
+        if ((src == IRType::F16 && dst != IRType::F32) ||
+            (dst == IRType::F16 && !IsIRFloat(src))) {
+            return emitCast(blk, emitCast(blk, v, IRType::F32), dst);
         }
         Inst inst;
         inst.op = OpCode::Cast;
@@ -683,12 +694,16 @@ class FrontendCompiler {
         return ir.emit(blk, std::move(inst));
     }
 
-    ValueId emitCastToF16(Block& blk, const ValueId v) {
-        const IRType src = ir.typeOf(v);
-        if (src == IRType::F32 || src == IRType::F64) {
-            return emitCast(blk, v, IRType::F16);
-        }
-        return emitCast(blk, emitCast(blk, v, IRType::F32), IRType::F16);
+    ValueId emitPackF16x2(Block& blk, const ValueId lo, const ValueId hi) {
+        return ir.emit(blk, Inst{kInvalidValue, OpCode::VecMake, IRType::F16x2,
+                                 {emitCast(blk, lo, IRType::F16), emitCast(blk, hi, IRType::F16)}});
+    }
+
+    std::pair<ValueId, ValueId> emitUnpackF16x2(Block& blk, const ValueId pair) {
+        const ValueId lo = ir.emit(blk, Inst{kInvalidValue, OpCode::VecExtract, IRType::F16, {pair}, 0});
+        const ValueId hi = ir.emit(blk, Inst{kInvalidValue, OpCode::VecExtract, IRType::F16, {pair}, 1});
+
+        return {emitCast(blk, lo, IRType::F32), emitCast(blk, hi, IRType::F32)};
     }
 
     ValueId emitBinary(Block& blk, const OpCode op, const ValueId a, const ValueId b, const IRType resType) {
@@ -703,6 +718,9 @@ class FrontendCompiler {
         const IRType ta = ir.typeOf(a);
         const IRType tb = ir.typeOf(b);
         if (ta == tb) return {a, b};
+        if ((ta == IRType::F16 && IsIRInt(tb)) || (tb == IRType::F16 && IsIRInt(ta))) {
+            return {emitCast(blk, a, IRType::F32), emitCast(blk, b, IRType::F32)};
+        }
         if (IsIRFloat(ta) && !IsIRFloat(tb)) return {a, emitCast(blk, b, ta)};
         if (!IsIRFloat(ta) && IsIRFloat(tb)) return {emitCast(blk, a, tb), b};
         if (IRTypeSize(ta) > IRTypeSize(tb)) return {a, emitCast(blk, b, ta)};
@@ -1245,15 +1263,10 @@ class FrontendCompiler {
             JST_CHECK(CheckArgument(expr, 1, dst, diagnostic));
             FrontendVal v;
             JST_CHECK(compileArgument(expr, 2, blk, v, dst.dt));
-            if (dst.dt == ValueType::F16) {
-                const ValueId narrowed = emitCastToF16(blk, v.vals[0]);
-                out = FrontendVal::Scalar(ValueType::F32, emitCast(blk, narrowed, IRType::F32));
-                return Result::SUCCESS;
-            }
             if (dst.dt == ValueType::CF16) {
-                const ValueId re = emitCast(blk, emitCastToF16(blk, v.vals[0]), IRType::F32);
+                const ValueId re = emitCast(blk, emitCast(blk, v.vals[0], IRType::F16), IRType::F32);
                 const ValueId im = IsComplex(v.type.dt)
-                    ? emitCast(blk, emitCastToF16(blk, v.vals[1]), IRType::F32)
+                    ? emitCast(blk, emitCast(blk, v.vals[1], IRType::F16), IRType::F32)
                     : emitConstFloat(blk, IRType::F32, 0.0);
                 out = FrontendVal::ComplexVal(ValueType::CF32, re, im);
                 return Result::SUCCESS;
@@ -1281,11 +1294,11 @@ class FrontendCompiler {
             Type dst;
             JST_CHECK(ResolveType(expr.list[1], spec, dst, diagnostic));
             JST_CHECK(CheckArgument(expr, 1, dst, diagnostic));
-            if (dst.dt == ValueType::F16) {
-                return fail(expr, "'bitcast' does not support storage-only type F16.");
-            }
             FrontendVal v;
             JST_CHECK(compileArgument(expr, 2, blk, v));
+            if (dst.dt == ValueType::F16 || v.type.dt == ValueType::F16) {
+                return fail(expr, "'bitcast' does not support F16 operands.");
+            }
             IRType irt;
             JST_CHECK(toIRScalar(dst.dt, irt));
             if (IRTypeSize(irt) != IRTypeSize(ir.typeOf(v.vals[0]))) {
@@ -1333,6 +1346,7 @@ class FrontendCompiler {
         if (head == "shfl" || head == "shfl-xor") {
             FrontendVal v;
             JST_CHECK(compileArgument(expr, 1, blk, v));
+            promoteHalf(blk, v);
             ValueId laneOrMask;
             JST_CHECK(compileScalarArg(expr, 2, blk, IRType::U32, laneOrMask));
             const IRType vt = ir.typeOf(v.vals[0]);
@@ -1345,6 +1359,7 @@ class FrontendCompiler {
         if (const auto it = kSubgroupArithmeticOps.find(head); it != kSubgroupArithmeticOps.end()) {
             FrontendVal v;
             JST_CHECK(compileArgument(expr, 1, blk, v));
+            promoteHalf(blk, v);
             const IRType vt = ir.typeOf(v.vals[0]);
             if (vt != IRType::I32 && vt != IRType::U32 &&
                 vt != IRType::I64 && vt != IRType::U64 &&
@@ -1356,6 +1371,42 @@ class FrontendCompiler {
             }
             Inst arithmetic{kInvalidValue, it->second, vt, {v.vals[0]}};
             out = FrontendVal::Scalar(v.type.dt, ir.emit(blk, std::move(arithmetic)));
+            return Result::SUCCESS;
+        }
+
+        if (head == "pack-f16x2") {
+            FrontendVal lo;
+            FrontendVal hi;
+            JST_CHECK(compileArgument(expr, 1, blk, lo, ValueType::F16));
+            JST_CHECK(compileArgument(expr, 2, blk, hi, ValueType::F16));
+            const ValueId pair = emitPackF16x2(blk, lo.vals[0], hi.vals[0]);
+            const ValueId word = ir.emit(blk, Inst{kInvalidValue, OpCode::Bitcast, IRType::U32, {pair}});
+            out = FrontendVal::Scalar(ValueType::U32, word);
+            return Result::SUCCESS;
+        }
+        if (head == "unpack-f16x2") {
+            FrontendVal word;
+            JST_CHECK(compileArgument(expr, 1, blk, word));
+            const ValueId pair = ir.emit(blk, Inst{kInvalidValue, OpCode::Bitcast, IRType::F16x2, {word.vals[0]}});
+            const auto [lo, hi] = emitUnpackF16x2(blk, pair);
+            out = FrontendVal::TupleVal({Type::Data(ValueType::F32), Type::Data(ValueType::F32)}, {lo, hi});
+            return Result::SUCCESS;
+        }
+
+        static const std::unordered_map<std::string, OpCode> kF16x2Ops = {
+            {"f16x2-add", OpCode::Add}, {"f16x2-sub", OpCode::Sub},
+            {"f16x2-mul", OpCode::Mul}, {"f16x2-mul-add", OpCode::MulAdd},
+        };
+        if (const auto it = kF16x2Ops.find(head); it != kF16x2Ops.end()) {
+            Inst arithmetic{kInvalidValue, it->second, IRType::F16x2};
+            for (U64 i = 1; i < expr.list.size(); ++i) {
+                FrontendVal word;
+                JST_CHECK(compileArgument(expr, i, blk, word));
+                arithmetic.args.push_back(ir.emit(blk, Inst{kInvalidValue, OpCode::Bitcast, IRType::F16x2, {word.vals[0]}}));
+            }
+            const ValueId pair = ir.emit(blk, std::move(arithmetic));
+            const ValueId word = ir.emit(blk, Inst{kInvalidValue, OpCode::Bitcast, IRType::U32, {pair}});
+            out = FrontendVal::Scalar(ValueType::U32, word);
             return Result::SUCCESS;
         }
 
@@ -1391,6 +1442,7 @@ class FrontendCompiler {
         if (head == "isfinite" || head == "not") {
             FrontendVal x;
             JST_CHECK(compileArgument(expr, 1, blk, x));
+            promoteHalf(blk, x);
             const OpCode op = (head == "isfinite") ? OpCode::IsFinite : OpCode::LogNot;
             out = FrontendVal::Scalar(ValueType::Bool, ir.emit(blk, Inst{kInvalidValue, op, IRType::Bool, {x.vals[0]}}));
             return Result::SUCCESS;
@@ -1617,12 +1669,8 @@ class FrontendCompiler {
             return Result::SUCCESS;
         }
 
-        if (elemDt == ValueType::F16 || elemDt == ValueType::CF16) {
-            return fail(arrTy.list[1],
-                        "Half-precision type '{}' is storage-only. Use '{}' for local array '{}'.",
-                        TypeName(elemType),
-                        elemDt == ValueType::F16 ? "F32" : "CF32",
-                        name);
+        if (elemDt == ValueType::CF16) {
+            return fail(arrTy.list[1], "Half-precision type 'CF16' is storage-only. Use 'CF32' for local array '{}'.", name);
         }
 
         ArrayBinding ab{elemDt, std::move(dims), false, 0, {}};
@@ -1845,12 +1893,7 @@ class FrontendCompiler {
                 ld.type = ct;
                 ld.paramIndex = ab.sharedVarId;
                 ld.args = {flat};
-                const ValueId loaded = ir.emit(blk, std::move(ld));
-                if (ab.elemDt == ValueType::F16) {
-                    out = FrontendVal::Scalar(ValueType::F32, emitCast(blk, loaded, IRType::F32));
-                } else {
-                    out = FrontendVal::Scalar(ab.elemDt, loaded);
-                }
+                out = FrontendVal::Scalar(ab.elemDt, ir.emit(blk, std::move(ld)));
                 return Result::SUCCESS;
             }
             const ValueId base = emitBinary(blk, OpCode::Mul, flat, emitConstInt(blk, IRType::U32, comps), IRType::U32);
@@ -1908,22 +1951,12 @@ class FrontendCompiler {
                 return Result::SUCCESS;
             }
             const ValueType dt = bb.elemType.dt;
-            if (dt == ValueType::F16) {
-                Inst ld{kInvalidValue, streaming ? OpCode::BufLoadStreaming : OpCode::BufLoad,
-                        IRType::F16, {idxU64}, 0, 0.0, bb.bufParamIdx};
-                const ValueId halfVal = ir.emit(blk, std::move(ld));
-                out = FrontendVal::Scalar(ValueType::F32, emitCast(blk, halfVal, IRType::F32));
-                return Result::SUCCESS;
-            }
             if (dt == ValueType::CF16) {
                 Inst ld{kInvalidValue, streaming ? OpCode::BufLoadStreaming : OpCode::BufLoad,
                         IRType::F16x2, {idxU64}, 0, 0.0, bb.bufParamIdx};
                 const ValueId v2 = ir.emit(blk, std::move(ld));
-                const ValueId reHalf = ir.emit(blk, Inst{kInvalidValue, OpCode::VecExtract, IRType::F16, {v2}, 0});
-                const ValueId imHalf = ir.emit(blk, Inst{kInvalidValue, OpCode::VecExtract, IRType::F16, {v2}, 1});
-                out = FrontendVal::ComplexVal(ValueType::CF32,
-                                              emitCast(blk, reHalf, IRType::F32),
-                                              emitCast(blk, imHalf, IRType::F32));
+                const auto [re, im] = emitUnpackF16x2(blk, v2);
+                out = FrontendVal::ComplexVal(ValueType::CF32, re, im);
                 return Result::SUCCESS;
             }
             if (dt == ValueType::CF32) {
@@ -1960,20 +1993,11 @@ class FrontendCompiler {
             return fail(expr, "Expected Buf or Ptr in load.");
         }
         const ValueType dt = ptr.type.elem->dt;
-        if (dt == ValueType::F16) {
-            Inst ld{kInvalidValue, OpCode::PtrLoad, IRType::F16, {ptr.vals[0], idxU64}};
-            const ValueId halfVal = ir.emit(blk, std::move(ld));
-            out = FrontendVal::Scalar(ValueType::F32, emitCast(blk, halfVal, IRType::F32));
-            return Result::SUCCESS;
-        }
         if (dt == ValueType::CF16) {
             Inst ld{kInvalidValue, OpCode::PtrLoad, IRType::F16x2, {ptr.vals[0], idxU64}};
             const ValueId v2 = ir.emit(blk, std::move(ld));
-            const ValueId reHalf = ir.emit(blk, Inst{kInvalidValue, OpCode::VecExtract, IRType::F16, {v2}, 0});
-            const ValueId imHalf = ir.emit(blk, Inst{kInvalidValue, OpCode::VecExtract, IRType::F16, {v2}, 1});
-            out = FrontendVal::ComplexVal(ValueType::CF32,
-                                          emitCast(blk, reHalf, IRType::F32),
-                                          emitCast(blk, imHalf, IRType::F32));
+            const auto [re, im] = emitUnpackF16x2(blk, v2);
+            out = FrontendVal::ComplexVal(ValueType::CF32, re, im);
             return Result::SUCCESS;
         }
         if (dt == ValueType::CF32) {
@@ -2018,16 +2042,8 @@ class FrontendCompiler {
             }
             JST_CHECK(CheckAssignment(expr.list[3], bb.elemType, value.type, diagnostic));
             const ValueType dt = bb.elemType.dt;
-            if (dt == ValueType::F16) {
-                Inst st{kInvalidValue, OpCode::BufStore, IRType::Void,
-                        {idxU64, emitCastToF16(blk, value.vals[0])}, 0, 0.0, bb.bufParamIdx};
-                ir.emit(blk, std::move(st));
-                return Result::SUCCESS;
-            }
             if (dt == ValueType::CF16) {
-                const ValueId v2 = ir.emit(blk, Inst{kInvalidValue, OpCode::VecMake, IRType::F16x2,
-                                                      {emitCastToF16(blk, value.vals[0]),
-                                                       emitCastToF16(blk, value.vals[1])}});
+                const ValueId v2 = emitPackF16x2(blk, value.vals[0], value.vals[1]);
                 ir.emit(blk, Inst{kInvalidValue, OpCode::BufStore, IRType::Void, {idxU64, v2}, 0, 0.0, bb.bufParamIdx});
                 return Result::SUCCESS;
             }
@@ -2074,16 +2090,8 @@ class FrontendCompiler {
         }
         JST_CHECK(CheckAssignment(expr.list[3], *ptr.type.elem, value.type, diagnostic));
         const ValueType dt = ptr.type.elem->dt;
-        if (dt == ValueType::F16) {
-            Inst st{kInvalidValue, OpCode::PtrStore, IRType::Void,
-                    {ptr.vals[0], idxU64, emitCastToF16(blk, value.vals[0])}};
-            ir.emit(blk, std::move(st));
-            return Result::SUCCESS;
-        }
         if (dt == ValueType::CF16) {
-            const ValueId v2 = ir.emit(blk, Inst{kInvalidValue, OpCode::VecMake, IRType::F16x2,
-                                                  {emitCastToF16(blk, value.vals[0]),
-                                                   emitCastToF16(blk, value.vals[1])}});
+            const ValueId v2 = emitPackF16x2(blk, value.vals[0], value.vals[1]);
             ir.emit(blk, Inst{kInvalidValue, OpCode::PtrStore, IRType::Void, {ptr.vals[0], idxU64, v2}});
             return Result::SUCCESS;
         }
@@ -2137,6 +2145,22 @@ class FrontendCompiler {
         return compileFunctionBody(fn, ir.body, result);
     }
 
+    void promoteHalf(Block& blk, Type& type, std::span<ValueId> vals, const Type& target) {
+        if (type.dt == ValueType::F16 && target.dt == ValueType::F32) {
+            vals[0] = emitCast(blk, vals[0], IRType::F32);
+            type.dt = ValueType::F32;
+        } else if (type.kind == Type::Kind::Tuple && type.tupleElems.size() == vals.size() &&
+                   target.tupleElems.size() == vals.size()) {
+            for (U64 i = 0; i < vals.size(); ++i) {
+                promoteHalf(blk, type.tupleElems[i], vals.subspan(i, 1), target.tupleElems[i]);
+            }
+        }
+    }
+
+    void promoteHalf(Block& blk, FrontendVal& value, const Type& target = Type::Data(ValueType::F32)) {
+        promoteHalf(blk, value.type, value.vals, target);
+    }
+
     Result compileCall(const Function& fn, const SExpr& expr, Block& blk, FrontendVal& out) {
         std::vector<FrontendVal> argVals;
         for (U64 i = 0; i < fn.params.size(); ++i) {
@@ -2144,6 +2168,7 @@ class FrontendCompiler {
             const auto& argument = expr.list[i + 1];
             const auto& param = fn.params[i];
             JST_CHECK(compileExpr(argument, blk, arg));
+            promoteHalf(blk, arg, param.type);
             if (arg.type != param.type) {
                 return fail(argument,
                             "Parameter '{}' of '{}' expects {}, got {}.",
@@ -2170,6 +2195,7 @@ class FrontendCompiler {
         for (const auto& bodyExpr : fn.body) {
             JST_CHECK(compileForm(bodyExpr, blk, out));
         }
+        promoteHalf(blk, out, fn.returnType);
         if (out.type != fn.returnType) {
             return fail(fn.body.back(),
                         "Function '{}' declares a return type of {}, got {}.",
@@ -2256,19 +2282,16 @@ class FrontendCompiler {
             if (ab.isShared) {
                 ValueId flat;
                 JST_CHECK(computeFlatIndex(ab.dims, target, blk, flat));
-                const auto castElem = [&](const ValueId val) {
-                    return ct == IRType::F16 ? emitCastToF16(blk, val) : emitCast(blk, val, ct);
-                };
                 if (comps == 1) {
                     Inst st{kInvalidValue, OpCode::SharedStore, IRType::Void,
-                            {flat, castElem(value.vals[0])}, 0, 0.0, ab.sharedVarId};
+                            {flat, emitCast(blk, value.vals[0], ct)}, 0, 0.0, ab.sharedVarId};
                     ir.emit(blk, std::move(st));
                 } else {
                     const ValueId base = emitBinary(blk, OpCode::Mul, flat, emitConstInt(blk, IRType::U32, comps), IRType::U32);
                     for (U32 c = 0; c < comps; ++c) {
                         const ValueId off = (c == 0) ? base : emitBinary(blk, OpCode::Add, base, emitConstInt(blk, IRType::U32, c), IRType::U32);
                         Inst st{kInvalidValue, OpCode::SharedStore, IRType::Void,
-                                {off, castElem(value.vals[c])}, 0, 0.0, ab.sharedVarId};
+                                {off, emitCast(blk, value.vals[c], ct)}, 0, 0.0, ab.sharedVarId};
                         ir.emit(blk, std::move(st));
                     }
                 }

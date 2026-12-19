@@ -33,6 +33,7 @@ enum class Operand : U8 {
     Value,
     Bool,
     Integer,
+    U32,
     Number,
     NumberOrVector,
     Arithmetic,

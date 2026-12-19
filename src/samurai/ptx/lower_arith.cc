@@ -19,6 +19,7 @@ bool LowerArith(Context& ctx, const Analysis& analysis, const Inst& in) {
     auto& out = ctx.out();
     const auto& ir = ctx.ir();
 
+    const bool floating = IsIRFloat(in.type) || in.type == IRType::F16x2;
     switch (in.op) {
         case OpCode::ConstInt:
             out << "    mov" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id) << ", ";
@@ -83,19 +84,19 @@ bool LowerArith(Context& ctx, const Analysis& analysis, const Inst& in) {
         // Explicit rounding keeps ptxas from contracting other products, in
         // particular the rounded intermediates used by compensated arithmetic.
         case OpCode::Add:
-            out << (IsIRFloat(in.type) ? "    add.rn" : "    add") << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
+            out << (floating ? "    add.rn" : "    add") << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
                 << ", " << ctx.reg(in.args[0]) << ", " << analysis.immOrReg(ctx, in.args[1]) << ";\n";
             EmitNarrowWrap(ctx, in.type, ctx.reg(in.id));
             return true;
 
         case OpCode::Sub:
-            out << (IsIRFloat(in.type) ? "    sub.rn" : "    sub") << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
+            out << (floating ? "    sub.rn" : "    sub") << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
                 << ", " << analysis.immOrReg(ctx, in.args[0]) << ", " << analysis.immOrReg(ctx, in.args[1]) << ";\n";
             EmitNarrowWrap(ctx, in.type, ctx.reg(in.id));
             return true;
 
         case OpCode::Mul:
-            if (IsIRFloat(in.type)) {
+            if (floating) {
                 out << "    mul.rn" << ctx.arithSuffix(in.type) << " " << ctx.reg(in.id)
                     << ", " << ctx.reg(in.args[0]) << ", " << ctx.reg(in.args[1]) << ";\n";
             } else {
@@ -304,8 +305,12 @@ bool LowerArith(Context& ctx, const Analysis& analysis, const Inst& in) {
             return true;
 
         case OpCode::VecMake: {
-            const char* sfx = (in.type == IRType::F16x2) ? ".b16" :
-                              (in.type == IRType::F32x4 || in.type == IRType::F32x2) ? ".f32" : ".u32";
+            if (in.type == IRType::F16x2) {
+                out << "    mov.b32 " << ctx.reg(in.id) << ", {" << ctx.reg(in.args[0])
+                    << ", " << ctx.reg(in.args[1]) << "};\n";
+                return true;
+            }
+            const char* sfx = (in.type == IRType::F32x4 || in.type == IRType::F32x2) ? ".f32" : ".u32";
             for (std::size_t l = 0; l < in.args.size(); ++l) {
                 out << "    mov" << sfx << " %v" << in.id << "_" << l
                     << ", " << ctx.reg(in.args[l]) << ";\n";
@@ -314,7 +319,13 @@ bool LowerArith(Context& ctx, const Analysis& analysis, const Inst& in) {
         }
 
         case OpCode::VecExtract:
-            out << "    mov" << (in.type == IRType::F16 ? ".b16" : ctx.arithSuffix(in.type))
+            if (in.type == IRType::F16) {
+                const auto dst = ctx.reg(in.id);
+                out << "    mov.b32 {" << (in.immU64 == 0 ? dst : "_") << ", "
+                    << (in.immU64 == 1 ? dst : "_") << "}, " << ctx.reg(in.args[0]) << ";\n";
+                return true;
+            }
+            out << "    mov" << ctx.arithSuffix(in.type)
                 << " " << ctx.reg(in.id) << ", %v" << in.args[0] << "_" << in.immU64 << ";\n";
             return true;
 

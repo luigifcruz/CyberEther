@@ -131,6 +131,7 @@ inline constexpr U32 CapStorageBuffer16BitAccess = 4433;
 inline constexpr U32 CapStoragePushConstant16 = 4435;
 inline constexpr U32 CapStorageBuffer8BitAccess = 4448;
 inline constexpr U32 CapStoragePushConstant8 = 4450;
+inline constexpr U32 CapDenormPreserve = 4464;
 inline constexpr U32 CapRoundingModeRTE = 4467;
 inline constexpr U32 CapPhysicalStorageBufferAddresses = 5347;
 
@@ -140,6 +141,7 @@ inline constexpr U32 MemGLSL450 = 1;
 
 inline constexpr U32 ExecModelGLCompute = 5;
 inline constexpr U32 ExecModeLocalSize = 17;
+inline constexpr U32 ExecModeDenormPreserve = 4459;
 inline constexpr U32 ExecModeRoundingModeRTE = 4462;
 inline constexpr U32 Float16BitWidth = 16;
 

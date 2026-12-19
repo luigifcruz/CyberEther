@@ -188,6 +188,7 @@ Result NativeVulkanRuntimeContext::createKernelFromSpirv(const std::string& name
     bool needsInt64 = false;
     bool needsFloat16 = false;
     bool needsRoundingModeRte16 = false;
+    bool needsDenormPreserve16 = false;
     bool needsFloat64 = false;
     bool needsInt16 = false;
     bool needsInt8 = false;
@@ -230,10 +231,9 @@ Result NativeVulkanRuntimeContext::createKernelFromSpirv(const std::string& name
                     case spv::CapPhysicalStorageBufferAddresses: needsPtrAddr = true; break;
                     default: break;
                 }
-            } else if (op == spv::OpExecutionMode && wc >= 4 &&
-                       spirv[idx + 2] == spv::ExecModeRoundingModeRTE &&
-                       spirv[idx + 3] == spv::Float16BitWidth) {
-                needsRoundingModeRte16 = true;
+            } else if (op == spv::OpExecutionMode && wc >= 4 && spirv[idx + 3] == spv::Float16BitWidth) {
+                needsRoundingModeRte16 |= spirv[idx + 2] == spv::ExecModeRoundingModeRTE;
+                needsDenormPreserve16 |= spirv[idx + 2] == spv::ExecModeDenormPreserve;
             } else if (wc >= 3 && ((op == spv::OpTypeInt && spirv[idx + 2] != kSubgroupNativeIntWidth) ||
                                    (op == spv::OpTypeFloat && spirv[idx + 2] == kHalfFloatWidth))) {
                 extendedTypes.insert(spirv[idx + 1]);
@@ -299,6 +299,10 @@ Result NativeVulkanRuntimeContext::createKernelFromSpirv(const std::string& name
     }
     if (needsRoundingModeRte16 && !state->supportsShaderRoundingModeRTEFloat16()) {
         JST_ERROR("[RUNTIME_CONTEXT_NATIVE_VULKAN] Device lacks shaderRoundingModeRTEFloat16 for '{}'.", name);
+        return Result::ERROR;
+    }
+    if (needsDenormPreserve16 && !state->supportsShaderDenormPreserveFloat16()) {
+        JST_ERROR("[RUNTIME_CONTEXT_NATIVE_VULKAN] Device lacks shaderDenormPreserveFloat16 for '{}'.", name);
         return Result::ERROR;
     }
     if (needsBuf16 && !state->supportsStorageBuffer16BitAccess()) {
@@ -477,18 +481,19 @@ Result NativeVulkanRuntimeContext::createKernelFromSamurai(const std::string& na
                                                            const Samurai::SpecMap& specs,
                                                            Samurai::Artifact& artifact,
                                                            Samurai::Diagnostic& diagnostic) {
-    Samurai::Options options;
-    options.target = Samurai::Target::SPIRV;
-
-    JST_CHECK(Samurai::Compile(source, specs, options, artifact, diagnostic));
-
     const auto& state = Backend::State<DeviceType::Vulkan>();
     if (!state->isAvailable()) {
         JST_ERROR("[RUNTIME_CONTEXT_NATIVE_VULKAN] Vulkan backend is not available.");
         return Result::ERROR;
     }
-    VkPhysicalDeviceProperties props{};
-    vkGetPhysicalDeviceProperties(state->getPhysicalDevice(), &props);
+
+    Samurai::Options options;
+    options.target = Samurai::Target::SPIRV;
+    options.preserveFloat16Denorms = state->supportsShaderDenormPreserveFloat16();
+
+    JST_CHECK(Samurai::Compile(source, specs, options, artifact, diagnostic));
+
+    const auto& props = state->getPhysicalDeviceProperties();
     const auto& wg = artifact.workgroupSize;
     if (wg.x == 0 || wg.y == 0 || wg.z == 0 ||
         wg.x > props.limits.maxComputeWorkGroupSize[0] ||

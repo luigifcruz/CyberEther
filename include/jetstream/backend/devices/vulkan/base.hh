@@ -56,6 +56,7 @@ class JETSTREAM_API Vulkan {
     bool supportsShaderFloat16() const;
     bool supportsStorageBuffer16BitAccess() const;
     bool supportsShaderRoundingModeRTEFloat16() const;
+    bool supportsShaderDenormPreserveFloat16() const;
     bool supportsShaderFloat64() const;
     bool supportsPresentWait() const;
     bool canExportDeviceMemory() const;
@@ -154,6 +155,7 @@ class JETSTREAM_API Vulkan {
         bool supportsShaderFloat16;
         bool supportsStorageBuffer16BitAccess;
         bool supportsShaderRoundingModeRTEFloat16;
+        bool supportsShaderDenormPreserveFloat16;
         bool supportsShaderFloat64;
         bool supportsPresentWait;
         U64 physicalMemory;

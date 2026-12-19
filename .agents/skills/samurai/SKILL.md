@@ -100,6 +100,20 @@ Result OptimizeIR(KernelIR& ir);
 Result ContractMulAdds(KernelIR& ir);
 ```
 
+### Half arithmetic
+
+Loads from `F16` buffers, pointers, and arrays and the form `(cast F16 x)` produce half values. Two half operands give a half result. A mixed operation with `F32` or `F64` uses the wider type, and a mixed integer and half operation uses `F32`. Cast an operand to `F32` before an operation to retain single precision. Local values, local arrays, and helper signatures support `F16`. Keep kernel scalar parameters in the existing ABI. Complex `CF16` loads still widen to `CF32`.
+
+The shared optimizer pairs independent scalar half additions, subtractions, and multiplications into `F16x2` when their inputs are available before either result is used. Keep pairs within straight-line code, preserve memory order, and keep half rounding between operations. The legalizer computes division, square root, rounding, minimum, and maximum in `F32` and narrows the result. The SPIR-V backend decorates narrowing conversions with `NoContraction` to preserve rounding when a later use widens the result. Test this on both Mesa and NVIDIA Vulkan.
+
+### Packed half arithmetic
+
+Use `(pack-f16x2 lo hi)` to round two numbers to half precision and put the first in the low 16 bits of a `U32`. The form `(unpack-f16x2 word)` returns a tuple of two `F32` values in the same order. The forms `f16x2-add`, `f16x2-sub`, `f16x2-mul`, and `f16x2-mul-add` take only packed `U32` words. The two lanes are independent.
+
+Keep the bitcasts and lane conversions in the frontend. All three targets share `IRType::F16x2` and the existing `Add`, `Sub`, `Mul`, and `MulAdd` operations. Only an explicit packed multiply-add emits `MulAdd` for a pair. The PTX backend uses one 32-bit register per pair and requires SM 53 or newer for arithmetic. The Metal backend uses `half2`.
+
+The Vulkan runtime selects `preserveFloat16Denorms` from the cached device property. When enabled, the SPIR-V backend requests denormal preservation for both half arithmetic and conversions that narrow to half. Half arithmetic requires `shaderFloat16` and round-to-nearest-even support. It needs no 16-bit buffer access for packed words. Keep denormal handling in the cache key and fusion compatibility check. Drivers without preservation can flush subnormals to zero, and Vulkan multiply-add can round twice. Run the core and module `[f16]` and `[f16x2]` tests, the core `[cf16]` tests, and the Samurai block examples.
+
 ### Subgroup arithmetic
 
 The unary forms `subgroup-add`, `subgroup-min`, `subgroup-max`, `subgroup-inclusive-add`, and `subgroup-exclusive-add` preserve the scalar type (I32, U32, I64, U64, F32, or F64). Reductions broadcast to all active lanes. Prefix sums follow subgroup lane order and skip inactive lanes. The exclusive sum starts at zero.

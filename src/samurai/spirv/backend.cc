@@ -18,7 +18,7 @@ namespace {
 
 class Emitter {
  public:
-    Result emit(const KernelIR& ir, std::vector<U32>& mod) {
+    Result emit(const KernelIR& ir, const Samurai::Options& options, std::vector<U32>& mod) {
         kernelIr = &ir;
         nextId = 1;
         caps.clear();
@@ -46,7 +46,7 @@ class Emitter {
         interfaceIds.clear();
         builtinVars.clear();
         pushConstVar = 0;
-        usesFloat16Narrowing = false;
+        needsFloat16Rounding = false;
 
         pushOp(caps, spv::OpCapability, {spv::CapShader});
         if (ir.usesInt64 || ir.usesPtrMemory) pushOp(caps, spv::OpCapability, {spv::CapInt64});
@@ -199,8 +199,12 @@ class Emitter {
         }
         pushOp(fnBody, spv::OpFunctionEnd, {});
 
-        if (usesFloat16Narrowing) {
+        const bool preserveDenorms = needsFloat16Rounding && options.preserveFloat16Denorms;
+        if (needsFloat16Rounding) {
             pushOp(caps, spv::OpCapability, {spv::CapRoundingModeRTE});
+        }
+        if (preserveDenorms) {
+            pushOp(caps, spv::OpCapability, {spv::CapDenormPreserve});
         }
 
         mod.clear();
@@ -223,8 +227,11 @@ class Emitter {
             pushOp(mod, spv::OpEntryPoint, ep);
         }
         pushOp(mod, spv::OpExecutionMode, {mainFnId, spv::ExecModeLocalSize, ir.wgX, ir.wgY, ir.wgZ});
-        if (usesFloat16Narrowing) {
+        if (needsFloat16Rounding) {
             pushOp(mod, spv::OpExecutionMode, {mainFnId, spv::ExecModeRoundingModeRTE, spv::Float16BitWidth});
+        }
+        if (preserveDenorms) {
+            pushOp(mod, spv::OpExecutionMode, {mainFnId, spv::ExecModeDenormPreserve, spv::Float16BitWidth});
         }
 
         append(mod, decs);
@@ -249,7 +256,7 @@ class Emitter {
     U32 tFnVoid = 0;
     U32 tUvec3 = 0;
     U32 pushConstVar = 0;
-    bool usesFloat16Narrowing = false;
+    bool needsFloat16Rounding = false;
 
     std::vector<U32> caps, exts, decs, types, globals, fnBody;
     std::unordered_map<U8, U32> typeIds;
@@ -762,6 +769,8 @@ class Emitter {
 
     Result emitInst(const Inst& in) {
         U32 res = 0;
+        const bool floating = IsIRFloat(in.type) || in.type == IRType::F16x2;
+        needsFloat16Rounding |= IsHalfArithmetic(in);
         switch (in.op) {
             case OpCode::ConstInt: {
                 if (in.type == IRType::U32) res = getConstU32(static_cast<U32>(in.immU64));
@@ -833,7 +842,7 @@ class Emitter {
                 break;
             }
             case OpCode::Add:
-                res = emitOp(IsIRFloat(in.type) ? spv::OpFAdd : spv::OpIAdd,
+                res = emitOp(floating ? spv::OpFAdd : spv::OpIAdd,
                              getType(in.type), {val(in.args[0]), val(in.args[1])});
                 if (in.type == IRType::U64 && in.id != kInvalidValue && u32IndexNeeded.contains(in.id)) {
                     u32IndexVal[in.id] = emitOp(spv::OpIAdd, getType(IRType::U32),
@@ -850,7 +859,7 @@ class Emitter {
                     }
                 }
                 if (res == 0) {
-                    res = emitOp(IsIRFloat(in.type) ? spv::OpFSub : spv::OpISub,
+                    res = emitOp(floating ? spv::OpFSub : spv::OpISub,
                                  getType(in.type), {val(in.args[0]), val(in.args[1])});
                 }
                 if (in.type == IRType::U64 && in.id != kInvalidValue && u32IndexNeeded.contains(in.id)) {
@@ -860,7 +869,7 @@ class Emitter {
                 break;
             }
             case OpCode::Mul:
-                res = emitOp(IsIRFloat(in.type) ? spv::OpFMul : spv::OpIMul,
+                res = emitOp(floating ? spv::OpFMul : spv::OpIMul,
                              getType(in.type), {val(in.args[0]), val(in.args[1])});
                 if (in.type == IRType::U64 && in.id != kInvalidValue && u32IndexNeeded.contains(in.id)) {
                     u32IndexVal[in.id] = emitOp(spv::OpIMul, getType(IRType::U32),
@@ -987,10 +996,12 @@ class Emitter {
                 if (src == dst) { res = v; break; }
                 const U32 dt = getType(dst);
                 if (IsIRFloat(src) && IsIRFloat(dst)) {
-                    if (dst == IRType::F16) {
-                        usesFloat16Narrowing = true;
-                    }
                     res = emitOp(spv::OpFConvert, dt, {v});
+                    if (dst == IRType::F16) {
+                        // Preserve the rounding step even when the next use widens back to F32.
+                        needsFloat16Rounding = true;
+                        pushOp(decs, spv::OpDecorate, {res, spv::DecNoContraction});
+                    }
                 }
                 else if (IsIRSigned(src) && IsIRFloat(dst)) res = emitOp(spv::OpConvertSToF, dt, {v});
                 else if (IsIRUnsigned(src) && IsIRFloat(dst)) res = emitOp(spv::OpConvertUToF, dt, {v});
@@ -1222,10 +1233,10 @@ TargetCaps Backend::caps(const Samurai::Options& /*options*/) const {
 }
 
 Result Backend::lower(const KernelIR& ir,
-                           const Samurai::Options& /*options*/,
+                           const Samurai::Options& options,
                            Samurai::Artifact& artifact) {
     Emitter emitter;
-    JST_CHECK(emitter.emit(ir, artifact.spirv));
+    JST_CHECK(emitter.emit(ir, options, artifact.spirv));
     artifact.ptx.clear();
     artifact.msl.clear();
 

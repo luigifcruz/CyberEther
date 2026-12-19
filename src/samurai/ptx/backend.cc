@@ -80,8 +80,6 @@ void EmitDeclarations(Context& ctx) {
             for (int l = 0; l < 4; ++l) out << "    .reg .f32 %v" << id << "_" << l << ";\n";
         } else if (t == IRType::U32x2) {
             for (int l = 0; l < 2; ++l) out << "    .reg .u32 %v" << id << "_" << l << ";\n";
-        } else if (t == IRType::F16x2) {
-            for (int l = 0; l < 2; ++l) out << "    .reg .b16 %v" << id << "_" << l << ";\n";
         } else if (t == IRType::F32x2) {
             for (int l = 0; l < 2; ++l) out << "    .reg .f32 %v" << id << "_" << l << ";\n";
         } else {
@@ -107,6 +105,9 @@ void EmitDeclarations(Context& ctx) {
         out << "    .reg " << ctx.regType(ir.scalarParams[i].type) << " %sp" << i << ";\n";
     }
 
+    if (ir.usesFloat16) {
+        out << "    .reg .b16 %th<2>;\n";
+    }
     out << "    .reg .u32 %tu<16>;\n";
     out << "    .reg .s32 %ts<8>;\n";
     out << "    .reg .u64 %td<16>;\n";

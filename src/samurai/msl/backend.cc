@@ -1039,7 +1039,7 @@ class Emitter {
             case OpCode::Abs:
                 if (in.type == IRType::F64) {
                     expr = jst::fmt::format("samurai_f64_abs({})", Val(in.args[0]));
-                } else if (in.type == IRType::F32) {
+                } else if (IsIRFloat(in.type)) {
                     expr = jst::fmt::format("fabs({})", Val(in.args[0]));
                 } else if (IsIRSigned(in.type)) {
                     expr = jst::fmt::format("abs({})", Val(in.args[0]));
@@ -1093,6 +1093,11 @@ class Emitter {
                 break;
 
             case OpCode::MulAdd:
+                if (in.type == IRType::F16x2) {
+                    expr = jst::fmt::format("fma({}, {}, {})", Val(in.args[0]), Val(in.args[1]), Val(in.args[2]));
+                    break;
+                }
+                [[fallthrough]];
             case OpCode::Hypot:
             case OpCode::FrexpFrac:
             case OpCode::FrexpExp:

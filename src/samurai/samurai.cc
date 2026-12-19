@@ -36,6 +36,7 @@ U64 ComputeCompileHash(const std::string& source,
     HashMix(h, static_cast<U64>(options.target));
     HashString(h, options.arch);
     HashMix(h, options.optimize ? 1ULL : 0ULL);
+    HashMix(h, options.preserveFloat16Denorms ? 1ULL : 0ULL);
 
     std::vector<std::string> keys;
     keys.reserve(specs.size());
@@ -78,9 +79,7 @@ struct Samurai::Impl {
     struct CacheEntry {
         std::string source;
         Samurai::SpecMap specs;
-        Samurai::Target target = Samurai::Target::PTX;
-        std::string arch;
-        bool optimize = true;
+        Samurai::Options options;
         Artifact artifact;
     };
 
@@ -116,16 +115,19 @@ Result Samurai::compile(const std::string& source,
                         Diagnostic& diagnostic) {
     diagnostic = {};
     const U64 hash = ComputeCompileHash(source, specs, options);
+    const auto matches = [&](const Impl::CacheEntry& entry) {
+        return entry.options.target == options.target &&
+               entry.options.arch == options.arch &&
+               entry.options.optimize == options.optimize &&
+               entry.options.preserveFloat16Denorms == options.preserveFloat16Denorms &&
+               entry.source == source && entry.specs == specs;
+    };
 
     if (options.useCache) {
         std::lock_guard<std::mutex> lock(pimpl->mutex);
         if (const auto it = pimpl->cache.find(hash); it != pimpl->cache.end()) {
             for (const auto& entry : it->second) {
-                if (entry.target == options.target &&
-                    entry.arch == options.arch &&
-                    entry.optimize == options.optimize &&
-                    entry.source == source &&
-                    entry.specs == specs) {
+                if (matches(entry)) {
                     artifact = entry.artifact;
                     ++pimpl->hits;
                     return Result::SUCCESS;
@@ -151,15 +153,8 @@ Result Samurai::compile(const std::string& source,
     if (options.useCache) {
         std::lock_guard<std::mutex> lock(pimpl->mutex);
         auto& bucket = pimpl->cache[hash];
-        const bool exists = std::any_of(bucket.begin(), bucket.end(), [&](const auto& entry) {
-            return entry.target == options.target &&
-                   entry.arch == options.arch &&
-                   entry.optimize == options.optimize &&
-                   entry.source == source &&
-                   entry.specs == specs;
-        });
-        if (!exists) {
-            bucket.push_back({source, specs, options.target, options.arch, options.optimize, out});
+        if (std::none_of(bucket.begin(), bucket.end(), matches)) {
+            bucket.push_back({source, specs, options, out});
             ++pimpl->entryCount;
         }
         ++pimpl->misses;

@@ -11,6 +11,7 @@ namespace Jetstream::detail::samurai::Ptx {
 namespace {
 
 constexpr U32 kDefaultSmVersion = 80;
+constexpr U32 kMinHalfSmVersion = 53;
 
 }  // namespace
 
@@ -64,6 +65,7 @@ std::string Context::regType(const IRType t) {
         case IRType::U32:  return ".u32";
         case IRType::U64:  return ".u64";
         case IRType::F16:  return ".b16";
+        case IRType::F16x2: return ".b32";
         case IRType::F32:  return ".f32";
         case IRType::F64:  return ".f64";
         default:
@@ -73,7 +75,7 @@ std::string Context::regType(const IRType t) {
 
 std::string Context::unsupported(const char* kind, const IRType t) {
     if (!unsupportedType) {
-        JST_ERROR("[SAMURAI] Unsupported PTX {} type ({}).", kind, static_cast<U32>(t));
+        JST_ERROR("[SAMURAI] Unsupported PTX {} type '{}' for target '{}'.", kind, IRTypeName(t), arch);
     }
     unsupportedType = true;
     return {};
@@ -130,12 +132,21 @@ std::string Context::arithSuffix(const IRType t) {
         case IRType::U64:  return ".u64";
         case IRType::F32:  return ".f32";
         case IRType::F64:  return ".f64";
+        case IRType::F16:
+        case IRType::F16x2:
+            if (!supportsSm(kMinHalfSmVersion)) {
+                return unsupported("arithmetic", t);
+            }
+            return t == IRType::F16 ? ".f16" : ".f16x2";
         default:
             return unsupported("arithmetic", t);
     }
 }
 
 std::string Context::BitSuffix(const IRType t) {
+    if (t == IRType::F16) {
+        return ".b16";
+    }
     switch (IRTypeSize(t)) {
         case 1:
         case 2:

@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -26,6 +27,32 @@ namespace {
 
 constexpr U64 kElementCount = 64;
 constexpr U64 kSubgroupSize = 32;
+
+bool SupportsHalfArithmetic(const DeviceType device, const DataType storage) {
+#ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
+    if (device == DeviceType::CUDA) {
+        constexpr U32 kMinSmVersion = 53;
+        const auto arch = Backend::State<DeviceType::CUDA>()->getComputeCapability();
+        U32 version = 0;
+        const auto [end, error] = std::from_chars(arch.data(), arch.data() + arch.size(), version);
+        return error == std::errc() && end == arch.data() + arch.size() && version >= kMinSmVersion;
+    }
+#endif
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+    if (device == DeviceType::Vulkan) {
+        const auto& state = Backend::State<DeviceType::Vulkan>();
+        return state->supportsShaderInt64() && state->supportsShaderFloat16() &&
+               state->supportsShaderRoundingModeRTEFloat16() &&
+               (storage != DataType::F16 || state->supportsStorageBuffer16BitAccess());
+    }
+#endif
+    return device == DeviceType::Metal;
+}
+
+U32 PackHalf(const F32 lo, const F32 hi) {
+    constexpr U32 kLaneBits = 16;
+    return F16(lo).bits | (static_cast<U32>(F16(hi).bits) << kLaneBits);
+}
 
 bool SupportsSubgroupArithmetic(const DeviceType device) {
     if (device != DeviceType::Vulkan) {
@@ -262,6 +289,165 @@ TEST_CASE("Samurai - Multiple Inputs, Helpers, and Specs", "[modules][samurai][f
     }
 }
 
+TEST_CASE("Samurai - Half arithmetic rounds each result and widens mixed operands", "[modules][samurai][f16]") {
+    constexpr const char* kHalfKernel = R"samurai(
+(fn scale ((x F16) (gain F16)) F16 (* x gain))
+(kernel half_math
+  (workgroup 64 1 1)
+  (spec (IN0_N U64))
+  (params (input (Buf F16)) (output (MutBuf F32)))
+  (shared tile (Array F16 64))
+  (local values (Array F16 2))
+  (when (< gid.x IN0_N)
+    (set! (at tile lid.x) (load input gid.x))
+    (let ((a (at tile lid.x)) (b (cast F16 0.984375f))
+          (x (scale a b)) (y (scale a a))
+          (one (cast F16 1.0f))
+          (p (- x one)) (q (- y one))
+          (base (* gid.x 6u64)))
+      (set! (at values 0u64) p)
+      (+= (at values 1u64) q)
+      (store output base (at values 0u64))
+      (store output (+ base 1u64) (at values 1u64))
+      (store output (+ base 2u64) (- (* a 0.984375f) 1.0f))
+      (store output (+ base 3u64) (/ a b))
+      (store output (+ base 4u64) (select (< p q) p q))
+      (store output (+ base 5u64) (- (+ a b) a)))))
+)samurai";
+    const auto implementations = ListUsableSamuraiModules();
+    if (implementations.empty()) {
+        SKIP("No Samurai module implementations are available on this host.");
+    }
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            if (!SupportsHalfArithmetic(impl.device, DataType::F16)) {
+                SKIP("Device lacks half arithmetic, storage, or the required indexing and rounding features.");
+            }
+            constexpr U64 kStride = 6;
+            TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
+            Modules::Samurai config;
+            config.code = kHalfKernel;
+            config.outputTensorSpecs = {{.shape = "[384]", .dtype = "F32"}};
+            ctx.setConfig(config);
+
+            Tensor input = ctx.createTensor<F16>({kElementCount});
+            for (U64 i = 0; i < kElementCount; ++i) {
+                input.at<F16>(i) = F16(1.0f + static_cast<F32>(i) / 64.0f);
+            }
+            ctx.setInput("input0", input);
+
+            REQUIRE(ctx.run() == Result::SUCCESS);
+
+            const Tensor& output = ctx.output("output0");
+            REQUIRE(output.shape() == Shape{kElementCount * kStride});
+            REQUIRE(output.dtype() == DataType::F32);
+            constexpr F32 kGain = 0.984375f;
+            const auto half = [](F32 x) { return static_cast<F32>(F16(x)); };
+            for (U64 i = 0; i < kElementCount; ++i) {
+                CAPTURE(i);
+                const U64 base = i * kStride;
+                const F32 a = static_cast<F32>(input.at<F16>(i));
+                const F32 p = half(half(a * kGain) - 1.0f);
+                const F32 q = half(half(a * a) - 1.0f);
+                CHECK(output.at<F32>(base) == p);
+                CHECK(output.at<F32>(base + 1) == q);
+                CHECK(output.at<F32>(base + 2) == a * kGain - 1.0f);
+                CHECK(output.at<F32>(base + 3) == half(a / kGain));
+                CHECK(output.at<F32>(base + 4) == (p < q ? p : q));
+                CHECK(output.at<F32>(base + 5) == half(half(a + kGain) - a));
+            }
+        }
+    }
+}
+
+TEST_CASE("Samurai - Packed half arithmetic and rounding", "[modules][samurai][f16x2]") {
+    constexpr const char* kPackedKernel = R"samurai(
+(kernel packed_math
+  (workgroup 64 1 1)
+  (spec (IN0_N U64))
+  (params (input (Buf U32)) (output (MutBuf U32)))
+  (when (< gid.x IN0_N)
+    (let ((a (load input gid.x))
+          (b (pack-f16x2 0.984375f -0.5f))
+          (c (pack-f16x2 -1.0f 1.5f))
+          (product (f16x2-mul a b))
+          ((lo hi) (unpack-f16x2 a))
+          (base (* gid.x 6u64)))
+      (store output base (f16x2-add a b))
+      (store output (+ base 1u64) (f16x2-sub a b))
+      (store output (+ base 2u64) product)
+      (store output (+ base 3u64) (f16x2-add product c))
+      (store output (+ base 4u64) (f16x2-mul-add a b c))
+      (store output (+ base 5u64) (pack-f16x2 hi lo)))))
+)samurai";
+    const auto implementations = ListUsableSamuraiModules();
+    if (implementations.empty()) {
+        SKIP("No Samurai module implementations are available on this host.");
+    }
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            if (!SupportsHalfArithmetic(impl.device, DataType::U32)) {
+                SKIP("Device lacks packed half arithmetic or the required indexing and rounding features.");
+            }
+            bool preserveDenorms = impl.device == DeviceType::CUDA;
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+            if (impl.device == DeviceType::Vulkan) {
+                preserveDenorms = Backend::State<DeviceType::Vulkan>()->supportsShaderDenormPreserveFloat16();
+            }
+#endif
+            constexpr U64 kStride = 6;
+            TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
+            Modules::Samurai config;
+            config.code = kPackedKernel;
+            config.outputTensorSpecs = {{.shape = "[384]", .dtype = "U32"}};
+            ctx.setConfig(config);
+
+            const auto low = [](U64 i) { return 1.0f + static_cast<F32>(i) / 64.0f; };
+            const auto high = [preserveDenorms](U64 i) {
+                return i == 0 && preserveDenorms ? 0x1p-14f : -2.0f - static_cast<F32>(i) / 8.0f;
+            };
+            Tensor input = ctx.createTensor<U32>({kElementCount});
+            for (U64 i = 0; i < kElementCount; ++i) {
+                input.at<U32>(i) = PackHalf(low(i), high(i));
+            }
+            ctx.setInput("input0", input);
+
+            REQUIRE(ctx.run() == Result::SUCCESS);
+
+            const Tensor& output = ctx.output("output0");
+            REQUIRE(output.shape() == Shape{kElementCount * kStride});
+            REQUIRE(output.dtype() == DataType::U32);
+            for (U64 i = 0; i < kElementCount; ++i) {
+                CAPTURE(i);
+                const U64 base = i * kStride;
+                const F32 x = low(i);
+                const F32 y = high(i);
+                const F32 px = x * 0.984375f;
+                const F32 py = y * -0.5f;
+                const U32 separate = PackHalf(static_cast<F32>(F16(px)) - 1.0f, static_cast<F32>(F16(py)) + 1.5f);
+                const U32 fused = PackHalf(px - 1.0f, py + 1.5f);
+                CHECK(output.at<U32>(base) == PackHalf(x + 0.984375f, y - 0.5f));
+                CHECK(output.at<U32>(base + 1) == PackHalf(x - 0.984375f, y + 0.5f));
+                CHECK(output.at<U32>(base + 2) == PackHalf(px, py));
+                CHECK(output.at<U32>(base + 3) == separate);
+                const U32 result = output.at<U32>(base + 4);
+                if (impl.device == DeviceType::Vulkan) {
+                    CHECK((result == fused || result == separate));
+                } else {
+                    CHECK(result == fused);
+                }
+                CHECK(output.at<U32>(base + 5) == PackHalf(y, x));
+            }
+        }
+    }
+}
+
 TEST_CASE("Samurai - Multiply-add rounding with a reused product", "[modules][samurai][f32][mul-add]") {
     constexpr const char* kRoundingKernel = R"samurai(
 (kernel rounding
@@ -394,14 +580,14 @@ TEST_CASE("Samurai - Documentation Reference Kernels Compile and Run", "[modules
     }
 
     const auto docKernels = ExtractSamuraiDocKernels();
-    constexpr U64 kDocKernelCount = 6;
+    constexpr U64 kDocKernelCount = 8;
     REQUIRE(docKernels.size() == kDocKernelCount);
 
     for (const auto& impl : implementations) {
         DYNAMIC_SECTION("Device: " << impl.device
                         << " Runtime: " << impl.runtime
                         << " Provider: " << impl.provider) {
-            {
+            SECTION("scale") {
                 TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
                 Modules::Samurai config;
                 config.outputTensorSpecs = {{.shape = "[64]", .dtype = "F32"}};
@@ -419,7 +605,7 @@ TEST_CASE("Samurai - Documentation Reference Kernels Compile and Run", "[modules
                 CHECK(ctx.output("output0").at<F32>(63) == Catch::Approx(128.0f));
             }
 
-            {
+            SECTION("gain_or_mag with complex input") {
                 TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
                 Modules::Samurai config;
                 config.outputTensorSpecs = {{.shape = "[32]", .dtype = "F32"}};
@@ -437,7 +623,7 @@ TEST_CASE("Samurai - Documentation Reference Kernels Compile and Run", "[modules
                 CHECK(ctx.output("output0").at<F32>(31) == Catch::Approx(5.0f));
             }
 
-            {
+            SECTION("gain_or_mag with real input") {
                 TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
                 Modules::Samurai config;
                 config.outputTensorSpecs = {{.shape = "[32]", .dtype = "F32"}};
@@ -455,7 +641,7 @@ TEST_CASE("Samurai - Documentation Reference Kernels Compile and Run", "[modules
                 CHECK(ctx.output("output0").at<F32>(31) == Catch::Approx(7.5f));
             }
 
-            {
+            SECTION("complex_rotate") {
                 TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
                 Modules::Samurai config;
                 config.outputTensorSpecs = {{.shape = "[64]", .dtype = "CF32"}};
@@ -475,7 +661,7 @@ TEST_CASE("Samurai - Documentation Reference Kernels Compile and Run", "[modules
                 CHECK(ctx.output("output0").at<CF32>(10).imag() == Catch::Approx(std::sin(0.1f)).margin(1e-4f));
             }
 
-            {
+            SECTION("moving_sum") {
                 TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
                 Modules::Samurai config;
                 config.outputTensorSpecs = {{.shape = "[64]", .dtype = "F32"}};
@@ -492,7 +678,7 @@ TEST_CASE("Samurai - Documentation Reference Kernels Compile and Run", "[modules
                 CHECK(ctx.output("output0").at<F32>(0) == Catch::Approx(0.8f));
             }
 
-            {
+            SECTION("block_reverse") {
                 constexpr U64 kInputCount = 300;
                 constexpr U64 kOutputCount = 270;
                 TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
@@ -515,11 +701,11 @@ TEST_CASE("Samurai - Documentation Reference Kernels Compile and Run", "[modules
                 CHECK(ctx.output("output0").at<F32>(269) == Catch::Approx(256.0f));
             }
 
-            if (!SupportsSubgroupArithmetic(impl.device)) {
-                SKIP("The subgroup example requires shaderInt64 and arithmetic on 32-lane compute subgroups.");
-            }
+            SECTION("subgroup_offsets") {
+                if (!SupportsSubgroupArithmetic(impl.device)) {
+                    SKIP("The subgroup example requires shaderInt64 and arithmetic on 32-lane compute subgroups.");
+                }
 
-            {
                 constexpr U64 kCount = kSubgroupSize + kSubgroupSize / 2;
                 TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
                 Modules::Samurai config;
@@ -548,6 +734,60 @@ TEST_CASE("Samurai - Documentation Reference Kernels Compile and Run", "[modules
                     CHECK(offsets.at<U32>(i) == total);
                     total += input.at<U32>(i);
                     CHECK(totals.at<U32>(i) == total);
+                }
+            }
+
+            SECTION("packed_gain") {
+                if (!SupportsHalfArithmetic(impl.device, DataType::U32)) {
+                    SKIP("The packed gain example requires packed half arithmetic and 64-bit indexing.");
+                }
+
+                TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
+                Modules::Samurai config;
+                config.outputTensorSpecs = {{.shape = "[64]", .dtype = "CF32"}};
+                config.code = docKernels[6];
+                ctx.setConfig(config);
+
+                Tensor input = ctx.createTensor<U32>({kElementCount});
+                for (U64 i = 0; i < kElementCount; ++i) {
+                    input.at<U32>(i) = PackHalf(static_cast<F32>(i), static_cast<F32>(i + 1));
+                }
+                ctx.setInput("input0", input);
+
+                REQUIRE(ctx.run() == Result::SUCCESS);
+                const Tensor& output = ctx.output("output0");
+                REQUIRE(output.shape() == Shape{kElementCount});
+                REQUIRE(output.dtype() == DataType::CF32);
+                for (U64 i = 0; i < kElementCount; ++i) {
+                    CHECK(output.at<CF32>(i) == CF32(2.0f * i, -0.5f * (i + 1)));
+                }
+            }
+
+            SECTION("pair_energy") {
+                if (!SupportsHalfArithmetic(impl.device, DataType::F16)) {
+                    SKIP("The pair energy example requires half arithmetic, storage, and 64-bit indexing.");
+                }
+
+                TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
+                Modules::Samurai config;
+                config.outputTensorSpecs = {{.shape = "[64]", .dtype = "F32"}};
+                config.code = docKernels[7];
+                ctx.setConfig(config);
+
+                Tensor input = ctx.createTensor<F16>({2 * kElementCount});
+                for (U64 i = 0; i < input.size(); ++i) {
+                    input.at<F16>(i) = F16(static_cast<F32>(i) / 64.0f);
+                }
+                ctx.setInput("input0", input);
+
+                REQUIRE(ctx.run() == Result::SUCCESS);
+                const Tensor& output = ctx.output("output0");
+                REQUIRE(output.shape() == Shape{kElementCount});
+                REQUIRE(output.dtype() == DataType::F32);
+                for (U64 i = 0; i < kElementCount; ++i) {
+                    const F32 x = static_cast<F32>(input.at<F16>(2 * i));
+                    const F32 y = static_cast<F32>(input.at<F16>(2 * i + 1));
+                    CHECK(output.at<F32>(i) == static_cast<F32>(F16(x * x)) + static_cast<F32>(F16(y * y)));
                 }
             }
         }
