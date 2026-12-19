@@ -54,6 +54,10 @@ This page answers some of the most common questions about CyberEther. If you hav
 
 See: [FAQ](https://cyberether.org/docs/faq)
 
+## Community Guides
+
+- [**Spectrum Analyzer Manual for the USRP B210**](https://github.com/hgi586/b210-tools/blob/main/docs/spectrum-analyzer-manual.pdf): Using the Spectrum Analyzer block with a USRP B210 at up to 61.44 MS/s: screen, keyboard and mouse controls, settings, Max Hold, Spectral Density, and the B210 setup. Community-maintained.
+
 ## Contributing
 
 Contributions are welcome! Pull requests are the best way to propose changes to the codebase. We actively welcome your pull requests and invite you to submit pull requests directly in this repository.
