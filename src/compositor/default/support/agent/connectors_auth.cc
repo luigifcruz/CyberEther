@@ -14,7 +14,6 @@
 #include <chrono>
 #include <iterator>
 #include <sstream>
-#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -106,7 +105,7 @@ Answer Submit(const std::string& url, const AgentOAuth::Fields& fields, const Ag
     return Fetch(url, "application/x-www-form-urlencoded", AgentOAuth::FormBody(present), cancelled);
 }
 
-bool Lists(const Json& metadata, const char* name, std::string_view value) {
+bool Lists(const Json& metadata, const char* name, const Json& value) {
     const auto found = metadata.find(name);
     return found != metadata.end() && found->is_array() &&
            std::find(found->begin(), found->end(), value) != found->end();
