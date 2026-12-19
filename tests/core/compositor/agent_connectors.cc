@@ -5,6 +5,7 @@
 
 #if defined(JETSTREAM_LOADER_CPPHTTPLIB_AVAILABLE)
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -1101,7 +1102,7 @@ TEST_CASE("The assistant offers the tools of a connected MCP server in its next 
     }
     const auto chat = AgentRuntime::Chat(state.agent, {});
     REQUIRE(chat.tools.size() == local.tools.size() + 1);
-    CHECK(chat.tools.back().name == "bench__measure");
+    CHECK(std::ranges::count(chat.tools, "bench__measure", &Agent::Provider::Function::name) == 1);
     CHECK(chat.systemContext.find("server__tool") != std::string::npos);
     CHECK(local.systemContext.find("server__tool") == std::string::npos);
 

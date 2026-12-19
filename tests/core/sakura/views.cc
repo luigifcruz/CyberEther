@@ -4210,13 +4210,14 @@ TEST_CASE("Intelligence settings toggle features and manage providers and models
         .onRemoveProvider = [log](const std::string& name) { log("remove:" + name); },
         .onOpenAddModel = [log] { log("add-model"); },
         .onRemoveModel = [log](const IntelligenceSettingsView::ModelRow& model) { log("remove-model:" + model.id); },
+        .onOpenAddConnector = [log] { log("add-connector"); },
     };
-    rig.show(SettingsSection::Intelligence);
+    rig.show(SettingsSection::Intelligence, {1200.0f, 1180.0f});
 
-    CHECK(Find<Sakura::SettingCard>(rig.view.component()).size() == 5);
+    CHECK(Find<Sakura::SettingCard>(rig.view.component()).size() == 6);
     CHECK(Find<Sakura::Badge>(rig.view.component()).size() == 4);
     auto buttons = Actions(rig.view.component());
-    REQUIRE(buttons.size() == 5);
+    REQUIRE(buttons.size() == 6);
     for (auto* button : buttons) {
         CHECK(Press(rig.host, *button));
     }
@@ -4224,7 +4225,7 @@ TEST_CASE("Intelligence settings toggle features and manage providers and models
     REQUIRE(toggles.size() == 2);
     CHECK(Press(rig.host, *toggles[0]));
     CHECK(rig.calls == std::vector<std::string>{"add-provider", "edit:openai", "remove:openai", "add-model",
-                                                 "remove-model:gpt", "enabled:false"});
+                                                 "remove-model:gpt", "add-connector", "enabled:false"});
 
     rig.config.intelligence.enabled = false;
     rig.config.intelligence.providers.clear();
@@ -4246,14 +4247,9 @@ TEST_CASE("Intelligence model rows keep Remove reachable when their tags overflo
     rig.view.update(rig.config);
     rig.ModalRig::show({.content = &rig.view.component(), .size = Extent2D<F32>{800.0f, 900.0f}});
 
-    std::vector<Sakura::Component*> removes;
-    for (auto* button : Actions(rig.view.component())) {
-        if (Peek::Frame(*button).width > 0.0f) {
-            removes.push_back(button);
-        }
-    }
-    REQUIRE_FALSE(removes.empty());
-    auto* remove = removes.back();
+    auto* remove = Pill(rig.view.component(), "Remove");
+    REQUIRE(remove != nullptr);
+    CHECK(Peek::Frame(*remove).width > 0.0f);
     const auto cards = Find<Sakura::SettingCard>(rig.view.component());
     REQUIRE(cards.size() >= 3);
     CHECK(Peek::Frame(*remove).right() <= Peek::Frame(*cards[2]).right());
