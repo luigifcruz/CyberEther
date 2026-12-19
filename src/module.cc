@@ -10,7 +10,30 @@
 #include <emscripten/threading.h>
 #endif
 
+#include <algorithm>
+
 namespace Jetstream {
+
+namespace {
+
+void AppendNames(std::string& list, const std::string& names) {
+    if (list == names) {
+        return;
+    }
+    auto present = Parser::SplitString(list, ", ");
+    for (const auto& name : Parser::SplitString(names, ", ")) {
+        if (name.empty() || std::ranges::find(present, name) != present.end()) {
+            continue;
+        }
+        if (!list.empty()) {
+            list += ", ";
+        }
+        list += name;
+        present.push_back(name);
+    }
+}
+
+}  // namespace
 
 Module::Module(const DeviceType& device,
                const RuntimeType& runtime,
@@ -361,13 +384,10 @@ void Module::recordCycle(const F32& elapsedMs,
 
     timing.cycles += 1;
     if (fused) {
-        if (!timing.fusedCycles) {
-            timing.fusionPartner = partner;
-        } else if (timing.fusionPartner != partner) {
-            timing.fusionPartner.clear();
-        }
+        AppendNames(included ? timing.fusionLauncher : timing.fusionPartner, partner);
         ++timing.fusedCycles;
         timing.includedCycles += included;
+        timing.partnerCycles += !included && !partner.empty();
     }
     timing.computeTime += elapsedMs;
     timing.lastComputeTime = elapsedMs;

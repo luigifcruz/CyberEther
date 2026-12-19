@@ -369,7 +369,7 @@ void CheckExecution() {
             CHECK(consumer->timing().includedCycles == (enabled ? 2 : 0));
             if (enabled) {
                 CHECK(producer->timing().fusionPartner == "consumer");
-                CHECK(consumer->timing().fusionPartner == "producer");
+                CHECK(consumer->timing().fusionLauncher == "producer");
             }
 
             second->offset = 1;
@@ -668,8 +668,10 @@ void CheckTransform(U64 size, bool mapped) {
         CHECK(modules.at("map")->timing().fusionPartner == "transform");
         CHECK(modules.at("transform")->timing().fusionPartner == "project, shift");
         CHECK(modules.at("transform")->timing().includedCycles == 0);
+        CHECK(modules.at("transform")->timing().partnerCycles == 1);
         CHECK(modules.at("project")->timing().includedCycles == 1);
         CHECK(modules.at("shift")->timing().includedCycles == 1);
+        CHECK(modules.at("shift")->timing().partnerCycles == 0);
     }
 
     const std::array outputs{&input, &transformed, &projected, &shifted};

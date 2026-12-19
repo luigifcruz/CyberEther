@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 using namespace Jetstream;
 
@@ -65,30 +66,107 @@ struct CopyProbe {
 
 }  // namespace
 
-TEST_CASE("Shared GPU timings contribute once to the block total", "[core][compositor][metrics]") {
+TEST_CASE("Block timings say which kernel runs each fused module", "[core][compositor][metrics]") {
     DefaultCompositorState state;
     DefaultCompositorCallbacks callbacks;
     const PresenterContext context{state, callbacks};
     FlowgraphNodePresenter presenter(context);
-    Flowgraph::View::BlockData data;
+    using Notes = std::vector<FlowgraphNode::TimingNote>;
     const Parser::Map format{{"type", "timing"}, {"visibility", "internal"}};
-    Module::Timing timing;
-    timing.cycles = 2;
-    timing.fusedCycles = 2;
-    timing.computeTime = 3.0;
-    timing.fusionPartner = "second";
-    data.metrics.push_back({.name = "first", .format = format, .value = timing});
-    timing.includedCycles = 2;
-    timing.computeTime = 0.0;
-    timing.fusionPartner = "first";
-    data.metrics.push_back({.name = "second", .format = format, .value = timing});
+    const auto metric = [&](const std::string& name, Module::Timing timing) {
+        return Flowgraph::View::MetricEntry{.name = "runtime:" + name, .label = name, .format = format, .value = timing};
+    };
 
-    FlowgraphNode::BlockData block;
-    presenter.buildTiming(block, data);
-    REQUIRE(block.timing.size() == 3);
-    CHECK(block.timing[0].ends_with("1.50 ms (fused with second)"));
-    CHECK(block.timing[1].ends_with("included in first"));
-    CHECK(block.timing[2] == "= 1.50 ms (2)");
+    Flowgraph::View::BlockData spectrum;
+    spectrum.state = Block::State::Created;
+    spectrum.metrics.push_back(metric("window", {.runtime = "T0:0", .device = "CUDA"}));
+    spectrum.metrics.push_back(metric("multiply", {.runtime = "T0:6", .device = "CUDA", .cycles = 100, .fusedCycles = 98,
+                                                   .partnerCycles = 98, .fusionPartner = "spectrum-fft",
+                                                   .computeTime = 4.0}));
+    spectrum.metrics.push_back(metric("fft", {.runtime = "T0:6", .device = "CUDA", .cycles = 100, .skippedCycles = 1500,
+                                              .fusedCycles = 98, .partnerCycles = 98,
+                                              .fusionPartner = "spectrum-amplitude, spectrum-range",
+                                              .computeTime = 2.0}));
+    spectrum.metrics.push_back(metric("amplitude", {.runtime = "T0:6", .device = "CUDA", .cycles = 100,
+                                                    .fusedCycles = 98, .includedCycles = 98,
+                                                    .fusionLauncher = "spectrum-fft", .computeTime = 0.01}));
+    spectrum.metrics.push_back(metric("range", {.runtime = "T0:6", .device = "CUDA", .cycles = 100,
+                                                .fusedCycles = 100, .includedCycles = 90, .partnerCycles = 10,
+                                                .fusionPartner = "receiver-equalizer",
+                                                .fusionLauncher = "spectrum-fft, receiver-estimator"}));
+    spectrum.metrics.push_back(metric("signal_view", {.runtime = "T0:6", .device = "CUDA", .cycles = 100,
+                                                      .fusedCycles = 100, .partnerCycles = 10,
+                                                      .fusionPartner = "receiver-equalizer", .computeTime = 1.81}));
+    Flowgraph::View::BlockData receiver;
+    receiver.state = Block::State::Created;
+    receiver.metrics.push_back(metric("estimator", {.runtime = "T0:6", .device = "CUDA", .cycles = 2, .fusedCycles = 2,
+                                                    .partnerCycles = 2, .fusionPartner = "spectrum-range",
+                                                    .computeTime = 0.01}));
+    receiver.metrics.push_back(metric("equalizer", {.runtime = "T0:6", .device = "CUDA", .cycles = 10, .fusedCycles = 1,
+                                                    .includedCycles = 1, .fusionLauncher = "spectrum-range",
+                                                    .computeTime = 0.18}));
+    receiver.metrics.push_back(metric("reader", {.runtime = "T1:0", .device = "CPU", .cycles = 2, .computeTime = 3.0}));
+
+    FlowgraphTimingSummary summary;
+    FlowgraphNodePresenter::AddTimingSummary(summary, "spectrum", spectrum);
+    FlowgraphNodePresenter::AddTimingSummary(summary, "receiver", receiver);
+
+    Flowgraph::View::BlockData failed;
+    failed.state = Block::State::Errored;
+    failed.metrics.push_back(metric("source", {.runtime = "T0:0", .device = "CPU", .cycles = 1, .computeTime = 99.0}));
+    FlowgraphNodePresenter::AddTimingSummary(summary, "failed", failed);
+    FlowgraphNode::BlockData stopped{.name = "failed"};
+    presenter.buildTiming(stopped, failed, summary);
+    CHECK(stopped.timing.empty());
+
+    FlowgraphNode::BlockData block{.name = "spectrum"};
+    presenter.buildTiming(block, spectrum, summary);
+    REQUIRE(block.timing.size() == 6);
+    CHECK(block.timing[0].module == "window");
+    CHECK(block.timing[0].average == "-");
+    CHECK(block.timing[0].muted);
+    CHECK(block.timing[0].notes.empty());
+
+    const auto& multiply = block.timing[1];
+    CHECK(multiply.module == "multiply");
+    CHECK(multiply.average == "40 us");
+    CHECK(multiply.share == "50%");
+    CHECK_FALSE(multiply.muted);
+    CHECK(multiply.device == "CUDA T0");
+    CHECK(multiply.skips == "0");
+    CHECK(multiply.notes == Notes{{"+ also runs part of", "fft", true}});
+
+    const auto& fft = block.timing[2];
+    CHECK(fft.skips == "1.5k");
+    CHECK_FALSE(fft.muted);
+    CHECK(fft.notes == Notes{{"+ also runs", "amplitude", true}, {"+ also runs", "range", true}});
+
+    const auto& amplitude = block.timing[3];
+    CHECK(amplitude.average == "-");
+    CHECK(amplitude.share.empty());
+    CHECK(amplitude.muted);
+    CHECK(amplitude.notes == Notes{{"-> runs inside", "fft"}});
+
+    CHECK(block.timing[4].average == "-");
+    CHECK(block.timing[4].notes == Notes{{"+ sometimes runs", "receiver/equalizer", true},
+                                         {"-> runs inside", "fft"},
+                                         {"-> runs inside", "receiver/estimator"}});
+    CHECK(block.timing[5].average == "18 us");
+    CHECK(block.timing[5].notes == Notes{{"+ sometimes runs part of", "receiver/equalizer", true}});
+
+    FlowgraphNode::BlockData other{.name = "receiver"};
+    presenter.buildTiming(other, receiver, summary);
+    REQUIRE(other.timing.size() == 3);
+    CHECK(other.timing[0].notes == Notes{{"+ also runs", "spectrum/range", true}});
+    CHECK(other.timing[0].average == "5 us");
+    CHECK(other.timing[0].share == "<1%");
+    CHECK(other.timing[0].muted);
+    CHECK(other.timing[1].average == "20 us");
+    CHECK(other.timing[1].share == "2%");
+    CHECK_FALSE(other.timing[1].muted);
+    CHECK(other.timing[1].notes == Notes{{"-> sometimes runs inside", "spectrum/range"}});
+    CHECK(other.timing[2].share == "100%");
+    CHECK(other.timing[2].device == "CPU T1");
 }
 
 TEST_CASE("Block metrics use a sixty-hertz refresh interval", "[core][compositor][metrics]") {

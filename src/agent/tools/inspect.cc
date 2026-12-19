@@ -236,8 +236,12 @@ Json TimingJson(const Module::Timing& timing) {
     if (timing.fusedCycles > 0) {
         value["fused_cycles"] = timing.fusedCycles;
         value["included_cycles"] = timing.includedCycles;
+        value["partner_cycles"] = timing.partnerCycles;
         if (!timing.fusionPartner.empty()) {
             value["fusion_partner"] = timing.fusionPartner;
+        }
+        if (!timing.fusionLauncher.empty()) {
+            value["fusion_launcher"] = timing.fusionLauncher;
         }
     }
     if (timing.cycles == 0) {

@@ -9,9 +9,11 @@
 #include <jetstream/render/sakura/components/node/editor.hh>
 #include <jetstream/render/sakura/components/node/field.hh>
 #include <jetstream/render/sakura/components/node/text_input.hh>
+#include <jetstream/render/sakura/components/tree.hh>
 #include <jetstream/render/sakura/typography.hh>
 
 #include "harness.hh"
+#include "fonts.hh"
 #include "component_harness.hh"
 #include "scene.hh"
 
@@ -47,6 +49,8 @@ struct Block {
     Content content{{0.0f, 80.0f}};
     Sakura::Component* field = nullptr;
     Sakura::NodeContentStack stack;
+    Sakura::Component* appendix = nullptr;
+    Sakura::NodeContentStack appendixStack;
     NodeEditor::Node spec;
     bool present = true;
     bool withContent = true;
@@ -132,6 +136,10 @@ struct Graph {
             block.stack.update({.id = block.id + ":content", .items = std::move(items)});
             NodeEditor::Node node = block.spec;
             node.content = block.withContent ? &block.stack : nullptr;
+            if (block.appendix) {
+                block.appendixStack.update({.id = block.id + ":appendix", .items = {{.child = block.appendix}}});
+                node.appendix = &block.appendixStack;
+            }
             node.onContextMenu = [&block] {
                 ++block.menus;
             };
@@ -1721,6 +1729,103 @@ TEST_CASE("Pressing or panning the empty canvas clears the node selection", "[co
     CheckPoint(a.last().gridPosition, 40.0f, 40.0f);
 }
 
+TEST_CASE("Node appendices hang below the frame at its width without growing the node",
+          "[core][sakura][node-editor]") {
+    Graph graph;
+    auto& block = graph.add("analyzer", {100.0f, 100.0f});
+    REQUIRE(graph.frames.settle([&] { graph.update(); }));
+    const auto plain = block.last().dimensions;
+    const Rect body = block.content.laidFrame;
+
+    Probe appendix({0.0f, 40.0f});
+    block.appendix = &appendix;
+    REQUIRE(graph.frames.settle([&] { graph.update(); }));
+    CHECK(block.last().dimensions.x == plain.x);
+    CHECK(block.last().dimensions.y == plain.y);
+    CHECK(block.content.laidFrame == body);
+    const Rect hung = appendix.laidFrame;
+    CHECK(hung.height == Catch::Approx(40.0f));
+    CHECK(hung.x == Catch::Approx(body.x));
+    CHECK(hung.width == Catch::Approx(body.width));
+    CHECK(hung.y > body.y + body.height);
+
+    block.appendix = nullptr;
+    REQUIRE(graph.frames.settle([&] { graph.update(); }));
+    CHECK(block.last().dimensions.y == plain.y);
+}
+
+TEST_CASE("Node appendices settle and repaint on content changes", "[core][sakura][node-editor][retention]") {
+    MonoFontWindow window;
+    Graph graph;
+    graph.frames.ctx.render = &window;
+    graph.frames.ctx.palette = DistinctPalette();
+    auto& block = graph.add("analyzer", {100.0f, 100.0f}, {300.0f, 0.0f});
+    Sakura::Tree tree;
+    std::string value = "5 us";
+    block.appendix = &tree;
+    const auto update = [&] {
+        tree.update({.columns = {"Module", "Avg"}, .nodes = {{.label = "fft", .values = {value}}}});
+        graph.update();
+    };
+    REQUIRE(graph.frames.settle(update));
+    CHECK(DirtyFrames(graph.frames, update) == 0);
+    const U64 restructures = graph.frames.restructures;
+    const U64 rebuilds = graph.frames.rebuilds;
+
+    value = "6 us";
+    CHECK(RepaintOnly(graph.frames.run(update)));
+    const auto shown = Texts(graph.editor, value);
+    REQUIRE(shown.size() == 1);
+    CHECK(shown[0].rect.width > 0.0f);
+    CHECK(DirtyFrames(graph.frames, update) == 0);
+    CHECK(graph.frames.restructures == restructures);
+
+    block.appendix = nullptr;
+    REQUIRE(graph.frames.settle(update));
+    CHECK(graph.frames.restructures == restructures + 1);
+    CHECK(DirtyFrames(graph.frames, update) == 0);
+    CHECK(graph.frames.rebuilds == rebuilds);
+}
+
+TEST_CASE("Node appendices cover the nodes and pins below them", "[core][sakura][node-editor]") {
+    Graph graph;
+    U64 clicks = 0;
+    Sakura::Button button;
+    button.update({.str = "Covered", .size = {Sakura::Fill, 40.0f}, .onClick = [&] { ++clicks; }});
+    Block& back = graph.add("back", {20.0f, 20.0f}, {220.0f, 0.0f});
+    back.content.consume = false;
+    back.field = &button;
+    graph.add("src", {400.0f, 100.0f}, {120.0f, 0.0f}, ResizeAxes::X, {Output("out")});
+    graph.add("dst", {700.0f, 100.0f}, {120.0f, 0.0f}, ResizeAxes::X, {Input("in")});
+    Probe cover({0.0f, 40.0f});
+    Probe lid({0.0f, 40.0f});
+    Block& front = graph.add("front", {140.0f, 0.0f});
+    front.appendix = &cover;
+    graph.add("upper", {510.0f, 0.0f}).appendix = &lid;
+    REQUIRE(Settle(graph));
+
+    const Rect frame = Peek::Frame(button);
+    const F32 y = frame.y + frame.height * 0.5f;
+    const F32 covered = cover.laidFrame.x + 10.0f;
+    const F32 exposed = front.last().gridPosition.x - 10.0f;
+    REQUIRE(cover.laidFrame.contains(covered, y));
+    REQUIRE(frame.contains(covered, y));
+    REQUIRE(frame.contains(exposed, y));
+
+    graph.move(covered, y);
+    graph.click(covered, y);
+    CHECK(clicks == 0);
+    CHECK(cover.count(MouseEventType::Click) == 1);
+
+    graph.move(exposed, y);
+    graph.click(exposed, y);
+    CHECK(clicks == 1);
+
+    REQUIRE(lid.laidFrame.contains(536.0f, 115.0f));
+    graph.drag(536.0f, 115.0f, 700.0f, 115.0f);
+    CHECK(graph.created.empty());
+}
+
 TEST_CASE("Node titles and identifiers render in Space Grotesk while pin labels stay monospace",
           "[core][sakura][node-editor]") {
     Graph graph;
@@ -1757,46 +1862,6 @@ TEST_CASE("Node titles and identifiers render in Space Grotesk while pin labels 
     CHECK(header == std::vector<std::string>{"Spectrum", "fft"});
     CHECK(std::find(mono.begin(), mono.end(), "Spectrum") == mono.end());
     CHECK(std::find(mono.begin(), mono.end(), "fft") == mono.end());
-}
-
-TEST_CASE("Node timing lines all fit, including the total after many module lines",
-          "[core][sakura][node-editor]") {
-    Graph graph;
-    auto& block = graph.add("analyzer", {100.0f, 100.0f});
-    for (U64 index = 0; index < 8; ++index) {
-        block.spec.timing.push_back("module " + std::to_string(index) + ": 0.100 ms");
-    }
-    block.spec.timing.push_back("= 0.800 ms (12)");
-    REQUIRE(graph.frames.settle([&] { graph.update(); }));
-
-    const Sakura::Label* timing = nullptr;
-    std::function<void(Sakura::Component&)> visit = [&](Sakura::Component& node) {
-        if (auto* label = dynamic_cast<Sakura::Label*>(&node)) {
-            const auto& instances = label->config().instances;
-            if (!instances.empty() && instances.back().str == "= 0.800 ms (12)") {
-                timing = label;
-            }
-        }
-        for (auto* child : Peek::Children(node)) {
-            if (child) {
-                visit(*child);
-            }
-        }
-    };
-    visit(graph.editor);
-    REQUIRE(timing);
-    CHECK(timing->config().instances.size() == 9);
-    CHECK(timing->config().capacity >= 9);
-
-    const U64 capacity = timing->config().capacity;
-    const U64 rebuilds = graph.frames.rebuilds;
-    const auto lines = block.spec.timing;
-    block.spec.timing.clear();
-    REQUIRE(graph.frames.settle([&] { graph.update(); }));
-    block.spec.timing = lines;
-    REQUIRE(graph.frames.settle([&] { graph.update(); }));
-    CHECK(timing->config().capacity == capacity);
-    CHECK(graph.frames.rebuilds == rebuilds);
 }
 
 TEST_CASE("Covered parts of a node button ignore presses until its node rises above the cover",

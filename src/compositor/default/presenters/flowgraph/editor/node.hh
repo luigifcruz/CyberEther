@@ -22,10 +22,19 @@
 #include <algorithm>
 #include <any>
 #include <memory>
+#include <optional>
 #include <string>
+#include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace Jetstream {
+
+struct FlowgraphTimingSummary {
+    std::unordered_map<std::string, F64> totals;
+    std::unordered_map<std::string, std::string> blocks;
+    std::unordered_map<std::string, std::vector<std::string>> launchers;
+};
 
 struct FlowgraphNodePresenter {
     const PresenterContext& context;
@@ -40,12 +49,17 @@ struct FlowgraphNodePresenter {
                            const std::string& blockName,
                            const std::string& nodeViewId,
                            const Flowgraph::View::BlockData& blockData) const;
+    static void AddTimingSummary(FlowgraphTimingSummary& summary,
+                                 const std::string& blockName,
+                                 const Flowgraph::View::BlockData& blockData);
     void buildTiming(FlowgraphNode::BlockData& block,
-                     const Flowgraph::View::BlockData& blockData) const;
+                     const Flowgraph::View::BlockData& blockData,
+                     const FlowgraphTimingSummary& summary) const;
     FlowgraphNode::BlockData build(const std::string& flowgraphId,
                                    const std::shared_ptr<Flowgraph>& flowgraph,
                                    const std::string& blockName,
-                                   const Flowgraph::View::BlockData& blockData) const;
+                                   const Flowgraph::View::BlockData& blockData,
+                                   const FlowgraphTimingSummary& timing) const;
 };
 
 }  // namespace Jetstream

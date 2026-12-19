@@ -26,6 +26,7 @@ src_lst += files([
     'dropdown.cc',
     'text.cc',
     'table.cc',
+    'tree.cc',
     'terminal.cc',
     'menu.cc',
     'background_layer.cc',

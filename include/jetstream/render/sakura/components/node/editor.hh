@@ -75,11 +75,11 @@ struct NodeEditor : public Component {
         Callback<void()> onDetach;
         std::vector<Pin> pins;
         NodeContentStack* content = nullptr;
+        NodeContentStack* appendix = nullptr;
         ResizeAxes resize = ResizeAxes::X;
         Extent2D<F32> dimensions = {0.0f, 0.0f};
         Extent2D<F32> minimumDimensions = {120.0f, 100.0f};
         std::optional<Extent2D<F32>> gridPosition;
-        std::vector<std::string> timing;
         Callback<void()> onContextMenu;
         Callback<void(const Geometry&)> onGeometryChange;
 

@@ -39,6 +39,7 @@
 #include <jetstream/render/sakura/components/text_markdown.hh>
 #include <jetstream/render/sakura/components/text_view.hh>
 #include <jetstream/render/sakura/components/toggle.hh>
+#include <jetstream/render/sakura/components/tree.hh>
 
 #include "harness.hh"
 #include "fonts.hh"
@@ -1401,6 +1402,45 @@ TEST_CASE("Tree tables repaint once per row hover transition", "[core][sakura][r
     CHECK(Retains(frames, update));
     CheckHoverRepaintsOnce(frames, place, update, {200.0f, 40.0f}, {500.0f, 500.0f});
     CheckLeaveRepaintsOnce(frames, place, update, {200.0f, 40.0f});
+}
+
+TEST_CASE("Trees settle under identical updates and repaint on row changes", "[core][sakura][retention]") {
+    Scene scene;
+    Sakura::Tree tree;
+    Place place(tree, {10.0f, 10.0f, 400.0f, 200.0f});
+    Frames frames(place, kScreen, scene.context());
+    std::string value = "5 us";
+    bool secondary = false;
+    std::vector<Sakura::Tree::Node> notes;
+    const auto update = [&] {
+        tree.update({
+            .columns = {"Module", "Avg"},
+            .nodes = {{.label = "fft", .values = {value}, .secondary = secondary, .children = notes}},
+        });
+    };
+    REQUIRE(frames.settle(update));
+    CHECK(Retains(frames, update));
+    CHECK(QuietMoves(frames, update, {{50.0f, 40.0f}, {60.0f, 60.0f}, {500.0f, 500.0f}}, [&](const MouseEvent& e) {
+        return place.send(e);
+    }));
+    const U64 restructures = frames.restructures;
+
+    value = "6 us";
+    CHECK(RepaintOnly(frames.run(update)));
+    CHECK(Retains(frames, update));
+
+    secondary = true;
+    CHECK(RepaintOnly(frames.run(update)));
+    CHECK(Retains(frames, update));
+
+    notes = {{.tag = "+ also runs", .tagColorKey = "info_blue", .label = "range"}};
+    CHECK(RepaintOnly(frames.run(update)));
+    CHECK(Retains(frames, update));
+
+    notes[0].tagColorKey = "error_red";
+    CHECK(RepaintOnly(frames.run(update)));
+    CHECK(Retains(frames, update));
+    CHECK(frames.restructures == restructures);
 }
 
 TEST_CASE("Buttons settle and repaint once per hover transition", "[core][sakura][retention]") {

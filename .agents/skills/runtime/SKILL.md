@@ -199,7 +199,7 @@ Set `JETSTREAM_SAMURAI_FUSION=0` before creating contexts to run the same plans 
 - **Kernel registries behave the same everywhere.**
   - `createKernel` on an existing name, `scheduleKernel` on an unknown name, and `destroyKernel` on an unknown name all log `"Kernel name '{}' doesn't exist."` (or "already exists") and return `Result::ERROR`.
   - A module guards its own `destroyKernel` with a created flag. It does not rely on a silent no-op.
-- **GPU time is charged once.** Use `Execution::record` for planned and imperative submissions so `fusedCycles`, `includedCycles` and `fusionPartner` follow the actual launches. Measure on the device. Only fall back to averaged wall time when hardware timestamps are unavailable (as Vulkan does).
+- **GPU time is charged once.** Use `Execution::record` for planned and imperative submissions so `fusedCycles`, `includedCycles`, `partnerCycles`, `fusionPartner` and `fusionLauncher` follow the actual launches. Measure on the device. Only fall back to averaged wall time when hardware timestamps are unavailable (as Vulkan does).
 - **Error messages keep their detail.** The incompatibility error names the module and its target: `"Module '{}' is incompatible (DeviceType::{}, RuntimeType::{})."`.
 - **Cleanup on partial create.** On failure in `create()`, deinitialize the modules already initialized, then `destroy()`, as the CUDA runtime does with `cleanupModule` and `cleanupRuntime`.
 - **Backend state through the backend.** Use `Backend::State<D>()->activate()`, the queue helpers and the cached properties. Never lock a queue mutex by hand, and never re-query what the backend caches.

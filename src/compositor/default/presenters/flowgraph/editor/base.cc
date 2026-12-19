@@ -194,9 +194,14 @@ FlowgraphEditor::Config FlowgraphEditorPresenter::build(const std::string& flowg
         return config;
     }
 
+    FlowgraphTimingSummary timing;
+    if (context.state.debug.timingEnabled) {
+        for (const auto& [blockName, blockData] : blocks->second) {
+            FlowgraphNodePresenter::AddTimingSummary(timing, blockName, blockData);
+        }
+    }
     for (const auto& [blockName, blockData] : blocks->second) {
-        config.graph.push_back(node.build(flowgraphId, flowgraph, blockName,
-                                          blockData));
+        config.graph.push_back(node.build(flowgraphId, flowgraph, blockName, blockData, timing));
     }
 
     return config;
