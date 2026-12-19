@@ -119,6 +119,8 @@ std::set<std::string> Vulkan::getRequiredDeviceExtensions() {
 std::set<std::string> Vulkan::getOptionalDeviceExtensions() {
     std::set<std::string> extensions;
 
+    extensions.insert(VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME);
+
     if (!config.headless) {
         extensions.insert(VK_KHR_PRESENT_ID_EXTENSION_NAME);
         extensions.insert(VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
@@ -622,14 +624,21 @@ Vulkan::Vulkan(const Config& _config) : config(_config), cache({}) {
         float16Int8Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES;
         VkPhysicalDeviceShaderSubgroupExtendedTypesFeatures subgroupExtTypesFeatures{};
         subgroupExtTypesFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SUBGROUP_EXTENDED_TYPES_FEATURES;
+        VkPhysicalDeviceShaderIntegerDotProductFeaturesKHR dotProductFeatures{};
+        dotProductFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES_KHR;
 
         storage16Features.pNext = &storage8Features;
         storage8Features.pNext = &float16Int8Features;
         float16Int8Features.pNext = &subgroupExtTypesFeatures;
+        if (supportedDeviceExtensions.contains(VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME)) {
+            subgroupExtTypesFeatures.pNext = &dotProductFeatures;
+        }
         VkPhysicalDeviceFeatures2 queryFeatures{};
         queryFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
         queryFeatures.pNext = &storage16Features;
         vkGetPhysicalDeviceFeatures2(physicalDevice, &queryFeatures);
+        cache.supportsShaderIntegerDotProduct = dotProductFeatures.shaderIntegerDotProduct;
+        cache.supportsIntegerDotProduct4x8BitPackedSignedAccelerated = false;
         cache.supportsShaderFloat16 = float16Int8Features.shaderFloat16;
         cache.supportsStorageBuffer16BitAccess = storage16Features.storageBuffer16BitAccess;
         cache.supportsShaderRoundingModeRTEFloat16 = false;
@@ -637,14 +646,24 @@ Vulkan::Vulkan(const Config& _config) : config(_config), cache({}) {
         if (properties.apiVersion >= VK_API_VERSION_1_2) {
             VkPhysicalDeviceFloatControlsProperties floatControlsProperties{};
             floatControlsProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES;
+            VkPhysicalDeviceShaderIntegerDotProductPropertiesKHR dotProductProperties{};
+            dotProductProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_PROPERTIES_KHR;
+            if (cache.supportsShaderIntegerDotProduct) {
+                floatControlsProperties.pNext = &dotProductProperties;
+            }
             VkPhysicalDeviceProperties2 deviceProperties2{};
             deviceProperties2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
             deviceProperties2.pNext = &floatControlsProperties;
             vkGetPhysicalDeviceProperties2(physicalDevice, &deviceProperties2);
+            cache.supportsIntegerDotProduct4x8BitPackedSignedAccelerated = dotProductProperties.integerDotProduct4x8BitPackedSignedAccelerated;
             cache.supportsShaderRoundingModeRTEFloat16 = floatControlsProperties.shaderRoundingModeRTEFloat16;
             cache.supportsShaderDenormPreserveFloat16 = floatControlsProperties.shaderDenormPreserveFloat16;
         }
 
+        if (cache.supportsShaderIntegerDotProduct) {
+            dotProductFeatures.pNext = devicePNext;
+            devicePNext = &dotProductFeatures;
+        }
         subgroupExtTypesFeatures.pNext = devicePNext;
         float16Int8Features.pNext = &subgroupExtTypesFeatures;
         storage8Features.pNext = &float16Int8Features;
@@ -869,6 +888,14 @@ bool Vulkan::supportsMultiDrawIndirect() const {
 
 bool Vulkan::supportsShaderInt64() const {
     return cache.supportsShaderInt64;
+}
+
+bool Vulkan::supportsShaderIntegerDotProduct() const {
+    return cache.supportsShaderIntegerDotProduct;
+}
+
+bool Vulkan::supportsIntegerDotProduct4x8BitPackedSignedAccelerated() const {
+    return cache.supportsIntegerDotProduct4x8BitPackedSignedAccelerated;
 }
 
 bool Vulkan::supportsShaderFloat16() const {

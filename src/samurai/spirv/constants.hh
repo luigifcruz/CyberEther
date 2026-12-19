@@ -116,6 +116,7 @@ inline constexpr U16 OpGroupNonUniformFMin = 355;
 inline constexpr U16 OpGroupNonUniformSMax = 356;
 inline constexpr U16 OpGroupNonUniformUMax = 357;
 inline constexpr U16 OpGroupNonUniformFMax = 358;
+inline constexpr U16 OpSDot = 4450;
 
 inline constexpr U32 CapShader = 1;
 inline constexpr U32 CapFloat16 = 9;
@@ -134,6 +135,10 @@ inline constexpr U32 CapStoragePushConstant8 = 4450;
 inline constexpr U32 CapDenormPreserve = 4464;
 inline constexpr U32 CapRoundingModeRTE = 4467;
 inline constexpr U32 CapPhysicalStorageBufferAddresses = 5347;
+inline constexpr U32 CapDotProductInput4x8BitPacked = 6018;
+inline constexpr U32 CapDotProduct = 6019;
+
+inline constexpr U32 PackedVectorFormat4x8Bit = 0;
 
 inline constexpr U32 AddrLogical = 0;
 inline constexpr U32 AddrPhysicalStorageBuffer64 = 5348;

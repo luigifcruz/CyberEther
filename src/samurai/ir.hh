@@ -242,7 +242,6 @@ struct KernelIR {
     bool usesInt64 = false;
     bool usesFloat16 = false;
     bool usesFloat64 = false;
-    bool usesDp4a = false;
     bool usesShfl = false;
     bool usesBallot = false;
     bool usesSubgroupArith = false;
@@ -274,7 +273,6 @@ struct KernelIR {
             inst.id = allocValue(inst.type);
         }
         if (inst.op == OpCode::PtrLoad || inst.op == OpCode::PtrStore) usesPtrMemory = true;
-        if (inst.op == OpCode::Dp4a) usesDp4a = true;
         if (inst.op == OpCode::Shfl || inst.op == OpCode::ShflXor) {
             usesShfl = true;
         }

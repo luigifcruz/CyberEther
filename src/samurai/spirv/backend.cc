@@ -47,6 +47,7 @@ class Emitter {
         builtinVars.clear();
         pushConstVar = 0;
         needsFloat16Rounding = false;
+        usesDp4a = false;
 
         pushOp(caps, spv::OpCapability, {spv::CapShader});
         if (ir.usesInt64 || ir.usesPtrMemory) pushOp(caps, spv::OpCapability, {spv::CapInt64});
@@ -206,6 +207,11 @@ class Emitter {
         if (preserveDenorms) {
             pushOp(caps, spv::OpCapability, {spv::CapDenormPreserve});
         }
+        if (usesDp4a) {
+            pushOp(caps, spv::OpCapability, {spv::CapDotProduct});
+            pushOp(caps, spv::OpCapability, {spv::CapDotProductInput4x8BitPacked});
+            pushOpStr(exts, spv::OpExtension, "SPV_KHR_integer_dot_product");
+        }
 
         mod.clear();
         mod.push_back(spv::MagicNumber);
@@ -257,6 +263,7 @@ class Emitter {
     U32 tUvec3 = 0;
     U32 pushConstVar = 0;
     bool needsFloat16Rounding = false;
+    bool usesDp4a = false;
 
     std::vector<U32> caps, exts, decs, types, globals, fnBody;
     std::unordered_map<U8, U32> typeIds;
@@ -1080,9 +1087,16 @@ class Emitter {
             case OpCode::FrexpFrac:
             case OpCode::FrexpExp:
             case OpCode::Prmt:
-            case OpCode::Dp4a:
                 JST_ERROR("[SAMURAI] Unlegalized opcode ({}) reached SPIR-V backend.", static_cast<U32>(in.op));
                 return Result::ERROR;
+            case OpCode::Dp4a: {
+                // OpSDotAccSat saturates on overflow. Samurai accumulates modulo 2^32.
+                usesDp4a = true;
+                const U32 dot = emitOp(spv::OpSDot, getType(in.type),
+                                       {val(in.args[0]), val(in.args[1]), spv::PackedVectorFormat4x8Bit});
+                res = emitOp(spv::OpIAdd, getType(in.type), {dot, val(in.args[2])});
+                break;
+            }
             case OpCode::Shfl:
                 res = emitOp(spv::OpGroupNonUniformShuffle, getType(in.type),
                              {getConstU32(spv::ScopeSubgroup), val(in.args[0]), val(in.args[1])});
@@ -1228,8 +1242,8 @@ class Emitter {
 
 }  // namespace
 
-TargetCaps Backend::caps(const Samurai::Options& /*options*/) const {
-    return {.nativeMulAdd = true};
+TargetCaps Backend::caps(const Samurai::Options& options) const {
+    return {.nativeDp4a = options.shaderIntegerDotProduct, .nativeMulAdd = true};
 }
 
 Result Backend::lower(const KernelIR& ir,

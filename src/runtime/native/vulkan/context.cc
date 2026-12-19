@@ -186,6 +186,7 @@ Result NativeVulkanRuntimeContext::createKernelFromSpirv(const std::string& name
     }
 
     bool needsInt64 = false;
+    bool needsIntegerDotProduct = false;
     bool needsFloat16 = false;
     bool needsRoundingModeRte16 = false;
     bool needsDenormPreserve16 = false;
@@ -219,6 +220,8 @@ Result NativeVulkanRuntimeContext::createKernelFromSpirv(const std::string& name
                     case spv::CapInt64: needsInt64 = true; break;
                     case spv::CapInt16: needsInt16 = true; break;
                     case spv::CapInt8: needsInt8 = true; break;
+                    case spv::CapDotProduct:
+                    case spv::CapDotProductInput4x8BitPacked: needsIntegerDotProduct = true; break;
                     case spv::CapGroupNonUniform: needsSubgroupBasic = true; break;
                     case spv::CapGroupNonUniformArithmetic: needsSubgroupArithmetic = true; break;
                     case spv::CapGroupNonUniformBallot: needsSubgroupBallot = true; break;
@@ -291,6 +294,10 @@ Result NativeVulkanRuntimeContext::createKernelFromSpirv(const std::string& name
     }
     if (needsInt64 && !state->supportsShaderInt64()) {
         JST_ERROR("[RUNTIME_CONTEXT_NATIVE_VULKAN] Device lacks shaderInt64 for '{}'.", name);
+        return Result::ERROR;
+    }
+    if (needsIntegerDotProduct && !state->supportsShaderIntegerDotProduct()) {
+        JST_ERROR("[RUNTIME_CONTEXT_NATIVE_VULKAN] Device lacks shaderIntegerDotProduct for '{}'.", name);
         return Result::ERROR;
     }
     if (needsFloat16 && !state->supportsShaderFloat16()) {
@@ -490,6 +497,7 @@ Result NativeVulkanRuntimeContext::createKernelFromSamurai(const std::string& na
     Samurai::Options options;
     options.target = Samurai::Target::SPIRV;
     options.preserveFloat16Denorms = state->supportsShaderDenormPreserveFloat16();
+    options.shaderIntegerDotProduct = state->supportsIntegerDotProduct4x8BitPackedSignedAccelerated();
 
     JST_CHECK(Samurai::Compile(source, specs, options, artifact, diagnostic));
 

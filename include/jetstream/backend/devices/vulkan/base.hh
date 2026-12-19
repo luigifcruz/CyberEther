@@ -53,6 +53,8 @@ class JETSTREAM_API Vulkan {
     bool hasUnifiedMemory() const;
     bool supportsMultiDrawIndirect() const;
     bool supportsShaderInt64() const;
+    bool supportsShaderIntegerDotProduct() const;
+    bool supportsIntegerDotProduct4x8BitPackedSignedAccelerated() const;
     bool supportsShaderFloat16() const;
     bool supportsStorageBuffer16BitAccess() const;
     bool supportsShaderRoundingModeRTEFloat16() const;
@@ -152,6 +154,8 @@ class JETSTREAM_API Vulkan {
         bool hasUnifiedMemory;
         bool supportsMultiDrawIndirect;
         bool supportsShaderInt64;
+        bool supportsShaderIntegerDotProduct;
+        bool supportsIntegerDotProduct4x8BitPackedSignedAccelerated;
         bool supportsShaderFloat16;
         bool supportsStorageBuffer16BitAccess;
         bool supportsShaderRoundingModeRTEFloat16;

@@ -114,6 +114,12 @@ Keep the bitcasts and lane conversions in the frontend. All three targets share 
 
 The Vulkan runtime selects `preserveFloat16Denorms` from the cached device property. When enabled, the SPIR-V backend requests denormal preservation for both half arithmetic and conversions that narrow to half. Half arithmetic requires `shaderFloat16` and round-to-nearest-even support. It needs no 16-bit buffer access for packed words. Keep denormal handling in the cache key and fusion compatibility check. Drivers without preservation can flush subnormals to zero, and Vulkan multiply-add can round twice. Run the core and module `[f16]` and `[f16x2]` tests, the core `[cf16]` tests, and the Samurai block examples.
 
+### Packed integer dot products
+
+The form `(dp4a a b acc)` treats each word as four signed bytes and adds their dot product to an `I32` accumulator with wrapping arithmetic. The PTX backend emits `dp4a.s32.s32` on SM 61 and newer. The Vulkan runtime sets `shaderIntegerDotProduct` when the device enables the feature and accelerates signed packed 4x8-bit dot products. Other targets use the shared legalizer.
+
+The SPIR-V backend emits packed `OpSDot` followed by `OpIAdd` because `OpSDotAccSat` would saturate on overflow. Packed words need no `Int8` capability. Keep the option in the cache key and fusion compatibility check. Run the core `[dp4a]` and `[legalize]` tests to check both paths.
+
 ### Subgroup arithmetic
 
 The unary forms `subgroup-add`, `subgroup-min`, `subgroup-max`, `subgroup-inclusive-add`, and `subgroup-exclusive-add` preserve the scalar type (I32, U32, I64, U64, F32, or F64). Reductions broadcast to all active lanes. Prefix sums follow subgroup lane order and skip inactive lanes. The exclusive sum starts at zero.

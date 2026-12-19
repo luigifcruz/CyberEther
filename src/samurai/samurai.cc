@@ -37,6 +37,7 @@ U64 ComputeCompileHash(const std::string& source,
     HashString(h, options.arch);
     HashMix(h, options.optimize ? 1ULL : 0ULL);
     HashMix(h, options.preserveFloat16Denorms ? 1ULL : 0ULL);
+    HashMix(h, options.shaderIntegerDotProduct ? 1ULL : 0ULL);
 
     std::vector<std::string> keys;
     keys.reserve(specs.size());
@@ -120,6 +121,7 @@ Result Samurai::compile(const std::string& source,
                entry.options.arch == options.arch &&
                entry.options.optimize == options.optimize &&
                entry.options.preserveFloat16Denorms == options.preserveFloat16Denorms &&
+               entry.options.shaderIntegerDotProduct == options.shaderIntegerDotProduct &&
                entry.source == source && entry.specs == specs;
     };
 

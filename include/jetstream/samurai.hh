@@ -40,6 +40,7 @@ class JETSTREAM_API Samurai {
         bool optimize = true;
         bool useCache = true;
         bool preserveFloat16Denorms = false;
+        bool shaderIntegerDotProduct = false;
     };
 
     struct Diagnostic {

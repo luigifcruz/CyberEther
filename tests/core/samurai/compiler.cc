@@ -5,6 +5,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <locale>
 #include <memory>
@@ -24,7 +25,7 @@
 #include <jetstream/samurai.hh>
 #include <jetstream/scheduler_context.hh>
 
-#include "samurai/spirv/constants.hh"
+#include "fixture.hh"
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
 #include <cuda.h>
@@ -42,6 +43,7 @@
 #endif
 
 using namespace Jetstream;
+using namespace SamuraiTest;
 
 namespace {
 
@@ -132,8 +134,6 @@ constexpr const char* kLog2Exp2Kernel = R"samurai(
         (store logOut idx (log2 x))
         (store expOut idx (exp2 x))))))
 )samurai";
-
-namespace spv = detail::samurai::Spirv::spv;
 
 bool HasGlslExtInst(const std::vector<U32>& spirv, const U32 instruction) {
     constexpr U32 kExtInstWordCount = 6;
@@ -432,7 +432,7 @@ TEST_CASE("Samurai IR legalization lowers unsupported ops once before backend co
         }
     }
 
-    SECTION("Legalized dp4a, prmt, frexp, and hypot match CPU reference on Vulkan") {
+    SECTION("Signed dot products, prmt, frexp, and hypot match CPU reference on Vulkan") {
 #ifndef JETSTREAM_BACKEND_VULKAN_AVAILABLE
         SKIP("Vulkan backend unavailable in this build");
 #else
@@ -1461,21 +1461,6 @@ bool HasSpirvCapability(const std::vector<U32>& words, const U32 capability) {
         i += count;
     }
     return false;
-}
-
-U64 CountSpirvOpcode(const std::vector<U32>& words, const U16 opcode) {
-    U64 total = 0;
-    for (U64 i = spv::HeaderWordCount; i < words.size();) {
-        const U32 count = words[i] >> spv::WordCountShift;
-        if (count == 0 || i + count > words.size()) {
-            return total;
-        }
-        if ((words[i] & spv::OpCodeMask) == opcode) {
-            ++total;
-        }
-        i += count;
-    }
-    return total;
 }
 
 U64 CountSpirvDecoration(const std::vector<U32>& words, const U32 decoration) {
@@ -3588,6 +3573,149 @@ TEST_CASE("Samurai compiles native F16 and CF16 kernels to PTX, SPIR-V, and MSL"
             CHECK(artifact.msl.find("0x3f802000u") != std::string::npos);
         }
     }
+}
+
+TEST_CASE("Samurai selects packed signed dot products only when requested in SPIR-V",
+          "[core][samurai][compiler][dp4a]") {
+    for (const bool optimize : {false, true}) {
+        CAPTURE(optimize);
+        Samurai compiler;
+        Samurai::Options options;
+        options.target = Samurai::Target::SPIRV;
+        options.optimize = optimize;
+        Samurai::Artifact portable;
+        REQUIRE(compiler.compile(kDp4aKernel, {}, options, portable) == Result::SUCCESS);
+        CHECK_FALSE(HasSpirvCapability(portable.spirv, spv::CapDotProduct));
+        CHECK_FALSE(HasSpirvCapability(portable.spirv, spv::CapDotProductInput4x8BitPacked));
+        CHECK(CountSpirvOpcode(portable.spirv, spv::OpSDot) == 0);
+        CHECK(CountSpirvOpcode(portable.spirv, spv::OpIMul) == 4);
+
+        options.shaderIntegerDotProduct = true;
+        Samurai::Artifact native;
+        REQUIRE(compiler.compile(kDp4aKernel, {}, options, native) == Result::SUCCESS);
+        CHECK(HasSpirvCapability(native.spirv, spv::CapDotProduct));
+        CHECK(HasSpirvCapability(native.spirv, spv::CapDotProductInput4x8BitPacked));
+        CHECK_FALSE(HasSpirvCapability(native.spirv, spv::CapInt8));
+        CHECK(CountSpirvOpcode(native.spirv, spv::OpSDot) == 1);
+        CHECK(CountSpirvOpcode(native.spirv, spv::OpIAdd) == 1);
+        CHECK(CountSpirvOpcode(native.spirv, spv::OpIMul) == 0);
+        CHECK(native.hash != portable.hash);
+        CHECK(compiler.cacheStats().entries == 2);
+
+        constexpr const char* kUnusedDotKernel = R"samurai(
+(kernel unused_dot
+  (workgroup 1 1 1)
+  (params (in (Buf U32)) (out (MutBuf U32)))
+  (let ((x (load in gid.x)) (unused (dp4a x x 0i32)))
+    (store out gid.x x)))
+)samurai";
+        REQUIRE(compiler.compile(kUnusedDotKernel, {}, options, native) == Result::SUCCESS);
+        CHECK(HasSpirvCapability(native.spirv, spv::CapDotProduct) == !optimize);
+        CHECK(CountSpirvOpcode(native.spirv, spv::OpSDot) == (optimize ? 0 : 1));
+    }
+}
+
+TEST_CASE("Samurai accumulates signed packed bytes with wrapping addition on Vulkan",
+          "[core][samurai][dp4a][parity]") {
+#ifndef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+    SKIP("Vulkan backend unavailable in this build.");
+#else
+    RequireGpuDevice<DeviceType::Vulkan>();
+    const auto& state = Backend::State<DeviceType::Vulkan>();
+    if (!state->supportsShaderInt64()) {
+        SKIP("The packed dot product test requires 64-bit indexing.");
+    }
+
+    constexpr I32 kMin = std::numeric_limits<I32>::min();
+    constexpr I32 kMax = std::numeric_limits<I32>::max();
+    struct DotCase {
+        U32 a;
+        U32 b;
+        I32 acc;
+        I32 expected;
+    };
+    constexpr DotCase kCases[] = {
+        {0x04030201u, 0x08070605u, -4, 66},
+        {0xFF02FE01u, 0x01FF02FEu, 7, -2},
+        {0x80808080u, 0x80808080u, kMax, kMin + 65535},
+        {0x80808080u, 0x7F7F7F7Fu, kMin, kMax - 65023},
+    };
+    constexpr U64 kCount = std::size(kCases);
+
+    for (const bool native : {false, true}) {
+        DYNAMIC_SECTION("Device: " << DeviceType::Vulkan << " Runtime: " << RuntimeType::NATIVE
+                        << " Provider: samurai" << (native ? " (native dot product)" : " (portable dot product)")) {
+            NativeVulkanRuntimeContext runtime;
+            Samurai::Artifact artifact;
+            if (native == state->supportsIntegerDotProduct4x8BitPackedSignedAccelerated()) {
+                REQUIRE(runtime.createKernelFromSamurai("signed_dot", kDp4aKernel, {}, artifact) == Result::SUCCESS);
+            } else {
+                Samurai::Options options;
+                options.target = Samurai::Target::SPIRV;
+                options.shaderIntegerDotProduct = native;
+                REQUIRE(Samurai::Compile(kDp4aKernel, {}, options, artifact) == Result::SUCCESS);
+                const auto result = runtime.createKernelFromSpirv("signed_dot",
+                                                                  artifact.spirv,
+                                                                  artifact.kernelName,
+                                                                  artifact.params,
+                                                                  artifact.pushConstantBytes);
+                if (native && !state->supportsShaderIntegerDotProduct()) {
+                    REQUIRE(result == Result::ERROR);
+                    continue;
+                }
+                REQUIRE(result == Result::SUCCESS);
+            }
+            CHECK(HasSpirvCapability(artifact.spirv, spv::CapDotProduct) == native);
+
+            const Buffer::Config shared{.residency = Residency::Shared};
+            Tensor a, b, acc, out;
+            REQUIRE(a.create(DeviceType::Vulkan, DataType::U32, {kCount}, shared) == Result::SUCCESS);
+            REQUIRE(b.create(DeviceType::Vulkan, DataType::U32, {kCount}, shared) == Result::SUCCESS);
+            REQUIRE(acc.create(DeviceType::Vulkan, DataType::I32, {kCount}, shared) == Result::SUCCESS);
+            REQUIRE(out.create(DeviceType::Vulkan, DataType::I32, {kCount}, shared) == Result::SUCCESS);
+
+            for (U64 i = 0; i < kCount; ++i) {
+                a.at<U32>(i) = kCases[i].a;
+                b.at<U32>(i) = kCases[i].b;
+                acc.at<I32>(i) = kCases[i].acc;
+            }
+
+            const std::vector<NativeVulkanRuntimeContext::BufferBinding> buffers = {
+                NativeVulkanRuntimeContext::makeBufferBinding(a, true),
+                NativeVulkanRuntimeContext::makeBufferBinding(b, true),
+                NativeVulkanRuntimeContext::makeBufferBinding(acc, true),
+                NativeVulkanRuntimeContext::makeBufferBinding(out, false),
+            };
+
+            REQUIRE(Backend::SubmitOnce(state->getDevice(), state->getPhysicalDevice(), state->getComputeQueue(), [&](VkCommandBuffer& cmd) {
+                JST_CHECK(runtime.scheduleKernel("signed_dot", cmd, {kCount, 1, 1}, buffers));
+
+                VkMemoryBarrier barrier{};
+                barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+                barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+                barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+                vkCmdPipelineBarrier(cmd,
+                                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                     VK_PIPELINE_STAGE_HOST_BIT,
+                                     0,
+                                     1,
+                                     &barrier,
+                                     0,
+                                     nullptr,
+                                     0,
+                                     nullptr);
+
+                return Result::SUCCESS;
+            }) == Result::SUCCESS);
+
+            for (U64 i = 0; i < kCount; ++i) {
+                CHECK(out.at<I32>(i) == kCases[i].expected);
+            }
+
+            REQUIRE(runtime.destroyKernel("signed_dot") == Result::SUCCESS);
+        }
+    }
+#endif
 }
 
 TEST_CASE("Samurai pairs independent half expressions and preserves scalar dependencies",

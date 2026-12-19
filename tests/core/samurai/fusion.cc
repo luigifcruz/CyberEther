@@ -17,9 +17,11 @@
 #include <jetstream/runtime_context_samurai.hh>
 #include <jetstream/scheduler_context.hh>
 
+#include "fixture.hh"
 #include "samurai/fusion.hh"
 
 using namespace Jetstream;
+using namespace SamuraiTest;
 
 namespace {
 
@@ -816,6 +818,31 @@ TEST_CASE("Samurai preserves each output across a two-pass transform", "[core][s
     CheckTransformExecution<DeviceType::CUDA>();
     CheckTransformExecution<DeviceType::Vulkan>();
     CheckTransformExecution<DeviceType::Metal>();
+}
+
+TEST_CASE("Samurai fuses packed dot products with matching device features",
+          "[core][samurai][fusion][dp4a]") {
+    using detail::samurai::CompileFusion;
+    using detail::samurai::Fusion;
+
+    constexpr U32 kOutput = 3;
+    constexpr U32 kAccumulator = 2;
+    Samurai::Options options{.target = Samurai::Target::SPIRV};
+    const auto portable = CompileProgram(options, kDp4aKernel);
+    options.shaderIntegerDotProduct = true;
+    const auto native = CompileProgram(options, kDp4aKernel);
+
+    Fusion pair{{{portable, 1, {}, kOutput}, {portable, 1, kAccumulator, {}}}};
+    Samurai::Artifact combined;
+    REQUIRE(CompileFusion(pair, combined) == Result::SUCCESS);
+    CHECK(CountSpirvOpcode(combined.spirv, spv::OpSDot) == 0);
+
+    pair.dispatches.back().program = native;
+    CHECK(CompileFusion(pair, combined) == Result::SKIP);
+
+    pair.dispatches.front().program = native;
+    REQUIRE(CompileFusion(pair, combined) == Result::SUCCESS);
+    CHECK(CountSpirvOpcode(combined.spirv, spv::OpSDot) == 2);
 }
 
 TEST_CASE("Samurai fuses packed half arithmetic with compatible float controls", "[core][samurai][fusion][f16x2]") {

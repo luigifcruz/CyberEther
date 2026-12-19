@@ -32,9 +32,7 @@ class Legalizer {
 
     bool run() {
         kernelIr.body = legalizeBlock(kernelIr.body);
-        if (!targetCaps.nativeDp4a) {
-            kernelIr.usesDp4a = false;
-        }
+
         return didChange;
     }
 
