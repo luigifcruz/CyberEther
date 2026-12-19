@@ -1472,6 +1472,32 @@ U64 CountSpirvDecoration(const std::vector<U32>& words, const U32 decoration) {
     return total;
 }
 
+bool HasSpirvNonWritableBuffer(const std::vector<U32>& words, const U32 binding) {
+    U32 variable = 0;
+    std::unordered_set<U32> variables, structs, pointers;
+    for (U64 i = spv::HeaderWordCount; i < words.size();) {
+        const U32 count = words[i] >> spv::WordCountShift;
+        if (count == 0 || i + count > words.size()) {
+            return false;
+        }
+        const U16 op = static_cast<U16>(words[i] & spv::OpCodeMask);
+        if (op == spv::OpDecorate && count == 4 && words[i + 2] == spv::DecBinding && words[i + 3] == binding) {
+            variable = words[i + 1];
+        } else if (op == spv::OpDecorate && count == 3 && words[i + 2] == spv::DecNonWritable) {
+            variables.insert(words[i + 1]);
+        } else if (op == spv::OpMemberDecorate && count == 4 && words[i + 2] == 0 && words[i + 3] == spv::DecNonWritable) {
+            structs.insert(words[i + 1]);
+        } else if (op == spv::OpTypePointer && count == 4 && structs.contains(words[i + 3])) {
+            pointers.insert(words[i + 1]);
+        } else if (op == spv::OpVariable && count >= 4 && words[i + 2] == variable) {
+            return variables.contains(variable) && pointers.contains(words[i + 1]);
+        }
+        i += count;
+    }
+
+    return false;
+}
+
 U64 FindSpirvOpcodeOffset(const std::vector<U32>& words, const U16 opcode) {
     for (U64 i = spv::HeaderWordCount; i < words.size();) {
         const U32 count = words[i] >> spv::WordCountShift;
@@ -1952,6 +1978,18 @@ TEST_CASE("Samurai optimizes if-conversion, local promotion, LICM, and index fol
     (store output gid.x acc)))
 )samurai";
 
+    constexpr const char* kNestedStreamingKernel = R"samurai(
+(kernel nested_streaming
+  (workgroup 64 1 1)
+  (params (rows (Buf U32)) (input (Buf F32)) (output (MutBuf F32)) (n U64))
+  (let ((acc (load input gid.x)))
+    (for (y 0u64 n)
+      (when (!= (load rows y) 0u32)
+        (for (x 0u64 n)
+          (+= acc (load-streaming input (+ (* y n) x))))))
+    (store output gid.x acc)))
+)samurai";
+
     constexpr const char* kGuardedLoadKernel = R"samurai(
 (kernel guarded_load
   (workgroup 64 1 1)
@@ -2022,7 +2060,17 @@ TEST_CASE("Samurai optimizes if-conversion, local promotion, LICM, and index fol
                 CHECK(artifact.ptx.find("[%td1+16]") == std::string::npos);
             }
 
+            REQUIRE(Samurai::Compile(kNestedStreamingKernel, {}, options, artifact) == Result::SUCCESS);
+            if (target == Samurai::Target::SPIRV) {
+                constexpr U32 kRowsBinding = 0;
+                CHECK(CountSpirvDecoration(artifact.spirv, spv::DecNonWritable) == 2);
+                CHECK(HasSpirvNonWritableBuffer(artifact.spirv, kRowsBinding));
+            }
+
             REQUIRE(Samurai::Compile(kLicmWithConstKernel, {}, options, artifact) == Result::SUCCESS);
+            if (target == Samurai::Target::SPIRV) {
+                CHECK(CountSpirvDecoration(artifact.spirv, spv::DecNonWritable) == 0);
+            }
             if (optimize) {
                 if (target == Samurai::Target::PTX) {
                     const auto loopPos = artifact.ptx.find("L_loop_0:");
