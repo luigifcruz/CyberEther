@@ -19,8 +19,7 @@ using Json = nlohmann::json;
 constexpr const char* kSchedule = "schedule_prompt";
 constexpr const char* kList = "list_scheduled_prompts";
 constexpr const char* kCancel = "cancel_scheduled_prompt";
-constexpr I64 kMinDelaySeconds = 1;
-constexpr I64 kMinRepeatSeconds = 60;
+constexpr I64 kMinSeconds = 1;
 constexpr I64 kMaxSeconds = 86400;
 constexpr U64 kMaxPromptBytes = 4000;
 
@@ -78,7 +77,7 @@ std::vector<Agent::Tools::Definition> AgentSchedule::Definitions() {
             "messages are paused. Write the prompt so it stands on its own, because it runs after this turn "
             "ends. With repeat_seconds the prompt runs again at that interval until it is cancelled. Clearing "
             "the chat or turning the assistant off cancels every scheduled prompt. Returns the prompt id.",
-            R"({"type":"object","required":["prompt","delay_seconds"],"properties":{"prompt":{"type":"string","description":"Self-contained instruction to run when the prompt is due. At most 4000 bytes."},"delay_seconds":{"type":"integer","minimum":1,"maximum":86400,"description":"Seconds from now until the first run."},"repeat_seconds":{"type":"integer","minimum":60,"maximum":86400,"description":"Seconds between later runs. Omit to run once."}},"additionalProperties":false})",
+            R"({"type":"object","required":["prompt","delay_seconds"],"properties":{"prompt":{"type":"string","description":"Self-contained instruction to run when the prompt is due. At most 4000 bytes."},"delay_seconds":{"type":"integer","minimum":1,"maximum":86400,"description":"Seconds from now until the first run."},"repeat_seconds":{"type":"integer","minimum":1,"maximum":86400,"description":"Seconds between later runs. Omit to run once."}},"additionalProperties":false})",
         },
         {
             kList,
@@ -150,14 +149,14 @@ Agent::Tools::Output AgentSchedule::schedule(const std::string& args, const Cloc
         return Agent::Tools::Error(jst::fmt::format("'prompt' must be at most {} bytes.", kMaxPromptBytes));
     }
 
-    const auto delay = Integer(*request, "delay_seconds", kMinDelaySeconds, kMaxSeconds, error);
+    const auto delay = Integer(*request, "delay_seconds", kMinSeconds, kMaxSeconds, error);
     if (!delay) {
         return Agent::Tools::Error(error);
     }
 
     U64 repeat = 0;
     if (request->contains("repeat_seconds")) {
-        const auto interval = Integer(*request, "repeat_seconds", kMinRepeatSeconds, kMaxSeconds, error);
+        const auto interval = Integer(*request, "repeat_seconds", kMinSeconds, kMaxSeconds, error);
         if (!interval) {
             return Agent::Tools::Error(error);
         }

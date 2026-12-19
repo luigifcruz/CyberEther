@@ -86,7 +86,7 @@ TEST_CASE("Scheduled prompts are listed, cancelled, and validated", "[core][comp
              R"({"prompt":"  ","delay_seconds":5})",
              R"({"prompt":"check","delay_seconds":0})",
              R"({"prompt":"check","delay_seconds":1.5})",
-             R"({"prompt":"check","delay_seconds":5,"repeat_seconds":10})",
+             R"({"prompt":"check","delay_seconds":5,"repeat_seconds":0})",
              R"({"prompt":"check","delay_seconds":5,"when":"later"})",
              R"(["check"])",
          }) {
