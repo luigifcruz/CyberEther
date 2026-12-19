@@ -152,6 +152,13 @@ if not jst_is_windows
     }
 endif
 
+if cfg_lst.get('JETSTREAM_BACKEND_VULKAN_AVAILABLE', false)
+    core_test_domains += {
+        'application': core_test_domains['application'] + ['application/vulkan.cc'],
+        'memory': core_test_domains['memory'] + ['memory/vulkan.cc'],
+    }
+endif
+
 if cfg_lst.get('JETSTREAM_BACKEND_CUDA_AVAILABLE', false) and (not jst_is_windows or jst_is_static)
     core_test_domains += {
         'runtime': core_test_domains['runtime'] + ['runtime/cuda.cc'],

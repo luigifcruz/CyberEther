@@ -1,7 +1,9 @@
 #include <fstream>
+#include <utility>
 
 #include "jetstream/logger.hh"
 
+#include "jetstream/backend/base.hh"
 #include "jetstream/backend/devices/vulkan/base.hh"
 #include "jetstream/backend/devices/vulkan/helpers.hh"
 
@@ -9,36 +11,62 @@
 
 namespace Jetstream::Backend {
 
-namespace {
+std::mutex& Vulkan::getQueueMutex(VkQueue queue) {
+    if (queue == computeQueue && queue != graphicsQueue) {
+        return computeQueueMutex;
+    }
 
-std::mutex& QueueMutexStorage() {
-    static std::mutex mutex;
-    return mutex;
+    return graphicsQueueMutex;
 }
 
-}  // namespace
+std::optional<U32> QueueFamilyForQueue(VkDevice device, VkPhysicalDevice physicalDevice, VkQueue queue) {
+    const auto& state = State<DeviceType::Vulkan>();
+    if (device != state->getDevice() || physicalDevice != state->getPhysicalDevice()) {
+        return std::nullopt;
+    }
 
-std::mutex& Vulkan::getQueueMutex() {
-    return QueueMutexStorage();
+    if (queue == state->getComputeQueue()) {
+        return state->getComputeQueueFamily();
+    }
+    if (queue == state->getGraphicsQueue()) {
+        return state->getGraphicsQueueFamily();
+    }
+    if (queue == state->getPresentQueue()) {
+        return state->getPresentQueueFamily();
+    }
+
+    return std::nullopt;
 }
 
 VkResult QueueSubmit(VkQueue queue, const VkSubmitInfo& submitInfo, VkFence fence) {
-    std::lock_guard<std::mutex> queueLock(QueueMutexStorage());
+    std::lock_guard lock(State<DeviceType::Vulkan>()->getQueueMutex(queue));
+
     return vkQueueSubmit(queue, 1, &submitInfo, fence);
 }
 
 VkResult QueuePresent(VkQueue queue, const VkPresentInfoKHR& presentInfo) {
-    std::lock_guard<std::mutex> queueLock(QueueMutexStorage());
+    std::lock_guard lock(State<DeviceType::Vulkan>()->getQueueMutex(queue));
+
     return vkQueuePresentKHR(queue, &presentInfo);
 }
 
 VkResult QueueWaitIdle(VkQueue queue) {
-    std::lock_guard<std::mutex> queueLock(QueueMutexStorage());
+    std::lock_guard lock(State<DeviceType::Vulkan>()->getQueueMutex(queue));
+
     return vkQueueWaitIdle(queue);
 }
 
 VkResult DeviceWaitIdle(VkDevice device) {
-    std::lock_guard<std::mutex> queueLock(QueueMutexStorage());
+    const auto& state = State<DeviceType::Vulkan>();
+    auto& graphics = state->getQueueMutex(state->getGraphicsQueue());
+    auto& compute = state->getQueueMutex(state->getComputeQueue());
+    if (&graphics == &compute) {
+        std::lock_guard lock(graphics);
+        return vkDeviceWaitIdle(device);
+    }
+
+    std::scoped_lock lock(graphics, compute);
+
     return vkDeviceWaitIdle(device);
 }
 
@@ -404,7 +432,7 @@ Vulkan::Vulkan(const Config& _config) : config(_config), cache({}) {
             JST_FATAL("[VULKAN] Can't enumerate physical devices.");
         });
 
-        std::vector<VkPhysicalDevice> validPhysicalDevices;
+        std::vector<std::pair<VkPhysicalDevice, QueueFamilyIndices>> validPhysicalDevices;
         for (const auto& candidatePhysicalDevice : physicalDevices) {
             VkPhysicalDeviceProperties candidateProperties;
             vkGetPhysicalDeviceProperties(candidatePhysicalDevice, &candidateProperties);
@@ -426,7 +454,7 @@ Vulkan::Vulkan(const Config& _config) : config(_config), cache({}) {
             if (versionCheck && extensionCheck && queueFamilyCheck) {
                 candidate.index = validPhysicalDevices.size();
                 JST_INFO("[VULKAN] Device ID {}: {}", candidate.index, candidate.name);
-                validPhysicalDevices.push_back(candidatePhysicalDevice);
+                validPhysicalDevices.emplace_back(candidatePhysicalDevice, queueFamilyIndices);
                 devices.push_back(std::move(candidate));
             }
         }
@@ -442,7 +470,12 @@ Vulkan::Vulkan(const Config& _config) : config(_config), cache({}) {
         }
         deviceIndex = chosen->index;
         selection = chosen->selection;
-        physicalDevice = validPhysicalDevices[deviceIndex];
+        const auto& [selectedDevice, families] = validPhysicalDevices[deviceIndex];
+        physicalDevice = selectedDevice;
+        graphicsQueueFamily = families.graphicFamily.value();
+        computeQueueFamily = families.computeFamily.value();
+        presentQueueFamily = families.presentFamily.value();
+        computeTimestampValidBits = families.computeTimestampValidBits;
 
         const auto& selected = devices[deviceIndex];
         switch (selection) {
@@ -553,14 +586,8 @@ Vulkan::Vulkan(const Config& _config) : config(_config), cache({}) {
     // Create logical device.
 
     {
-        QueueFamilyIndices indices = FindQueueFamilies(physicalDevice);
-
         std::vector<VkDeviceQueueCreateInfo> queueCreateInfos;
-        std::set<uint32_t> uniqueQueueFamilies = {
-            indices.graphicFamily.value(),
-            indices.computeFamily.value(),
-            indices.presentFamily.value(),
-        };
+        const std::set<U32> uniqueQueueFamilies = {graphicsQueueFamily, computeQueueFamily, presentQueueFamily};
 
         float queuePriority = 0.0f;
         for (uint32_t queueFamily : uniqueQueueFamilies) {
@@ -665,10 +692,9 @@ Vulkan::Vulkan(const Config& _config) : config(_config), cache({}) {
             JST_FATAL("[VULKAN] Can't create logical device.");
         });
 
-        computeQueueFamily = indices.computeFamily.value();
-        vkGetDeviceQueue(device, indices.graphicFamily.value(), 0, &graphicsQueue);
+        vkGetDeviceQueue(device, graphicsQueueFamily, 0, &graphicsQueue);
         vkGetDeviceQueue(device, computeQueueFamily, 0, &computeQueue);
-        vkGetDeviceQueue(device, indices.presentFamily.value(), 0, &presentQueue);
+        vkGetDeviceQueue(device, presentQueueFamily, 0, &presentQueue);
     }
 
     // Validate multisampling level from configuration.
@@ -732,11 +758,9 @@ Vulkan::Vulkan(const Config& _config) : config(_config), cache({}) {
     // Create default command pool.
 
     {
-        Backend::QueueFamilyIndices indices = Backend::FindQueueFamilies(physicalDevice);
-
         VkCommandPoolCreateInfo poolInfo{};
         poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-        poolInfo.queueFamilyIndex = indices.computeFamily.value();
+        poolInfo.queueFamilyIndex = computeQueueFamily;
         poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT |
                          VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
 
@@ -783,6 +807,7 @@ Vulkan::Vulkan(const Config& _config) : config(_config), cache({}) {
     JST_INFO("Device Name:      {}", getDeviceName());
     JST_INFO("Device Type:      {}", getPhysicalDeviceType());
     JST_INFO("API Version:      {}", getApiVersion());
+    JST_INFO("Queue Families:   graphics={}, compute={}", graphicsQueueFamily, computeQueueFamily);
     JST_INFO("Unified Memory:   {}", hasUnifiedMemory() ? "YES" : "NO");
     JST_INFO("Processor Count:  {}", getTotalProcessorCount());
     JST_INFO("Device Memory:    {:.2f} GB", static_cast<F32>(getPhysicalMemory()) / (1024*1024*1024));

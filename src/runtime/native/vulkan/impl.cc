@@ -200,12 +200,7 @@ Result NativeVulkanRuntime::create(const Runtime::Modules& modules) {
     // Create timestamp queries.
 
     const auto& limits = state->getPhysicalDeviceProperties().limits;
-    U32 queueFamilyCount = 0;
-    vkGetPhysicalDeviceQueueFamilyProperties(state->getPhysicalDevice(), &queueFamilyCount, nullptr);
-    std::vector<VkQueueFamilyProperties> queueFamilies(queueFamilyCount);
-    vkGetPhysicalDeviceQueueFamilyProperties(state->getPhysicalDevice(), &queueFamilyCount, queueFamilies.data());
-    const U32 computeFamily = state->getComputeQueueFamily();
-    const U32 timestampBits = computeFamily < queueFamilyCount ? queueFamilies[computeFamily].timestampValidBits : 0;
+    const U32 timestampBits = state->getComputeTimestampValidBits();
     if (limits.timestampComputeAndGraphics && limits.timestampPeriod > 0.0f && timestampBits > 0 &&
         !moduleNames.empty()) {
         VkQueryPoolCreateInfo queryInfo{};

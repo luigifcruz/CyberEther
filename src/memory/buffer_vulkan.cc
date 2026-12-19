@@ -32,6 +32,19 @@ constexpr VkMemoryPropertyFlags kUnsupportedMemory = VK_MEMORY_PROPERTY_PROTECTE
                                                      VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD |
                                                      VK_MEMORY_PROPERTY_DEVICE_UNCACHED_BIT_AMD;
 
+VkResult CreateBuffer(Jetstream::Backend::Vulkan& state, VkBufferCreateInfo info, VkBuffer& buffer) {
+    const U32 families[] = {state.getGraphicsQueueFamily(), state.getComputeQueueFamily()};
+    if (families[0] != families[1]) {
+        info.sharingMode = VK_SHARING_MODE_CONCURRENT;
+        info.queueFamilyIndexCount = 2;
+        info.pQueueFamilyIndices = families;
+    } else {
+        info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    }
+
+    return vkCreateBuffer(state.getDevice(), &info, nullptr, &buffer);
+}
+
 std::vector<U32> MemoryTypeCandidates(const VkPhysicalDeviceMemoryProperties& properties,
                                       const VkMemoryRequirements& requirements,
                                       const VkMemoryPropertyFlags& required,
@@ -137,7 +150,6 @@ class VulkanBackend final : public VulkanBufferBackend, public Backend {
         bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                            VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-        bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         bufferInfo.pNext = nullptr;
 
 #if !defined(JST_OS_WINDOWS)
@@ -149,7 +161,7 @@ class VulkanBackend final : public VulkanBufferBackend, public Backend {
         }
 #endif
 
-        JST_VK_CHECK(vkCreateBuffer(device, &bufferInfo, nullptr, &_buffer), [&]{
+        JST_VK_CHECK(CreateBuffer(*state, bufferInfo, _buffer), [&]{
             JST_ERROR("[MEMORY:BUFFER:VULKAN] Failed to create buffer.");
         });
 
@@ -330,13 +342,12 @@ class VulkanBackend final : public VulkanBufferBackend, public Backend {
                                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
                                VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
                                VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
-            bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
             bufferInfo.pNext = &extBufferCreateInfo;
 
             auto& device = vkState->getDevice();
             auto& physicalDevice = vkState->getPhysicalDevice();
 
-            JST_VK_CHECK(vkCreateBuffer(device, &bufferInfo, nullptr, &_buffer), [&] {
+            JST_VK_CHECK(CreateBuffer(*vkState, bufferInfo, _buffer), [&] {
                 JST_ERROR("[MEMORY:BUFFER:VULKAN] Failed to create Vulkan buffer for CUDA import.");
             });
 
@@ -474,7 +485,7 @@ class VulkanBackend final : public VulkanBufferBackend, public Backend {
 
             auto& device = state->getDevice();
             auto& physicalDevice = state->getPhysicalDevice();
-            auto& queue = state->getGraphicsQueue();
+            auto& queue = state->getComputeQueue();
             return Jetstream::Backend::SubmitOnce(device,
                                                   physicalDevice,
                                                   queue,

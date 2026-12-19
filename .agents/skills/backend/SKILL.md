@@ -104,8 +104,9 @@ JST_CHECK(Backend::ExecuteOnce(vulkan->getDevice(),
   | Wait for the queue to go idle | `QueueWaitIdle` |
   | Wait for the whole device to go idle | `DeviceWaitIdle` |
 
-  Each one takes the lock itself, and keeps the Vulkan result codes and synchronization of the call it wraps. A new kind of queue operation gets a new helper here, named `Queue<Verb>` (or `Device<Verb>` when it waits on the whole device). The helpers are declared in `helpers.hh` and defined in `src/backend/devices/vulkan/base.cc`, where the mutex itself is private storage.
-- **The queue mutex has one accessor,** the member `getQueueMutex()`, and only these helpers call it. The free function `VulkanQueueMutex()` goes away.
+  Each helper takes the lock itself and keeps the Vulkan result codes and synchronization of the call it wraps. A new kind of queue operation gets a new helper here, named `Queue<Verb>` (or `Device<Verb>` when it waits on the whole device). The helpers are declared in `helpers.hh` and defined in `src/backend/devices/vulkan/base.cc`.
+- **Only queue helpers call `getQueueMutex(queue)`.** The device owns the locks. Roles sharing a queue share its lock. A device-wide wait takes each distinct lock once.
+- **Match command pools to their queues.** Use the cached graphics family for rendering and capture, and the compute family for the native runtime. The backend prefers a dedicated compute family with timestamps and falls back to the graphics family when no dedicated family exists. Tensor buffers use concurrent sharing when the two families differ. Swapchain images use only the graphics and presentation families. Sharing across families still requires synchronization between dependent submissions.
 - **Query once, cache in the backend.** Properties, limits and capabilities are read at initialization and stored in the class. Callers use the accessor and never call `vkGetPhysicalDevice*`, `cudaGetDeviceProperties` or the like themselves.
 - **Capabilities are flags, not guesses.** A feature some devices lack gets a `supports*`/`can*`/`has*` query. Callers branch on it and never on a device name.
 - **Errors are `Result`.** Wrap API calls in `JST_VK_CHECK`/`JST_CUDA_CHECK` with a callback that logs with the device tag. The `_THROW` variants are only for constructors.
@@ -115,7 +116,7 @@ JST_CHECK(Backend::ExecuteOnce(vulkan->getDevice(),
 
 | Done | Do instead |
 |---|---|
-| The Vulkan queue mutex got two accessors, `VulkanQueueMutex()` (free) and `getQueueMutex()` (member), used interchangeably | `getQueueMutex()`, called only inside the queue helpers |
+| The Vulkan queue mutex got two accessors, `VulkanQueueMutex()` (free) and `getQueueMutex()` (member), used interchangeably | `getQueueMutex(queue)`, called only inside the queue helpers |
 | Render, viewport and the Vulkan runtime locked the queue mutex by hand at 8 call sites, around `vkQueueSubmit`, `vkQueuePresentKHR` and `vkQueueWaitIdle` | `QueueSubmit`, `QueuePresent`, `QueueWaitIdle` |
 | A Samurai port called `vkGetPhysicalDeviceProperties` itself | A query on `SamuraiRuntimeContext<D>`, which reads `getPhysicalDeviceProperties()` |
 

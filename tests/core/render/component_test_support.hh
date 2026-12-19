@@ -152,8 +152,8 @@ template<> class ComponentDriver<DeviceType::Vulkan> {
         info.commandBufferCount = 1;
         info.pCommandBuffers = &command;
         auto queue = Backend::State<DeviceType::Vulkan>()->getGraphicsQueue();
-        REQUIRE(vkQueueSubmit(queue, 1, &info, VK_NULL_HANDLE) == VK_SUCCESS);
-        REQUIRE(vkQueueWaitIdle(queue) == VK_SUCCESS);
+        REQUIRE(Backend::QueueSubmit(queue, info, VK_NULL_HANDLE) == VK_SUCCESS);
+        REQUIRE(Backend::QueueWaitIdle(queue) == VK_SUCCESS);
     }
 
  public:
@@ -161,7 +161,7 @@ template<> class ComponentDriver<DeviceType::Vulkan> {
         VkCommandPoolCreateInfo info{};
         info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
         info.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-        info.queueFamilyIndex = Backend::FindQueueFamilies(Backend::State<DeviceType::Vulkan>()->getPhysicalDevice()).graphicFamily.value();
+        info.queueFamilyIndex = Backend::State<DeviceType::Vulkan>()->getGraphicsQueueFamily();
         REQUIRE(vkCreateCommandPool(device, &info, nullptr, &pool) == VK_SUCCESS);
         VkCommandBufferAllocateInfo alloc{};
         alloc.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
