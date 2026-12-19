@@ -15,7 +15,6 @@
 #include "pointer.hh"
 
 #include <algorithm>
-#include <bit>
 #include <array>
 #include <cmath>
 #include <limits>
@@ -53,13 +52,13 @@ constexpr F32 kZoomStep = 0.05f;
 constexpr F32 kLinkHoverDistance = 10.0f;
 constexpr F32 kPinHoverRadius = 10.0f;
 constexpr F32 kTitleFont = Typography::FontSize * 1.15f;
-constexpr U64 kTimingCapacity = 8;
 constexpr F32 kSubtitleFont = Typography::FontSize * 0.75f;
 constexpr F32 kSubtitlePull = 14.0f;
 constexpr F32 kTitleGap = 8.0f;
 constexpr F32 kHeaderIconInset = 3.0f;
-constexpr F32 kTimingOffset = 4.0f;
 constexpr F32 kLoadingMinHeight = 96.0f;
+constexpr F32 kAppendixGap = 6.0f;
+constexpr F32 kAppendixBorder = 2.0f;
 constexpr F32 kAutoPanSpeed = 1000.0f;
 constexpr F32 kButtonDragTolerance = 3.0f;
 constexpr F32 Pi = std::numbers::pi_v<F32>;
@@ -243,6 +242,9 @@ struct NodeFrame : public Component {
 
     NodeEditor::Node spec;
     NodeContentStack* content = nullptr;
+    NodeContentStack* appendix = nullptr;
+    F32 appendixHeight = 0.0f;
+    Box appendixCard;
 
     Extent2D<F32> origin = {0.0f, 0.0f};
     Extent2D<F32> contentSize = {0.0f, 0.0f};
@@ -277,7 +279,6 @@ struct NodeFrame : public Component {
     Polyline chase;
     Box badge;
     Label badgeText;
-    Label timing;
     TextMetrics metrics;
     bool loadingShown = false;
     struct Measured {
@@ -306,22 +307,16 @@ struct NodeFrame : public Component {
     }
 
     void rebuildChildren() {
-        clearChildren();
-        addChild(chrome);
-        addChild(shapes);
+        std::vector<Component*> order = {&chrome, &shapes};
         if (content) {
-            addChild(*content);
+            order.push_back(content);
         }
-        addChild(grip);
-        addChild(header);
-        addChild(texts);
-        addChild(icons);
-        addChild(actions);
-        addChild(timing);
-        addChild(loadingBorder);
-        addChild(chase);
-        addChild(badge);
-        addChild(badgeText);
+        order.push_back(&appendixCard);
+        if (appendix) {
+            order.push_back(appendix);
+        }
+        order.insert(order.end(), {&grip, &header, &texts, &icons, &actions, &loadingBorder, &chase, &badge, &badgeText});
+        setChildren(order);
         showLoading(loadingShown);
     }
 
@@ -336,8 +331,10 @@ struct NodeFrame : public Component {
         const Extent2D<F32> previousOrigin = origin;
         const Extent2D<F32> previousSize = contentSize;
         const bool changed = next != spec;
-        if (next.content != content || (content && !hasChild(*content))) {
+        if (next.content != content || (content && !hasChild(*content)) ||
+            next.appendix != appendix || (appendix && !hasChild(*appendix))) {
             content = next.content;
+            appendix = next.appendix;
             rebuildChildren();
         }
         const bool loading = next.state == NodeState::Loading;
@@ -506,6 +503,9 @@ struct NodeFrame : public Component {
         }
 
         rect = {origin.x, origin.y, widest + 2.0f * kPadding, height + 2.0f * kPadding};
+        appendixHeight = appendix && !appendix->empty()
+            ? appendix->metrics(ctx, std::max(0.0f, rect.width - 2.0f * kPadding) * r).natural / r
+            : 0.0f;
 
         for (U64 i = 0; i < pins.size(); ++i) {
             const auto& pin = spec.pins[i];
@@ -567,10 +567,21 @@ struct NodeFrame : public Component {
     }
 
     Rect reach(const Rect& nodePx, F32 r) const {
-        const F32 side = kPinRadius * r + 2.0f;
-        const F32 below = (kTimingOffset + static_cast<F32>(spec.timing.size()) * kNodeFont) * r + 2.0f;
-        const F32 right = spec.timing.empty() ? side : std::max(side, nodePx.width * 3.0f);
-        return {nodePx.x - side, nodePx.y - 2.0f, nodePx.width + side + right, nodePx.height + 2.0f + below};
+        const F32 margin = kBorderThickness * r;
+        const F32 side = kPinRadius * r + margin;
+        const F32 below = appendixHeight > 0.0f ? (kAppendixGap + appendixHeight + 2.0f * kPadding) * r : 0.0f;
+        return {nodePx.x - side, nodePx.y - margin, nodePx.width + 2.0f * side, nodePx.height + 2.0f * margin + below};
+    }
+
+    bool covers(Extent2D<F32> point) const {
+        return rect.contains(point) || appendixRect().contains(point);
+    }
+
+    Rect appendixRect() const {
+        if (appendixHeight <= 0.0f) {
+            return {};
+        }
+        return {rect.x, rect.bottom() + kAppendixGap, rect.width, appendixHeight + 2.0f * kPadding};
     }
 
     Rect gripHandle() const {
@@ -762,29 +773,10 @@ struct NodeFrame : public Component {
 
         drawLoading(ctx, f, nodePx);
 
-        std::vector<Label::Instance> timingInstances;
-        for (U64 i = 0; i < spec.timing.size(); ++i) {
-            const F32 y = nodePx.bottom() + kTimingOffset * r + static_cast<F32>(i) * kNodeFont * r;
-            timingInstances.push_back({
-                .rect = {nodePx.x, y, std::max(1.0f, nodePx.width * 4.0f), kNodeFont * r},
-                .str = spec.timing[i],
-                .color = ctx.color(i + 1 == spec.timing.size() ? "text_primary" : "text_secondary"),
-                .fontSize = kNodeFont * r,
-                .alignment = {0, 1},
-            });
-        }
-        timing.update({
-            .instances = std::move(timingInstances),
-            .clip = clipRect,
-            .fontName = Typography::MonoFont,
-            .maxCharacters = 128,
-            .capacity = std::max(timing.config().capacity, std::bit_ceil(std::max<U64>(kTimingCapacity, spec.timing.size()))),
-        });
-
         for (Component* part : {static_cast<Component*>(&chrome), static_cast<Component*>(&shapes),
                                 static_cast<Component*>(&grip), static_cast<Component*>(&header),
                                 static_cast<Component*>(&texts), static_cast<Component*>(&icons),
-                                static_cast<Component*>(&actions), static_cast<Component*>(&timing)}) {
+                                static_cast<Component*>(&actions)}) {
             layoutChild(ctx, *part, f.viewport);
         }
         if (loadingShown) {
@@ -801,6 +793,28 @@ struct NodeFrame : public Component {
         } else if (content) {
             layoutChild(ctx, *content, Rect{});
         }
+        std::vector<Box::Instance> cardInstances;
+        cardRect = {};
+        const F32 cardHalf = kAppendixBorder * 0.5f * r - 0.5f * r / f.scaling;
+        if (appendixHeight > 0.0f) {
+            const Rect card = toPx(f, appendixRect());
+            cardRect = card;
+            cardInstances.push_back({
+                .rect = Inflate(card, cardHalf),
+                .backgroundColor = ctx.color("node_background"),
+            });
+            layoutChild(ctx, *appendix, toPx(f, Inset(appendixRect(), kPadding)), clipRect);
+        } else if (appendix) {
+            layoutChild(ctx, *appendix, Rect{});
+        }
+        appendixCard.update({
+            .instances = std::move(cardInstances),
+            .clip = clipRect,
+            .cornerRadius = kCornerRounding * r + kAppendixBorder * 0.5f * r,
+            .borderWidth = kAppendixBorder * r,
+            .borderColor = BlendOver(ctx.color("node_background"), ctx.color("table_outline")),
+        });
+        layoutChild(ctx, appendixCard, f.viewport);
 
     }
 
@@ -935,6 +949,7 @@ struct NodeFrame : public Component {
 
     Frame current;
     Rect bodyRect;
+    Rect cardRect;
 
     void place(const Frame& next) {
         if (next != current) {
@@ -948,7 +963,7 @@ struct NodeFrame : public Component {
     }
 
     std::optional<SurfaceCursor> cursorAt(const Extent2D<F32>& point) const override {
-        if (bodyRect.contains(point.x, point.y)) {
+        if (bodyRect.contains(point.x, point.y) || cardRect.contains(point)) {
             return SurfaceCursor::Default;
         }
         return std::nullopt;
@@ -1207,7 +1222,7 @@ struct GraphRoot : public Component {
     std::string topmostNodeAt(Extent2D<F32> gridPoint) const {
         for (auto it = depth.rbegin(); it != depth.rend(); ++it) {
             const auto found = frames.find(*it);
-            if (found != frames.end() && found->second->rect.contains(gridPoint.x, gridPoint.y)) {
+            if (found != frames.end() && found->second->covers(gridPoint)) {
                 return *it;
             }
         }
@@ -1225,7 +1240,7 @@ struct GraphRoot : public Component {
                 continue;
             }
             const auto found = frames.find(id);
-            if (found != frames.end() && found->second->rect.contains(point.x, point.y)) {
+            if (found != frames.end() && found->second->covers(point)) {
                 return true;
             }
         }
@@ -1242,7 +1257,7 @@ struct GraphRoot : public Component {
                 const F32 dx = center.x - mouse.x;
                 const F32 dy = center.y - mouse.y;
                 const F32 distance = dx * dx + dy * dy;
-                if (distance < bestPin && !pinOccluded(id, center)) {
+                if (distance < bestPin && !pinOccluded(id, center) && !pinOccluded(id, mouse)) {
                     bestPin = distance;
                     found = NodeEditor::PinRef{
                         .nodeId = id,

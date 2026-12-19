@@ -112,6 +112,11 @@ TEST_CASE("Components measure to finite sizes within the available space", "[cor
     subjects.push_back(Make<Sakura::QrCode>("qr code", {.data = std::vector<U8>(21 * 21, 1), .width = 21}));
     subjects.push_back(Make<Sakura::TipBanner>("tip banner", {.str = "Drag blocks to move them.", .icon = ICON_LC_LIGHTBULB}));
     subjects.push_back(Make<Sakura::Table>("table", {.columns = {"Key", "Value"}, .rows = {{"Gain", "1.0"}}}));
+    subjects.push_back(Make<Sakura::Tree>("tree", {
+        .columns = {"Module", "Avg"},
+        .nodes = {{.label = "fft", .values = {"5 us"}, .children = {{.tag = "+ also runs", .label = "range"}}}},
+    }));
+    subjects.push_back(Make<Sakura::Tree>("empty tree", {}));
     subjects.push_back(Make<Sakura::ChromeButton>("chrome button", {.label = "File"}));
     subjects.push_back(Make<Sakura::ChromeButton>("glyph chrome button", {.glyph = Sakura::ChromeButton::Glyph::Plus}));
     subjects.push_back(Make<Sakura::SearchCatalog>("search catalog", {

@@ -869,3 +869,23 @@ TEST_CASE("Native runtime treats RELOAD as successful progress",
     REQUIRE(runtime.destroy() == Result::SUCCESS);
     destroyModules(modules);
 }
+
+TEST_CASE("Module timing keeps every fusion partner and launcher it has seen", "[core][runtime][native]") {
+    auto module = createModule("native_context_default", "fusion_names");
+
+    module->recordCycle(1.0f, false, true, "a, b");
+    module->recordCycle(1.0f, false, true, "b, c");
+    module->recordCycle(1.0f, false, true, "");
+    module->recordCycle(0.0f, false, true, "x", true);
+    module->recordCycle(0.0f, false, true, "x", true);
+    module->recordCycle(0.0f, false, true, "y", true);
+
+    const auto timing = module->timing();
+    CHECK(timing.fusedCycles == 6);
+    CHECK(timing.includedCycles == 3);
+    CHECK(timing.partnerCycles == 2);
+    CHECK(timing.fusionPartner == "a, b, c");
+    CHECK(timing.fusionLauncher == "x, y");
+
+    REQUIRE(module->destroy() == Result::SUCCESS);
+}

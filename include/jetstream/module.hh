@@ -35,7 +35,9 @@ class JETSTREAM_API Module {
         U64 skippedCycles = 0;
         U64 fusedCycles = 0;
         U64 includedCycles = 0;
+        U64 partnerCycles = 0;
         std::string fusionPartner;
+        std::string fusionLauncher;
         F64 computeTime = 0.0;
         F32 lastComputeTime = 0.0f;
         F64 cyclesPerSecond = 0.0;
