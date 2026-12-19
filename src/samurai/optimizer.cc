@@ -1,5 +1,6 @@
 #include "samurai/optimizer.hh"
 
+#include <algorithm>
 #include <bit>
 #include <cstring>
 #include <unordered_map>
@@ -895,6 +896,48 @@ class Optimizer {
                     in.immU64 = folded ? 1 : 0;
                     in.args.clear();
                     boolConsts[in.id] = folded;
+                }
+            } else if ((in.op == OpCode::Min || in.op == OpCode::Max) &&
+                       in.args.size() == 2 && IsIRInt(in.type)) {
+                const auto c0 = consts.find(in.args[0]);
+                const auto c1 = consts.find(in.args[1]);
+                if (in.args[0] == in.args[1]) {
+                    remap[in.id] = in.args[0];
+                    continue;
+                }
+                if (c0 != consts.end() && c1 != consts.end()) {
+                    const OpCode op = in.op;
+                    U64 folded = 0;
+                    if (IsIRSigned(in.type)) {
+                        const I64 a = static_cast<I64>(TruncateInt(c0->second.u64, in.type));
+                        const I64 b = static_cast<I64>(TruncateInt(c1->second.u64, in.type));
+                        folded = static_cast<U64>((op == OpCode::Min) ? std::min(a, b) : std::max(a, b));
+                    } else {
+                        const U64 a = TruncateInt(c0->second.u64, in.type);
+                        const U64 b = TruncateInt(c1->second.u64, in.type);
+                        folded = (op == OpCode::Min) ? std::min(a, b) : std::max(a, b);
+                    }
+                    in.op = OpCode::ConstInt;
+                    in.immU64 = TruncateInt(folded, in.type);
+                    in.args.clear();
+                    consts[in.id] = {true, in.immU64, in.type};
+                } else if (IsIRUnsigned(in.type)) {
+                    const bool c0Zero = (c0 != consts.end() && TruncateInt(c0->second.u64, in.type) == 0);
+                    const bool c1Zero = (c1 != consts.end() && TruncateInt(c1->second.u64, in.type) == 0);
+                    if (in.op == OpCode::Max && c1Zero) {
+                        remap[in.id] = in.args[0];
+                        continue;
+                    }
+                    if (in.op == OpCode::Max && c0Zero) {
+                        remap[in.id] = in.args[1];
+                        continue;
+                    }
+                    if (in.op == OpCode::Min && (c0Zero || c1Zero)) {
+                        in.op = OpCode::ConstInt;
+                        in.immU64 = 0;
+                        in.args.clear();
+                        consts[in.id] = {true, 0, in.type};
+                    }
                 }
             } else if (in.op == OpCode::Select) {
                 if (in.args[1] == in.args[2]) {

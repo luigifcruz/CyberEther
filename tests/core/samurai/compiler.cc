@@ -1970,6 +1970,407 @@ void RunSubgroupAndOptimizerParity() {
     }
 }
 
+bool HasOnlySplitLoopHeaders(const std::vector<U32>& words) {
+    U16 previousOp = 0;
+    U64 loopMergeCount = 0;
+    bool expectingBranchAfterLoopMerge = false;
+    for (U64 i = spv::HeaderWordCount; i < words.size();) {
+        const U32 count = words[i] >> spv::WordCountShift;
+        if (count == 0 || i + count > words.size()) {
+            return false;
+        }
+        const U16 op = static_cast<U16>(words[i] & spv::OpCodeMask);
+        if (expectingBranchAfterLoopMerge) {
+            if (op != spv::OpBranch) {
+                return false;
+            }
+            expectingBranchAfterLoopMerge = false;
+        }
+        if (op == spv::OpLoopMerge) {
+            if (previousOp != spv::OpLabel) {
+                return false;
+            }
+            ++loopMergeCount;
+            expectingBranchAfterLoopMerge = true;
+        }
+        previousOp = op;
+        i += count;
+    }
+
+    return loopMergeCount > 0 && !expectingBranchAfterLoopMerge;
+}
+
+bool HasOnlyU32Selects(const std::vector<U32>& words) {
+    constexpr U32 kSpirvU32Width = 32;
+    U32 u32TypeId = 0;
+    bool found = false;
+    for (U64 i = spv::HeaderWordCount; i < words.size();) {
+        const U32 count = words[i] >> spv::WordCountShift;
+        if (count == 0 || i + count > words.size()) {
+            return false;
+        }
+        const U16 op = static_cast<U16>(words[i] & spv::OpCodeMask);
+        if (op == spv::OpTypeInt && count == 4 && words[i + 2] == kSpirvU32Width && words[i + 3] == 0u) {
+            u32TypeId = words[i + 1];
+        } else if (op == spv::OpSelect) {
+            if (count != 6 || u32TypeId == 0 || words[i + 1] != u32TypeId) {
+                return false;
+            }
+            found = true;
+        }
+        i += count;
+    }
+
+    return found;
+}
+
+U64 CountSpirvGlslExtInst(const std::vector<U32>& words, const U32 extOpcode) {
+    U64 total = 0;
+    constexpr U32 kExtInstOpcodeWordOffset = 4;
+    for (U64 i = spv::HeaderWordCount; i < words.size();) {
+        const U32 count = words[i] >> spv::WordCountShift;
+        if (count == 0 || i + count > words.size()) {
+            return total;
+        }
+        const U16 op = static_cast<U16>(words[i] & spv::OpCodeMask);
+        if (op == spv::OpExtInst && count > kExtInstOpcodeWordOffset &&
+            words[i + kExtInstOpcodeWordOffset] == extOpcode) {
+            ++total;
+        }
+        i += count;
+    }
+
+    return total;
+}
+
+constexpr const char* kNestedDataDependentLoopKernel = R"samurai(
+(kernel nested_data_dependent
+  (workgroup 64 1 1)
+  (params
+    (outerStarts (Buf U64))
+    (outerEnds   (Buf U64))
+    (innerStarts (Buf U64))
+    (innerEnds   (Buf U64))
+    (values      (Buf F32))
+    (output      (MutBuf F32))
+    (count       U64))
+  (when (< gid.x count)
+    (let ((acc 0.0f)
+          (outerLo (load outerStarts gid.x))
+          (outerHi (load outerEnds gid.x)))
+      (for (outer outerLo outerHi)
+        (let ((innerLo (load innerStarts outer))
+              (innerHi (load innerEnds outer)))
+          (for (inner innerLo innerHi)
+            (+= acc (load values inner)))))
+      (store output gid.x acc))))
+)samurai";
+
+constexpr const char* kClampedU64SubKernel = R"samurai(
+(kernel clamped_u64_sub
+  (workgroup 64 1 1)
+  (params
+    (lhs      (Buf U64))
+    (rhs      (Buf U64))
+    (outSat   (MutBuf U64))
+    (outWrap  (MutBuf U64))
+    (outWhen  (MutBuf U64))
+    (outIf    (MutBuf U64))
+    (count    U64))
+  (when (< gid.x count)
+    (let ((x (load lhs gid.x))
+          (y (load rhs gid.x))
+          (whenVal 0u64)
+          (ifVal 0u64))
+      (store outSat gid.x (select (> x y) (- x y) 0u64))
+      (store outWrap gid.x (select (< x y) (- x y) 0u64))
+      (when (> x y)
+        (set! whenVal (- x y)))
+      (store outWhen gid.x whenVal)
+      (if (>= x y)
+        (set! ifVal (- x y))
+        (set! ifVal 0u64))
+      (store outIf gid.x ifVal)
+      (let ((i (+ count gid.x)) (limit 4294967303u64))
+        (store outSat i (select (not (>= limit x)) (- x limit) 0u64))
+        (store outWrap i (min x limit))
+        (store outWhen i (select (< x y) limit x))
+        (store outIf i (cast U64 (min (- (cast I64 x)) -4294967303)))
+        (store outIf (+ count i)
+          (cast U64 (min -9223372036854775808 (cast I64 9223372036854775807u64))))))))
+)samurai";
+
+constexpr const char* kFastU64DivModKernel = R"samurai(
+(kernel fast_u64_divmod
+  (workgroup 64 1 1)
+  (params
+    (dividends (Buf U64))
+    (divisors  (Buf U64))
+    (quotients (MutBuf U64))
+    (remainders (MutBuf U64))
+    (constMod  (MutBuf U64))
+    (count     U64))
+  (when (< gid.x count)
+    (let ((a (load dividends gid.x))
+          (b (load divisors gid.x)))
+      (store quotients gid.x (/ a b))
+      (store remainders gid.x (% a b))
+      (store constMod gid.x (% a 6u64)))))
+)samurai";
+
+struct LoopsAndU64Config : public Module::Config {
+    JST_MODULE_TYPE(test_loops_and_u64);
+    JST_MODULE_PARAMS();
+};
+
+template<DeviceType D>
+struct LoopsAndU64Runner : public Module::Impl,
+                           public DynamicConfig<LoopsAndU64Config>,
+                           public SamuraiRuntimeContext<D>,
+                           public Scheduler::Context {
+    static constexpr U64 kLaneCount = 64;
+    static constexpr U64 kTableSize = 32;
+    static constexpr U64 kValueCount = 48;
+
+    Tensor outerStarts;
+    Tensor outerEnds;
+    Tensor innerStarts;
+    Tensor innerEnds;
+    Tensor values;
+    Tensor nestedOutput;
+    Tensor lhs;
+    Tensor rhs;
+    Tensor outSat;
+    Tensor outWrap;
+    Tensor outWhen;
+    Tensor outIf;
+    Tensor dividends;
+    Tensor divisors;
+    Tensor quotients;
+    Tensor remainders;
+    Tensor constMod;
+
+    Result define() override {
+        return this->defineTaint(Module::Taint::STATELESS);
+    }
+
+    Result create() override {
+        const Buffer::Config shared{.residency = Residency::Shared};
+        JST_CHECK(outerStarts.create(D, DataType::U64, {kLaneCount}, shared));
+        JST_CHECK(outerEnds.create(D, DataType::U64, {kLaneCount}, shared));
+        JST_CHECK(innerStarts.create(D, DataType::U64, {kTableSize}, shared));
+        JST_CHECK(innerEnds.create(D, DataType::U64, {kTableSize}, shared));
+        JST_CHECK(values.create(D, DataType::F32, {kValueCount}, shared));
+        JST_CHECK(nestedOutput.create(D, DataType::F32, {kLaneCount}, shared));
+        JST_CHECK(lhs.create(D, DataType::U64, {kLaneCount}, shared));
+        JST_CHECK(rhs.create(D, DataType::U64, {kLaneCount}, shared));
+        // The second batch exercises wide constants. The last checks signed constant folding.
+        constexpr U64 kOutputCount = 2 * kLaneCount;
+        JST_CHECK(outSat.create(D, DataType::U64, {kOutputCount}, shared));
+        JST_CHECK(outWrap.create(D, DataType::U64, {kOutputCount}, shared));
+        JST_CHECK(outWhen.create(D, DataType::U64, {kOutputCount}, shared));
+        JST_CHECK(outIf.create(D, DataType::U64, {kOutputCount + kLaneCount}, shared));
+        JST_CHECK(dividends.create(D, DataType::U64, {kLaneCount}, shared));
+        JST_CHECK(divisors.create(D, DataType::U64, {kLaneCount}, shared));
+        JST_CHECK(quotients.create(D, DataType::U64, {kLaneCount}, shared));
+        JST_CHECK(remainders.create(D, DataType::U64, {kLaneCount}, shared));
+        JST_CHECK(constMod.create(D, DataType::U64, {kLaneCount}, shared));
+
+        return Result::SUCCESS;
+    }
+
+    Result computeInitialize() override {
+        JST_CHECK(this->createKernel("nested_data_dependent", kNestedDataDependentLoopKernel));
+        JST_CHECK(this->createKernel("clamped_u64_sub", kClampedU64SubKernel));
+        JST_CHECK(this->createKernel("fast_u64_divmod", kFastU64DivModKernel));
+
+        return Result::SUCCESS;
+    }
+
+    void computePlan(Samurai::Plan& plan) const override {
+        const U64 count = kLaneCount;
+        plan.dispatch("nested_data_dependent",
+                      {1, 1, 1},
+                      {&outerStarts, &outerEnds, &innerStarts, &innerEnds, &values, &nestedOutput},
+                      count);
+        plan.dispatch("clamped_u64_sub",
+                      {1, 1, 1},
+                      {&lhs, &rhs, &outSat, &outWrap, &outWhen, &outIf},
+                      count);
+        plan.dispatch("fast_u64_divmod",
+                      {1, 1, 1},
+                      {&dividends, &divisors, &quotients, &remainders, &constMod},
+                      count);
+    }
+
+    Result computeDeinitialize() override {
+        JST_CHECK(this->destroyKernel("nested_data_dependent"));
+        JST_CHECK(this->destroyKernel("clamped_u64_sub"));
+        JST_CHECK(this->destroyKernel("fast_u64_divmod"));
+
+        return Result::SUCCESS;
+    }
+};
+
+template<DeviceType D>
+void RunLoopsAndU64Parity() {
+    if constexpr (Backend::GetBackend<D>::enabled) {
+        DYNAMIC_SECTION("Device: " << D << " Runtime: " << RuntimeType::NATIVE << " Provider: samurai") {
+            RequireGpuDevice<D>();
+
+            auto impl = std::make_shared<LoopsAndU64Runner<D>>();
+            if (!impl->supportsInt64()) {
+                SKIP("Device does not support required 64-bit integer shader features.");
+            }
+            if constexpr (D == DeviceType::Vulkan) {
+                constexpr U32 kRequiredBindings = 6;
+                const auto& limits = Backend::State<D>()->getPhysicalDeviceProperties().limits;
+                if (limits.maxPerStageDescriptorStorageBuffers < kRequiredBindings ||
+                    limits.maxDescriptorSetStorageBuffers < kRequiredBindings ||
+                    limits.maxPerStageResources < kRequiredBindings) {
+                    SKIP("Device does not support six storage buffer bindings.");
+                }
+            }
+
+            // Module owns the runner. Its context and staged config must not own it back.
+            const std::shared_ptr<LoopsAndU64Runner<D>> borrowed(std::shared_ptr<void>{}, impl.get());
+            auto context = std::make_shared<Module::Context>(borrowed, borrowed, nullptr, nullptr);
+            auto module = std::make_shared<Module>(D, RuntimeType::NATIVE, "samurai", impl, context,
+                                                   borrowed, impl->candidate());
+            Parser::Map config;
+            REQUIRE(module->create("loops_and_u64_test", config, {}) == Result::SUCCESS);
+
+            constexpr U64 kLaneCount = LoopsAndU64Runner<D>::kLaneCount;
+            constexpr U64 kTableSize = LoopsAndU64Runner<D>::kTableSize;
+            constexpr U64 kValueCount = LoopsAndU64Runner<D>::kValueCount;
+            constexpr U64 kHighBitOffset = 1ULL << 34;
+
+            Tensor hostOuterStarts(DeviceType::CPU, DataType::U64, {kLaneCount});
+            Tensor hostOuterEnds(DeviceType::CPU, DataType::U64, {kLaneCount});
+            Tensor hostInnerStarts(DeviceType::CPU, DataType::U64, {kTableSize});
+            Tensor hostInnerEnds(DeviceType::CPU, DataType::U64, {kTableSize});
+            Tensor hostValues(DeviceType::CPU, DataType::F32, {kValueCount});
+            Tensor hostLhs(DeviceType::CPU, DataType::U64, {kLaneCount});
+            Tensor hostRhs(DeviceType::CPU, DataType::U64, {kLaneCount});
+            Tensor hostDividends(DeviceType::CPU, DataType::U64, {kLaneCount});
+            Tensor hostDivisors(DeviceType::CPU, DataType::U64, {kLaneCount});
+
+            for (U64 i = 0; i < kTableSize; ++i) {
+                const U64 start = (i * 3) % (kValueCount - 12);
+                const U64 span = (i % 5 == 0) ? 0ULL : (1ULL + (i * 5) % 13);
+                hostInnerStarts.at<U64>(i) = (i % 7 == 0) ? (start + 4) : start;
+                hostInnerEnds.at<U64>(i) = (i % 7 == 0) ? start : (start + span);
+            }
+            for (U64 i = 0; i < kValueCount; ++i) {
+                hostValues.at<F32>(i) = static_cast<F32>(i + 1) * 0.25f;
+            }
+            for (U64 i = 0; i < kLaneCount; ++i) {
+                if (i % 8 == 0) {
+                    hostOuterStarts.at<U64>(i) = 10;
+                    hostOuterEnds.at<U64>(i) = 4;
+                } else {
+                    const U64 start = (i * 2) % (kTableSize - 10);
+                    hostOuterStarts.at<U64>(i) = start;
+                    hostOuterEnds.at<U64>(i) = start + (i % 11);
+                }
+
+                if (i % 3 == 0) {
+                    hostLhs.at<U64>(i) = kHighBitOffset + i * 19 + 100;
+                    hostRhs.at<U64>(i) = kHighBitOffset + i * 7 + 5;
+                } else if (i % 3 == 1) {
+                    hostLhs.at<U64>(i) = kHighBitOffset + i * 13;
+                    hostRhs.at<U64>(i) = kHighBitOffset + i * 13;
+                } else {
+                    hostLhs.at<U64>(i) = i * 5 + 3;
+                    hostRhs.at<U64>(i) = kHighBitOffset + i * 11 + 7;
+                }
+
+                if (i % 4 == 0) {
+                    hostDividends.at<U64>(i) = 100000 + i * 997;
+                    hostDivisors.at<U64>(i) = 1 + (i % 17);
+                } else if (i % 4 == 1) {
+                    hostDividends.at<U64>(i) = (kHighBitOffset * 3) + i * 104729;
+                    hostDivisors.at<U64>(i) = 3 + (i % 29);
+                } else if (i % 4 == 2) {
+                    hostDividends.at<U64>(i) = 500 + i * 13;
+                    hostDivisors.at<U64>(i) = (1ULL << 32) + i * 7;
+                } else {
+                    hostDividends.at<U64>(i) = (kHighBitOffset * 5) + i * 1234567;
+                    hostDivisors.at<U64>(i) = kHighBitOffset + i * 31 + 1;
+                }
+            }
+
+            REQUIRE(impl->outerStarts.copyFrom(hostOuterStarts) == Result::SUCCESS);
+            REQUIRE(impl->outerEnds.copyFrom(hostOuterEnds) == Result::SUCCESS);
+            REQUIRE(impl->innerStarts.copyFrom(hostInnerStarts) == Result::SUCCESS);
+            REQUIRE(impl->innerEnds.copyFrom(hostInnerEnds) == Result::SUCCESS);
+            REQUIRE(impl->values.copyFrom(hostValues) == Result::SUCCESS);
+            REQUIRE(impl->lhs.copyFrom(hostLhs) == Result::SUCCESS);
+            REQUIRE(impl->rhs.copyFrom(hostRhs) == Result::SUCCESS);
+            REQUIRE(impl->dividends.copyFrom(hostDividends) == Result::SUCCESS);
+            REQUIRE(impl->divisors.copyFrom(hostDivisors) == Result::SUCCESS);
+
+            Runtime runtime("loops_and_u64_runtime", D, RuntimeType::NATIVE);
+            REQUIRE(runtime.create({{"loops_and_u64_test", module}}) == Result::SUCCESS);
+
+            std::unordered_set<std::string> skipped;
+            std::unordered_set<std::string> stalled;
+            std::unordered_set<std::string> failed;
+            REQUIRE(runtime.compute({"loops_and_u64_test"}, skipped, stalled, failed) == Result::SUCCESS);
+            REQUIRE(failed.empty());
+
+            Tensor nestedHost(DeviceType::CPU, impl->nestedOutput);
+            Tensor outSatHost(DeviceType::CPU, impl->outSat);
+            Tensor outWrapHost(DeviceType::CPU, impl->outWrap);
+            Tensor outWhenHost(DeviceType::CPU, impl->outWhen);
+            Tensor outIfHost(DeviceType::CPU, impl->outIf);
+            Tensor quotientsHost(DeviceType::CPU, impl->quotients);
+            Tensor remaindersHost(DeviceType::CPU, impl->remainders);
+            Tensor constModHost(DeviceType::CPU, impl->constMod);
+
+            for (U64 i = 0; i < kLaneCount; ++i) {
+                F32 expectedNested = 0.0f;
+                const U64 outerLo = hostOuterStarts.at<U64>(i);
+                const U64 outerHi = hostOuterEnds.at<U64>(i);
+                for (U64 outer = outerLo; outer < outerHi; ++outer) {
+                    const U64 innerLo = hostInnerStarts.at<U64>(outer);
+                    const U64 innerHi = hostInnerEnds.at<U64>(outer);
+                    for (U64 inner = innerLo; inner < innerHi; ++inner) {
+                        expectedNested += hostValues.at<F32>(inner);
+                    }
+                }
+                REQUIRE(std::abs(nestedHost.at<F32>(i) - expectedNested) <= 1e-4f);
+
+                const U64 x = hostLhs.at<U64>(i);
+                const U64 y = hostRhs.at<U64>(i);
+                const U64 expectedSat = (x > y) ? (x - y) : 0ULL;
+                const U64 expectedWrap = (x < y) ? (x - y) : 0ULL;
+                REQUIRE(outSatHost.at<U64>(i) == expectedSat);
+                REQUIRE(outWrapHost.at<U64>(i) == expectedWrap);
+                REQUIRE(outWhenHost.at<U64>(i) == expectedSat);
+                REQUIRE(outIfHost.at<U64>(i) == expectedSat);
+
+                constexpr U64 kLimit = (1ULL << 32) + 7;
+                REQUIRE(outSatHost.at<U64>(kLaneCount + i) == (x > kLimit ? x - kLimit : 0ULL));
+                REQUIRE(outWrapHost.at<U64>(kLaneCount + i) == std::min(x, kLimit));
+                REQUIRE(outWhenHost.at<U64>(kLaneCount + i) == (x < y ? kLimit : x));
+                const I64 signedMin = std::min(-static_cast<I64>(x), -static_cast<I64>(kLimit));
+                REQUIRE(outIfHost.at<U64>(kLaneCount + i) == static_cast<U64>(signedMin));
+                REQUIRE(outIfHost.at<U64>(2 * kLaneCount + i) == static_cast<U64>(std::numeric_limits<I64>::min()));
+
+                const U64 dividend = hostDividends.at<U64>(i);
+                const U64 divisor = hostDivisors.at<U64>(i);
+                REQUIRE(quotientsHost.at<U64>(i) == (dividend / divisor));
+                REQUIRE(remaindersHost.at<U64>(i) == (dividend % divisor));
+                REQUIRE(constModHost.at<U64>(i) == (dividend % 6ULL));
+            }
+
+            REQUIRE(runtime.destroy() == Result::SUCCESS);
+            REQUIRE(module->destroy() == Result::SUCCESS);
+        }
+    }
+}
+
 }  // namespace
 
 TEST_CASE("Samurai optimizes if-conversion, local promotion, LICM, and index folding",
@@ -2417,6 +2818,70 @@ TEST_CASE("Samurai executes subgroup intrinsics and optimized loops across GPU b
     RunSubgroupAndOptimizerParity<DeviceType::CUDA>();
     RunSubgroupAndOptimizerParity<DeviceType::Vulkan>();
     RunSubgroupAndOptimizerParity<DeviceType::Metal>();
+}
+
+TEST_CASE("Samurai lowers structured SPIR-V loops, U64 clamped subtracts, and fast U64 division across targets",
+          "[core][samurai][compiler][spirv]") {
+    for (const auto target : {Samurai::Target::PTX, Samurai::Target::SPIRV, Samurai::Target::MSL}) {
+        for (const bool optimize : {false, true}) {
+            CAPTURE(target, optimize);
+            Samurai::Options options;
+            options.target = target;
+            options.optimize = optimize;
+            options.useCache = false;
+            Samurai::Artifact artifact;
+
+            REQUIRE(Samurai::Compile(kNestedDataDependentLoopKernel, {}, options, artifact) == Result::SUCCESS);
+            if (target == Samurai::Target::SPIRV) {
+                CHECK(HasOnlySplitLoopHeaders(artifact.spirv));
+                CHECK(CountSpirvGlslExtInst(artifact.spirv, spv::GLSL_UMax) > 0);
+            }
+
+            REQUIRE(Samurai::Compile(kClampedU64SubKernel, {}, options, artifact) == Result::SUCCESS);
+            if (target == Samurai::Target::SPIRV) {
+                constexpr U64 kExpectedClampedSubRewritesOpt = 3;
+                constexpr U64 kExpectedClampedSubRewritesNoOpt = 4;
+                const U64 expectedRewrites = optimize ? kExpectedClampedSubRewritesOpt : kExpectedClampedSubRewritesNoOpt;
+                CHECK(CountSpirvGlslExtInst(artifact.spirv, spv::GLSL_UMax) == expectedRewrites);
+                CHECK(HasOnlyU32Selects(artifact.spirv));
+            }
+
+            REQUIRE(Samurai::Compile(kFastU64DivModKernel, {}, options, artifact) == Result::SUCCESS);
+            if (target == Samurai::Target::SPIRV) {
+                constexpr U64 kExpectedFastDivModDiamondsOpt = 2;
+                constexpr U64 kExpectedFastDivModDiamondsNoOpt = 3;
+                const U64 expectedDiamonds = optimize ? kExpectedFastDivModDiamondsOpt : kExpectedFastDivModDiamondsNoOpt;
+                CHECK(CountSpirvOpcode(artifact.spirv, spv::OpPhi) >= expectedDiamonds);
+            }
+
+            constexpr const char* kSavedComparisonKernel = R"samurai(
+(kernel saved_comparison
+  (workgroup 1 1 1)
+  (params (out (MutBuf U64)) (a U64) (b U64))
+  (let ((x a) (wasLarger (> x b)))
+    (set! x 1u64)
+    (when wasLarger
+      (store out gid.x (- x b)))))
+)samurai";
+            REQUIRE(Samurai::Compile(kSavedComparisonKernel, {}, options, artifact) == Result::SUCCESS);
+            if (target == Samurai::Target::SPIRV) {
+                CHECK(CountSpirvGlslExtInst(artifact.spirv, spv::GLSL_UMax) == 0);
+                CHECK(CountSpirvOpcode(artifact.spirv, spv::OpSelect) == 0);
+            }
+        }
+    }
+}
+
+TEST_CASE("Samurai executes nested data-dependent loops, U64 clamped subtracts, and U64 division across GPU backends",
+          "[core][samurai][loops][u64][parity]") {
+    if constexpr (!Backend::GetBackend<DeviceType::CUDA>::enabled &&
+                  !Backend::GetBackend<DeviceType::Vulkan>::enabled &&
+                  !Backend::GetBackend<DeviceType::Metal>::enabled) {
+        SKIP("No Samurai GPU backend is enabled in this build.");
+    }
+    RunLoopsAndU64Parity<DeviceType::CUDA>();
+    RunLoopsAndU64Parity<DeviceType::Vulkan>();
+    RunLoopsAndU64Parity<DeviceType::Metal>();
 }
 
 namespace {

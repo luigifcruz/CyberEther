@@ -1743,10 +1743,10 @@ class FrontendCompiler {
         JST_CHECK(storeToLocal(blk, lb, FrontendVal::Scalar(ldt, startVal)));
 
         if (allowUnroll) {
-            const ValueId hasIters = emitBinary(blk, OpCode::Lt, startVal, endVal, IRType::Bool);
-            const ValueId rawDiff = emitBinary(blk, OpCode::Sub, endVal, startVal, lt);
-            const ValueId zero = emitConstInt(blk, lt, 0);
-            const ValueId safeDiff = ir.emit(blk, Inst{kInvalidValue, OpCode::Select, lt, {hasIters, rawDiff, zero}});
+            // Compute max(end, start) - start instead of (start < end) ? (end - start) : 0:
+            // shorter IR and avoids NVIDIA Vulkan 580.95.05 SIGTRAP on U64 clamped subtract.
+            const ValueId clampedEnd = emitBinary(blk, OpCode::Max, endVal, startVal, lt);
+            const ValueId safeDiff = emitBinary(blk, OpCode::Sub, clampedEnd, startVal, lt);
             const U64 maskBits = use32
                 ? (0xFFFFFFFFULL & ~(unrollFactor - 1ULL))
                 : ~(unrollFactor - 1ULL);
