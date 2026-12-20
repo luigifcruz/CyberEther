@@ -2488,6 +2488,142 @@ void RunLoopsAndU64Parity() {
     }
 }
 
+constexpr U64 kSharedPrefixLaneCount = 32;
+constexpr U64 kSharedPrefixUnrollFactor = 16;
+
+struct SharedPrefixCase {
+    U64 count;
+    bool runtimeBound = false;
+};
+
+constexpr SharedPrefixCase kSharedPrefixCases[] = {
+    {kSharedPrefixLaneCount},
+    {kSharedPrefixLaneCount, true},
+    {kSharedPrefixUnrollFactor},
+    {kSharedPrefixUnrollFactor + 1},
+    {kSharedPrefixUnrollFactor + 2},
+};
+
+Samurai::Artifact CompileSharedPrefix(const SharedPrefixCase& test, const bool optimize) {
+    constexpr const char* kSharedPrefixKernel = R"samurai(
+(kernel shared_prefix
+  (workgroup 32 1 1)
+  (params (x (Buf U32)) (out (MutBuf U32)))
+  (shared a (Array U32 32))
+  (set! (at a lid.x) (load x gid.x))
+  (barrier)
+  (when (== lid.x 0u64)
+    (for (j 1u64 {})
+      (set! (at a j) (+ (at a j) (at a (- j 1u64))))))
+  (barrier)
+  (store out gid.x (at a lid.x)))
+)samurai";
+    const auto bound = test.runtimeBound ? "(cast U64 (load x 0u64))" : jst::fmt::format("{}u64", test.count);
+    const auto source = jst::fmt::format(kSharedPrefixKernel, bound);
+    Samurai::Options options;
+    options.target = Samurai::Target::SPIRV;
+    options.optimize = optimize;
+    options.useCache = false;
+    Samurai::Artifact artifact;
+    REQUIRE(Samurai::Compile(source, {}, options, artifact) == Result::SUCCESS);
+    return artifact;
+}
+
+U64 CountSharedPredecessorLoads(const std::vector<U32>& words) {
+    U32 sharedArray = 0;
+    U32 lastStoreIndex = 0;
+    U64 total = 0;
+    std::unordered_map<U32, U32> indices;
+    for (U64 i = spv::HeaderWordCount; i < words.size();) {
+        const U32 count = words[i] >> spv::WordCountShift;
+        if (count == 0 || i + count > words.size()) {
+            return 0;
+        }
+        const U16 op = static_cast<U16>(words[i] & spv::OpCodeMask);
+        if (op == spv::OpVariable && count >= 4 && words[i + 3] == spv::SCWorkgroup) {
+            sharedArray = words[i + 2];
+        } else if (op == spv::OpAccessChain && count == 5 && words[i + 3] == sharedArray) {
+            indices[words[i + 2]] = words[i + 4];
+        } else if (op == spv::OpStore && count >= 3 && indices.contains(words[i + 1])) {
+            lastStoreIndex = indices.at(words[i + 1]);
+        } else if (op == spv::OpLoad && count >= 4 && indices.contains(words[i + 3])) {
+            if (indices.at(words[i + 3]) == lastStoreIndex) {
+                ++total;
+            }
+        } else if (op == spv::OpLabel || op == spv::OpControlBarrier) {
+            lastStoreIndex = 0;
+        }
+        i += count;
+    }
+
+    return total;
+}
+
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+void CheckSharedPrefix(const Samurai::Artifact& artifact, const std::vector<U32>& values, const U64 count) {
+    RequireGpuDevice<DeviceType::Vulkan>();
+    const auto& state = Backend::State<DeviceType::Vulkan>();
+    if (!state->supportsShaderInt64()) {
+        SKIP("Vulkan device lacks shaderInt64.");
+    }
+
+    const Buffer::Config shared{.residency = Residency::Shared};
+    Tensor input, output;
+    REQUIRE(input.create(DeviceType::Vulkan, DataType::U32, {values.size()}, shared) == Result::SUCCESS);
+    REQUIRE(output.create(DeviceType::Vulkan, DataType::U32, {values.size()}, shared) == Result::SUCCESS);
+    for (U64 i = 0; i < values.size(); ++i) {
+        input.at<U32>(i) = values[i];
+        output.at<U32>(i) = 0;
+    }
+
+    NativeVulkanRuntimeContext runtime;
+    const auto& name = artifact.kernelName;
+    REQUIRE(runtime.createKernelFromSpirv(name,
+                                         artifact.spirv,
+                                         name,
+                                         artifact.params,
+                                         artifact.pushConstantBytes) == Result::SUCCESS);
+    const std::vector<NativeVulkanRuntimeContext::BufferBinding> buffers = {
+        NativeVulkanRuntimeContext::makeBufferBinding(input),
+        NativeVulkanRuntimeContext::makeBufferBinding(output),
+    };
+    const auto submit = [&](VkCommandBuffer& cmd) {
+        JST_CHECK(runtime.scheduleKernel(name, cmd, {1, 1, 1}, buffers));
+        VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+        vkCmdPipelineBarrier(cmd,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             VK_PIPELINE_STAGE_HOST_BIT,
+                             0,
+                             1,
+                             &barrier,
+                             0,
+                             nullptr,
+                             0,
+                             nullptr);
+
+        return Result::SUCCESS;
+    };
+    REQUIRE(Backend::SubmitOnce(state->getDevice(),
+                                state->getPhysicalDevice(),
+                                state->getComputeQueue(),
+                                submit) == Result::SUCCESS);
+    REQUIRE(runtime.destroyKernel(name) == Result::SUCCESS);
+
+    U32 sum = 0;
+    for (U64 i = 0; i < values.size(); ++i) {
+        CAPTURE(i);
+        sum += values[i];
+        CHECK(output.at<U32>(i) == (i < count ? sum : values[i]));
+    }
+}
+#else
+void CheckSharedPrefix(const Samurai::Artifact&, const std::vector<U32>&, const U64) {
+    SKIP("Vulkan backend unavailable in this build.");
+}
+#endif
+
 }  // namespace
 
 TEST_CASE("Samurai optimizes if-conversion, local promotion, LICM, and index folding",
@@ -3127,6 +3263,36 @@ TEST_CASE("Samurai executes nested data-dependent loops, U64 clamped subtracts, 
     RunLoopsAndU64Parity<DeviceType::CUDA>();
     RunLoopsAndU64Parity<DeviceType::Vulkan>();
     RunLoopsAndU64Parity<DeviceType::Metal>();
+}
+
+TEST_CASE("Samurai reuses shared store indices for unrolled predecessor loads in SPIR-V",
+          "[core][samurai][compiler][spirv][shared-prefix]") {
+    for (const bool optimize : {false, true}) {
+        for (const auto& test : kSharedPrefixCases) {
+            CAPTURE(optimize, test.count, test.runtimeBound);
+            const auto artifact = CompileSharedPrefix(test, optimize);
+            CHECK(CountSpirvOpcode(artifact.spirv, spv::OpControlBarrier) == 2);
+            if (test.count > kSharedPrefixUnrollFactor) {
+                CHECK(CountSharedPredecessorLoads(artifact.spirv) == kSharedPrefixUnrollFactor - 1);
+            }
+        }
+    }
+}
+
+TEST_CASE("Samurai preserves loop-carried shared memory updates on Vulkan",
+          "[core][samurai][vulkan][shared-prefix]") {
+    for (const bool optimize : {false, true}) {
+        for (const auto& test : kSharedPrefixCases) {
+            CAPTURE(optimize, test.count, test.runtimeBound);
+            std::vector<U32> values(kSharedPrefixLaneCount, 1);
+            if (test.runtimeBound || test.count < kSharedPrefixLaneCount) {
+                for (U64 i = 0; i < kSharedPrefixLaneCount; ++i) {
+                    values[i] = static_cast<U32>(kSharedPrefixLaneCount - i);
+                }
+            }
+            CheckSharedPrefix(CompileSharedPrefix(test, optimize), values, test.count);
+        }
+    }
 }
 
 TEST_CASE("Samurai contracts single-use floating products on either side of an add",
