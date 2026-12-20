@@ -172,6 +172,7 @@ TEST_CASE_METHOD(FlowgraphFixture, "Reshape settles when its input is static",
     config.shape = "[2, 4]";
     config.contiguous = false;
     REQUIRE(flowgraph->blockCreate("reshape_static", config, inputs) == Result::SUCCESS);
+    const auto timing = flowgraph->requestTiming();
 
     for (U64 cycle = 0; cycle < 3; ++cycle) {
         REQUIRE(flowgraph->compute() == Result::SUCCESS);

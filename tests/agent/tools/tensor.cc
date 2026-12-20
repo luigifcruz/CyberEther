@@ -1089,6 +1089,13 @@ TEST_CASE("Block inspection reports real module timing", "[agent][tools][inspect
         return Json{};
     };
 
+    CHECK(timingOf("live").is_null());
+    CHECK_FALSE(Execute(graph, "inspect_block", {{"name", "live"}, {"timing_ms", 0}}).error);
+    CHECK(Execute(graph, "inspect_block", {{"name", "live"}, {"timing_ms", -1}}).error);
+    CHECK(Execute(graph, "inspect_block", {{"name", "live"}, {"timing_ms", 0.5}}).error);
+    CHECK(Execute(graph, "inspect_block", {{"name", "live"}, {"timing_ms", 2001}}).error);
+    CHECK(Execute(graph, "inspect_block", {{"name", "live"}, {"timing_ms", true}}).error);
+    auto request = graph->requestTiming();
     const auto idle = timingOf("live");
     CHECK(idle["cycles"] == 0);
     CHECK_FALSE(idle["runtime"].get<std::string>().empty());
@@ -1115,8 +1122,61 @@ TEST_CASE("Block inspection reports real module timing", "[agent][tools][inspect
     CHECK_FALSE(taps.contains("average_compute_ms"));
     CHECK_FALSE(taps.contains("cycles_per_second"));
 
+    const auto shared = Execute(graph, "inspect_block", {{"name", "live"}, {"timing_ms", 1}});
+    REQUIRE_FALSE(shared.error);
+    CHECK(timingOf("live")["cycles"] == live["cycles"]);
+    request.reset();
+    CHECK(timingOf("live").is_null());
+
+    const auto sample = Execute(graph, "inspect_block", {{"name", "taps"}, {"timing_ms", 1}});
+    REQUIRE_FALSE(sample.error);
+    const auto metrics = Json::parse(sample.content)["metrics"];
+    REQUIRE(metrics.size() == 1);
+    CHECK(metrics.front()["value"]["settled"] == true);
+    CHECK(metrics.front()["value"]["cycles"] == 0);
+    CHECK(timingOf("taps").is_null());
+
     REQUIRE(graph->stop() == Result::SUCCESS);
     REQUIRE(graph->destroy() == Result::SUCCESS);
+}
+
+TEST_CASE("Block inspection samples a running graph and releases timing", "[agent][tools][inspect]") {
+    RunningGraph fixture;
+    REQUIRE(fixture.advances());
+    const auto sample = Execute(fixture.graph, "inspect_block", {{"name", "stall"}, {"timing_ms", 100}});
+    REQUIRE_FALSE(sample.error);
+    const auto metrics = Json::parse(sample.content)["metrics"];
+    REQUIRE(metrics.size() == 1);
+    CHECK(metrics.front()["name"] == "runtime:source");
+    CHECK(metrics.front()["value"]["cycles"].get<U64>() > 0);
+    CHECK(metrics.front()["value"].contains("average_compute_ms"));
+    const auto immediate = Execute(fixture.graph, "inspect_block", {{"name", "stall"}});
+    REQUIRE_FALSE(immediate.error);
+    CHECK(Json::parse(immediate.content)["metrics"].empty());
+    CHECK(fixture.advances());
+}
+
+TEST_CASE("Cancelling a headless block inspection releases the active sample", "[agent][tools][inspect]") {
+    RunningGraph fixture;
+    NullHost host;
+    bool sampling = false;
+    const auto cancelled = [&] {
+        std::vector<Flowgraph::View::MetricEntry> metrics;
+        sampling = fixture.graph->view().metrics("stall", metrics) == Result::SUCCESS && !metrics.empty();
+        return sampling;
+    };
+
+    const auto result = Agent::Tools(host).execute(fixture.graph,
+                                                   "inspect_block",
+                                                   R"({"name":"stall","timing_ms":2000})",
+                                                   cancelled);
+    CHECK(sampling);
+    CHECK(result.error);
+    CHECK(Json::parse(result.content)["error"] == "tool cancelled");
+    std::vector<Flowgraph::View::MetricEntry> metrics;
+    REQUIRE(fixture.graph->view().metrics("stall", metrics) == Result::SUCCESS);
+    CHECK(metrics.empty());
+    CHECK(fixture.advances());
 }
 
 TEST_CASE("Tensor inspection snapshots do not tear against running compute", "[agent][tools][tensor]") {

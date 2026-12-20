@@ -204,6 +204,50 @@ TEST_CASE_METHOD(FlowgraphFixture, "Presentation reads the last coherent block w
     CHECK(std::any_cast<F32>(viewBlock("edit").config.at("threshold")) == 0.25f);
 }
 
+TEST_CASE_METHOD(FlowgraphFixture, "Reconfiguration preserves only the current session's timing rows",
+                 "[core][flowgraph][config-edits][timing]") {
+    REQUIRE(flowgraph->blockCreate("edit", ConfigEditBlockConfig{}, {}) == Result::SUCCESS);
+    auto timing = flowgraph->requestTiming();
+    REQUIRE(flowgraph->compute() == Result::SUCCESS);
+    const auto before = viewBlock("edit").metrics;
+    REQUIRE(before.size() == 2);
+
+    using Metrics = std::vector<Flowgraph::View::MetricEntry>;
+    std::vector<Metrics> snapshots;
+    std::vector<Metrics> metrics;
+    const auto capture = [&] {
+        Flowgraph::View::BlockData block;
+        CHECK(flowgraph->view().block("edit", block) == Result::SUCCESS);
+        snapshots.push_back(std::move(block.metrics));
+        CHECK(flowgraph->view().metrics("edit", metrics.emplace_back()) == Result::SUCCESS);
+    };
+    Control()->onReconfigure = [&] {
+        auto overlapping = flowgraph->requestTiming();
+        timing.reset();
+        capture();
+        overlapping.reset();
+        capture();
+        timing = flowgraph->requestTiming();
+        capture();
+    };
+
+    Parser::Map patch;
+    patch["threshold"] = 0.25f;
+    REQUIRE(flowgraph->blockReconfigure("edit", patch) == Result::SUCCESS);
+    for (const auto& reads : {snapshots, metrics}) {
+        REQUIRE(reads.size() == 3);
+        REQUIRE(reads.front().size() == before.size());
+        for (U64 index = 0; index < before.size(); ++index) {
+            CHECK(reads.front()[index].name == before[index].name);
+            CHECK(std::any_cast<Module::Timing>(reads.front()[index].value).cycles ==
+                  std::any_cast<Module::Timing>(before[index].value).cycles);
+        }
+        CHECK(reads[1].empty());
+        CHECK(reads[2].empty());
+    }
+    CHECK(viewBlock("edit").metrics.size() == before.size());
+}
+
 TEST_CASE_METHOD(FlowgraphFixture, "Module edits are deferred, mapped, coalesced and applied to all children",
                  "[core][flowgraph][config-edits]") {
     REQUIRE(flowgraph->blockCreate("edit", ConfigEditBlockConfig{}, {}) == Result::SUCCESS);

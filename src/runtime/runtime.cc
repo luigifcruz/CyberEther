@@ -4,6 +4,7 @@
 #include "jetstream/module_context.hh"
 #include "jetstream/scheduler_context.hh"
 #include "jetstream/runtime_context.hh"
+#include "timing.hh"
 
 #include <algorithm>
 
@@ -100,9 +101,27 @@ Runtime::Runtime(const std::string& name, const DeviceType& device, const Runtim
     }
 }
 
-Result Runtime::create(const Modules& modules) {
+Result Runtime::create(const Modules& modules, const std::shared_ptr<TimingControl>& timing) {
     JST_DEBUG("[RUNTIME] Creating runtime.");
-    return impl->create(modules);
+    const auto result = impl->create(modules);
+    if (result != Result::SUCCESS && result != Result::RELOAD) {
+        return result;
+    }
+
+    impl->timingControl = timing ? timing : std::make_shared<TimingControl>();
+    Module::Timing initial;
+    initial.runtime = impl->name;
+    initial.device = GetDevicePrettyName(impl->device);
+    initial.backend = GetRuntimePrettyName(impl->backend);
+    for (const auto& [name, module] : modules) {
+        module->timing(initial, impl->timingControl);
+    }
+
+    return result;
+}
+
+std::shared_ptr<Runtime::TimingRequest> Runtime::requestTiming() {
+    return impl->timingControl ? std::make_shared<TimingRequest>(impl->timingControl) : nullptr;
 }
 
 Result Runtime::destroy() {
@@ -132,6 +151,7 @@ Result Runtime::compute(const std::vector<std::string>& modules,
     }
 
     impl->computeRunning.store(true, std::memory_order_release);
+    const U64 timingSession = impl->timingControl ? impl->timingControl->session.load(std::memory_order_acquire) : 0;
 
     // Commit each GPU segment before planning a repeated module.
 
@@ -143,7 +163,7 @@ Result Runtime::compute(const std::vector<std::string>& modules,
                 continue;
             }
 
-            result = impl->compute({first, it}, skippedModules, stalledModules, failedModules);
+            result = impl->compute({first, it}, skippedModules, stalledModules, failedModules, timingSession);
             if (result != Result::SUCCESS) {
                 break;
             }
@@ -153,8 +173,8 @@ Result Runtime::compute(const std::vector<std::string>& modules,
 
     if (result == Result::SUCCESS) {
         result = first == modules.begin()
-                     ? impl->compute(modules, skippedModules, stalledModules, failedModules)
-                     : impl->compute({first, modules.end()}, skippedModules, stalledModules, failedModules);
+                     ? impl->compute(modules, skippedModules, stalledModules, failedModules, timingSession)
+                     : impl->compute({first, modules.end()}, skippedModules, stalledModules, failedModules, timingSession);
     }
 
     impl->computeRunning.store(false, std::memory_order_release);
@@ -237,7 +257,7 @@ void Runtime::Impl::Execution::commit() const {
     }
 }
 
-void Runtime::Impl::Execution::record(F32 elapsedMs, bool skipped) const {
+void Runtime::Impl::Execution::record(U64 session, F32 elapsedMs, bool skipped) const {
     std::string names;
     for (const auto* partner : partners) {
         if (!names.empty()) {
@@ -245,9 +265,9 @@ void Runtime::Impl::Execution::record(F32 elapsedMs, bool skipped) const {
         }
         names += partner->name();
     }
-    module->recordCycle(elapsedMs, skipped, fused, names);
+    module->recordCycle(elapsedMs, skipped, fused, names, false, session);
     for (U64 i = 0; i < included; ++i) {
-        partners[i]->recordCycle(0.0f, false, true, module->name(), true);
+        partners[i]->recordCycle(0.0f, false, true, module->name(), true, session);
     }
 }
 

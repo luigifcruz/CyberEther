@@ -375,6 +375,7 @@ void CheckLongChain() {
 
             Runtime runtime("chain", D, RuntimeType::NATIVE);
             REQUIRE(runtime.create(modules) == Result::SUCCESS);
+            const auto request = runtime.requestTiming();
             const auto run = [&](U64 expected) {
                 std::unordered_set<std::string> skipped, stalled, failed;
                 const auto before = Samurai::GetFusionStats();
@@ -425,6 +426,7 @@ void CheckExecution() {
             REQUIRE(runtime.create({{"producer", producer},
                                     {"consumer", consumer},
                                     {"final", finalStage}}) == Result::SUCCESS);
+            const auto timing = runtime.requestTiming();
             std::unordered_set<std::string> skipped;
             std::unordered_set<std::string> stalled;
             std::unordered_set<std::string> failed;
@@ -736,6 +738,7 @@ void CheckTransform(U64 size, bool mapped) {
 
     Runtime runtime("transform", D, RuntimeType::NATIVE);
     REQUIRE(runtime.create(modules) == Result::SUCCESS);
+    auto timing = runtime.requestTiming();
     std::unordered_set<std::string> skipped, stalled, failed;
     const std::vector<std::string> chain{"map", "transform", "project", "shift"};
     const auto before = Samurai::GetFusionStats();
@@ -782,6 +785,23 @@ void CheckTransform(U64 size, bool mapped) {
     const auto hostSuffix = Snapshot(suffix);
     REQUIRE(hostSuffix.size() == size - 1);
     CHECK(std::memcmp(results.back().data<F32>() + 1, hostSuffix.data(), hostSuffix.sizeBytes()) == 0);
+
+    timing.reset();
+    const auto commits = transform->commits;
+    const auto untimed = Samurai::GetFusionStats();
+    REQUIRE(runtime.compute(chain, skipped, stalled, failed) == Result::SUCCESS);
+    CHECK(Samurai::GetFusionStats().launches - untimed.launches == kTransformLaunches - saved);
+    CHECK(transform->commits == commits + 1);
+    for (const auto& name : chain) {
+        CHECK(modules.at(name)->timing().cycles == 0);
+        CHECK(modules.at(name)->timing().fusionPartner.empty());
+    }
+    timing = runtime.requestTiming();
+    REQUIRE(runtime.compute(chain, skipped, stalled, failed) == Result::SUCCESS);
+    CHECK(transform->commits == commits + 2);
+    for (const auto& name : chain) {
+        CHECK(modules.at(name)->timing().cycles == 1);
+    }
 
     REQUIRE(runtime.destroy() == Result::SUCCESS);
     for (auto& [name, module] : modules) {

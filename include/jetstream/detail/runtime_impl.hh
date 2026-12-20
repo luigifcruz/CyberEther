@@ -18,7 +18,8 @@ struct JETSTREAM_API Runtime::Impl {
     virtual Result compute(const std::vector<std::string>& modules,
                            std::unordered_set<std::string>& skippedModules,
                            std::unordered_set<std::string>& stalledModules,
-                           std::unordered_set<std::string>& failedModules) = 0;
+                           std::unordered_set<std::string>& failedModules,
+                           U64 timingSession) = 0;
 
  protected:
     std::string name;
@@ -26,6 +27,7 @@ struct JETSTREAM_API Runtime::Impl {
     RuntimeType backend;
     std::atomic<bool> computeRunning{false};
     std::atomic<bool> presentRunning{false};
+    std::shared_ptr<TimingControl> timingControl;
 
     static bool hasSkippedInputs(const std::shared_ptr<Module>& module,
                                  const std::unordered_set<std::string>& skippedModules,
@@ -45,7 +47,7 @@ struct JETSTREAM_API Runtime::Impl {
 
         void fail(std::unordered_set<std::string>& failed) const;
         void commit() const;
-        void record(F32 elapsedMs, bool skipped) const;
+        void record(U64 session, F32 elapsedMs, bool skipped) const;
     };
 
     struct Sequence {

@@ -30,6 +30,7 @@ There is one pair per device, and each pair only knows itself. A provider (Samur
 | Device context | `src/runtime/native/<device>/context.cc` |
 | Provider context | `include/jetstream/runtime_context_samurai.hh`, `src/runtime/samurai/context.cc` |
 | Shared loop helpers (`hasSkippedInputs`, `Sequence`, `Execution`) | `include/jetstream/detail/runtime_impl.hh`, `src/runtime/runtime.cc` |
+| Timing requests and sessions | `src/runtime/timing.hh` |
 | Tests | `tests/core/runtime/`, `tests/core/samurai/fusion.cc` |
 
 ## Shape
@@ -49,18 +50,22 @@ struct NativeCudaRuntime : public Runtime::Impl {
     Result compute(const std::vector<std::string>& modules,
                    std::unordered_set<std::string>& skippedModules,
                    std::unordered_set<std::string>& stalledModules,
-                   std::unordered_set<std::string>& failedModules) override;
+                   std::unordered_set<std::string>& failedModules,
+                   U64 timingSession) override;
 
  private:
     static inline std::shared_ptr<NativeCudaRuntimeContext> getRuntimeContext(const std::shared_ptr<Module>& module) {
         return std::dynamic_pointer_cast<NativeCudaRuntimeContext>(module->context()->runtime());
     }
 
+    Result createEvents();
+
     Runtime::Modules modulesMap;
     std::vector<std::string> moduleNames;
 
     cudaStream_t stream = nullptr;
     std::unordered_map<std::string, std::pair<cudaEvent_t, cudaEvent_t>> eventMap;
+    U64 eventSession = 0;
 };
 
 // create(), destroy(), compute() ...
@@ -82,7 +87,9 @@ Every runtime's `compute()` shares the same per-module logic:
    - `SUCCESS`/`RELOAD` count as progress;
    - anything else goes into `failedModules` and is returned. `Runtime::compute()` translates `DEVICE_ERROR` to `ERROR` for the scheduler.
 
-Synchronous runtimes measure wall-clock time around `computeSubmit()` and call `module->recordCycle(...)` right away. There is no device wait.
+Timing is off by default. Hold the result of `requestTiming()` on a flowgraph, scheduler, or standalone runtime to collect statistics. Overlapping requests share a session. Releasing the last request ends it, and the next session starts with empty counters. The runtime reads the session once in `Runtime::compute()` and passes it to every segment. Use that value throughout the call so work in flight cannot enter a new session. A zero `timingSession` skips timing alone. Scheduling, static output settlement, GPU waits, and commits are independent of timing.
+
+Synchronous runtimes (CPU, Python) measure wall-clock time around `computeSubmit()` only when `timingSession` is nonzero. They call `module->recordCycle(elapsedMs, result == Result::SKIP, false, {}, false, timingSession)` immediately for executed modules. There is no device wait.
 
 The runtime uses short section comments (`// Create stream.`, `// Register timings.`), like its siblings.
 
@@ -92,11 +99,11 @@ Use the provider-neutral helpers in `Runtime::Impl`. A GPU segment is one call t
 
 1. **Collect in order.** Construct `Sequence sequence{modulesMap, targetNames, skippedModules, stalledModules}` once per segment. After the eligibility checks, `auto execution = sequence.next(index)` asks consecutive eligible contexts for `preparePlan()`. A missing, skipped or stalled module, a blocked input, or a null or empty plan ends the run.
 2. **Prepare before timing.** `Sequence` flattens the plans into `Runtime::Context::Plan::Step` entries. It passes the remaining span to the first step's `plan->prepare(steps)`, which returns the number of consecutive steps consumed by one launch (at least one). `next` advances `index` over fully covered partners. A partially covered module keeps its remaining dispatches for its own execution.
-3. **Submit once.** `execution.submit(context, handle)` calls `submitPlan(handle)` for a nonempty plan or `computeSubmit(handle)` otherwise. Keep the `Execution` with its timing markers. On a submission error, `execution.fail(failedModules)` marks the owner and its partners.
-4. **Wait, then commit.** Wait once for submitted work and check for errors. A GPU submission or execution failure prevents commits and timing updates for the entire segment. If a module rejects a frame, stop submitting modules, finish the earlier GPU work, then commit and time it before returning the module error. Call `execution.commit()` for each completed execution. It calls `computeCommit()` once per nonempty plan, including fully covered partners. Imperative, failed, skipped, and stalled modules do not commit.
-5. **Record once.** Call `execution.record(elapsedMs, skippedModules.contains(name))`. The first module owns the shared GPU time. Fully covered partners record an included cycle with zero additional time. A partially covered partner owns the time for its remaining launches. Each module counts the cycle once.
+3. **Submit once.** The call to `execution.submit(context, handle)` runs `submitPlan(handle)` for a nonempty plan or `computeSubmit(handle)` otherwise. Keep the `Execution` and, when timing is enabled, its timing markers. On a submission error, `execution.fail(failedModules)` marks the owner and its partners.
+4. **Wait, then commit.** Wait once for submitted work and check for errors. A GPU submission or execution failure prevents commits and timing updates for the entire segment. If a module rejects a frame, stop submitting modules, finish the earlier GPU work, and commit it before returning the module error. Record its duration before returning if timing is enabled. Call `execution.commit()` for each completed execution. It calls `computeCommit()` once per nonempty plan, including fully covered partners. Imperative, failed, skipped, and stalled modules do not commit.
+5. **Record once when timing is enabled.** Call `execution.record(timingSession, elapsedMs, skippedModules.contains(name))`. The first module owns the shared GPU time. Fully covered partners record an included cycle with zero additional time. A partially covered partner owns the time for its remaining launches. Each module counts the cycle once.
 
-Time each execution with CUDA events, Vulkan timestamp queries, or `GPUStartTime()`/`GPUEndTime()` on its Metal command buffer. Vulkan drains a pending prior submission before reuse. Metal waits on the last committed buffer and checks every committed buffer.
+For a nonzero `timingSession`, time each execution with CUDA events, Vulkan timestamp queries, or `GPUStartTime()`/`GPUEndTime()` on its Metal command buffer. Allocate events and query pools on first use and release them in `destroy()`. If CUDA events or Vulkan timestamp queries cannot be allocated, warn and use averaged wall time. Always propagate device errors. Vulkan drains a pending prior submission before reuse. Metal waits on the last committed buffer and checks every committed buffer.
 
 GPU submit hooks propagate `Result::DEVICE_ERROR` for failed launches and library execution calls, even when the stream can still synchronize. The CUDA context returns it for `cuLaunchKernel` failures. Native modules return it for failures such as `cufftExecC2C`. Host validation and library setup failures return `Result::ERROR`.
 
@@ -199,7 +206,7 @@ Set `JETSTREAM_SAMURAI_FUSION=0` before creating contexts to run the same plans 
 - **Kernel registries behave the same everywhere.**
   - `createKernel` on an existing name, `scheduleKernel` on an unknown name, and `destroyKernel` on an unknown name all log `"Kernel name '{}' doesn't exist."` (or "already exists") and return `Result::ERROR`.
   - A module guards its own `destroyKernel` with a created flag. It does not rely on a silent no-op.
-- **GPU time is charged once.** Use `Execution::record` for planned and imperative submissions so `fusedCycles`, `includedCycles`, `partnerCycles`, `fusionPartner` and `fusionLauncher` follow the actual launches. Measure on the device. Only fall back to averaged wall time when hardware timestamps are unavailable (as Vulkan does).
+- **GPU time is charged once.** When timing is enabled, use `Execution::record` for planned and imperative submissions so `fusedCycles`, `includedCycles`, `partnerCycles`, `fusionPartner`, and `fusionLauncher` follow the actual launches. Measure on the device. Only fall back to averaged wall time when hardware timestamps are unavailable.
 - **Error messages keep their detail.** The incompatibility error names the module and its target: `"Module '{}' is incompatible (DeviceType::{}, RuntimeType::{})."`.
 - **Cleanup on partial create.** On failure in `create()`, deinitialize the modules already initialized, then `destroy()`, as the CUDA runtime does with `cleanupModule` and `cleanupRuntime`.
 - **Backend state through the backend.** Use `Backend::State<D>()->activate()`, the queue helpers and the cached properties. Never lock a queue mutex by hand, and never re-query what the backend caches.
@@ -221,8 +228,8 @@ Set `JETSTREAM_SAMURAI_FUSION=0` before creating contexts to run the same plans 
 ## Checklist
 
 - [ ] `Runtime::Impl` subclass with `create`, `destroy`, `compute`, a factory, and the switch in `runtime.cc`.
-- [ ] `compute` follows the shared per-module logic. Synchronous runtimes time each call.
-- [ ] GPU runtimes use `Sequence` and `Execution`, wait once and commit and time completed work after GPU success, even on a later module error. Fused partners count once.
+- [ ] The `compute` method follows the shared per-module logic. All runtimes time work only for a nonzero `timingSession`.
+- [ ] The GPU runtimes use `Sequence` and `Execution`, wait once, and commit completed work after GPU success, even on a later module error. When timing is enabled, fused partners count once.
 - [ ] GPU submit hooks use typed handles. The kernel registry errors on unknown names.
 - [ ] No cast to another runtime's context. Providers are `<Provider>RuntimeContext<D>` over the native context.
 - [ ] Tags, locals and members match the siblings.

@@ -72,6 +72,8 @@ Open **Settings** from the titlebar (or press **Cmd/Ctrl + Comma**) to configure
 - **About:** Build version and application details.
 - **Legal:** License terms and third-party acknowledgments.
 
+**Show Timing** collects and displays module timings for the active flowgraph. It is off by default. Switching tabs or turning it off stops collection unless another tool is sampling the same graph. Each new session starts with fresh statistics. Modules with static output stay idle until they need to run again.
+
 ## Live Markdown in Note Blocks
 
 Drop a **Note** block onto any canvas to document a pipeline or build a live dashboard. Note blocks support standard Markdown along with live `${env.<path>}` placeholders, `[*]` list wildcards for dynamic tables, and fenced `stats` tiles that update in real time from the flowgraph environment. See [Live Markdown in Note Blocks](/docs/metadata#live-markdown-in-note-blocks) for the complete syntax and examples.

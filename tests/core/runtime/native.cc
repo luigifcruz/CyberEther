@@ -451,6 +451,7 @@ TEST_CASE("Native context defaults provide no-op runtime lifecycle", "[core][run
 
     Runtime runtime("native_context_default", DeviceType::CPU, RuntimeType::NATIVE);
     REQUIRE(runtime.create({{"native_context_default", module}}) == Result::SUCCESS);
+    const auto timing = runtime.requestTiming();
 
     std::unordered_set<std::string> skippedModules;
     std::unordered_set<std::string> stalledModules;
@@ -459,6 +460,55 @@ TEST_CASE("Native context defaults provide no-op runtime lifecycle", "[core][run
     REQUIRE(skippedModules.empty());
     REQUIRE(failedModules.empty());
     REQUIRE(module->timing().cycles == 1);
+
+    REQUIRE(runtime.destroy() == Result::SUCCESS);
+    REQUIRE(module->destroy() == Result::SUCCESS);
+}
+
+TEST_CASE("Native timing requests share one session and restart with empty counters", "[core][runtime][native]") {
+    auto& state = skipTestState();
+    state.reset();
+    state.setResults("source", {Result::SUCCESS, Result::SKIP, Result::SUCCESS, Result::SKIP});
+    auto module = createModule("skip_test_source", "source");
+    Runtime runtime("test", DeviceType::CPU, RuntimeType::NATIVE);
+    REQUIRE(runtime.create({{"source", module}}) == Result::SUCCESS);
+
+    const auto compute = [&](Result result) {
+        std::unordered_set<std::string> skipped, stalled, failed;
+        REQUIRE(runtime.compute({"source"}, skipped, stalled, failed) == Result::SUCCESS);
+        REQUIRE(skipped.contains("source") == (result == Result::SKIP));
+        REQUIRE(stalled.empty());
+        REQUIRE(failed.empty());
+    };
+    compute(Result::SUCCESS);
+    compute(Result::SKIP);
+    CHECK(module->timing().cycles == 0);
+    CHECK(module->timing().skippedCycles == 0);
+
+    auto first = runtime.requestTiming();
+    compute(Result::SUCCESS);
+    auto second = runtime.requestTiming();
+    compute(Result::SKIP);
+    first.reset();
+    compute(Result::SUCCESS);
+    CHECK(module->timing().cycles == 2);
+    CHECK(module->timing().skippedCycles == 1);
+    second.reset();
+
+    auto next = runtime.requestTiming();
+    CHECK(module->timing().runtime == "test");
+    CHECK(module->timing().cycles == 0);
+    CHECK(module->timing().skippedCycles == 0);
+    CHECK(module->timing().computeTime == 0.0);
+    CHECK(module->timing().lastCycle == std::chrono::steady_clock::time_point{});
+    compute(Result::SUCCESS);
+    CHECK(module->timing().cycles == 1);
+    CHECK(module->timing().cyclesPerSecond == 0.0);
+    next.reset();
+    compute(Result::SUCCESS);
+    CHECK(module->timing().cycles == 0);
+    CHECK(state.callCount("source") == 7);
+    CHECK(state.initializeCallCount("source") == 1);
 
     REQUIRE(runtime.destroy() == Result::SUCCESS);
     REQUIRE(module->destroy() == Result::SUCCESS);
@@ -558,6 +608,7 @@ TEST_CASE("Native runtime continues independent modules after a stall", "[core][
             {"stall_other", other},
             {"stall_other_sink", otherSink},
         }) == Result::SUCCESS);
+        const auto timing = runtime.requestTiming();
 
         std::unordered_set<std::string> skippedModules;
         std::unordered_set<std::string> stalledModules;
@@ -651,6 +702,7 @@ TEST_CASE("Native runtime propagates SKIP across compute barriers", "[core][runt
 
     REQUIRE(upstream.create({{"barrier_source", source}}) == Result::SUCCESS);
     REQUIRE(downstream.create({{"barrier_sink", sink}}) == Result::SUCCESS);
+    const auto timing = upstream.requestTiming();
 
     state.setResult("barrier_source", Result::SKIP);
 

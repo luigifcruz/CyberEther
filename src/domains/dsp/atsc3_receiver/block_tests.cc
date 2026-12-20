@@ -19,6 +19,7 @@ namespace {
 
 constexpr U64 kBatch = 131072;
 constexpr U64 kRecordingBuffers = 300;
+constexpr U64 kTimingBuffers = 32;
 constexpr U64 kReconfiguredBuffers = 80;
 constexpr U64 kLayoutBuffers = 600;
 constexpr U64 kConstellationCells = 4096;
@@ -273,6 +274,28 @@ TEST_CASE_METHOD(FlowgraphFixture,
             const auto& second = std::any_cast<const Parser::Map&>(options[1]);
             REQUIRE(Parser::Get<std::string>(second, "value") == "0");
             REQUIRE(Parser::Get<std::string>(second, "label") == "PLP 0 (256-QAM 10/15, service list)");
+
+            const auto recreates = flowgraph->notifyRecreates();
+            auto request = flowgraph->requestTiming();
+            for (U64 buffer = 0; buffer < kTimingBuffers; ++buffer) {
+                REQUIRE(flowgraph->compute() == Result::SUCCESS);
+            }
+            REQUIRE(flowgraph->view().metrics("receiver", metrics) == Result::SUCCESS);
+            REQUIRE(std::any_cast<std::string>(MetricValue(metrics, "locked")) == "Locked");
+            const auto timing = std::any_cast<Module::Timing>(MetricValue(metrics, "runtime:atsc3_frame_sync"));
+            CHECK(timing.cycles > 0);
+            CHECK(timing.skippedCycles > 0);
+            CHECK(timing.cycles + timing.skippedCycles == kTimingBuffers);
+            request.reset();
+            for (U64 buffer = 0; buffer < kTimingBuffers; ++buffer) {
+                REQUIRE(flowgraph->compute() == Result::SUCCESS);
+            }
+            REQUIRE(flowgraph->view().metrics("receiver", metrics) == Result::SUCCESS);
+            CHECK(std::any_cast<std::string>(MetricValue(metrics, "locked")) == "Locked");
+            CHECK(std::none_of(metrics.begin(), metrics.end(), [](const auto& metric) {
+                return metric.name.starts_with("runtime:");
+            }));
+            CHECK(flowgraph->notifyRecreates() == recreates);
 
             Parser::Map missing;
             missing["plp"] = std::string("1");

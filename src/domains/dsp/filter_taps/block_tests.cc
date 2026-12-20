@@ -26,6 +26,7 @@ TEST_CASE_METHOD(FlowgraphFixture, "Filter taps uses heads over center length", 
     REQUIRE(coeffs.shape(0) == 1);
     REQUIRE(coeffs.shape(1) == 51);
 
+    const auto request = flowgraph->requestTiming();
     for (U64 cycle = 0; cycle < 3; ++cycle) {
         REQUIRE(flowgraph->compute() == Result::SUCCESS);
     }

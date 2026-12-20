@@ -72,6 +72,8 @@ Both the built-in Assistant and the MCP server expose the same toolset, except f
 - **Documentation:** Search and read this bundled documentation set (`search_docs` and `read_docs`).
 - **Scheduled prompts (Assistant chat only):** Schedule a follow-up to run later as a new chat turn, once or at a repeating interval (`schedule_prompt`), and list or cancel scheduled prompts (`list_scheduled_prompts` and `cancel_scheduled_prompt`). A due prompt appears in the chat as a message starting with `[Scheduled prompt <id>]` and waits while a turn or voice session is running or queued messages are paused. It acts on the flowgraph active when it runs. Pending prompts are listed above the composer with the time until they run, and the **X** next to one cancels it. Clearing the chat or turning off Intelligence cancels every scheduled prompt.
 
+To measure a running block without enabling **Show Timing**, call `inspect_block` with `timing_ms` (1 to 2000). For example, `{"name":"receiver","timing_ms":500}` collects timings for half a second before returning the block's metrics. The sample shares any active timing session and releases its request on completion or cancellation. Omit `timing_ms` or set it to zero to read available metrics immediately.
+
 ## External MCP Servers
 
 The Assistant can use tools from other MCP servers alongside its own. Add them under **Settings** > **Intelligence** > **External MCP Servers**.

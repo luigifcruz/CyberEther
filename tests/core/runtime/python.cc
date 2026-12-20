@@ -1188,7 +1188,10 @@ TEST_CASE("Python runtime executes compute() with tensor inputs and outputs", "[
     std::unordered_set<std::string> stalledModules;
     std::unordered_set<std::string> failedModules;
     REQUIRE(runtime.compute({"python_runtime_smoke"}, skippedModules, stalledModules, failedModules) == Result::SUCCESS);
+    CHECK(module->timing().cycles == 0);
+    const auto timing = runtime.requestTiming();
     REQUIRE(runtime.compute({"python_runtime_smoke"}, skippedModules, stalledModules, failedModules) == Result::SUCCESS);
+    CHECK(module->timing().cycles == 1);
     REQUIRE(skippedModules.empty());
     REQUIRE(failedModules.empty());
 

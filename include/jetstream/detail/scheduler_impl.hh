@@ -37,6 +37,7 @@ struct JETSTREAM_API Scheduler::Impl {
 
  protected:
     std::shared_ptr<Instance> instance;
+    std::shared_ptr<Runtime::TimingControl> timingControl;
 
     friend class Scheduler;
 };

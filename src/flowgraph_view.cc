@@ -11,7 +11,14 @@ namespace {
 
 thread_local std::unordered_set<const Block*> EvaluatingMetrics;
 
+void FilterTransientTimings(U64 timingSession, std::vector<Flowgraph::View::MetricEntry>& metrics) {
+    std::erase_if(metrics, [timingSession](const auto& metric) {
+        return metric.timingSession && metric.timingSession != timingSession;
+    });
+}
+
 void CopyMetricEntries(const std::shared_ptr<Block>& block,
+                       U64 timingSession,
                        std::vector<Flowgraph::View::MetricEntry>& target) {
     target.clear();
 
@@ -28,6 +35,10 @@ void CopyMetricEntries(const std::shared_ptr<Block>& block,
     const auto& source = interface->metrics();
     target.reserve(source.size());
     for (const auto& [name, entry] : source) {
+        const bool timing = name.starts_with("runtime:") && Parser::Get<std::string>(entry.format, "type") == "timing";
+        if (timing && !timingSession) {
+            continue;
+        }
         std::any value;
         if (entry.metric) {
             value = entry.metric();
@@ -39,6 +50,7 @@ void CopyMetricEntries(const std::shared_ptr<Block>& block,
             .format = entry.format,
             .help = entry.help,
             .value = std::move(value),
+            .timingSession = timing ? timingSession : 0,
         });
     }
 }
@@ -221,8 +233,9 @@ Result Flowgraph::View::metrics(const std::string& block, std::vector<MetricEntr
     std::lock_guard<std::recursive_mutex> lock(graph->blockMutex);
 
     if (!graph->blocks.contains(block)) {
-        if (graph->transientBlocks.contains(block)) {
-            metrics = graph->transientBlocks.at(block).metrics;
+        if (const auto found = graph->transientBlocks.find(block); found != graph->transientBlocks.end()) {
+            metrics = found->second.metrics;
+            FilterTransientTimings(graph->scheduler->timingSession(), metrics);
             return Result::SUCCESS;
         }
 
@@ -230,7 +243,7 @@ Result Flowgraph::View::metrics(const std::string& block, std::vector<MetricEntr
         return Result::ERROR;
     }
 
-    CopyMetricEntries(graph->blocks.at(block), metrics);
+    CopyMetricEntries(graph->blocks.at(block), graph->scheduler->timingSession(), metrics);
     return Result::SUCCESS;
 }
 
@@ -259,8 +272,9 @@ Result Flowgraph::View::snapshot(const std::string& block,
     std::lock_guard<std::recursive_mutex> lock(graph->blockMutex);
 
     if (!graph->blocks.contains(block)) {
-        if (graph->transientBlocks.contains(block)) {
-            data = graph->transientBlocks.at(block);
+        if (const auto found = graph->transientBlocks.find(block); found != graph->transientBlocks.end()) {
+            data = found->second;
+            FilterTransientTimings(graph->scheduler->timingSession(), data.metrics);
             return Result::SUCCESS;
         }
 
@@ -327,7 +341,7 @@ Result Flowgraph::View::snapshot(const std::string& block,
     }
 
     if (includeMetrics) {
-        CopyMetricEntries(blockPtr, data.metrics);
+        CopyMetricEntries(blockPtr, graph->scheduler->timingSession(), data.metrics);
     }
 
     return Result::SUCCESS;

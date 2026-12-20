@@ -154,8 +154,6 @@ struct SynchronousScheduler : public Scheduler::Impl {
         std::vector<Node> nodes;
         std::vector<U64> sourceNodes;
         std::vector<std::string> presentModules;
-        std::unordered_set<std::string> settledModules;
-        std::unordered_map<std::string, Module::Timing> settledTimings;
         std::vector<U8> selectedNodes;
         std::vector<Stamp> projectedStamps;
         Stamp newestStamp;
@@ -2039,7 +2037,7 @@ Result SynchronousScheduler::rebuildRuntimes() {
                 ? jst::fmt::format("T{}:{}, Buffered", domainIndex, segmentIndex++)
                 : jst::fmt::format("T{}:{}", domainIndex, segmentIndex++);
             auto runtime = std::make_shared<Runtime>(runtimeName, currentDevice, currentRuntime);
-            JST_CHECK(runtime->create(segmentModules));
+            JST_CHECK(runtime->create(segmentModules, timingControl));
 
             domain->runtimes.push_back({std::move(runtime), std::move(segmentNodes)});
             segmentModules.clear();
@@ -2559,17 +2557,7 @@ bool SynchronousScheduler::advance(Domain& domain,
 void SynchronousScheduler::settle(Domain& domain, Node& node) {
     node.settled = true;
     touch(domain);
-
-    if (!domain.settledModules.insert(node.name).second) {
-        return;
-    }
-
-    const auto& mod = modules.at(node.name);
-    auto timing = mod->timing();
-    domain.settledTimings[node.name] = timing;
-    timing.computeTime = 0.0;
-    timing.settled = true;
-    mod->timing(timing);
+    modules.at(node.name)->setSettled(true);
 }
 
 SynchronousScheduler::Clock::time_point SynchronousScheduler::domainIdleDeadline(Domain& domain,
@@ -2757,18 +2745,10 @@ Result SynchronousScheduler::lockState(const std::function<Result()>& func) {
             domain->computeSync = true;
             domain->errored.store(false, std::memory_order_release);
 
-            for (const auto& [name, timing] : domain->settledTimings) {
-                if (!modules.contains(name)) {
-                    continue;
-                }
-
-                modules.at(name)->timing(timing);
-            }
-
-            domain->settledTimings.clear();
-            domain->settledModules.clear();
-
             for (auto& node : domain->nodes) {
+                if (node.settled && modules.contains(node.name)) {
+                    modules.at(node.name)->setSettled(false);
+                }
                 node.settled = false;
                 node.retrying = false;
                 for (U64 slot = 0; slot < node.producers.size(); ++slot) {

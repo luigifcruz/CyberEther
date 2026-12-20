@@ -47,6 +47,8 @@ class JETSTREAM_API Flowgraph {
     bool paused() const;
     Result destroy();
 
+    [[nodiscard]] std::shared_ptr<Runtime::TimingRequest> requestTiming();
+
     std::string title() const;
     std::string summary() const;
     std::string author() const;

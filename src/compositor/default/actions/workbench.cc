@@ -176,6 +176,16 @@ void WorkbenchActions::reconcileFlowgraphs() {
     if (!ui.focusedFlowgraph.has_value() && !ui.pendingFocusedFlowgraph.has_value() && items.size() == 1) {
         ui.focusedFlowgraph = items.begin()->first;
     }
+
+    const auto active = state.debug.timingEnabled ? state.activeFlowgraph() : std::nullopt;
+    const auto flowgraph = active ? items.at(*active) : nullptr;
+    if (!flowgraph) {
+        timingRequest.reset();
+        timedFlowgraph.reset();
+    } else if (!timingRequest || timedFlowgraph.lock() != flowgraph) {
+        timingRequest = flowgraph->requestTiming();
+        timedFlowgraph = flowgraph;
+    }
 }
 
 void WorkbenchActions::Forget(DefaultCompositorState& state, const std::string& flowgraph) {

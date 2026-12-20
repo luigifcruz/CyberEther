@@ -96,6 +96,7 @@ class JETSTREAM_API Tools {
         std::shared_ptr<Flowgraph> flowgraph;
         std::string create;
         std::optional<Output> output;
+        bool mayWait = false;
     };
 
     static const std::vector<Definition>& Definitions();

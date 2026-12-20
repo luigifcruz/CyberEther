@@ -119,7 +119,16 @@ struct JETSTREAM_API Module::Impl {
 
     // Timing
 
-    Tools::Snapshot<Timing> _timing;
+    struct TimingSnapshot {
+        Timing value;
+        std::shared_ptr<Runtime::TimingControl> control;
+        U64 session = 0;
+
+        void selectSession(U64 current);
+    };
+
+    Tools::Snapshot<TimingSnapshot> _timing;
+    std::atomic<bool> _settled = false;
 
     // I/O
 

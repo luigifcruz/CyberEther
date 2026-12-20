@@ -12,8 +12,10 @@
 #include "compositor/default/model/tiles.hh"
 #include "compositor/default/presenters/settings/intelligence_model.hh"
 #include "jetstream/flowgraph_metadata.hh"
+#include "jetstream/flowgraph_view.hh"
 #include "jetstream/registry.hh"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -156,6 +158,89 @@ TEST_CASE("Cancelled compositor commands cannot apply queued graph mutations",
     CHECK_FALSE(graph->metadata().has("node", "source"));
 
     REQUIRE(graph->blockDestroy("source", false) == Result::SUCCESS);
+    REQUIRE(graph->destroy() == Result::SUCCESS);
+}
+
+TEST_CASE("Agent timing samples leave the command queue responsive and release when inspection ends",
+          "[core][compositor][agent][timing]") {
+    REQUIRE(Registry::DrainStaticRegistrations() == Result::SUCCESS);
+    auto graph = std::make_shared<Flowgraph>();
+    REQUIRE(graph->create({}, nullptr, nullptr, nullptr) == Result::SUCCESS);
+    REQUIRE(graph->blockCreate("source", "signal_generator", {}, {}, DeviceType::CPU,
+                                RuntimeType::NATIVE, "generic") == Result::SUCCESS);
+    DefaultCompositorState state;
+    state.flowgraph.items["focused"] = graph;
+    state.interface.focusedFlowgraph = "focused";
+    DefaultCompositorCallbacks callbacks;
+    callbacks.enqueueCommand = [](std::function<Result()> command, bool) {
+        CHECK(command() == Result::SUCCESS);
+    };
+
+    AgentExecutor bridge(state, callbacks);
+    const auto execute = bridge.bind();
+    SECTION("A completed sample returns metrics with the measured layout") {
+        auto sample = std::async(std::launch::async, [&] {
+            return execute("inspect_block", R"({"name":"source","timing_ms":1})", {});
+        });
+        ShutdownOnFailure shutdown{bridge};
+        const auto layout = Bounds("focused", {10, 20, 100, 120}, {100, 120});
+        PollBridge(bridge, [&] {
+            bridge.layout("focused", layout.at("focused"));
+            return sample.wait_for(0ms) == std::future_status::ready;
+        });
+        REQUIRE(sample.wait_for(0ms) == std::future_status::ready);
+        const auto response = nlohmann::json::parse(sample.get().content);
+        CHECK(response.at("layout_status") == "measured");
+        CHECK(std::ranges::any_of(response.at("metrics"), [](const nlohmann::json& metric) {
+            return metric.at("name").get<std::string>().starts_with("runtime:");
+        }));
+        shutdown.done = true;
+    }
+
+    const auto sampling = [&] {
+        std::vector<Flowgraph::View::MetricEntry> metrics;
+        REQUIRE(graph->view().metrics("source", metrics) == Result::SUCCESS);
+        return std::ranges::any_of(metrics, [](const auto& metric) {
+            return metric.name.starts_with("runtime:");
+        });
+    };
+    SECTION("An interrupted sample stops collecting without another compositor poll") {
+        std::atomic<bool> cancelled = false;
+        auto sample = std::async(std::launch::async, [&] {
+            return execute("inspect_block", R"({"name":"source","timing_ms":2000})", [&] {
+                return cancelled.load();
+            });
+        });
+        ShutdownOnFailure shutdown{bridge};
+        PollBridge(bridge, sampling);
+        REQUIRE(sampling());
+
+        SECTION("Cancellation after a second command completes") {
+            auto immediate = std::async(std::launch::async, [&] {
+                return execute("inspect_block", R"({"name":"source"})", {});
+            });
+            ShutdownOnFailure stopOnFailure{bridge};
+            PollBridge(bridge, [&] {
+                return immediate.wait_for(0ms) == std::future_status::ready;
+            });
+            REQUIRE(immediate.wait_for(0ms) == std::future_status::ready);
+            CHECK_FALSE(immediate.get().error);
+            CHECK(sampling());
+            cancelled.store(true);
+            REQUIRE(sample.wait_for(1s) == std::future_status::ready);
+            CHECK(sample.get().content.find("cancelled") != std::string::npos);
+            stopOnFailure.done = true;
+        }
+        SECTION("Shutdown during a sample") {
+            bridge.shutdown();
+            REQUIRE(sample.wait_for(1s) == std::future_status::ready);
+            CHECK(sample.get().content.find("shutting down") != std::string::npos);
+        }
+        shutdown.done = true;
+    }
+
+    CHECK_FALSE(sampling());
+    bridge.shutdown();
     REQUIRE(graph->destroy() == Result::SUCCESS);
 }
 

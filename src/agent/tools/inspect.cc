@@ -1,4 +1,5 @@
 #include "support/base.hh"
+#include "agent/provider/support/base.hh"
 #include "jetstream/module.hh"
 #include "jetstream/module_surface.hh"
 #include "jetstream/runtime_context.hh"
@@ -14,6 +15,7 @@ namespace {
 using BlockData = Flowgraph::View::BlockData;
 
 constexpr U64 kConsoleLines = 50;
+constexpr U64 kMaxTimingMs = 2000;
 
 struct RouteEdge {
     std::string source;
@@ -244,6 +246,9 @@ Json TimingJson(const Module::Timing& timing) {
             value["fusion_launcher"] = timing.fusionLauncher;
         }
     }
+    if (timing.settled) {
+        value["settled"] = true;
+    }
     if (timing.cycles == 0) {
         return value;
     }
@@ -253,7 +258,6 @@ Json TimingJson(const Module::Timing& timing) {
     value["last_cycle_age_ms"] = rounded(std::chrono::duration<F64, std::milli>(age).count());
 
     if (timing.settled) {
-        value["settled"] = true;
         return value;
     }
 
@@ -290,7 +294,9 @@ Json MetricJson(const Flowgraph::View::MetricEntry& metric) {
     return entry;
 }
 
-Json InspectBlock(const Graph& flowgraph, const Json& args) {
+Json InspectBlock(const Invocation& call) {
+    const auto& flowgraph = call.flowgraph;
+    const auto& args = call.args;
     if (!flowgraph) {
         return Response::Error("No flowgraph is currently selected.");
     }
@@ -301,10 +307,31 @@ Json InspectBlock(const Graph& flowgraph, const Json& args) {
     const bool includeConfig = args.value("include_config", true);
 
     const std::string name = args.value("name", std::string{});
+    std::shared_ptr<Runtime::TimingRequest> timing;
+    if (args.contains("timing_ms")) {
+        const auto& duration = args["timing_ms"];
+        if (!duration.is_number_unsigned() || duration.get<U64>() > kMaxTimingMs) {
+            return Response::Error(jst::fmt::format("'timing_ms' must be an integer between 0 and {}.", kMaxTimingMs));
+        }
+        const auto milliseconds = duration.get<U64>();
+        if (milliseconds > 0) {
+            if (name.empty() || !flowgraph->view().has(name)) {
+                return Response::Error(Lookup::Missing(flowgraph, name));
+            }
+            timing = flowgraph->requestTiming();
+            if (!timing) {
+                return Response::Error("The flowgraph is unavailable for timing.");
+            }
+            if (!Retry::Wait(std::chrono::milliseconds(milliseconds), call.cancel)) {
+                return Response::Error("tool cancelled");
+            }
+        }
+    }
     Flowgraph::View::BlockData data;
     if (name.empty() || flowgraph->view().block(name, data) != Result::SUCCESS) {
         return Response::Error(Lookup::Missing(flowgraph, name));
     }
+    timing.reset();
 
     const auto mode = includeConfig ? Serialize::BlockDetailMode::Full : Serialize::BlockDetailMode::Health;
     Json result = Serialize::BlockDetail(flowgraph, data, mode);
@@ -356,9 +383,7 @@ std::vector<Entry> Toolbox::Inspect() {
             body["selected"] = layout.selected;
         }
     };
-    return {
-        std::move(flowgraph),
-        Entry::FromJson({
+    auto block = Entry::FromJson({
             "inspect_block",
             "Inspect one existing block: status, complete effective JSON "
             "configuration, interfaces, connections, metrics, node metadata, and "
@@ -373,7 +398,9 @@ std::vector<Entry> Toolbox::Inspect() {
             "their content, and clipped=true when the node is smaller. With "
             "include_config false the config field is omitted and every other "
             "field stays the same, which suits health checks on blocks with long "
-            "code or text. Metrics named runtime:<module> report the runtime, device, "
+            "code or text. Runtime metrics appear while Show Timing is active or "
+            "when timing_ms requests a temporary sample. Metrics named "
+            "runtime:<module> report the runtime, device, "
             "and cycles that produced output. Once it has produced output they also report "
             "last_compute_ms, average_compute_ms, cycles_per_second, and "
             "last_cycle_age_ms, all measured over those cycles only. The rate covers "
@@ -382,10 +409,15 @@ std::vector<Entry> Toolbox::Inspect() {
             "failed Python block or a closed squelch, appear as skipped_cycles. A module "
             "with settled true has a static output and no longer runs, so it omits the "
             "average and the rate.",
-            R"({"type":"object","required":["name"],"properties":{"name":{"type":"string","description":"Exact block name from inspect_flowgraph."},"include_config":{"type":"boolean","description":"Include the effective config field, default true. False omits it entirely."}},"additionalProperties":false})",
+            R"({"type":"object","required":["name"],"properties":{"name":{"type":"string","description":"Exact block name from inspect_flowgraph."},"include_config":{"type":"boolean","description":"Include the effective config field, default true. False omits it entirely."},"timing_ms":{"type":"integer","minimum":0,"maximum":2000,"description":"Collect module timings on this graph for this many milliseconds before inspecting. Shares an existing session. Default 0 reads only available metrics."}},"additionalProperties":false})",
             {.permission = Permission::Read, .graph = true, .layout = true},
-        }, InspectBlock),
+        }, InspectBlock);
+    block.mayWait = [](const Json& args) {
+        const auto duration = args.find("timing_ms");
+        return duration != args.end() && duration->is_number_unsigned() && duration->get<U64>() > 0;
     };
+
+    return {std::move(flowgraph), std::move(block)};
 }
 
 }  // namespace Jetstream::Agent::Detail

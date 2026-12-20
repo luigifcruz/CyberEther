@@ -120,12 +120,14 @@ class JETSTREAM_API Module {
     // Timing
 
     Timing timing() const;
-    void timing(const Timing& timing);
+    void timing(const Timing& timing, const std::shared_ptr<Runtime::TimingControl>& control = {});
+    void setSettled(const bool& settled);
     void recordCycle(const F32& elapsedMs,
                      const bool& skipped,
                      const bool& fused = false,
                      const std::string& partner = {},
-                     const bool& included = false);
+                     const bool& included = false,
+                     const U64& session = 0);
 
     // I/O
 

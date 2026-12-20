@@ -126,7 +126,7 @@ void computePlan(Samurai::Plan& plan) const override {
 
 - **Planning is side-effect free.** The runtime can inspect several consecutive plans before launching any work. Use member tensors whose storage and layouts stay valid through submission. Scalar structs are copied when `dispatch()` is called. Use `plan.barrier()` between phases that require a grid-wide synchronization point.
 - **An empty plan selects `computeSubmit(handle)`.** Use this path for ordered copies, host side effects, control attributes needed by later modules, or work that can return `SKIP`, `YIELD` or `TIMEOUT`. It runs in order, once, and ends the current run of plans. A nonempty plan replaces the submit hook, including when fusion is disabled.
-- **The runtime calls `computeCommit()` once per completed nonempty plan after the GPU finishes successfully.** For example, a module can write at its current history index and advance that index in `computeCommit()`. If a later module rejects the frame, the runtime still commits and times earlier completed work before returning the error. Failed, skipped, and stalled modules don't commit. A GPU submission or execution failure prevents both commits and timing updates for the whole segment. Release kernels in `computeDeinitialize()` as usual.
+- **The runtime calls `computeCommit()` once per completed nonempty plan after the GPU finishes successfully.** For example, a module can write at its current history index and advance that index in `computeCommit()`. If a later module rejects the frame, the runtime commits earlier completed work before returning the error. When timing is enabled, it also records that work's duration before returning. Failed, skipped, and stalled modules don't commit. A GPU submission or execution failure prevents both commits and timing updates for the whole segment. Release kernels in `computeDeinitialize()` as usual.
 - **A repeated module name starts a new GPU segment.** If `Runtime::compute()` encounters a name already in the current segment, it finishes and commits that segment before planning the next occurrence. The repeated module sees the same state as it would in a separate call.
 
 ### Automatic Samurai fusion
@@ -207,7 +207,7 @@ How the scheduler settles modules:
 - Every `STATIC_OUTPUT` module starts a static branch (with or without inputs).
 - A `STATELESS` module inherits staticness only when it has inputs and every input producer is known and static (including across resolved block boundaries). Missing, live, or unannotated producers stop propagation.
 - Settlement occurs only after a module's runtime segment completes normally without returning `SKIP`, `YIELD`, `TIMEOUT`, or `ERROR`.
-- Settled modules skip runtime submission and source polling without entering `skippedModules`, carry no source frame numbers (so they never stall live joins), report zero current compute cost (restoring pre-settlement timing snapshots before invalidation), and keep their retained outputs available across device and runtime boundaries.
+- Settled modules skip runtime submission and source polling without entering `skippedModules`, carry no source frame numbers (so they never stall live joins), report zero current compute cost while settled, and keep their retained outputs available across device and runtime boundaries.
 - When every module in a graph is settled, the cycle reports no progress and the instance sleeps instead of spinning.
 
 | Event | Effect on Settlement |

@@ -372,6 +372,7 @@ TEST_CASE("FFT - Windowed spectrum preserves every intermediate output",
 
             Runtime runtime("spectrum", impl.device, impl.runtime);
             REQUIRE(runtime.create(modules) == Result::SUCCESS);
+            const auto timing = runtime.requestTiming();
             std::unordered_set<std::string> skipped, stalled, failed;
             REQUIRE(runtime.compute(order, skipped, stalled, failed) == Result::SUCCESS);
             REQUIRE(skipped.empty());

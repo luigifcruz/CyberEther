@@ -71,6 +71,8 @@ struct WorkbenchActions {
     void focusShown(WorkspaceTab tab);
 
     std::unordered_set<std::string> knownFlowgraphs;
+    std::weak_ptr<Flowgraph> timedFlowgraph;
+    std::shared_ptr<Runtime::TimingRequest> timingRequest;
     bool startTabWasShown = false;
 };
 

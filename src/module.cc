@@ -3,6 +3,7 @@
 #include <jetstream/logger.hh>
 #include <jetstream/module.hh>
 #include <jetstream/detail/module_impl.hh>
+#include "runtime/timing.hh"
 
 #ifdef JST_OS_BROWSER
 #include <utility>
@@ -351,26 +352,49 @@ const Module::Taint& Module::taint() const {
     return impl->_taint;
 }
 
-Module::Timing Module::timing() const {
-    return impl->_timing.get();
+void Module::Impl::TimingSnapshot::selectSession(U64 current) {
+    if (current != session) {
+        value = Timing{std::move(value.runtime), std::move(value.device), std::move(value.backend)};
+        session = current;
+    }
 }
 
-void Module::timing(const Timing& timing) {
-    impl->_timing.publish(timing);
+Module::Timing Module::timing() const {
+    auto snapshot = impl->_timing.get();
+    if (snapshot.control) {
+        snapshot.selectSession(snapshot.control->session.load(std::memory_order_acquire));
+    }
+    if (impl->_settled.load(std::memory_order_acquire)) {
+        snapshot.value.settled = true;
+        snapshot.value.computeTime = 0.0;
+    }
+    return std::move(snapshot.value);
+}
+
+void Module::timing(const Timing& timing, const std::shared_ptr<Runtime::TimingControl>& control) {
+    impl->_timing.publish({timing, control});
+    setSettled(false);
+}
+
+void Module::setSettled(const bool& settled) {
+    impl->_settled.store(settled, std::memory_order_release);
 }
 
 void Module::recordCycle(const F32& elapsedMs,
                          const bool& skipped,
                          const bool& fused,
                          const std::string& partner,
-                         const bool& included) {
+                         const bool& included,
+                         const U64& session) {
     constexpr F64 RateWindowSeconds = 1.0;
 
-    auto timing = impl->_timing.get();
+    auto snapshot = impl->_timing.get();
+    snapshot.selectSession(session);
+    auto& timing = snapshot.value;
 
     if (skipped) {
         timing.skippedCycles += 1;
-        impl->_timing.publish(timing);
+        impl->_timing.publish(std::move(snapshot));
         return;
     }
 
@@ -403,7 +427,7 @@ void Module::recordCycle(const F32& elapsedMs,
         timing.rateWindowCycles = 0;
     }
 
-    impl->_timing.publish(timing);
+    impl->_timing.publish(std::move(snapshot));
 }
 
 const TensorMap& Module::inputs() const {

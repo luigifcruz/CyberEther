@@ -26,7 +26,8 @@ struct NativeMetalRuntime : public Runtime::Impl {
     Result compute(const std::vector<std::string>& modules,
                    std::unordered_set<std::string>& skippedModules,
                    std::unordered_set<std::string>& stalledModules,
-                   std::unordered_set<std::string>& failedModules) override;
+                   std::unordered_set<std::string>& failedModules,
+                   U64 timingSession) override;
 
  private:
     static inline std::shared_ptr<NativeMetalRuntimeContext> getRuntimeContext(const std::shared_ptr<Module>& module) {
@@ -123,12 +124,6 @@ Result NativeMetalRuntime::create(const Runtime::Modules& modules) {
             throw;
         }
 
-        Module::Timing timing;
-        timing.runtime = this->name;
-        timing.device = GetDevicePrettyName(device);
-        timing.backend = GetRuntimePrettyName(backend);
-        module->timing(timing);
-
         modulesMap[name] = module;
         moduleNames.push_back(name);
     }
@@ -166,7 +161,8 @@ Result NativeMetalRuntime::destroy() {
 Result NativeMetalRuntime::compute(const std::vector<std::string>& modules,
                                    std::unordered_set<std::string>& skippedModules,
                                    std::unordered_set<std::string>& stalledModules,
-                                   std::unordered_set<std::string>& failedModules) {
+                                   std::unordered_set<std::string>& failedModules,
+                                   U64 timingSession) {
     if (commandQueue == nullptr) {
         JST_ERROR("[RUNTIME_IMPL_NATIVE_METAL] Runtime is not initialized.");
         return Result::ERROR;
@@ -182,9 +178,9 @@ Result NativeMetalRuntime::compute(const std::vector<std::string>& modules,
 
     const auto& targetNames = modules.empty() ? moduleNames : modules;
     struct CommittedEntry {
-        std::string name;
+        const std::string& name;
         MTL::CommandBuffer* commandBuffer = nullptr;
-        bool recordTiming = false;
+        bool completed = false;
         Execution execution;
     };
     std::vector<CommittedEntry> committedEntries;
@@ -276,17 +272,20 @@ Result NativeMetalRuntime::compute(const std::vector<std::string>& modules,
     // Commit completed plans and register timings.
 
     for (const auto& entry : committedEntries) {
-        if (!entry.recordTiming) {
+        if (!entry.completed) {
             continue;
         }
         entry.execution.commit();
+        if (!timingSession) {
+            continue;
+        }
         const F64 startTime = entry.commandBuffer->GPUStartTime();
         const F64 endTime = entry.commandBuffer->GPUEndTime();
         F32 elapsedMs = 0.0f;
         if (endTime >= startTime && startTime > 0.0) {
             elapsedMs = static_cast<F32>((endTime - startTime) * kMillisecondsPerSecond);
         }
-        entry.execution.record(elapsedMs, skippedModules.contains(entry.name));
+        entry.execution.record(timingSession, elapsedMs, skippedModules.contains(entry.name));
     }
 
     return moduleResult;

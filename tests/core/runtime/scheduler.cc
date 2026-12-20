@@ -1476,6 +1476,7 @@ TEST_CASE("Scheduler settles fully static branches without stopping mixed inputs
     state.configure("mixed_sink").inputs = {"in"};
 
     SchedulerFixture fixture;
+    const auto timing = fixture.scheduler.requestTiming();
     auto staticLeft = fixture.module("static_left");
     auto staticTransform = fixture.module(
         "static_transform",
@@ -1530,6 +1531,65 @@ TEST_CASE("Scheduler settles fully static branches without stopping mixed inputs
     REQUIRE(fixture.shutdown() == Result::SUCCESS);
 }
 
+TEST_CASE("Restarting timing during submission excludes the in-flight runtime call", "[core][runtime][scheduler]") {
+    auto& state = syntheticState();
+    state.reset();
+    state.configure("source");
+    state.configure("sink").inputs = {"in"};
+    SchedulerFixture fixture;
+    auto source = fixture.module("source");
+    auto sink = fixture.module("sink", makeInputs({{"in", "source"}}));
+    REQUIRE(fixture.scheduler.add(source) == Result::SUCCESS);
+    REQUIRE(fixture.scheduler.add(sink) == Result::SUCCESS);
+
+    auto request = fixture.scheduler.requestTiming();
+    state.configure("source").computeAction = [&] {
+        request.reset();
+        request = fixture.scheduler.requestTiming();
+    };
+    std::unordered_set<std::string> failed;
+    REQUIRE(fixture.scheduler.compute(failed) == Result::SUCCESS);
+    CHECK(source->timing().cycles == 0);
+    CHECK(sink->timing().cycles == 0);
+
+    state.configure("source").computeAction = {};
+    REQUIRE(fixture.scheduler.compute(failed) == Result::SUCCESS);
+    CHECK(source->timing().cycles == 1);
+    CHECK(sink->timing().cycles == 1);
+    CHECK(state.count("compute", "source") == 2);
+    CHECK(state.count("compute", "sink") == 2);
+    REQUIRE(fixture.shutdown() == Result::SUCCESS);
+}
+
+TEST_CASE("Starting and stopping timing preserves settled outputs", "[core][runtime][scheduler][static]") {
+    auto& state = syntheticState();
+    state.reset();
+    state.configure("static").taint = Module::Taint::STATIC_OUTPUT;
+    state.configure("live");
+    SchedulerFixture fixture;
+    auto source = fixture.module("static");
+    auto live = fixture.module("live");
+    REQUIRE(fixture.scheduler.add(source) == Result::SUCCESS);
+    REQUIRE(fixture.scheduler.add(live) == Result::SUCCESS);
+
+    std::unordered_set<std::string> failed;
+    REQUIRE(fixture.scheduler.compute(failed) == Result::SUCCESS);
+    CHECK(fixture.scheduler.timingSession() == 0);
+    CHECK(source->timing().settled);
+    auto request = fixture.scheduler.requestTiming();
+    CHECK(fixture.scheduler.timingSession() != 0);
+    REQUIRE(fixture.scheduler.compute(failed) == Result::SUCCESS);
+    CHECK(source->timing().settled);
+    CHECK(source->timing().cycles == 0);
+    CHECK(live->timing().cycles == 1);
+    request.reset();
+    REQUIRE(fixture.scheduler.compute(failed) == Result::SUCCESS);
+    CHECK(state.count("compute", "static") == 1);
+    CHECK(state.count("compute", "live") == 3);
+    CHECK(fixture.scheduler.timingSession() == 0);
+    REQUIRE(fixture.shutdown() == Result::SUCCESS);
+}
+
 TEST_CASE("Scheduler retries static modules until output is usable",
           "[core][runtime][scheduler][static]") {
     for (const auto initialResult : {Result::SKIP, Result::YIELD, Result::TIMEOUT}) {
@@ -1575,6 +1635,7 @@ TEST_CASE("Scheduler invalidates settlement only for state mutations",
         sourceSpec.computeDelay = std::chrono::milliseconds(1);
 
         SchedulerFixture fixture;
+        const auto timing = fixture.scheduler.requestTiming();
         auto source = fixture.module("lifecycle_static");
         REQUIRE(fixture.scheduler.add(source) == Result::SUCCESS);
 

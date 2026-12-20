@@ -23,13 +23,16 @@ class JETSTREAM_API Runtime {
  public:
     struct Impl;
     struct Context;
+    struct TimingControl;
+    struct TimingRequest;
 
     typedef std::unordered_map<std::string, std::shared_ptr<Module>> Modules;
 
     Runtime(const std::string& name, const DeviceType& device, const RuntimeType& type);
 
-    Result create(const Modules& modules);
+    Result create(const Modules& modules, const std::shared_ptr<TimingControl>& timing = {});
     Result destroy();
+    [[nodiscard]] std::shared_ptr<TimingRequest> requestTiming();
 
     Result compute(const std::vector<std::string>& modules,
                    std::unordered_set<std::string>& skippedModules,

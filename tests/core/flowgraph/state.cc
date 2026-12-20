@@ -550,6 +550,9 @@ TEST_CASE("Flowgraph view exposes consistent block state through every accessor"
     std::vector<Flowgraph::View::MetricEntry> metrics;
     std::vector<std::shared_ptr<Module::Surface>> surfaces;
     REQUIRE(view.metrics("source", metrics) == Result::SUCCESS);
+    CHECK(metrics.empty());
+    const auto timing = flowgraph.requestTiming();
+    REQUIRE(view.metrics("source", metrics) == Result::SUCCESS);
     REQUIRE(view.surfaces("source", surfaces) == Result::SUCCESS);
     REQUIRE(metrics.size() == 1);
     REQUIRE(metrics.front().name == "runtime:source");

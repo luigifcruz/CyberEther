@@ -269,6 +269,8 @@ Metrics render inside the block node by default. Set `visibility` to `internal` 
 
 Other C++ code reads metrics via `Flowgraph::View::metrics(blockName, entries)`. Python scripts read them through `ctx.metrics` (see [Block Metrics](/docs/python-context#block-metrics)).
 
+Runtime metrics (`runtime:<module>`) appear only during timing collection. In C++, hold `auto request = flowgraph.requestTiming();` while the graph runs and read its metrics before releasing the request. Standalone schedulers and runtimes also support `requestTiming()` after creation. Overlapping requests share statistics. The last release stops collection, and the next request starts fresh.
+
 ### Metric Best Practices
 
 - **Keep callbacks fast and thread-safe.** Metric lambdas run outside the compute path on the UI thread, potentially every frame. Return cached values updated by compute and guard shared state appropriately.

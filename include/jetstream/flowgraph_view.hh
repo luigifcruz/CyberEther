@@ -31,6 +31,7 @@ class JETSTREAM_API Flowgraph::View {
         Parser::Map format;
         std::string help;
         std::any value;
+        U64 timingSession = 0;
     };
 
     struct BlockInfo {
