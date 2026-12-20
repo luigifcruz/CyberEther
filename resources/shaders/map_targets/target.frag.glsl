@@ -1,5 +1,8 @@
 #version 450
 #extension GL_ARB_separate_shader_objects : enable
+#extension GL_GOOGLE_include_directive : require
+
+#include "../common/coverage.glsl"
 
 layout(location = 0) in vec2 inLocal;
 layout(location = 1) flat in vec4 inColor;
@@ -49,8 +52,7 @@ void main() {
     } else {
         distance = min(length(inLocal) - 0.28, abs(length(inLocal) - 0.78) - 0.07);
     }
-    float aa = max(fwidth(distance), 0.01);
-    float alpha = 1.0 - smoothstep(0.0, aa, distance);
+    float alpha = symbolCoverage(distance, max(fwidth(distance), 0.01));
     if (alpha < 0.01) discard;
     outColor = vec4(inColor.rgb, inColor.a * alpha);
 }

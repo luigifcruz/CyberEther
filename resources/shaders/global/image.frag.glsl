@@ -1,5 +1,8 @@
 #version 450
 #extension GL_ARB_separate_shader_objects : enable
+#extension GL_GOOGLE_include_directive : require
+
+#include "../common/coverage.glsl"
 
 layout(set = 0, binding = 0) uniform ShaderUniforms {
     vec4 frame;
@@ -21,11 +24,6 @@ void main() {
         color.rgb = color.a > 0.0 ? color.rgb / color.a : vec3(0.0);
     }
 
-    vec2 halfSize = uniforms.rect.zw * 0.5;
-    float radius = clamp(uniforms.params.x, 0.0, min(halfSize.x, halfSize.y));
-    vec2 q = abs(inLocal - halfSize) - (halfSize - vec2(radius));
-    float distance = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - radius;
-    float coverage = clamp(0.5 - distance, 0.0, 1.0);
-
+    float coverage = clipCoverage(inLocal, uniforms.rect.zw, uniforms.params.x);
     outColor = vec4(color.rgb, color.a * coverage * uniforms.params.y);
 }

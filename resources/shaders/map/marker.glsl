@@ -16,7 +16,9 @@ void main() {
         return;
     }
 
-    vLocal = inQuad;
     vOpacity = inMarker.w;
-    gl_Position = vec4(projectToNdc(mapLocal(inMarker.xy)) + inQuad * inMarker.z * mapPixelSize(), 0.0, 1.0);
+    float radius = inMarker.z;
+    float reach = radius + 1.0 / uniforms.surfaceScale;
+    vLocal = inQuad * (reach / max(radius, 1.0e-6));
+    gl_Position = vec4(projectToNdc(mapLocal(inMarker.xy)) + inQuad * reach * mapPixelSize(), 0.0, 1.0);
 }

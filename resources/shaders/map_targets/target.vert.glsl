@@ -17,8 +17,10 @@ layout(location = 1) flat out vec4 outColor;
 layout(location = 2) flat out vec2 outStyle;
 
 void main() {
-    gl_Position = vec4(inAnchor.xy + inQuad * inAnchor.z * uniforms.pixelSize, 0.0, 1.0);
-    outLocal = inQuad;
+    float radius = inAnchor.z;
+    float reach = radius + 1.0;
+    outLocal = inQuad * (reach / max(radius, 1.0e-6));
+    gl_Position = vec4(inAnchor.xy + inQuad * reach * uniforms.pixelSize, 0.0, 1.0);
     outColor = inColor;
     outStyle = vec2(inStyle.x, inAnchor.w);
 }

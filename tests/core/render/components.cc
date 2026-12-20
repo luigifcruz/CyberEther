@@ -259,6 +259,57 @@ void CheckImages(ComponentDriver<D>& driver) {
 }
 
 template<DeviceType D>
+void CheckShapeCoverage(ComponentDriver<D>& driver) {
+    ComponentWindow<D> window;
+    REQUIRE(window.create() == Result::SUCCESS);
+    for (const auto type : {Shapes::Type::RECT, Shapes::Type::CIRCLE}) {
+        CAPTURE(type);
+        Shapes::Config config{.pixelSize = {2.0f / 64, 2.0f / 64}};
+        config.elements["outline"] = {
+            .type = type, .color = {0, 0, 0, 0}, .size = {32, 32},
+            .borderWidth = 1, .borderColor = {1, 0, 0, 1},
+        };
+        config.elements["line"] = {.size = {1, 32}};
+        Shapes shapes(config);
+        REQUIRE(shapes.create(&window) == Result::SUCCESS);
+        auto texture = Frame<D>();
+        auto surface = Attach(window, shapes, texture);
+
+        std::span<Extent2D<F32>> positions;
+        std::span<Extent2D<F32>> linePositions;
+        REQUIRE(shapes.getPositions("outline", positions) == Result::SUCCESS);
+        REQUIRE(shapes.getPositions("line", linePositions) == Result::SUCCESS);
+        for (const F32 shift : {0.0f, 0.25f, 0.5f, 0.75f}) {
+            CAPTURE(shift);
+            positions.front().x = shift * config.pixelSize.x;
+            // Center the reference line eight pixels left of the outline's left stroke.
+            linePositions.front().x = (shift - 23.5f) * config.pixelSize.x;
+            REQUIRE(shapes.updatePositions() == Result::SUCCESS);
+            REQUIRE(shapes.present() == Result::SUCCESS);
+            driver.render(window);
+            const auto pixels = driver.pixels(texture);
+
+            // The one-pixel border keeps its weight as it crosses pixel centers.
+            F32 coverage = 0;
+            U64 partial = 0;
+            for (U64 x = 14; x < 20; ++x) {
+                const F32 alpha = Pixel(pixels, x, 32);
+                coverage += alpha;
+                partial += alpha > 0.01f && alpha < 0.99f;
+                CHECK(std::abs(Pixel(pixels, x, 32, 0) - alpha) < 0.002f);
+                CHECK(std::abs(Pixel(pixels, x - 8, 32) - alpha) < 0.015f);
+            }
+            CHECK(partial >= 2);
+            CHECK(std::abs(coverage - 1.0f) < 0.01f);
+            CHECK(Pixel(pixels, 32, 32) < 0.001f);
+        }
+        ReleaseComponentSurface(window, surface);
+        REQUIRE(shapes.destroy(&window) == Result::SUCCESS);
+    }
+    REQUIRE(window.destroy() == Result::SUCCESS);
+}
+
+template<DeviceType D>
 void CheckNativeComponents() {
     if (!std::getenv("JETSTREAM_TEST_NATIVE_COMPONENTS")) {
         SKIP("Set JETSTREAM_TEST_NATIVE_COMPONENTS=1 to run headless GPU regressions.");
@@ -266,6 +317,7 @@ void CheckNativeComponents() {
     REQUIRE(Backend::Initialize<D>(Backend::Config{.validationEnabled = false, .headless = true}) == Result::SUCCESS);
     ComponentDriver<D> driver;
     CheckImages(driver);
+    CheckShapeCoverage(driver);
 }
 
 }  // namespace
