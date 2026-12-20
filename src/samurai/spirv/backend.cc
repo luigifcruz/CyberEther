@@ -556,6 +556,39 @@ class Emitter {
         return emitOp(spv::OpUConvert, getType(IRType::U32), {val(v)});
     }
 
+    // Workgroup indices use the low 32 bits. Compare base + offset modulo
+    // 2^32 through unsigned adds, subtracts and U32/U64 conversions.
+    std::pair<ValueId, U32> splitSharedIndex(ValueId index) const {
+        U32 offset = 0;
+        while (true) {
+            const Inst& inst = *instDefs.at(index);
+            if (inst.op == OpCode::Cast) {
+                const IRType src = kernelIr->typeOf(inst.args[0]);
+                if (src != IRType::U32 && src != IRType::U64) {
+                    break;
+                }
+                index = inst.args[0];
+                continue;
+            }
+            if (inst.op != OpCode::Add && inst.op != OpCode::Sub) {
+                break;
+            }
+            ValueId base = inst.args[0];
+            ValueId delta = inst.args[1];
+            if (inst.op == OpCode::Add && instDefs.at(base)->op == OpCode::ConstInt) {
+                std::swap(base, delta);
+            }
+            const Inst& constant = *instDefs.at(delta);
+            if (constant.op != OpCode::ConstInt) {
+                break;
+            }
+            const U32 value = static_cast<U32>(constant.immU64);
+            offset = inst.op == OpCode::Add ? offset + value : offset - value;
+            index = base;
+        }
+        return {index, offset};
+    }
+
     static void append(std::vector<U32>& dst, const std::vector<U32>& src) {
         dst.insert(dst.end(), src.begin(), src.end());
     }
@@ -677,13 +710,20 @@ class Emitter {
 
     Result emitBlock(const Block& blk, bool& terminated) {
         terminated = false;
+        const Inst* lastSharedStore = nullptr;
         for (const auto& stmt : blk) {
             if (terminated) {
                 break;
             }
+            if (stmt.kind != Stmt::Kind::Inst || stmt.inst.op == OpCode::Barrier) {
+                lastSharedStore = nullptr;
+            }
             switch (stmt.kind) {
                 case Stmt::Kind::Inst:
-                    JST_CHECK(emitInst(stmt.inst));
+                    JST_CHECK(emitInst(stmt.inst, lastSharedStore));
+                    if (stmt.inst.op == OpCode::SharedStore) {
+                        lastSharedStore = &stmt.inst;
+                    }
                     break;
                 case Stmt::Kind::If: {
                     const U32 thenLbl  = allocId();
@@ -767,7 +807,7 @@ class Emitter {
         return Result::SUCCESS;
     }
 
-    Result emitInst(const Inst& in) {
+    Result emitInst(const Inst& in, const Inst* lastSharedStore) {
         U32 res = 0;
         const bool floating = IsIRFloat(in.type) || in.type == IRType::F16x2;
         needsFloat16Rounding |= IsHalfArithmetic(in);
@@ -1188,7 +1228,15 @@ class Emitter {
             case OpCode::SharedLoad: {
                 const U32 elemT = getType(in.type);
                 const U32 ptrT = getPtrType(spv::SCWorkgroup, elemT);
-                const U32 idx32 = emitIndexU32(in.args[0]);
+                // NVIDIA Vulkan 580.178.04 can read a stale predecessor in an
+                // unrolled scan. Use the preceding store's index for the same address.
+                ValueId index = in.args[0];
+                if (lastSharedStore && lastSharedStore->paramIndex == in.paramIndex &&
+                    index != lastSharedStore->args[0] &&
+                    splitSharedIndex(index) == splitSharedIndex(lastSharedStore->args[0])) {
+                    index = lastSharedStore->args[0];
+                }
+                const U32 idx32 = emitIndexU32(index);
                 const U32 ptr = emitOp(spv::OpAccessChain, ptrT, {sharedVarIds[in.paramIndex], idx32});
                 res = emitOp(spv::OpLoad, elemT, {ptr});
                 break;
