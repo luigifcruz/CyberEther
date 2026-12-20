@@ -174,7 +174,7 @@ Structural tensor blocks remain explicitly axis-configured because modifying dim
 
 ### Frame Boxes
 
-The `boxes` attribute lists regions for the **Frame** block to outline over the image. It is a sequence of maps, each with numeric `x`, `y`, `width`, and `height` in frame pixels (row 0 at the top), plus an optional `label` string and an optional `color` given as three or four numbers from 0 to 1 or as `"#RRGGBB[AA]"`. Frame draws up to 64 boxes, skips malformed entries with a warning, and clears the overlay when the attribute is an empty sequence or absent. Unlike stream properties, `boxes` describes the current frame, so producers update it with every frame they emit:
+The `boxes` attribute lists regions for the **Frame** block to outline over the image. It is a sequence of maps, each with numeric `x`, `y`, `width`, and `height` in frame pixels (row 0 at the top), plus an optional `label` string and an optional `color` given as three or four numbers from 0 to 1 or as `"#RRGGBB[AA]"`. Frame draws the first 64 valid boxes across all inputs in port order, starting with the base frame. It skips malformed entries with a warning. An empty or missing `boxes` attribute clears only that input's boxes. Unlike stream properties, `boxes` describes the current frame, so producers update it with every frame they emit:
 
 ```python
 ctx.output_attrs[0]["boxes"] = [

@@ -3,11 +3,12 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstring>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <span>
 
+#include "common.hh"
 #include "jetstream/constants.hh"
 #include "jetstream/parser.hh"
 #include "jetstream/render/base.hh"
@@ -245,23 +246,21 @@ Result FrameImpl::validate() {
         return Result::ERROR;
     }
 
+    if (config.overlayCount > detail::kFrameMaxOverlays) {
+        JST_ERROR("[MODULE_FRAME] Overlay count must be between 0 and {} (got {}).",
+                  detail::kFrameMaxOverlays,
+                  config.overlayCount);
+        return Result::ERROR;
+    }
+
     if (!inputs().contains("frame")) {
         return Result::SUCCESS;
     }
 
-    const Tensor& inputTensor = inputs().at("frame").tensor;
-    if (!inputTensor.validShape()) {
-        return Result::SUCCESS;
-    }
-
-    if (inputTensor.rank() < 2 || inputTensor.rank() > 3) {
-        JST_ERROR("[MODULE_FRAME] Invalid input rank ({}), expected 2 or 3.",
-                  inputTensor.rank());
+    const U64 inputCount = layers.empty() ? config.overlayCount + 1 : layers.size();
+    if (inputs().size() > inputCount) {
+        JST_ERROR("[MODULE_FRAME] Expected {} inputs, got {}.", inputCount, inputs().size());
         return Result::ERROR;
-    }
-
-    if (inputTensor.size() == 0) {
-        return Result::SUCCESS;
     }
 
     const U64 maxElementCount = std::min({
@@ -269,16 +268,42 @@ Result FrameImpl::validate() {
         static_cast<U64>(std::numeric_limits<std::size_t>::max()) / sizeof(F32),
         static_cast<U64>(std::numeric_limits<std::ptrdiff_t>::max()) / sizeof(F32),
     });
-    if (inputTensor.size() > maxElementCount) {
-        JST_ERROR("[MODULE_FRAME] Frame size exceeds the supported rendering range.");
-        return Result::ERROR;
-    }
+    const Tensor& base = inputs().at("frame").tensor;
+    for (U64 i = 0; i < inputCount; ++i) {
+        const auto port = detail::FrameInputPortName(i);
+        if (!inputs().contains(port)) {
+            return Result::SUCCESS;
+        }
+        const Tensor& tensor = inputs().at(port).tensor;
+        if (!tensor.validShape() || tensor.size() == 0) {
+            return Result::SUCCESS;
+        }
 
-    const U64 channelCount = inputTensor.rank() == 3 ? inputTensor.shape(2) : 1;
-    if (channelCount != 1 && channelCount != 3 && channelCount != 4) {
-        JST_ERROR("[MODULE_FRAME] Invalid channel count ({}), expected 1, 3, or 4.",
-                  channelCount);
-        return Result::ERROR;
+        if (tensor.rank() < 2 || tensor.rank() > 3) {
+            JST_ERROR("[MODULE_FRAME] Invalid input rank ({}) on '{}', expected 2 or 3.", tensor.rank(), port);
+            return Result::ERROR;
+        }
+        if (tensor.size() > maxElementCount) {
+            JST_ERROR("[MODULE_FRAME] Frame size on '{}' exceeds the supported rendering range.", port);
+            return Result::ERROR;
+        }
+        if (tensor.shape(0) != base.shape(0) || tensor.shape(1) != base.shape(1)) {
+            JST_ERROR("[MODULE_FRAME] Input '{}' shape {} must match the rows and columns of {}.",
+                      port,
+                      tensor.shape(),
+                      base.shape());
+            return Result::ERROR;
+        }
+
+        const U64 channels = tensor.rank() == 3 ? tensor.shape(2) : 1;
+        if (i > 0 && channels != 4) {
+            JST_ERROR("[MODULE_FRAME] Overlay '{}' requires four RGBA channels (got {}).", port, channels);
+            return Result::ERROR;
+        }
+        if (channels != 1 && channels != 3 && channels != 4) {
+            JST_ERROR("[MODULE_FRAME] Invalid channel count ({}) on '{}', expected 1, 3, or 4.", channels, port);
+            return Result::ERROR;
+        }
     }
 
     return Result::SUCCESS;
@@ -287,43 +312,50 @@ Result FrameImpl::validate() {
 Result FrameImpl::define() {
     JST_CHECK(defineTaint(Module::Taint::SURFACE));
 
-    JST_CHECK(defineInterfaceInput("frame"));
+    for (U64 i = 0; i <= overlayCount; ++i) {
+        JST_CHECK(defineInterfaceInput(detail::FrameInputPortName(i)));
+    }
 
     return Result::SUCCESS;
 }
 
 Result FrameImpl::create() {
-    input = inputs().at("frame").tensor;
+    pendingRange = {0.0f, 1.0f};
+    capturedRange = pendingRange;
+    layers.resize(inputs().size());
+    for (U64 i = 0; i < layers.size(); ++i) {
+        auto& layer = layers[i];
+        layer.input = inputs().at(detail::FrameInputPortName(i)).tensor;
+        layer.channels = layer.input.rank() == 3 ? layer.input.shape(2) : 1;
+        layer.pixels.resize(layer.input.size());
+        layer.pendingPixels.resize(layer.input.size());
+    }
 
-    height = input.shape()[0];
-    width = input.shape()[1];
-    channels = (input.rank() == 3) ? input.shape()[2] : 1;
+    const auto& base = layers.front();
+    height = base.input.shape(0);
+    width = base.input.shape(1);
+    frameLabel = jst::fmt::format("{} x {}  {}", width, height, ChannelLabel(base.channels));
 
-    frameLabel = jst::fmt::format("{} x {}  {}", width, height, ChannelLabel(channels));
-
-    pixels.assign(input.size(), 0.0f);
-    pendingPixels.assign(input.size(), 0.0f);
     pendingBoxes.clear();
     boxes.clear();
     warnedBoxes = false;
     updateFrameFlag = false;
-
-    autoRangeMin = 0.0f;
-    autoRangeMax = 1.0f;
-    displayRangeMin = 0.0f;
-    displayRangeMax = 1.0f;
 
     return Result::SUCCESS;
 }
 
 Result FrameImpl::destroy() {
     JST_CHECK(destroyPresent());
+    layers.clear();
+    overlayCount = 0;
+    candidate()->overlayCount = 0;
+
     return Result::SUCCESS;
 }
 
 Result FrameImpl::reconfigure() {
     const auto& config = *candidate();
-    if (config.overlay != overlay) {
+    if (config.overlay != overlay || config.overlayCount != overlayCount) {
         return Result::RECREATE;
     }
 
@@ -382,56 +414,9 @@ Result FrameImpl::createPresent() {
         JST_CHECK(window->build(fillScreenIndicesBuffer, cfg));
     }
 
-    {
-        Render::Vertex::Config cfg;
-        cfg.vertices = {
-            {fillScreenVerticesBuffer, 3},
-            {fillScreenTextureVerticesBuffer, 2},
-        };
-        cfg.indices = fillScreenIndicesBuffer;
-        JST_CHECK(window->build(vertex, cfg));
-    }
-
-    {
-        Render::Draw::Config cfg;
-        cfg.buffer = vertex;
-        cfg.mode = Render::Draw::Mode::TRIANGLES;
-        JST_CHECK(window->build(drawVertex, cfg));
-    }
-
-    {
-        Render::Buffer::Config cfg;
-        cfg.buffer = pixels.data();
-        cfg.size = pixels.size();
-        cfg.elementByteSize = sizeof(F32);
-        cfg.target = Render::Buffer::Target::STORAGE;
-        cfg.enableZeroCopy = false;
-        JST_CHECK(window->build(frameBuffer, cfg));
-    }
-
     JST_CHECK(lut.create(window, colormap));
-
-    {
-        Render::Buffer::Config cfg;
-        cfg.buffer = &frameUniforms;
-        cfg.elementByteSize = sizeof(frameUniforms);
-        cfg.size = 1;
-        cfg.target = Render::Buffer::Target::UNIFORM;
-        JST_CHECK(window->build(frameUniformBuffer, cfg));
-    }
-
-    {
-        Render::Program::Config cfg;
-        cfg.shaders = ShadersPackage["signal"];
-        cfg.draws = {drawVertex};
-        cfg.textures = {lut.texture()};
-        cfg.buffers = {
-            {frameUniformBuffer, Render::Program::Target::VERTEX |
-                                 Render::Program::Target::FRAGMENT},
-            {frameBuffer, Render::Program::Target::FRAGMENT},
-        };
-        cfg.enableAlphaBlending = true;
-        JST_CHECK(window->build(frameProgram, cfg));
+    for (auto& layer : layers) {
+        JST_CHECK(createLayer(layer));
     }
 
     if (overlay) {
@@ -533,7 +518,9 @@ Result FrameImpl::createPresent() {
         surfaceConfig.multisampled = false;
         surfaceConfig.retained = true;
         surfaceConfig.clearColor = overlay ? interaction.theme.background : kBlack;
-        surfaceConfig.programs.push_back(frameProgram);
+        for (const auto& layer : layers) {
+            surfaceConfig.programs.push_back(layer.program);
+        }
         if (axis) {
             JST_CHECK(axis->surfaceUnderlay(surfaceConfig));
         }
@@ -562,6 +549,64 @@ Result FrameImpl::createPresent() {
     return Result::SUCCESS;
 }
 
+Result FrameImpl::createLayer(Layer& layer) {
+    auto& window = render();
+    std::shared_ptr<Render::Vertex> vertex;
+    std::shared_ptr<Render::Draw> drawVertex;
+
+    {
+        Render::Vertex::Config config;
+        config.vertices = {
+            {fillScreenVerticesBuffer, 3},
+            {fillScreenTextureVerticesBuffer, 2},
+        };
+        config.indices = fillScreenIndicesBuffer;
+        JST_CHECK(window->build(vertex, config));
+    }
+
+    {
+        Render::Draw::Config config;
+        config.buffer = vertex;
+        config.mode = Render::Draw::Mode::TRIANGLES;
+        JST_CHECK(window->build(drawVertex, config));
+    }
+
+    {
+        Render::Buffer::Config config;
+        config.buffer = layer.pixels.data();
+        config.size = layer.pixels.size();
+        config.elementByteSize = sizeof(F32);
+        config.target = Render::Buffer::Target::STORAGE;
+        config.enableZeroCopy = false;
+        JST_CHECK(window->build(layer.buffer, config));
+    }
+
+    {
+        Render::Buffer::Config config;
+        config.buffer = &layer.uniforms;
+        config.elementByteSize = sizeof(layer.uniforms);
+        config.size = 1;
+        config.target = Render::Buffer::Target::UNIFORM;
+        JST_CHECK(window->build(layer.uniformBuffer, config));
+    }
+
+    {
+        Render::Program::Config config;
+        config.shaders = ShadersPackage["signal"];
+        config.draws = {drawVertex};
+        config.textures = {lut.texture()};
+        config.buffers = {
+            {layer.uniformBuffer, Render::Program::Target::VERTEX |
+                                 Render::Program::Target::FRAGMENT},
+            {layer.buffer, Render::Program::Target::FRAGMENT},
+        };
+        config.enableAlphaBlending = true;
+        JST_CHECK(window->build(layer.program, config));
+    }
+
+    return Result::SUCCESS;
+}
+
 Result FrameImpl::destroyPresent() {
     auto& window = render();
 
@@ -570,6 +615,7 @@ Result FrameImpl::destroyPresent() {
     }
 
     JST_CHECK(window->unbind(renderSurface));
+    renderSurface.reset();
     JST_CHECK(window->unbind(selection));
     JST_CHECK(window->unbind(boxLabels));
     JST_CHECK(window->unbind(boxOutlines));
@@ -616,8 +662,6 @@ Result FrameImpl::capture() {
         return Result::SUCCESS;
     }
 
-    displayRangeMin = autoRangeMin;
-    displayRangeMax = autoRangeMax;
     if (boxes != pendingBoxes) {
         boxes = pendingBoxes;
         boxesChanged = true;
@@ -625,17 +669,22 @@ Result FrameImpl::capture() {
     updateFrameFlag = false;
     redrawFlag = true;
 
-    if (frameBuffer) {
-        std::copy(pendingPixels.begin(), pendingPixels.end(), pixels.begin());
-        JST_CHECK(frameBuffer->update());
+    capturedRange = pendingRange;
+    for (auto& layer : layers) {
+        if (layer.buffer) {
+            std::copy(layer.pendingPixels.begin(), layer.pendingPixels.end(), layer.pixels.begin());
+            JST_CHECK(layer.buffer->update());
+        }
     }
 
     return Result::SUCCESS;
 }
 
 std::pair<F32, F32> FrameImpl::displayRange() const {
-    F32 lower = autoRange ? displayRangeMin : 0.0f;
-    F32 upper = autoRange ? displayRangeMax : 1.0f;
+    if (!autoRange) {
+        return {0.0f, 1.0f};
+    }
+    auto [lower, upper] = capturedRange;
     if (!std::isfinite(lower) || !std::isfinite(upper) || upper <= lower) {
         lower = std::isfinite(lower) ? lower : 0.0f;
         upper = lower + 1.0f;
@@ -659,7 +708,7 @@ Result FrameImpl::present() {
     JST_CHECK(updateViewGeometry());
     processInputEvents(inputEvents);
 
-    if (!frameBuffer) {
+    if (!renderSurface) {
         return Result::SUCCESS;
     }
 
@@ -680,29 +729,32 @@ Result FrameImpl::present() {
     JST_CHECK(updateSelectionState());
     JST_CHECK(updateBoxState());
 
-    const auto [lower, upper] = displayRange();
-
-    frameUniforms.width = static_cast<int>(width);
-    frameUniforms.height = static_cast<int>(height);
-    frameUniforms.channels = static_cast<int>(channels);
-    frameUniforms.useLut = (colormap != "grayscale") ? 1 : 0;
-    frameUniforms.interpolate = (interpolation == "bilinear") ? 1
-                               : (interpolation == "bicubic") ? 2
-                                                              : 0;
-    frameUniforms.rangeMin = lower;
-    frameUniforms.rangeScale = 1.0f / (upper - lower);
-    frameUniforms.zoom = view.zoom;
-    frameUniforms.centerX = view.center.x;
-    frameUniforms.centerY = view.center.y;
-    frameUniforms.fitScaleX = view.fitScale.x;
-    frameUniforms.fitScaleY = view.fitScale.y;
     const Extent2D<F32> padding = axis ? axis->paddingScale() : Extent2D<F32>{1.0f, 1.0f};
-    frameUniforms.paddingScaleX = padding.x;
-    frameUniforms.paddingScaleY = padding.y;
+    const auto [lower, upper] = displayRange();
+    for (U64 i = 0; i < layers.size(); ++i) {
+        auto& layer = layers[i];
+        const bool base = i == 0;
+        auto& uniforms = layer.uniforms;
+        uniforms.width = static_cast<I32>(width);
+        uniforms.height = static_cast<I32>(height);
+        uniforms.channels = static_cast<I32>(layer.channels);
+        uniforms.useLut = base && colormap != "grayscale";
+        uniforms.interpolate = interpolation == "bilinear" ? 1 : (interpolation == "bicubic" ? 2 : 0);
+        uniforms.premultiplyForFilter = !base && uniforms.interpolate != 0;
+        uniforms.rangeMin = base ? lower : 0.0f;
+        uniforms.rangeScale = base && upper > lower ? 1.0f / (upper - lower) : 1.0f;
+        uniforms.zoom = view.zoom;
+        uniforms.centerX = view.center.x;
+        uniforms.centerY = view.center.y;
+        uniforms.fitScaleX = view.fitScale.x;
+        uniforms.fitScaleY = view.fitScale.y;
+        uniforms.paddingScaleX = padding.x;
+        uniforms.paddingScaleY = padding.y;
 
-    if (std::memcmp(&frameUniforms, &uploadedFrameUniforms, sizeof(frameUniforms)) != 0) {
-        JST_CHECK(frameUniformBuffer->update());
-        uploadedFrameUniforms = frameUniforms;
+        if (uniforms != layer.uploaded) {
+            JST_CHECK(layer.uniformBuffer->update());
+            layer.uploaded = uniforms;
+        }
     }
 
     if (axis) {
@@ -781,12 +833,17 @@ void FrameImpl::stageBoxes() {
     pendingBoxes.clear();
 
     const std::string key(kFrameBoxesAttribute);
-    if (!input.hasAttribute(key)) {
-        return;
-    }
-
     U64 rejected = 0;
-    pendingBoxes = ParseFrameBoxes(input.attribute(key), rejected);
+    for (const auto& layer : layers) {
+        if (!layer.input.hasAttribute(key)) {
+            continue;
+        }
+        U64 invalid = 0;
+        auto entries = ParseFrameBoxes(layer.input.attribute(key), invalid);
+        const U64 count = std::min<U64>(entries.size(), kFrameMaxBoxes - pendingBoxes.size());
+        rejected += invalid + entries.size() - count;
+        std::move(entries.begin(), entries.begin() + count, std::back_inserter(pendingBoxes));
+    }
     if (rejected > 0 && !warnedBoxes) {
         warnedBoxes = true;
         JST_WARN("[MODULE_FRAME] Ignored {} entries of the '{}' attribute. Expected up to {} maps "
@@ -1144,12 +1201,14 @@ Result FrameImpl::updateAxisState() {
 void FrameImpl::updateCursorReadout() {
     std::string label = "n/a";
 
-    if (view.hasCursor && width > 0 && height > 0) {
+    const auto& base = layers.front();
+    const U64 channels = base.channels;
+    if (view.hasCursor && !base.pixels.empty()) {
         const auto image = plotToImage(view.cursor);
         if (image.x >= 0.0f && image.x < 1.0f && image.y >= 0.0f && image.y < 1.0f) {
             const U64 x = std::min(static_cast<U64>(image.x * static_cast<F32>(width)), width - 1);
             const U64 y = std::min(static_cast<U64>(image.y * static_cast<F32>(height)), height - 1);
-            const F32* data = pixels.data() + ((y * width) + x) * channels;
+            const F32* data = base.pixels.data() + ((y * width) + x) * channels;
 
             if (channels == 1) {
                 label = jst::fmt::format("X {}  Y {}  {:.4g}", x, y, data[0]);

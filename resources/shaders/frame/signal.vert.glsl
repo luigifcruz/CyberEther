@@ -21,6 +21,7 @@ layout(set = 0, binding = 0) uniform FrameUniforms {
     float fitScaleY;
     float paddingScaleX;
     float paddingScaleY;
+    int premultiplyForFilter;
 } uniforms;
 
 void main() {

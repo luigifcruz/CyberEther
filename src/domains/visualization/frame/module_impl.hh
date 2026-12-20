@@ -54,16 +54,46 @@ struct FrameImpl : public Module::Impl, public DynamicConfig<Frame> {
     Result reconfigure() override;
 
  protected:
-    Tensor input;
+    struct alignas(16) Uniforms {
+        I32 width;
+        I32 height;
+        I32 channels;
+        I32 useLut;
+        I32 interpolate;
+        F32 rangeMin;
+        F32 rangeScale;
+        F32 zoom;
+        F32 centerX;
+        F32 centerY;
+        F32 fitScaleX;
+        F32 fitScaleY;
+        F32 paddingScaleX;
+        F32 paddingScaleY;
+        I32 premultiplyForFilter;
 
+        bool operator==(const Uniforms&) const = default;
+    };
+
+    struct Layer {
+        Tensor input;
+        U64 channels = 0;
+        std::vector<F32> pixels;
+        std::vector<F32> pendingPixels;
+        Uniforms uniforms{};
+        Uniforms uploaded{};
+        std::shared_ptr<Render::Buffer> buffer;
+        std::shared_ptr<Render::Buffer> uniformBuffer;
+        std::shared_ptr<Render::Program> program;
+    };
+
+    std::vector<Layer> layers;
+    std::pair<F32, F32> pendingRange = {0.0f, 1.0f};
+    std::pair<F32, F32> capturedRange = {0.0f, 1.0f};
     U64 width = 0;
     U64 height = 0;
-    U64 channels = 0;
 
     std::string frameLabel;
 
-    std::vector<F32> pixels;
-    std::vector<F32> pendingPixels;
     std::vector<FrameBox> pendingBoxes;
     std::vector<FrameBox> boxes;
     bool warnedBoxes = false;
@@ -72,11 +102,6 @@ struct FrameImpl : public Module::Impl, public DynamicConfig<Frame> {
     std::array<F32, 13> boxLayout = {};
     bool updateFrameFlag = false;
     bool redrawFlag = false;
-
-    F32 autoRangeMin = 0.0f;
-    F32 autoRangeMax = 1.0f;
-    F32 displayRangeMin = 0.0f;
-    F32 displayRangeMax = 1.0f;
 
     SurfaceInteractionState interaction;
     std::optional<SurfaceTheme> appliedTheme;
@@ -97,37 +122,14 @@ struct FrameImpl : public Module::Impl, public DynamicConfig<Frame> {
 
     std::string cursorLabel;
 
-    struct {
-        int width;
-        int height;
-        int channels;
-        int useLut;
-        int interpolate;
-        float rangeMin;
-        float rangeScale;
-        float zoom;
-        float centerX;
-        float centerY;
-        float fitScaleX;
-        float fitScaleY;
-        float paddingScaleX;
-        float paddingScaleY;
-    } frameUniforms{};
-    decltype(frameUniforms) uploadedFrameUniforms{};
-
     std::shared_ptr<Render::Buffer> fillScreenVerticesBuffer;
     std::shared_ptr<Render::Buffer> fillScreenTextureVerticesBuffer;
     std::shared_ptr<Render::Buffer> fillScreenIndicesBuffer;
-    std::shared_ptr<Render::Buffer> frameBuffer;
-    std::shared_ptr<Render::Buffer> frameUniformBuffer;
 
     std::shared_ptr<Render::Texture> framebufferTexture;
     Render::Colormap lut;
 
-    std::shared_ptr<Render::Program> frameProgram;
     std::shared_ptr<Render::Surface> renderSurface;
-    std::shared_ptr<Render::Vertex> vertex;
-    std::shared_ptr<Render::Draw> drawVertex;
 
     std::shared_ptr<Render::Components::Axis> axis;
     std::shared_ptr<Render::Components::Text> text;
@@ -136,6 +138,7 @@ struct FrameImpl : public Module::Impl, public DynamicConfig<Frame> {
     std::shared_ptr<Render::Components::Text> boxLabels;
 
     Result createPresent();
+    Result createLayer(Layer& layer);
     Result destroyPresent();
     Result capture();
     Result present();

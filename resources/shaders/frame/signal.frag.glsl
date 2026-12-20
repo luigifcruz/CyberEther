@@ -20,6 +20,7 @@ layout(set = 0, binding = 0) uniform FrameUniforms {
     float fitScaleY;
     float paddingScaleX;
     float paddingScaleY;
+    int premultiplyForFilter;
 } uniforms;
 
 layout(set = 0, binding = 1) readonly buffer FrameBuffer {
@@ -35,7 +36,12 @@ vec4 fetchTexel(int x, int y) {
         return vec4(data[base], 0.0, 0.0, 1.0);
     }
     float alpha = (uniforms.channels == 4) ? data[base + 3] : 1.0;
-    return vec4(data[base], data[base + 1], data[base + 2], alpha);
+    vec3 color = vec3(data[base], data[base + 1], data[base + 2]);
+    if (uniforms.premultiplyForFilter != 0) {
+        alpha = clamp(alpha, 0.0, 1.0);
+        color *= alpha;
+    }
+    return vec4(color, alpha);
 }
 
 vec4 fetchTexelClamped(int x, int y) {
@@ -130,6 +136,10 @@ void main() {
         return;
     }
 
+    // The blend stage expects straight alpha after filtering.
+    if (uniforms.premultiplyForFilter != 0 && texel.a > 0.0) {
+        texel.rgb /= texel.a;
+    }
     vec3 color = clamp((texel.rgb - uniforms.rangeMin) * uniforms.rangeScale, 0.0, 1.0);
     outColor = vec4(color, clamp(texel.a, 0.0, 1.0));
 }

@@ -1,10 +1,16 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <limits>
+#include <memory>
 #include <string>
 
+#include "jetstream/block_context.hh"
+#include "jetstream/block_interface.hh"
 #include "jetstream/domains/core/ones_tensor/block.hh"
 #include "jetstream/domains/visualization/frame/block.hh"
+#include "jetstream/registry.hh"
+#include "jetstream/scheduler.hh"
 #include "flowgraph_fixture.hh"
 
 using namespace Jetstream;
@@ -150,6 +156,8 @@ TEST_CASE_METHOD(FlowgraphFixture,
     REQUIRE(hasField("fit"));
     REQUIRE(hasField("autoRange"));
     REQUIRE(hasField("interpolation"));
+    REQUIRE(hasField("overlay"));
+    REQUIRE(hasField("overlayCount"));
     REQUIRE(!hasField("rangeMin"));
     REQUIRE(!hasField("rangeMax"));
 
@@ -185,4 +193,116 @@ TEST_CASE_METHOD(FlowgraphFixture,
     REQUIRE(flowgraph->blockCreate("frame_bad_interpolation", badInterpolation, inputs) ==
             Result::SUCCESS);
     REQUIRE(viewBlock("frame_bad_interpolation").state == Block::State::Errored);
+}
+
+TEST_CASE_METHOD(FlowgraphFixture,
+                 "Frame keeps its original input when adding and removing overlays",
+                 "[modules][visualization][frame][block][layers]") {
+    Blocks::OnesTensor source;
+    source.shape = {4, 8};
+    source.dataType = "F32";
+    REQUIRE(flowgraph->blockCreate("base", source, {}) == Result::SUCCESS);
+    source.shape = {4, 8, 4};
+    REQUIRE(flowgraph->blockCreate("field", source, {}) == Result::SUCCESS);
+
+    TensorMap inputs;
+    inputs["frame"].requested("base", "buffer");
+    Parser::Map legacy;
+    legacy["colormap"] = std::string("viridis");
+    legacy["overlay"] = false;
+    REQUIRE(flowgraph->blockCreate("view", "frame", legacy, inputs) == Result::SUCCESS);
+    const auto original = viewBlock("view");
+    REQUIRE(original.state == Block::State::Created);
+    REQUIRE(original.interfaceInputs.size() == 1);
+    REQUIRE(original.interfaceInputs.front().name == "frame");
+    REQUIRE(Parser::Get<U64>(original.config, "overlayCount") == 0);
+
+    Parser::Map edit;
+    edit["overlayCount"] = U64{1};
+    REQUIRE(flowgraph->blockReconfigure("view", edit) == Result::SUCCESS);
+    const auto pending = viewBlock("view");
+    REQUIRE(pending.state == Block::State::Incomplete);
+    REQUIRE(pending.interfaceInputs.size() == 2);
+    REQUIRE(pending.interfaceInputs.back().name == "overlay1");
+    REQUIRE(flowgraph->blockConnect("view", "overlay1", "field", "buffer") == Result::SUCCESS);
+    const auto layered = viewBlock("view");
+    REQUIRE(layered.state == Block::State::Created);
+    REQUIRE(Parser::Get<U64>(layered.config, "overlayCount") == 1);
+    REQUIRE(flowgraph->compute() == Result::SUCCESS);
+
+    edit["overlayCount"] = U64{0};
+    REQUIRE(flowgraph->blockReconfigure("view", edit) == Result::SUCCESS);
+    const auto shrinking = viewBlock("view");
+    REQUIRE(shrinking.state == Block::State::Errored);
+    CHECK(shrinking.diagnostic.find("Disconnect 'overlay1' before reducing overlay count") !=
+          std::string::npos);
+    REQUIRE(shrinking.interfaceInputs.size() == 2);
+    REQUIRE(shrinking.interfaceInputs.back().name == "overlay1");
+    REQUIRE(flowgraph->blockDisconnect("view", "overlay1") == Result::SUCCESS);
+    const auto single = viewBlock("view");
+    REQUIRE(single.state == Block::State::Created);
+    REQUIRE(single.inputs.contains("frame"));
+    REQUIRE(single.interfaceInputs.size() == 1);
+    REQUIRE(Parser::Get<std::string>(single.config, "colormap") == "viridis");
+    REQUIRE_FALSE(Parser::Get<bool>(single.config, "overlay"));
+    REQUIRE(Parser::Get<U64>(single.config, "overlayCount") == 0);
+}
+
+TEST_CASE("Frame resets pending and applied overlay counts when a block is reused",
+          "[modules][visualization][frame][block][layers]") {
+    const auto scheduler = std::make_shared<Scheduler>(SchedulerType::SYNCHRONOUS);
+    REQUIRE(scheduler->create(nullptr) == Result::SUCCESS);
+    const auto context = std::make_shared<Block::Context>(nullptr, nullptr, scheduler, nullptr, nullptr);
+    std::shared_ptr<Block> block;
+    REQUIRE(Registry::BuildBlock("frame", block) == Result::SUCCESS);
+
+    TensorMap inputs;
+    inputs["frame"].produced("source", "base", Tensor(DeviceType::CPU, DataType::F32, {2, 2}));
+    Parser::Map config;
+    SECTION("Pending overlay") {
+        REQUIRE(block->create("view", DeviceType::CPU, RuntimeType::NATIVE, "generic",
+                              config, inputs, context) == Result::SUCCESS);
+        REQUIRE(block->reconfigure({{"overlayCount", U64{1}}}) == Result::RECREATE);
+    }
+    SECTION("Applied overlay") {
+        config["overlayCount"] = U64{1};
+        inputs["overlay1"].produced("source", "rgba", Tensor(DeviceType::CPU, DataType::F32, {2, 2, 4}));
+        REQUIRE(block->create("view", DeviceType::CPU, RuntimeType::NATIVE, "generic",
+                              config, inputs, context) == Result::SUCCESS);
+        inputs.erase("overlay1");
+    }
+    REQUIRE(block->destroy() == Result::SUCCESS);
+
+    const auto result = block->create("view", DeviceType::CPU, RuntimeType::NATIVE, "generic",
+                                      {}, inputs, context);
+    CHECK(result == Result::SUCCESS);
+    CHECK(block->interface()->inputs().size() == 1);
+    Parser::Map applied;
+    REQUIRE(block->config(applied) == Result::SUCCESS);
+    CHECK(Parser::Get<U64>(applied, "overlayCount") == 0);
+    REQUIRE(block->destroy() == Result::SUCCESS);
+    REQUIRE(scheduler->destroy() == Result::SUCCESS);
+}
+
+TEST_CASE_METHOD(FlowgraphFixture,
+                 "Frame recovers from an invalid overlay count",
+                 "[modules][visualization][frame][block][validation]") {
+    Blocks::OnesTensor source;
+    source.shape = {4, 8};
+    source.dataType = "F32";
+    REQUIRE(flowgraph->blockCreate("base", source, {}) == Result::SUCCESS);
+
+    TensorMap inputs;
+    inputs["frame"].requested("base", "buffer");
+    Blocks::Frame config;
+    config.overlayCount = std::numeric_limits<U64>::max();
+    REQUIRE(flowgraph->blockCreate("view", config, inputs) == Result::SUCCESS);
+    const auto invalid = viewBlock("view");
+    REQUIRE(invalid.state == Block::State::Errored);
+    REQUIRE(invalid.diagnostic.find("[BLOCK_FRAME]") != std::string::npos);
+
+    Parser::Map edit;
+    edit["overlayCount"] = U64{0};
+    REQUIRE(flowgraph->blockReconfigure("view", edit) == Result::SUCCESS);
+    REQUIRE(viewBlock("view").state == Block::State::Created);
 }
