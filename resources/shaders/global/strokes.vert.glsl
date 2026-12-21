@@ -14,6 +14,7 @@ layout(location = 4) in vec4 inStroke;
 layout(location = 5) in vec4 inFrame;
 
 layout(location = 0) out vec4 outColor;
+layout(location = 1) out vec2 outLine;
 
 vec2 bezier(float index, float segments) {
     float t = index / segments;
@@ -55,10 +56,9 @@ void main() {
         }
     }
 
-    float fringe = inFrame.w;
-    float thickness = max(inStroke.x, 1.0);
-    float inner = inStroke.x > fringe ? (thickness - fringe) * 0.5 : 0.0;
-    float offset = abs(side) > 1.5 ? inner + fringe : inner;
+    float halfWidth = 0.5 * max(inStroke.x, 1.0);
+    float reach = halfWidth + max(inFrame.w, 1.0);
+    float offset = abs(side) > 1.5 ? reach : halfWidth;
     vec2 position = point + normal * offset * sign(side);
 
     vec2 size = max(uniforms.frame.xy, vec2(1.0));
@@ -66,5 +66,6 @@ void main() {
                        1.0 - position.y / size.y * 2.0,
                        1.0,
                        1.0);
-    outColor = abs(side) > 1.5 ? vec4(inColor.rgb, 0.0) : inColor;
+    outColor = inColor;
+    outLine = vec2(offset * sign(side), halfWidth);
 }

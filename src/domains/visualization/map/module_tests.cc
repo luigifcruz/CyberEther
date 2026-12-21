@@ -14,6 +14,7 @@
 #include "jetstream/testing.hh"
 #include "jetstream/registry.hh"
 #include "jetstream/instance.hh"
+#include "jetstream/platform.hh"
 #include "jetstream/scheduler_context.hh"
 #include "jetstream/domains/visualization/map/module.hh"
 #include "jetstream/render/base/program.hh"
@@ -21,9 +22,12 @@
 
 #include "module_impl.hh"
 #include "flowgraph_fixture.hh"
+#include "map_shaders.hh"
+#include "render/components/geomap_tiles.hh"
 #include "surface_fixture.hh"
 
 using namespace Jetstream;
+using Render::Components::Annotations;
 
 namespace {
 
@@ -389,6 +393,31 @@ TEST_CASE_METHOD(FlowgraphFixture,
             REQUIRE(sources.size() == 1);
             REQUIRE(sources.contains("geo/B/second"));
 
+            Parser::Map shapes{
+                {"kind", std::string("annotations")},
+                {"markers", Parser::Map{{"latitude", 50.0}, {"longitude", 20.0}}},
+            };
+            REQUIRE(environment->set("geo/B/second", shapes) == Result::SUCCESS);
+            REQUIRE(scheduler->presentCapture() == Result::SUCCESS);
+            const auto& source = sources.at("geo/B/second");
+            CHECK(source.targets.empty());
+            REQUIRE(source.entries.size() == 1);
+            CHECK(source.entries.front().kind == Annotations::Kind::Marker);
+            shapes["grid"] = Parser::Sequence{std::vector<F32>{0, 1}, std::vector<F32>{2, 3}};
+            shapes["bounds"] = Parser::Map{{"north", 3.0}, {"south", 1.0}, {"west", 1.0}, {"east", 3.0}};
+            shapes["contours"] = Parser::Map{{"levels", std::vector<F32>{1.5f}}};
+            REQUIRE(environment->set("geo/B/second", shapes) == Result::SUCCESS);
+            REQUIRE(scheduler->presentCapture() == Result::SUCCESS);
+            REQUIRE(source.field);
+            CHECK(source.entries.empty());
+            const auto snapshot = source.field;
+            REQUIRE(scheduler->presentCapture() == Result::SUCCESS);
+            CHECK(source.field == snapshot);
+            REQUIRE(environment->set("geo/B/second", target(6.0)) == Result::SUCCESS);
+            REQUIRE(scheduler->presentCapture() == Result::SUCCESS);
+            CHECK_FALSE(source.field);
+            CHECK(snapshot->pixels.size() == 4);
+
             REQUIRE(module->destroy() == Result::SUCCESS);
             REQUIRE(sources.empty());
         }
@@ -705,7 +734,7 @@ TEST_CASE("Map data blocks follow the target category", "[modules][map][render]"
     REQUIRE(Modules::FormatMapDataBlock(target) == "G-ABCD\n--- --");
 }
 
-TEST_CASE("Map distance labels and circles follow the globe", "[modules][map][render]") {
+TEST_CASE("Map formats distances and receiver labels", "[modules][map][render]") {
     CHECK(Modules::FormatMapDistance(50000.0f) == "50 KM");
     CHECK(Modules::FormatMapDistance(500.0f) == "500 M");
     CHECK(Modules::FormatMapDistance(1100.0f) == "1.1 KM");
@@ -714,28 +743,6 @@ TEST_CASE("Map distance labels and circles follow the globe", "[modules][map][re
     CHECK(Modules::FormatMapLabel("Class b") == "CLASS B");
     CHECK(Modules::FormatMapLabel("RX\nSECOND").empty());
     CHECK(Modules::FormatMapLabel(std::string(21, 'A')).empty());
-    CHECK(Modules::MapCirclePoints(0, 0, 0, 16).empty());
-    CHECK(Modules::MapCirclePoints(0, 0, 1000, 0).empty());
-
-    constexpr F64 radius = 150000.0;
-    constexpr F64 earth = 6371008.8;
-    for (const auto& [latitude, longitude] : {std::pair{37.8, -122.3}, std::pair{65.0, 179.5}}) {
-        const auto points = Modules::MapCirclePoints(latitude, longitude, radius, 64);
-        REQUIRE(points.size() == 65);
-        CHECK(points.front().first == Catch::Approx(latitude + radius / earth * 180.0 / JST_PI));
-        CHECK(points.front().second == Catch::Approx(longitude));
-        CHECK(points.front().first == Catch::Approx(points.back().first));
-        for (const auto& [pointLatitude, pointLongitude] : points) {
-            REQUIRE(std::abs(pointLongitude) <= 180.0);
-            const F64 lat1 = latitude * JST_PI / 180.0;
-            const F64 lat2 = pointLatitude * JST_PI / 180.0;
-            const F64 dlat = lat2 - lat1;
-            const F64 dlon = (pointLongitude - longitude) * JST_PI / 180.0;
-            const F64 a = std::sin(dlat / 2) * std::sin(dlat / 2) +
-                          std::cos(lat1) * std::cos(lat2) * std::sin(dlon / 2) * std::sin(dlon / 2);
-            REQUIRE(2 * earth * std::asin(std::sqrt(a)) == Catch::Approx(radius).epsilon(1e-6));
-        }
-    }
 }
 
 TEST_CASE("Map old or hidden records cannot crowd live targets out of the display", "[modules][map][render]") {
@@ -748,28 +755,6 @@ TEST_CASE("Map old or hidden records cannot crowd live targets out of the displa
     REQUIRE(targets[0].index == Modules::MapState::MaxTargets);
     for (auto& ac : aircraft) ac.positionAgeSeconds = 0;
     REQUIRE(Modules::MapVisibleTargets(aircraft, context).size() == Modules::MapState::MaxTargets);
-}
-
-TEST_CASE("Map data blocks avoid occupied labels and stay inside the viewport", "[modules][map][render]") {
-    const auto first = Modules::PlaceMapDataBlock({150, 150}, {80, 36}, {300, 300}, {});
-    REQUIRE(first.box.x == 150 + 24 * Modules::MapTrackingScale);
-    REQUIRE(first.box.y == 150 - 24 * Modules::MapTrackingScale - 36);
-    const std::array<Modules::MapLabelBox, 1> occupied{first.box};
-    const auto second = Modules::PlaceMapDataBlock({150, 150}, {80, 36}, {300, 300}, occupied);
-    REQUIRE(second.direction != first.direction);
-    REQUIRE((second.box.y >= first.box.y + first.box.height ||
-             second.box.x >= first.box.x + first.box.width ||
-             second.box.y + second.box.height <= first.box.y ||
-             second.box.x + second.box.width <= first.box.x));
-    const auto stable = Modules::PlaceMapDataBlock({150, 150}, {80, 36}, {300, 300}, {}, 5);
-    REQUIRE(stable.direction == 5);
-    for (const auto anchor : {Extent2D<F32>{0, 0}, Extent2D<F32>{300, 300}}) {
-        const auto placement = Modules::PlaceMapDataBlock(anchor, {80, 36}, {300, 300}, {});
-        REQUIRE(placement.box.x >= 6);
-        REQUIRE(placement.box.y >= 6);
-        REQUIRE(placement.box.x + placement.box.width <= 294);
-        REQUIRE(placement.box.y + placement.box.height <= 294);
-    }
 }
 
 // Opt-in because it creates a real graphics window. Run with the [.gpu] filter
@@ -791,6 +776,7 @@ TEST_CASE("Map layered surface presents, resizes, clears and recreates",
             } catch (...) {}
         }
     } guard;
+    Platform::IgnoreBrokenPipe();
     REQUIRE(guard.instance->create({.size = {800, 600}}) == Result::SUCCESS);
     guard.created = true;
     std::shared_ptr<Render::Window> window;
@@ -811,8 +797,10 @@ TEST_CASE("Map layered surface presents, resizes, clears and recreates",
         const Render::Buffer* solidDash = nullptr;
         const Render::Buffer* markerQuad = nullptr;
         std::set<const Render::Buffer*> dashedBuffers;
+        std::set<const Render::Buffer*> tileRanges;
         U64 solidCategories = 0;
         U64 markersAndStars = 0;
+        U64 cityLights = 0;
         for (const auto& program : composition.programs) {
             const auto& config = program->getConfig();
             for (const auto& draw : config.draws) {
@@ -824,10 +812,14 @@ TEST_CASE("Map layered surface presents, resizes, clears and recreates",
                         config.buffers.front().first->getConfig().buffer);
                     const auto& ranges = vertex.instances[1].first;
                     REQUIRE(ranges->size() >= vertex.instances[0].first->size() / 2);
-                    if (camera->lineStyle > 0.5f) {
+                    if (config.shaders == ShadersPackage.at("tileroad")) {
+                        tileRanges.insert(ranges.get());
+                    } else if (camera->lineStyle > 0.5f) {
                         dashedBuffers.insert(ranges.get());
                     } else {
-                        if (!solidDash) solidDash = ranges.get();
+                        if (!solidDash) {
+                            solidDash = ranges.get();
+                        }
                         REQUIRE(ranges.get() == solidDash);
                         ++solidCategories;
                     }
@@ -836,16 +828,28 @@ TEST_CASE("Map layered surface presents, resizes, clears and recreates",
                     vertex.vertices[0].second == 2 && vertex.instances.size() == 1 &&
                     vertex.instances[0].second == 4) {
                     const auto* quad = vertex.vertices[0].first.get();
-                    if (!markerQuad) markerQuad = quad;
+                    if (!markerQuad) {
+                        markerQuad = quad;
+                    }
                     REQUIRE(quad == markerQuad);
-                    ++markersAndStars;
+                    if (config.shaders == ShadersPackage.at("citylight")) {
+                        ++cityLights;
+                    } else {
+                        ++markersAndStars;
+                    }
                 }
             }
         }
         REQUIRE(solidCategories > 1);
         REQUIRE(dashedBuffers.size() == 2); // Tropics and polar circles only.
         REQUIRE_FALSE(dashedBuffers.contains(solidDash));
+        REQUIRE(tileRanges.size() == Render::Components::GeoMapTiles::LineCount);
+        REQUIRE_FALSE(tileRanges.contains(solidDash));
+        for (const auto* dashed : dashedBuffers) {
+            CHECK_FALSE(tileRanges.contains(dashed));
+        }
         REQUIRE(markersAndStars == 5);
+        REQUIRE(cityLights == 1);
     }
     // No compute runs in this fixture; mutation is synchronized with present.
     auto& published = sources["geo/A/test"].targets;
@@ -940,4 +944,184 @@ TEST_CASE("Map layered surface presents, resizes, clears and recreates",
 #else
     SKIP("Requires a desktop Metal or Vulkan renderer.");
 #endif
+}
+
+TEST_CASE("Map clips geographic arcs without drawing a chord across a zoomed view",
+          "[modules][map][annotations]") {
+    Render::Components::MapContext context;
+    auto view = context.view;
+    view.zoom = Render::Components::MapContext::MaxZoom;
+    view.centerLon = 0.0013;
+    REQUIRE(context.update(view) == Result::SUCCESS);
+
+    Annotations::Entry meridian;
+    meridian.kind = Annotations::Kind::Polyline;
+    meridian.points = {{0, -1}, {0, 1}};
+    const auto projected = Modules::MapAnnotationGeometry({meridian}, context);
+    const auto& points = projected.front().points;
+    REQUIRE(points.size() > 2);
+    U64 crossing = 0;
+    for (U64 i = 1; i < points.size(); ++i) {
+        Annotations::Screen a, b;
+        if (context.projectSegment(points[i - 1], points[i], a, b) &&
+            std::min(a.y, b.y) <= 1 && std::max(a.y, b.y) >= -1) {
+            ++crossing;
+            CHECK(std::max(a.x, b.x) < -1);
+        }
+    }
+    CHECK(crossing > 0);
+
+    view.centerLon = 180;
+    REQUIRE(context.update(view) == Result::SUCCESS);
+    meridian.points = {{179, 0}, {-179, 0}};
+    const auto wrapped = Modules::MapAnnotationGeometry({meridian}, context);
+    const auto& arc = wrapped.front().points;
+    REQUIRE(arc.size() > 2);
+    CHECK(std::abs(arc[arc.size() / 2].x) == Catch::Approx(180));
+}
+
+TEST_CASE("Map reads a rectangular grid and projects its pixel edges across the date line",
+          "[modules][map][annotations]") {
+    Parser::Map bounds{{"north", 20.0}, {"south", -10.0}, {"west", 170.0}, {"east", -170.0}};
+    Parser::Map data{
+        {"kind", std::string("annotations")},
+        {"bounds", bounds},
+        {"grid", Parser::Sequence{std::vector<F32>{1, 2, 3}, std::vector<F64>{4, 5, 6}}},
+        {"contours", Parser::Map{{"levels", std::vector<F64>{2.5, 4.5}}}},
+        {"circles", Parser::Map{{"x", 1.5}, {"y", 1.0}, {"radius", 0.25}}},
+    };
+    auto field = Modules::MapImpl::ParseField(data);
+    REQUIRE(field);
+    CHECK(field->size == Extent2D<U64>{3, 2});
+    CHECK(field->pixels == std::vector<F32>{1, 2, 3, 4, 5, 6});
+    CHECK(field->contours.levels == std::vector<F32>{2.5f, 4.5f});
+    REQUIRE(field->entries.size() == 1);
+    const auto& circle = field->entries.front();
+    CHECK(field->bounds.position({circle.x / field->size.x, circle.y / field->size.y}) ==
+          Annotations::Point{180, 5});
+    CHECK(field->bounds.position({0, 0}) == Annotations::Point{170, 20});
+    CHECK(field->bounds.position({1, 1}) == Annotations::Point{190, -10});
+
+    SECTION("Grid paths follow the unwrapped longitude interval through the visible hemisphere") {
+        Render::Components::MapContext context;
+        Modules::MapField grid;
+        grid.size = {2, 2};
+        auto& line = grid.entries.emplace_back();
+        line.kind = Annotations::Kind::Polyline;
+        line.points = {{0, 1}, {2, 1}};
+        for (const auto width : {200.0, 360.0}) {
+            grid.bounds = {-width / 2, 10, width, 20};
+            const auto projected = Modules::MapAnnotationGeometry(grid.entries, context, &grid);
+            REQUIRE(projected.size() == 1);
+            const auto& points = projected.front().points;
+            REQUIRE(points.size() > 2);
+            CHECK(points.front() == Annotations::Point{-width / 2, 0});
+            CHECK(points.back() == Annotations::Point{width / 2, 0});
+            CHECK(points[points.size() / 2] == Annotations::Point{0, 0});
+            CHECK(points.size() <= Modules::MapField::MaxSegments + 1);
+        }
+        grid.bounds = field->bounds;
+        const auto projected = Modules::MapAnnotationGeometry(grid.entries, context, &grid);
+        const auto& points = projected.front().points;
+        CHECK(points.front() == Annotations::Point{170, 5});
+        CHECK(points.back() == Annotations::Point{190, 5});
+        CHECK(points[points.size() / 2] == Annotations::Point{180, 5});
+        // At maximum zoom the original endpoints are both above the screen.
+        grid.bounds = {-1, 61, 2, 2};
+        auto view = context.view;
+        view.centerLat = 60;
+        view.zoom = Render::Components::MapContext::MaxZoom;
+        REQUIRE(context.update(view) == Result::SUCCESS);
+        const auto local = Modules::MapAnnotationGeometry(grid.entries, context, &grid);
+        const auto& detail = local.front().points;
+        REQUIRE(detail.size() > 2);
+        CHECK(detail.size() <= Modules::MapField::MaxSegments + 1);
+        const auto center = detail[detail.size() / 2];
+        F32 x, y;
+        REQUIRE(context.projectLonLat(center.x, center.y, x, y));
+        CHECK(std::abs(x) < 1e-5f);
+        CHECK(std::abs(y) < 1e-5f);
+        // The top edge still crosses the center when sharing a tessellation
+        // budget with the rest of a full-width polygon.
+        grid.bounds = {-180, 80, 360, 40};
+        line.kind = Annotations::Kind::Polygon;
+        line.points = {{0, 1}, {2, 1}, {2, 1.5}, {1, 1.5}, {0, 1.5}};
+        const auto polygon = Modules::MapAnnotationGeometry(grid.entries, context, &grid);
+        const auto& outline = polygon.front().points;
+        CHECK(outline.size() <= Modules::MapField::MaxSegments);
+        CHECK(std::ranges::any_of(outline, [&](const auto& point) {
+            return context.projectLonLat(point.x, point.y, x, y) &&
+                   std::abs(x) < 1e-5f && std::abs(y) < 1e-5f;
+        }));
+    }
+    SECTION("Removing contours preserves the shapes") {
+        data.erase("contours");
+        const auto shapes = Modules::MapImpl::ParseField(data);
+        REQUIRE(shapes);
+        CHECK(shapes->entries.size() == 1);
+        CHECK(shapes->contours.levels.empty());
+    }
+    SECTION("The initial view can fit a small grid across the date line") {
+        Modules::MapAutoFit fit;
+        Render::Components::MapContext context;
+        Modules::MapField small;
+        small.bounds = {179.99, 1.01, 0.02, 0.02};
+        REQUIRE_FALSE(fit.update({}, context, {}, 0, &small));
+        const auto view = fit.update({}, context, {}, Modules::MapAutoFit::CollectionMilliseconds, &small);
+        REQUIRE(view);
+        CHECK(std::abs(view->centerLon) == Catch::Approx(180.0).margin(0.001));
+        CHECK(view->centerLat == Catch::Approx(1.0));
+        CHECK(view->zoom > 5);
+    }
+    SECTION("A global grid preserves the regional view around one target") {
+        Modules::MapAutoFit fit;
+        Render::Components::MapContext context;
+        Modules::MapField global;
+        global.bounds = {-180, 90, 360, 180};
+        const std::vector<Modules::MapTarget> targets = {{.latitude = 37, .longitude = -124}};
+        REQUIRE_FALSE(fit.update(targets, context, {}, 0, &global));
+        const auto view = fit.update(targets, context, {}, Modules::MapAutoFit::CollectionMilliseconds, &global);
+        REQUIRE(view);
+        CHECK(view->zoom <= 5);
+    }
+    SECTION("A target on the opposite hemisphere still gets a startup view") {
+        Modules::MapAutoFit fit;
+        Render::Components::MapContext context;
+        Modules::MapField regional;
+        regional.bounds = {-1, 1, 2, 2};
+        const std::vector<Modules::MapTarget> targets = {{.latitude = 0, .longitude = 180}};
+        REQUIRE_FALSE(fit.update(targets, context, {}, 0, &regional));
+        const auto view = fit.update(targets, context, {}, Modules::MapAutoFit::CollectionMilliseconds, &regional);
+        REQUIRE(view);
+        CHECK(std::abs(view->centerLon) == Catch::Approx(180));
+        CHECK(view->zoom <= 5);
+        CHECK_FALSE(fit.active());
+    }
+    SECTION("Grid samples must be finite when stored as F32") {
+        for (const F64 sample : {std::numeric_limits<F64>::quiet_NaN(), std::numeric_limits<F64>::infinity(),
+                                 std::numeric_limits<F64>::max()}) {
+            data["grid"] = Parser::Sequence{std::vector<F64>{1, sample}};
+            CHECK_FALSE(Modules::MapImpl::ParseField(data));
+            data["grid"] = Parser::Sequence{Parser::Sequence{1.0, sample}};
+            CHECK_FALSE(Modules::MapImpl::ParseField(data));
+        }
+    }
+    SECTION("A grid cannot be ragged") {
+        data["grid"] = Parser::Sequence{std::vector<F32>{1, 2}, std::vector<F32>{3}};
+        CHECK_FALSE(Modules::MapImpl::ParseField(data));
+    }
+    SECTION("Missing bounds have no implicit location") {
+        data.erase("bounds");
+        CHECK_FALSE(Modules::MapImpl::ParseField(data));
+    }
+    SECTION("Bounds must span a valid region") {
+        for (const auto& [name, value] : std::array<std::pair<std::string, F64>, 4>{{
+                 {"north", -10}, {"south", -91}, {"west", -170}, {"east", 181},
+             }}) {
+            auto invalid = bounds;
+            invalid[name] = value;
+            data["bounds"] = invalid;
+            CHECK_FALSE(Modules::MapImpl::ParseField(data));
+        }
+    }
 }

@@ -27,19 +27,15 @@ struct FrameImplNativeCpu : public FrameImpl,
 Result FrameImplNativeCpu::validate() {
     JST_CHECK(FrameImpl::validate());
 
-    if (!inputs().contains("frame")) {
-        return Result::SUCCESS;
-    }
-
-    const Tensor& inputTensor = inputs().at("frame").tensor;
-    if (!inputTensor.validShape() || inputTensor.size() == 0) {
-        return Result::SUCCESS;
-    }
-
-    if (inputTensor.dtype() != DataType::F32) {
-        JST_ERROR("[MODULE_FRAME_NATIVE_CPU] Unsupported input data type: {}.",
-                  inputTensor.dtype());
-        return Result::ERROR;
+    for (const auto& [port, link] : inputs()) {
+        const Tensor& tensor = link.tensor;
+        if (!tensor.validShape() || tensor.size() == 0) {
+            continue;
+        }
+        if (tensor.dtype() != DataType::F32) {
+            JST_ERROR("[MODULE_FRAME_NATIVE_CPU] Unsupported input data type on '{}': {}.", port, tensor.dtype());
+            return Result::ERROR;
+        }
     }
 
     return Result::SUCCESS;
@@ -64,18 +60,20 @@ Result FrameImplNativeCpu::presentSubmit() {
 
 Result FrameImplNativeCpu::computeSubmit() {
     updateFrameFlag = true;
-    stageBoxes();
+    stageAnnotations();
 
-    if (input.size() > 0) {
-        std::copy_n(input.data<F32>(), pendingPixels.size(), pendingPixels.begin());
+    for (auto& layer : layers) {
+        std::copy_n(layer.input.data<F32>(), layer.pendingPixels.size(), layer.pendingPixels.begin());
     }
 
-    if (!autoRange || input.size() == 0 || channels == 0) {
+    if (!autoRange) {
         return Result::SUCCESS;
     }
 
-    const F32* data = input.data<F32>();
-    const U64 count = input.size();
+    const auto& base = layers.front();
+    const F32* data = base.pendingPixels.data();
+    const U64 count = base.pendingPixels.size();
+    const U64 channels = base.channels;
     const U64 colorChannels = (channels == 4) ? 3 : channels;
 
     F32 lower = std::numeric_limits<F32>::infinity();
@@ -93,8 +91,7 @@ Result FrameImplNativeCpu::computeSubmit() {
     }
 
     if (lower <= upper) {
-        autoRangeMin = lower;
-        autoRangeMax = upper;
+        pendingRange = {lower, upper};
     }
 
     return Result::SUCCESS;

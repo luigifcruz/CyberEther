@@ -124,7 +124,7 @@ Interactive views and live documentation notes rendered on the GPU directly insi
 | Eye Diagram | `eye_diagram` | Displays an eye diagram of an oversampled signal. |
 | Frame | `frame` | Displays images and heat maps. |
 | Lineplot | `lineplot` | Displays a live line plot of each buffer. |
-| Map | `map` | Displays targets, receivers, and circles on a world map. |
+| Map | `map` | Maps targets, receivers, and shapes. |
 | Note | `note` | Displays formatted Markdown text inside a node. |
 | Spectrum Analyzer | `spectrum_analyzer` | Displays a spectrum trace and waterfall of complex samples. |
 | Waterfall | `waterfall` | Displays the spectrum over time as a scrolling waterfall. |

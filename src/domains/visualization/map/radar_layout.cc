@@ -19,7 +19,6 @@ constexpr U64 kIcaoLength = 6;
 constexpr U64 kMmsiLength = 9;
 constexpr F32 kMaxAltitude = 999999.0f;
 constexpr F32 kMaxSpeed = 99999.0f;
-constexpr F64 kEarthRadiusMeters = 6371008.8;
 
 std::optional<U32> IcaoAddress(const std::string& id) {
     U32 address = 0;
@@ -92,7 +91,7 @@ bool MapTargetVisible(const MapTarget& target) {
 std::optional<Render::Components::MapContext::Uniforms> MapAutoFit::update(
     std::span<const MapTarget> targets,
     const Render::Components::MapContext& context,
-    std::span<const MouseEvent> mouseEvents, U64 now) {
+    std::span<const MouseEvent> mouseEvents, U64 now, const MapField* field) {
     if (!pending) return std::nullopt;
     for (const auto& event : mouseEvents) {
         if (!std::isfinite(event.position.x) || !std::isfinite(event.position.y)) continue;
@@ -113,6 +112,16 @@ std::optional<Render::Components::MapContext::Uniforms> MapAutoFit::update(
             !std::isfinite(target.latitude) || std::abs(target.latitude) > 90.0f) continue;
         positions.push_back({target.longitude, target.latitude});
     }
+    const auto targetCount = positions.size();
+    const bool fitGrid = field && field->bounds.width < 180.0;
+    if (fitGrid) {
+        for (const auto x : {0.0, 1.0}) {
+            for (const auto y : {0.0, 1.0}) {
+                const auto point = field->bounds.position({x, y});
+                positions.push_back({static_cast<F32>(point.x), static_cast<F32>(point.y)});
+            }
+        }
+    }
     if (positions.empty()) {
         firstPositionTimestamp.reset();
         return std::nullopt;
@@ -120,8 +129,16 @@ std::optional<Render::Components::MapContext::Uniforms> MapAutoFit::update(
     if (!firstPositionTimestamp || now < *firstPositionTimestamp) firstPositionTimestamp = now;
     if (now - *firstPositionTimestamp < CollectionMilliseconds) return std::nullopt;
 
-    // Leave regional context around a single plane or a very tight cluster.
-    auto view = context.fitView(positions, 0.2f, 5.0f);
+    // A grid on the far side of the globe must not prevent the usual
+    // regional startup fit around the tracked targets.
+    std::optional<Render::Components::MapContext::Uniforms> view;
+    if (fitGrid) {
+        view = context.fitView(positions, 0.2f);
+    }
+    if (!view && targetCount) {
+        positions.resize(targetCount);
+        view = context.fitView(positions, 0.2f, 5.0f);
+    }
     if (view) pending = false;
     return view;
 }
@@ -197,27 +214,6 @@ std::string FormatMapDistance(const F32 meters) {
     return kilometers + " KM";
 }
 
-std::vector<std::pair<F64, F64>> MapCirclePoints(const F64 latitude, const F64 longitude,
-                                                 const F64 radius, const U64 count) {
-    std::vector<std::pair<F64, F64>> points;
-    if (count == 0 || !std::isfinite(radius) || radius <= 0.0) {
-        return points;
-    }
-    const F64 distance = radius / kEarthRadiusMeters;
-    const F64 lat = glm::radians(latitude);
-    const F64 lon = glm::radians(longitude);
-    points.reserve(count + 1);
-    for (U64 i = 0; i <= count; ++i) {
-        const F64 bearing = 2.0 * JST_PI * static_cast<F64>(i) / static_cast<F64>(count);
-        const F64 nextLat = std::asin(std::sin(lat) * std::cos(distance) +
-                                      std::cos(lat) * std::sin(distance) * std::cos(bearing));
-        const F64 nextLon = lon + std::atan2(std::sin(bearing) * std::sin(distance) * std::cos(lat),
-                                             std::cos(distance) - std::sin(lat) * std::sin(nextLat));
-        points.emplace_back(glm::degrees(nextLat), std::remainder(glm::degrees(nextLon), 360.0));
-    }
-    return points;
-}
-
 std::vector<MapScreenTarget> MapVisibleTargets(
     std::span<const MapTarget> targets, const Render::Components::MapContext& context) {
     std::vector<MapScreenTarget> visible;
@@ -241,7 +237,7 @@ std::vector<Extent2D<F32>> MapHistoryDots(
         !context.projectLonLat(target.longitude, target.latitude, x, y)) return dots;
     Extent2D<F32> previous{x, y};
     const auto pixel = context.pixelSize();
-    for (auto it = target.track.rbegin(); it != target.track.rend() && dots.size() < 6; ++it) {
+    for (auto it = target.track.rbegin(); it != target.track.rend() && dots.size() < MapState::MaxHistoryDots; ++it) {
         if (!context.projectLonLat(it->second, it->first, x, y)) continue;
         const F32 distance = std::hypot((x - previous.x) / pixel.x, (y - previous.y) / pixel.y);
         if (distance < 7.0f * MapTrackingScale) continue;
@@ -249,38 +245,6 @@ std::vector<Extent2D<F32>> MapHistoryDots(
         previous = {x, y};
     }
     return dots;
-}
-
-MapLabelPlacement PlaceMapDataBlock(
-    const Extent2D<F32>& anchor, const Extent2D<F32>& size,
-    const Extent2D<F32>& viewport, std::span<const MapLabelBox> occupied,
-    U8 preferredDirection) {
-    static constexpr std::array<Extent2D<F32>, 8> directions = {{
-        {1, -1}, {1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}, {0, -1},
-    }};
-    MapLabelPlacement best{};
-    F32 bestScore = std::numeric_limits<F32>::max();
-    for (U8 i = 0; i < directions.size(); ++i) {
-        const U8 direction = (preferredDirection + i) % directions.size();
-        const auto d = directions[direction];
-        constexpr F32 gap = 24.0f * MapTrackingScale, padding = 6.0f;
-        MapLabelBox box{
-            anchor.x + (d.x > 0 ? gap : d.x < 0 ? -gap - size.x : -size.x * 0.5f),
-            anchor.y + (d.y > 0 ? gap : d.y < 0 ? -gap - size.y : -size.y * 0.5f),
-            size.x, size.y,
-        };
-        box.x = std::clamp(box.x, padding, std::max(padding, viewport.x - size.x - padding));
-        box.y = std::clamp(box.y, padding, std::max(padding, viewport.y - size.y - padding));
-        F32 overlap = 0;
-        for (const auto& other : occupied) {
-            overlap += std::max(0.0f, std::min(box.x + box.width, other.x + other.width) - std::max(box.x, other.x)) *
-                       std::max(0.0f, std::min(box.y + box.height, other.y + other.height) - std::max(box.y, other.y));
-        }
-        const F32 score = overlap * 1000 + i;
-        if (score < bestScore) { best = {box, direction}; bestScore = score; }
-        if (overlap == 0) break; // Preserve prior placement whenever it still fits.
-    }
-    return best;
 }
 
 }  // namespace Jetstream::Modules

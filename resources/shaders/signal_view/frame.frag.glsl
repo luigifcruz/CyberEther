@@ -1,5 +1,8 @@
 #version 450
 #extension GL_ARB_separate_shader_objects : enable
+#extension GL_GOOGLE_include_directive : require
+
+#include "../common/coverage.glsl"
 
 layout(location = 0) in vec4 inLine;
 
@@ -11,7 +14,7 @@ layout(set = 0, binding = 0) uniform ShaderUniforms {
 } uniforms;
 
 void main() {
-    float coverage = clamp(inLine.y + 0.5 - abs(inLine.x), 0.0, 1.0);
+    float coverage = strokeCoverage(inLine.x, inLine.y, fwidth(inLine.x));
     vec4 color = mix(uniforms.color, uniforms.lineColor, inLine.w);
     outColor = vec4(color.rgb, color.a * inLine.z * coverage);
 }

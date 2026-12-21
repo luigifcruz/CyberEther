@@ -36,7 +36,7 @@ void main() {
     vec2 normal = vec2(-direction.y, direction.x);
 
     float halfWidth = uniforms.lineWidth * 0.5;
-    float reach = halfWidth + 1.0;
+    float reach = halfWidth + 1.0 / uniforms.surfaceScale;
     float side = inQuad.x * 2.0 - 1.0;
     vec2 current = mix(start, end, inQuad.x) + direction * side * reach +
                    normal * inQuad.y * reach;

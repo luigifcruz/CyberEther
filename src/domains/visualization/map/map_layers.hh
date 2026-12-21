@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "jetstream/render/components/annotations.hh"
 #include "jetstream/render/components/geomap.hh"
 
 namespace Jetstream::Modules {
@@ -56,15 +57,44 @@ struct MapCircle {
     F32 radius = 0.0f;
 };
 
+struct MapField {
+    // Even a path with the maximum vertex count can split a full turn
+    // into three arcs shorter than a hemisphere.
+    static constexpr U64 MaxSegments = 3 * Render::Components::Annotations::MaxPoints;
+
+    struct Bounds {
+        F64 west, north, width, height;
+
+        Extent2D<F64> position(Extent2D<F64> uv) const {
+            return {west + uv.x * width, north - uv.y * height};
+        }
+    };
+
+    Bounds bounds{};
+    Extent2D<U64> size{};
+    std::vector<F32> pixels;
+    Render::Components::Annotations::Contours contours;
+    std::vector<Render::Components::Annotations::Entry> entries;
+};
+
+JETSTREAM_API std::vector<Render::Components::Annotations::Entry> MapAnnotationGeometry(
+    std::vector<Render::Components::Annotations::Entry> entries,
+    const Render::Components::MapContext& context,
+    const MapField* grid = nullptr);
+
 struct MapState {
     static constexpr U64 MaxTargets = 256;
     static constexpr U64 MaxTrackPoints = 128;
+    static constexpr U64 MaxHistoryDots = 6;
     static constexpr U64 MaxObservers = 4;
     static constexpr U64 MaxRings = 6;
     static constexpr U64 MaxCircles = 16;
+    static constexpr U64 MaxSamples = 1024 * 1024;
     std::vector<MapTarget> targets;
     std::vector<MapObserver> observers;
     std::vector<MapCircle> circles;
+    std::vector<Render::Components::Annotations::Entry> entries;
+    std::shared_ptr<const MapField> field;
 };
 
 // One-shot startup policy, retained by the module across surface recreation.
@@ -75,7 +105,7 @@ class MapAutoFit {
     JETSTREAM_API std::optional<Render::Components::MapContext::Uniforms> update(
         std::span<const MapTarget> targets,
         const Render::Components::MapContext& context,
-        std::span<const MouseEvent> mouseEvents, U64 now);
+        std::span<const MouseEvent> mouseEvents, U64 now, const MapField* field = nullptr);
     bool active() const { return pending; }
 
  private:
@@ -102,20 +132,6 @@ JETSTREAM_API std::vector<Extent2D<F32>> MapHistoryDots(
     const MapTarget& target, const Render::Components::MapContext& context);
 JETSTREAM_API std::vector<MapScreenTarget> MapVisibleTargets(
     std::span<const MapTarget> targets, const Render::Components::MapContext& context);
-JETSTREAM_API std::vector<std::pair<F64, F64>> MapCirclePoints(
-    F64 latitude, F64 longitude, F64 radius, U64 count);
-
-struct MapLabelBox {
-    F32 x, y, width, height;  // Logical pixels, origin top left.
-};
-struct MapLabelPlacement {
-    MapLabelBox box;
-    U8 direction;
-};
-JETSTREAM_API MapLabelPlacement PlaceMapDataBlock(
-    const Extent2D<F32>& anchor, const Extent2D<F32>& size,
-    const Extent2D<F32>& viewport, std::span<const MapLabelBox> occupied,
-    U8 preferredDirection = 0);
 
 // The module contributes its tracking overlay to an otherwise unchanged base map.
 // The same public GeoMap/MapLayer API is available to out-of-tree plugins.

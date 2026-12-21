@@ -1,5 +1,6 @@
 shader_pkg_lst += [{
     'name': 'signal_view',
+    'includes': files('../common/coverage.glsl'),
     'shaders': [
         files(['signal.vert.glsl', 'signal.frag.glsl']),
         files(['fill.vert.glsl', 'fill.frag.glsl']),

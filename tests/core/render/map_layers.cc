@@ -18,6 +18,24 @@ using namespace Jetstream;
 using namespace Jetstream::Render::Components;
 using Catch::Approx;
 
+TEST_CASE("Map projects the visible part of an annotation segment at the horizon",
+          "[core][render][map][annotations]") {
+    MapContext context;
+    Extent2D<F32> start, end;
+    F32 x, y;
+    REQUIRE_FALSE(context.projectLonLat(-80, 0, x, y));
+    REQUIRE_FALSE(context.projectLonLat(80, 0, x, y));
+    REQUIRE(context.projectSegment({-80, 0}, {80, 0}, start, end));
+    CHECK(start.x == Approx(-1.0).margin(1e-5));
+    CHECK(end.x == Approx(1.0).margin(1e-5));
+    CHECK(start.y == Approx(0.0));
+    CHECK(end.y == Approx(0.0));
+    REQUIRE(context.projectSegment({0, 0}, {90, 0}, start, end));
+    CHECK(start.x == Approx(0.0));
+    CHECK(end.x == Approx(1.0).margin(1e-5));
+    CHECK_FALSE(context.projectSegment({-100, 0}, {100, 0}, start, end));
+}
+
 namespace {
 class TestLayer final : public MapLayer {
  public:

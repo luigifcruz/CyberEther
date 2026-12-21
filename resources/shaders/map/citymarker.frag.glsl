@@ -1,5 +1,8 @@
 #version 450
 #extension GL_ARB_separate_shader_objects : enable
+#extension GL_GOOGLE_include_directive : require
+
+#include "../common/coverage.glsl"
 
 layout(location = 0) in vec2 vLocal;
 layout(location = 1) in float vOpacity;
@@ -8,11 +11,10 @@ layout(location = 0) out vec4 outColor;
 
 void main() {
     float radius = length(vLocal);
-    float aa = max(fwidth(radius), 1.0e-4);
-    float background = 1.0 - smoothstep(0.90, 0.90 + aa, radius);
-    float outerRing = 1.0 - smoothstep(
-        0.075, 0.075 + aa, abs(radius - 0.74));
-    float center = 1.0 - smoothstep(0.20, 0.20 + aa, radius);
+    float footprint = fwidth(radius);
+    float background = symbolCoverage(radius - 0.90, footprint);
+    float outerRing = symbolCoverage(abs(radius - 0.74) - 0.075, footprint);
+    float center = symbolCoverage(radius - 0.20, footprint);
     float foreground = max(outerRing, center);
     float mask = max(background, foreground);
     if (mask < 0.01) discard;

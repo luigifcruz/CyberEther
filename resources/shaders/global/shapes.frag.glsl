@@ -1,5 +1,8 @@
 #version 450
 #extension GL_ARB_separate_shader_objects : enable
+#extension GL_GOOGLE_include_directive : require
+
+#include "../common/coverage.glsl"
 
 layout(location = 0) in vec2 inLocalPos;
 layout(location = 1) in vec4 inFillColor;
@@ -30,13 +33,8 @@ float sdfTriangle(vec2 p) {
     return -length(p) * sign(p.y);
 }
 
-float alphaRect(vec2 p, vec2 size, vec2 localPixel) {
-    // Use separable box coverage to keep thin rectangles crisp.
-    vec2 halfSize = size * 0.5;
-    vec2 insideDistance = halfSize - abs(p);
-
-    vec2 coverage = clamp(insideDistance / localPixel + 0.5, 0.0, 1.0);
-    return coverage.x * coverage.y;
+float alphaRect(vec2 p, vec2 footprint) {
+    return strokeCoverage(p.x, 0.5, footprint.x) * strokeCoverage(p.y, 0.5, footprint.y);
 }
 
 float roundedRectSdPixels(vec2 p, float radiusPixels, vec2 localPixel, float insetPixels) {
@@ -97,21 +95,20 @@ void main() {
 
     if (borderWidth <= 0.0) {
         float fillAlpha = (shapeType == TYPE_RECT && cornerRadius <= 0.0)
-            ? alphaRect(inLocalPos, vec2(1.0), localPixel)
-            : clamp(0.5 - sdPixels, 0.0, 1.0);
+            ? alphaRect(inLocalPos, abs(dx) + abs(dy))
+            : edgeCoverage(sdPixels, 1.0);
         outColor = vec4(inFillColor.rgb, inFillColor.a * fillAlpha);
         return;
     }
 
-    float outer = clamp(0.5 - sdPixels, 0.0, 1.0);
-
+    float outer = edgeCoverage(sdPixels, 1.0);
+    float inner = edgeCoverage(sdPixels + borderWidth, 1.0);
     if (strokeFringe) {
         float topFade = 1.0;
         if (topLit) {
             float topPixels = (0.5 - inLocalPos.y) / localPixel.y;
             topFade = 1.0 - smoothstep(0.0, max(2.0 * inShapeParams.z, 1.0), topPixels);
         }
-        float inner = clamp(0.5 - (sdPixels + borderWidth), 0.0, 1.0);
         float band = clamp((outer - inner) / max(outer, 1.0e-6), 0.0, 1.0);
         float stroke = band * inBorderColor.a * topFade;
         vec4 fill = vec4(inFillColor.rgb * inFillColor.a, inFillColor.a);
@@ -120,9 +117,9 @@ void main() {
         return;
     }
 
-    float inner = clamp(0.5 - (sdPixels + borderWidth), 0.0, 1.0);
-
-    vec3 rgb = mix(inBorderColor.rgb, inFillColor.rgb, inner);
-    float alpha = outer * mix(inBorderColor.a, inFillColor.a, inner);
-    outColor = vec4(rgb, alpha);
+    float borderAlpha = (outer - inner) * inBorderColor.a;
+    float fillAlpha = inner * inFillColor.a;
+    float alpha = borderAlpha + fillAlpha;
+    vec3 color = inBorderColor.rgb * borderAlpha + inFillColor.rgb * fillAlpha;
+    outColor = vec4(color / max(alpha, 1.0e-6), alpha);
 }
