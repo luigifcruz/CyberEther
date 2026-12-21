@@ -84,27 +84,23 @@ void LdpcDecoderImplNativeCpu::updateChecks() {
         bool negative = false;
         for (U32 edge = first; edge < last; ++edge) {
             const F32 message = beliefs[checkVariables[edge]] - messages[edge];
+            messages[edge] = message;
             negative ^= message < 0.0f;
             const F32 magnitude = std::fabs(message);
-            if (magnitude < smallest) {
-                secondSmallest = smallest;
-                smallest = magnitude;
-                smallestEdge = edge;
-            } else if (magnitude < secondSmallest) {
-                secondSmallest = magnitude;
-            }
+            smallestEdge = (magnitude < smallest) ? edge : smallestEdge;
+            secondSmallest = std::min(secondSmallest, std::max(magnitude, smallest));
+            smallest = std::min(smallest, magnitude);
         }
 
         const F32 scaledSmallest = scaleFactor * smallest;
         const F32 scaledSecondSmallest = scaleFactor * secondSmallest;
         for (U32 edge = first; edge < last; ++edge) {
-            const U32 variable = checkVariables[edge];
-            const F32 message = beliefs[variable] - messages[edge];
+            const F32 message = messages[edge];
             const F32 magnitude = (edge == smallestEdge) ? scaledSecondSmallest : scaledSmallest;
             const F32 update = (negative != (message < 0.0f)) ? -magnitude : magnitude;
             messages[edge] = update;
             if constexpr (Layered) {
-                beliefs[variable] = message + update;
+                beliefs[checkVariables[edge]] = message + update;
             }
         }
     }
