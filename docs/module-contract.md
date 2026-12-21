@@ -133,13 +133,15 @@ void computePlan(Samurai::Plan& plan) const override {
 
 Samurai automatically combines eligible adjacent one-dimensional dispatches from compute plans into one GPU kernel. Kernels scheduled directly in `computeSubmit()` run separately. Independent dispatches can have different grid and workgroup sizes. For a pointwise producer and consumer, Samurai forwards the value within each lane and still writes the intermediate output for other readers. Copies and dependencies that require synchronization between workgroups keep launches separate.
 
+For chains of elementwise maps, Samurai applies the 16-buffer limit after forwarding. Each forwarded input frees one binding. The initial input, any other inputs, and every output still count. For other groups, Samurai applies the limit before forwarding.
+
 Fusion works inside a plan and across adjacent plans in the same runtime segment. Samurai checks buffer aliases and offsets on every submission and caches compiled variants. When equal pointwise grids grow or shrink together, the same fused kernel can run at the new size. If compilation or a backend argument limit prevents fusion (for example, a Vulkan push constant limit), Samurai tries a shorter group or issues the original dispatches.
 
 Samurai can also run a pointwise map at a kernel's actual read or write index, even when one thread handles several elements. For these variants the compiler evaluates the integer address expressions and verifies that every element is visited exactly once. This optimization is limited to 32,768 elements per submission because larger batches can slow down. For a two-pass transform with a `plan.barrier()` between passes, a preceding map can fuse into the first pass and a following map into the second. The passes always launch separately.
 
 The timing overlay assigns the shared time to the first module. Modules fully covered by that launch show **included in** followed by the first module's name. A module with remaining dispatches owns the time for those launches. Each module counts the cycle once.
 
-Use `Samurai::GetFusionStats()` to read process-wide totals for launches, independent pairs (`horizontal`), and forwarded dependencies (`vertical`). Each fusion counted saves one launch. Set `JETSTREAM_SAMURAI_FUSION=0` before creating the runtime contexts to compare with the original kernels.
+Use `Samurai::GetFusionStats()` to read process-wide totals for launches, independent pairs (`horizontal`), and forwarded dependencies (`vertical`). Each fusion counted saves one launch. Fusion is enabled by default. Set `JETSTREAM_SAMURAI_FUSION=0` before creating the runtime contexts to disable it and compare with the original kernels.
 
 ### `computeSubmit()` Return Codes
 
