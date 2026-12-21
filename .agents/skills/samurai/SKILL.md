@@ -19,7 +19,7 @@ Samurai compiles one small S-expression kernel language to PTX (CUDA), SPIR-V (V
 | Public API and cache | `include/jetstream/samurai.hh`, `src/samurai/samurai.cc` | `Samurai::Compile(source, specs, options, artifact)` |
 | Reader | `src/samurai/sexpr.{hh,cc}` | `ParseSExprs(source, forms, diagnostic)` |
 | Frontend (forms to IR, specs applied) | `src/samurai/frontend.{hh,cc}`, `ir.hh`, `types.hh` | `CompileToIR(source, specs, optimize, ir, diagnostic)` |
-| Optimizer | `src/samurai/optimizer.{hh,cc}` | `OptimizeIR(ir)`, `ContractMulAdds(ir)` |
+| Optimizer | `src/samurai/optimizer.{hh,cc}` | `OptimizeIR(ir)`, `ContractMulAdds(ir)`, `ScheduleReads(ir)` |
 | Dispatch fusion | `src/samurai/fusion.{hh,cc}` | `PrepareFusion(ir, options)`, `CompileFusion(fusion, artifact)` |
 | Legalizer | `src/samurai/legalize.{hh,cc}` | `LegalizeIR(ir, caps, changed)` |
 | Backend interface | `src/samurai/backend.{hh,cc}` | `LowerIR(ir, options, artifact)`, `Backend::caps(options)`, `Backend::lower(ir, options, artifact)` |
@@ -51,6 +51,7 @@ struct TargetCaps {
     bool nativeHypot = false;
     bool nativeFrexp = false;
     bool nativeMulAdd = false;
+    bool scheduleReads = false;
 };
 
 class Backend {
@@ -98,6 +99,7 @@ Result CompileToIR(const std::string& source,
                    Samurai::Diagnostic& diagnostic);
 Result OptimizeIR(KernelIR& ir);
 Result ContractMulAdds(KernelIR& ir);
+Result ScheduleReads(KernelIR& ir);
 ```
 
 ### Half arithmetic
@@ -131,6 +133,12 @@ Standalone and fused kernels share `LowerIR`. Keep `ContractMulAdds` after legal
 The pass replaces a scalar F32 or F64 product and its sole use in an addition with the internal `OpCode::MulAdd`. The product may appear on either side of the addition. Keep reused products and subtractions separate. Never contract across a branch, loop, or barrier.
 
 The PTX backend emits `fma.rn` and the SPIR-V backend emits `GLSL.std.450 Fma`. For the remaining floating-point additions, subtractions, and multiplications, keep explicit `.rn` rounding in PTX and `NoContraction` in SPIR-V. Vulkan drivers can still round `Fma` twice.
+
+### Read scheduling
+
+Run `ScheduleReads` in `LowerIR` after `ContractMulAdds` when `options.optimize` and `caps.scheduleReads` are both true. Only the PTX backend enables this capability.
+
+The pass exposes independent global buffer reads (and ready constant or `U64` address additions) ahead of straight-line `Sqrt`, `Hypot`, and floating-point `Div` operations within a 32-word read budget and a 512-instruction lookahead. It preserves global load order and stops at any store, atomic, barrier, control-flow edge, warp or subgroup operation, pointer or shared memory access, streaming load, local store, or dependent read.
 
 ## Names
 

@@ -47,6 +47,10 @@ Result LowerIR(KernelIR& ir, const Samurai::Options& options, Samurai::Artifact&
         JST_CHECK(ContractMulAdds(ir));
     }
 
+    if (options.optimize && caps.scheduleReads) {
+        JST_CHECK(ScheduleReads(ir));
+    }
+
     artifact.kernelName = ir.name;
     artifact.target = options.target;
     artifact.workgroupSize = {ir.wgX, ir.wgY, ir.wgZ};
