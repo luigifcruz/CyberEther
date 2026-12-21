@@ -1,0 +1,97 @@
+---
+version: 2
+title: DVB-S2 clean paced TV
+graph:
+  - name: iq
+    module: file_reader
+    device: cpu
+    runtime: native
+    provider: generic
+    config:
+      filepath: 'build/dvbs2-example/tx.cf32'
+      fileFormat: raw
+      dataType: CF32
+      batchSize: 8192
+      loop: true
+      playing: true
+    meta:
+      node: {x: 0, y: 0, width: 176, height: 0}
+  - name: noise
+    module: signal_generator
+    device: cpu
+    runtime: native
+    provider: generic
+    config:
+      signalType: noise
+      signalDataType: CF32
+      sampleRate: 1000000
+      bufferSize: 8192
+      noiseVariance: 0
+    meta:
+      node: {x: 0, y: 325, width: 176, height: 0}
+  - name: channel
+    module: add
+    device: cpu
+    runtime: native
+    provider: generic
+    input:
+      a: '${graph.iq.output.signal}'
+      b: '${graph.noise.output.signal}'
+    meta:
+      node: {x: 232, y: 130, width: 140, height: 0}
+  - name: realtime
+    module: throttle
+    device: cpu
+    runtime: native
+    provider: generic
+    config:
+      pacing: sampleRate
+      sampleRate: 1000000
+    input:
+      buffer: '${graph.channel.output.sum}'
+    meta:
+      node: {x: 428, y: 130, width: 160, height: 0}
+  - name: receiver
+    module: dvbs2_receiver
+    device: cpu
+    runtime: native
+    provider: generic
+    config:
+      sampleRate: 1000000
+      symbolRate: 500000
+      modcod: 'QPSK 1/2'
+      frameSize: Normal
+      pilots: true
+      rolloff: '0.25'
+      goldCode: 0
+      maxIterations: 20
+    input:
+      signal: '${graph.realtime.output.buffer}'
+    meta:
+      node: {x: 644, y: 100, width: 320, height: 0}
+  - name: constellation
+    module: constellation
+    device: cpu
+    runtime: native
+    provider: generic
+    input:
+      signal: '${graph.receiver.output.constellation}'
+    meta:
+      node: {x: 1020, y: 325, width: 200, height: 0}
+  - name: ffplay
+    module: udp_transmitter
+    device: cpu
+    runtime: native
+    provider: generic
+    config:
+      address: '127.0.0.1'
+      port: 5500
+      packetSize: 1316
+    input:
+      buffer: '${graph.receiver.output.stream}'
+    meta:
+      node: {x: 1020, y: 0, width: 176, height: 0}
+meta:
+  layout:
+    pane: flowgraph
+  editor: {x: 22, y: 14, zoom: 0.67}

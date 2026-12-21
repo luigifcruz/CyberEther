@@ -7,87 +7,13 @@ import sys
 import numpy as np
 
 
-def graph(path, title, port):
-    return f'''---
-version: 2
-title: {json.dumps(title)}
-graph:
-  - name: iq
-    module: file_reader
-    device: cpu
-    runtime: native
-    provider: generic
-    config:
-      filepath: {json.dumps(str(path))}
-      fileFormat: raw
-      dataType: CF32
-      batchSize: 8192
-      loop: true
-      playing: true
-  - name: noise
-    module: signal_generator
-    device: cpu
-    runtime: native
-    provider: generic
-    config:
-      signalType: noise
-      signalDataType: CF32
-      sampleRate: 1000000
-      bufferSize: 8192
-      noiseVariance: 0
-  - name: channel
-    module: add
-    device: cpu
-    runtime: native
-    provider: generic
-    input:
-      a: '${{graph.iq.output.signal}}'
-      b: '${{graph.noise.output.signal}}'
-  - name: realtime
-    module: throttle
-    device: cpu
-    runtime: native
-    provider: generic
-    config:
-      pacing: sampleRate
-      sampleRate: 1000000
-    input:
-      buffer: '${{graph.channel.output.sum}}'
-  - name: receiver
-    module: dvbs2_receiver
-    device: cpu
-    runtime: native
-    provider: generic
-    config:
-      sampleRate: 1000000
-      symbolRate: 500000
-      modcod: 'QPSK 1/2'
-      frameSize: Normal
-      pilots: true
-      rolloff: '0.25'
-      goldCode: 0
-      maxIterations: 20
-    input:
-      signal: '${{graph.realtime.output.buffer}}'
-  - name: constellation
-    module: constellation
-    device: cpu
-    runtime: native
-    provider: generic
-    input:
-      signal: '${{graph.receiver.output.constellation}}'
-  - name: ffplay
-    module: udp_transmitter
-    device: cpu
-    runtime: native
-    provider: generic
-    config:
-      address: '127.0.0.1'
-      port: {port}
-      packetSize: 1316
-    input:
-      buffer: '${{graph.receiver.output.stream}}'
-'''
+def graph(name, path, port):
+    examples = Path(__file__).resolve().parents[2] / 'examples' / 'dvbs2'
+    template = (examples / f'{name}.yml').read_text()
+    return template.replace(
+        "filepath: 'build/dvbs2-example/" + path.name + "'",
+        f'filepath: {json.dumps(str(path))}',
+    ).replace('port: 5500', f'port: {port}')
 
 
 parser = argparse.ArgumentParser()
@@ -122,7 +48,7 @@ with (output / 'impaired.cf32').open('wb') as file:
         carrier = np.exp(2j*np.pi*cfo*index/1e6).astype(np.complex64)
         noise = rng.standard_normal((index.size, 2), dtype=np.float32).view(np.complex64).ravel()
         (samples*carrier + noise*np.float32(np.sqrt(variance))).astype('<c8', copy=False).tofile(file)
-(output / 'clean.yml').write_text(graph(output / 'tx.cf32', 'DVB-S2 clean paced TV', args.port))
-(output / 'impaired.yml').write_text(graph(output / 'impaired.cf32', 'DVB-S2 impaired paced TV', args.port))
+(output / 'clean.yml').write_text(graph('clean', output / 'tx.cf32', args.port))
+(output / 'impaired.yml').write_text(graph('impaired', output / 'impaired.cf32', args.port))
 (output / 'channel.json').write_text(json.dumps({'seed': seed, 'cfo_hz': cfo, 'clock_ppm': ppm,
                                                 'es_no_db': esno, 'port': args.port}, indent=2) + '\n')
