@@ -83,6 +83,8 @@ def test_mode(args, modcod, size):
     name, normal = MODES[modcod - 1]
     expected = normal + (0.25 if size == 'short' else 0)
     source = args.output / f'{modcod:02}-{size}'
+    if args.resume and (source / 'complete').exists():
+        return
     source.mkdir(exist_ok=False)
     flags = ['--short'] if size == 'short' else []
     generation = [sys.executable, str(Path(__file__).with_name('generate.py').resolve()), str(FRAMES), '--modcod', str(modcod), *flags]
@@ -122,7 +124,7 @@ def test_mode(args, modcod, size):
         elapsed['native'] = monotonic() - start
         native = delivery(source / f'{tag}.native.ts', truth, frames, native_code)
         reference = None
-        if modcod <= 17:
+        if args.reference and modcod <= 17:
             capture = source / f'{tag}.reference.ts'
             start = monotonic()
             reference_code = command([args.reference, noisy, capture, '--modcod', name, '--frame-size', size,
@@ -152,6 +154,7 @@ def test_mode(args, modcod, size):
                 if not failing or hi - max(failing) <= 0.5:
                     break
                 trial(round((hi + max(failing))/2, 2))
+    (source / 'complete').touch()
     print(f'Completed {modcod:02} {name} {size}', flush=True)
 
 
@@ -170,7 +173,7 @@ def threshold(results, receiver):
     return (f'{bracket}; {evidence["failed"]}/{evidence["total"]}, CI {100*lo:.1f}–{100*hi:.1f}%', level)
 
 
-def report(output, historical):
+def report(output, historical, compare_reference=True):
     historical_data = {}
     if historical:
         for point in json.loads(historical.read_text())['cases']:
@@ -201,7 +204,8 @@ def report(output, historical):
                 old = f'{float(p["level"]):.2f}; {p["unique_source_packets"]}/{p["source_packets"]} packets'
             else:
                 old = 'None qualified' if historical else 'Not loaded'
-            rows.append(f'| {name} | {size} | {expected:.2f} | {native} | {offset} | {reference} | {paired} | {old} |')
+            row = f'| {name} | {size} | {expected:.2f} | {native} | {offset} |'
+            rows.append(f'{row} {reference} | {paired} | {old} |' if compare_reference else row)
     introduction = ('# DVB-S2 AWGN replay comparison\n\n'
                     'Es/N0 in dB. Table 13 is a QEF PER reference, not this replay target. Short expected values '
                     'add 0.25 dB (midpoint of the ETSI 0.2–0.3 dB guidance). Offsets from ETSI are descriptive, '
@@ -221,6 +225,14 @@ def report(output, historical):
                     'the later historical run. Do not subtract these unpaired values as an implementation loss.\n\n'
                     '| MODCOD | Frame | Expected | Native attained; failed/n, 95% CI | Native − expected | Reference attained; failed/n, 95% CI | Native − reference | gr-dvbs2acm first correct capture |\n'
                     '|---|---|---:|---|---:|---|---:|---|\n')
+    if not compare_reference:
+        introduction = ('# DVB-S2 AWGN-only margins\n\n'
+                        'Es/N₀ in dB. Expected is ETSI Table 13 for normal frames, plus 0.25 dB for short frames. '
+                        'Attained is the lowest sampled Es/N₀ with at most 5% failed interior frame-delivery proxies '
+                        'and no corrupt, duplicate, or reordered packets. Brackets and Wilson intervals describe '
+                        'this finite replay, not a QEF implementation-loss measurement.\n\n'
+                        '| MODCOD | Frame | Expected | Native attained; failed/n, 95% CI | Native − expected |\n'
+                        '|---|---|---:|---|---:|\n')
     with tempfile.NamedTemporaryFile(mode='w', dir=output, delete=False) as file:
         file.write(introduction + '\n'.join(rows) + '\n')
         path = Path(file.name)
@@ -231,24 +243,26 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('output', type=Path)
     parser.add_argument('--native', type=Path, required=True)
-    parser.add_argument('--reference', type=Path, required=True)
+    parser.add_argument('--reference', type=Path)
     parser.add_argument('--modcod', type=int, choices=range(1, 29), nargs='+', default=range(1, 29))
     parser.add_argument('--size', choices=('normal', 'short'), nargs='+', default=('normal', 'short'))
     parser.add_argument('--offsets', type=float, nargs='+', default=(-0.5, 0.5, 2.0, 5.0))
     parser.add_argument('--refine', action='store_true')
+    parser.add_argument('--resume', action='store_true', help='Reuse complete modes from an identical run.')
     parser.add_argument('--historical', type=Path)
     parser.add_argument('--workers', type=int, default=1, choices=(1, 2))
     parser.add_argument('--seed', type=int, default=0xD2B52600)
     args = parser.parse_args()
     args.output = args.output.resolve()
     args.native = args.native.resolve()
-    args.reference = args.reference.resolve()
+    if args.reference:
+        args.reference = args.reference.resolve()
     args.output.mkdir(exist_ok=True)
     work = [(modcod, size) for modcod in args.modcod for size in args.size
             if not (size == 'short' and MODES[modcod - 1][0].endswith('9/10'))]
     with ThreadPoolExecutor(args.workers) as workers:
         for _ in workers.map(lambda mode: test_mode(args, *mode), work):
-            report(args.output, args.historical)
+            report(args.output, args.historical, compare_reference=args.reference is not None)
 
 
 if __name__ == '__main__':
