@@ -1,6 +1,6 @@
 # DVB-S2 combined-impairment margins
 
-Measured on receiver revision `67e01d8fb1`. Worst observed margin: **+1.50 dB** (QPSK 1/4 normal). All 52 modes attained the target.
+Revalidated on receiver revision `d33a3a7552`. Worst observed margin: **+1.50 dB** (QPSK 1/4 normal). All 52 modes attained the target.
 
 Es/N₀ in dB. Expected is the ETSI normal-frame AWGN reference; short adds 0.25 dB. Attained is the lowest tested point where both signed trials delivered the complete declared TS payload byte-for-byte. Only AWGN amplitude varies. These are finite sampled points, not QEF thresholds. The run used 500 ksym/s, 1 MS/s, pilots, 0.25 roll-off, and 25 LDPC iterations. Each signed trial includes ±2,500 Hz carrier offset, a same-sign 250 Hz step and 180 Hz ramp, ±50 ppm sample-clock drift, and 0.10 rad/√s Wiener phase noise. The first and last four frames of each 24-frame burst are declared guards. See [validation protocol](VALIDATION.md) for the scoring rule.
 

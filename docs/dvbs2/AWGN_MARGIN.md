@@ -1,6 +1,6 @@
 # DVB-S2 AWGN-only margins
 
-Measured on receiver revision `67e01d8fb1`. Worst observed margin: **+2.00 dB** (QPSK 1/4 short). All 52 modes attained the target.
+Revalidated on receiver revision `d33a3a7552`. Worst observed margin: **+2.00 dB** (QPSK 1/4 short). All 52 modes attained the target.
 
 Es/N₀ in dB. Expected is ETSI Table 13 for normal frames, plus 0.25 dB for short frames. Attained is the lowest sampled Es/N₀ with at most 5% failed interior frame-delivery proxies and no corrupt, duplicate, or reordered packets. Brackets and Wilson intervals describe this finite replay, not a QEF implementation-loss measurement. The channel was AWGN only at 500 ksym/s, 1 MS/s, with pilots, roll-off 0.25, and 25 LDPC iterations. Scoring used frames 16–111 in a 136-frame capture. See [validation protocol](VALIDATION.md).
 
