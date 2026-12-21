@@ -1,11 +1,9 @@
 #ifndef JETSTREAM_DOMAINS_VISUALIZATION_FRAME_MODULE_IMPL_HH
 #define JETSTREAM_DOMAINS_VISUALIZATION_FRAME_MODULE_IMPL_HH
 
-#include <any>
 #include <optional>
-#include <array>
 #include <string>
-#include <string_view>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -19,6 +17,7 @@
 #include <jetstream/render/base/vertex.hh>
 #include <jetstream/render/base/draw.hh>
 #include <jetstream/render/colormap.hh>
+#include <jetstream/render/components/annotations.hh>
 #include <jetstream/render/components/axis.hh>
 #include <jetstream/render/components/shapes.hh>
 #include <jetstream/render/components/text.hh>
@@ -28,22 +27,6 @@ namespace Jetstream::Modules {
 constexpr F32 kFrameZoomSpeed = 0.15f;
 constexpr F32 kFrameMaxZoom = 64.0f;
 constexpr F32 kFrameDragThresholdPx = 4.0f;
-constexpr std::string_view kFrameBoxesAttribute = "boxes";
-constexpr U64 kFrameMaxBoxes = 64;
-constexpr U64 kFrameMaxBoxLabelCharacters = 48;
-
-struct FrameBox {
-    F32 x = 0.0f;
-    F32 y = 0.0f;
-    F32 width = 0.0f;
-    F32 height = 0.0f;
-    std::string label;
-    ColorRGBA<F32> color = {1.0f, 0.85f, 0.2f, 1.0f};
-
-    bool operator==(const FrameBox&) const = default;
-};
-
-JETSTREAM_API std::vector<FrameBox> ParseFrameBoxes(const std::any& value, U64& rejected);
 
 struct FrameImpl : public Module::Impl, public DynamicConfig<Frame> {
  public:
@@ -94,12 +77,12 @@ struct FrameImpl : public Module::Impl, public DynamicConfig<Frame> {
 
     std::string frameLabel;
 
-    std::vector<FrameBox> pendingBoxes;
-    std::vector<FrameBox> boxes;
-    bool warnedBoxes = false;
-    bool boxesChanged = false;
-    U64 drawnBoxes = 0;
-    std::array<F32, 13> boxLayout = {};
+    using Annotations = Render::Components::Annotations;
+    std::vector<Annotations::Entry> pendingEntries;
+    std::vector<Annotations::Entry> entries;
+    Annotations::Contours pendingContours;
+    Annotations::Contours contours;
+    std::unordered_set<std::string> warnedAnnotations;
     bool updateFrameFlag = false;
     bool redrawFlag = false;
 
@@ -134,8 +117,7 @@ struct FrameImpl : public Module::Impl, public DynamicConfig<Frame> {
     std::shared_ptr<Render::Components::Axis> axis;
     std::shared_ptr<Render::Components::Text> text;
     std::shared_ptr<Render::Components::Shapes> selection;
-    std::shared_ptr<Render::Components::Shapes> boxOutlines;
-    std::shared_ptr<Render::Components::Text> boxLabels;
+    std::shared_ptr<Annotations> annotations;
 
     Result createPresent();
     Result createLayer(Layer& layer);
@@ -145,8 +127,8 @@ struct FrameImpl : public Module::Impl, public DynamicConfig<Frame> {
     Result applyTheme();
     JETSTREAM_API std::pair<F32, F32> displayRange() const;
 
-    void stageBoxes();
-    Result updateBoxState();
+    void stageAnnotations();
+    Result updateAnnotations();
     JETSTREAM_API Extent2D<F32> imageToPlot(const Extent2D<F32>& image) const;
 
     void processInputEvents(const std::vector<InputEvent>& events);

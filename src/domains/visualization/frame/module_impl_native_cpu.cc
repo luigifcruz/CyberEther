@@ -60,7 +60,7 @@ Result FrameImplNativeCpu::presentSubmit() {
 
 Result FrameImplNativeCpu::computeSubmit() {
     updateFrameFlag = true;
-    stageBoxes();
+    stageAnnotations();
 
     for (auto& layer : layers) {
         std::copy_n(layer.input.data<F32>(), layer.pendingPixels.size(), layer.pendingPixels.begin());

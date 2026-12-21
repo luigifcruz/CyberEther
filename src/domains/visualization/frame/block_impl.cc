@@ -111,8 +111,8 @@ Result FrameImpl::define() {
 
     JST_CHECK(defineInterfaceConfig("overlay",
                                     "Axes and Readout",
-                                    "Draw the axes, tick labels and cursor readout around the picture. "
-                                    "Overlay images and boxes remain visible when off.",
+                                    "Draw the axes, tick labels, and cursor readout around the picture. "
+                                    "Images and annotations remain visible when off.",
                                     {{"type", "bool"}}));
 
     return Result::SUCCESS;

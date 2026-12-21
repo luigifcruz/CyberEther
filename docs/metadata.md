@@ -172,20 +172,37 @@ Each role may appear at most once, omitted trailing dimensions carry no explicit
 
 Structural tensor blocks remain explicitly axis-configured because modifying dimensions is their job. Built-in structural blocks remap `sampleAxis`, `batchAxis`, and `channelAxis` to the output layout (or drop a role when its dimension disappears or becomes ambiguous). Custom structural blocks must do the same rather than copying stale axis indices.
 
-### Frame Boxes
+### Frame and Map Annotations
 
-The `boxes` attribute lists regions for the **Frame** block to outline over the image. It is a sequence of maps, each with numeric `x`, `y`, `width`, and `height` in frame pixels (row 0 at the top), plus an optional `label` string and an optional `color` given as three or four numbers from 0 to 1 or as `"#RRGGBB[AA]"`. Frame draws the first 64 valid boxes across all inputs in port order, starting with the base frame. It skips malformed entries with a warning. An empty or missing `boxes` attribute clears only that input's boxes. Unlike stream properties, `boxes` describes the current frame, so producers update it with every frame they emit:
+Use the same drawing data on a **Frame** image and a **Map** grid. Frame reads tensor attributes. Map reads `ctx.env` and needs no wires. For example, given a two-dimensional NumPy array named `field` with dtype `float32`, a Python block can show the same contours and a labeled box in both views.
 
 ```python
-ctx.output_attrs[0]["boxes"] = [
-    {"x": 120, "y": 40, "width": 30, "height": 12, "label": "pulse"},
-]
+marks = {
+    "contours": {"levels": [0.25, 0.5, 0.75], "color": "#FFFFFF"},
+    "boxes": [{"x": 120, "y": 40, "width": 30, "height": 12, "label": "pulse"}],
+}
+ctx.outputs[0][...] = field
+for key, value in marks.items():
+    ctx.output_attrs[0][key] = value
+ctx.env["geo/A/survey"] = {
+    "kind": "annotations",
+    "grid": list(field),
+    "bounds": {"west": -5, "east": 9, "north": 51, "south": 43},
+    **marks,
+}
 ```
+
+- **Coordinates** start at the upper left edge. Pixel centers are at half integers. Map places the outer grid edges at the supplied bounds in degrees, with north at the top. A west edge greater than the east edge crosses the date line. Without a grid, Map accepts `latitude` and `longitude`, sizes in meters, and paths of `[latitude, longitude]` pairs.
+- **Shapes** use a map or a list of maps per key. A box starts at `x`, `y` and takes `width` and `height`. A circle uses a center and `radius`. An ellipse uses a center and full `width` and `height`. Boxes and ellipses rotate clockwise about their centers by `rotation` degrees. Use the keys `boxes`, `circles`, and `ellipses`.
+- **Markers and paths** use `markers` with `symbol` set to `crosshair`, `diamond`, `dot`, or `arrow`, or `polylines` and `polygons` with up to 256 pairs in `points`. Marker `size` and line `stroke` stay fixed in screen pixels as you zoom.
+- **Appearance** defaults to yellow with a 1.5 pixel stroke. Supply `color` as RGB or RGBA numbers between 0 and 1 or a `#RRGGBB[AA]` string. Optional `opacity` multiplies alpha. A `label` uses the shape color and up to 48 characters.
+- **Contours** use 1 to 32 explicit `levels` in the original scalar units. Frame reads them from the scalar base input before **Auto Range**. Map uses the first valid grid in key order, with up to 1,048,576 finite `F32` samples. Publish small grids when they change. Use tensors for high-rate data.
+- **Updates** replace the drawings for that source. Frame accepts shapes on any input, up to 128 entries including at most 64 boxes, in port order. In Python, assign `[]` to a shape attribute to clear it and `{}` to `contours` to hide the lines. Deleting a key from `ctx.output_attrs` leaves its previous tensor value in place.
 
 ### Attribute Best Practices
 
 - **Reuse established names.** Built-in blocks and UI pin tooltips expect standard names like `sampleRate` and `frequency`. Inventing alternate spellings silently breaks interoperability.
-- **Update only on stream changes.** Attributes describe the stream, not individual frames. Update them when a property actually changes (such as retuning a radio) so downstream change detection stays fast. The Frame `boxes` attribute is the exception, since it describes one frame.
+- **Update only on stream changes.** Attributes describe the stream, not individual frames. Update them when a property actually changes (such as retuning a radio) so downstream change detection stays fast. Frame annotations describe the current frame and can change with each image.
 - **Guard against width mismatches.** Because `std::any_cast` throws if types differ, an `F32` attribute cannot be read as `F64`. Agree on widths for shared names and read defensively, as some blocks in the tree currently store `sampleRate` and `frequency` at different widths.
 - **Remember concrete Python types.** Assigning `np.float32` to `ctx.output_attrs` stores `F32`, while plain Python `float` stores `F64`, replacing the previous type rather than coercing to it (see [Tensor Attributes](/docs/python-context#tensor-attributes)).
 

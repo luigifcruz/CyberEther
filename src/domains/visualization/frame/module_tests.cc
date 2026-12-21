@@ -19,6 +19,7 @@
 
 #include "module_impl.hh"
 #include "surface_fixture.hh"
+#include "tools/annotations.hh"
 
 using namespace Jetstream;
 
@@ -49,8 +50,8 @@ struct FrameImplAccess : Modules::FrameImpl {
         return &FrameImplAccess::layers;
     }
 
-    static auto boxesMember() {
-        return &FrameImplAccess::boxes;
+    static auto entriesMember() {
+        return &FrameImplAccess::entries;
     }
 
     static auto imageToPlotMember() {
@@ -250,6 +251,67 @@ TEST_CASE("Frame redraws its retained surface only on input and new data",
     const auto& layers = frame->*FrameImplAccess::layersMember();
     REQUIRE(layers.size() == 1);
     REQUIRE(layers.front().uniforms.channels == 1);
+    std::shared_ptr<Render::Program> contourProgram;
+    for (const auto& program : surface.getConfig().programs) {
+        if (program == layers.front().program) {
+            continue;
+        }
+        const auto& buffers = program->getConfig().buffers;
+        if (buffers.size() == 2 && buffers[1].first == layers.front().buffer) {
+            contourProgram = program;
+        }
+    }
+    REQUIRE(contourProgram);
+    CHECK_FALSE(contourProgram->enabled());
+    REQUIRE(input.setAttribute("contours", Parser::Map{{"levels", std::vector<F32>{0.5f}}}) == Result::SUCCESS);
+    compute();
+    CHECK_FALSE(contourProgram->enabled());
+    REQUIRE(PresentFrame(*presenter) == Result::SUCCESS);
+    CHECK(contourProgram->enabled());
+    // A collapsed plot must clear its annotations and recover on the next resize.
+    for (const U64 height : {80, 64, 480}) {
+        CAPTURE(height);
+        module->surface()->pushSurfaceEvent({.type = SurfaceEventType::Resize, .size = {320, height}});
+        REQUIRE(PresentFrame(*presenter) == Result::SUCCESS);
+        CHECK(contourProgram->enabled() == (height > 80));
+    }
+    REQUIRE(input.setAttribute("contours", Parser::Map{}) == Result::SUCCESS);
+    compute();
+    REQUIRE(PresentFrame(*presenter) == Result::SUCCESS);
+    CHECK_FALSE(contourProgram->enabled());
+    REQUIRE(input.setAttribute("contours", Parser::Map{{"levels", std::vector<F32>{0.5f}}}) == Result::SUCCESS);
+    compute();
+    REQUIRE(PresentFrame(*presenter) == Result::SUCCESS);
+    CHECK(contourProgram->enabled());
+    REQUIRE(input.removeAttribute("contours") == Result::SUCCESS);
+    compute();
+    REQUIRE(PresentFrame(*presenter) == Result::SUCCESS);
+    CHECK_FALSE(contourProgram->enabled());
+
+    std::vector<std::shared_ptr<Render::Program>> candidates;
+    for (const auto& program : surface.getConfig().programs) {
+        if (!program->enabled()) {
+            candidates.push_back(program);
+        }
+    }
+    const Parser::Sequence markers{
+        Parser::Map{{"x", 1.0}, {"y", 1.0}, {"symbol", std::string("arrow")}},
+        Parser::Map{{"x", 2.0}, {"y", 2.0}, {"symbol", std::string("crosshair")}},
+    };
+    REQUIRE(input.setAttribute("markers", markers) == Result::SUCCESS);
+    compute();
+    REQUIRE(PresentFrame(*presenter) == Result::SUCCESS);
+    std::erase_if(candidates, [](const auto& program) { return !program->enabled(); });
+    REQUIRE(candidates.size() == 1);
+    const auto& markerProgram = candidates.front();
+    const auto& draws = markerProgram->getConfig().draws;
+    REQUIRE(draws.size() == 1);
+    CHECK(draws.front()->getConfig().numberOfInstances == markers.size());
+    REQUIRE(input.removeAttribute("markers") == Result::SUCCESS);
+    compute();
+    REQUIRE(PresentFrame(*presenter) == Result::SUCCESS);
+    CHECK_FALSE(markerProgram->enabled());
+    CHECK(draws.front()->getConfig().numberOfInstances == 0);
 
     REQUIRE(runtime.destroy() == Result::SUCCESS);
     REQUIRE(module->destroy() == Result::SUCCESS);
@@ -896,97 +958,6 @@ TEST_CASE_METHOD(FrameViewFixture, "Frame selection bounds follow the zoomed and
     }
 }
 
-namespace {
-
-Parser::Map BoxEntry(const std::any& x,
-                     const std::any& y,
-                     const std::any& width,
-                     const std::any& height) {
-    Parser::Map entry;
-    entry["x"] = x;
-    entry["y"] = y;
-    entry["width"] = width;
-    entry["height"] = height;
-    return entry;
-}
-
-}  // namespace
-
-TEST_CASE("Frame parses box attributes and skips malformed entries", "[modules][frame][boxes]") {
-    U64 rejected = 0;
-
-    SECTION("Missing attribute and empty list draw nothing") {
-        REQUIRE(Modules::ParseFrameBoxes(std::any{}, rejected).empty());
-        REQUIRE(rejected == 0);
-        REQUIRE(Modules::ParseFrameBoxes(Parser::Sequence{}, rejected).empty());
-        REQUIRE(rejected == 0);
-    }
-
-    SECTION("Numbers of any width, labels, and colors") {
-        auto first = BoxEntry(static_cast<U64>(10), static_cast<I64>(-4), 2.5,
-                              static_cast<F32>(8.0f));
-        first["label"] = std::string("pulse");
-        first["color"] = std::vector<F64>{1.0, 0.5, 2.0};
-        auto second = BoxEntry(0.0, 0.0, 1.0, 1.0);
-        second["color"] = std::string("#FF000080");
-        auto third = BoxEntry(1.0, 2.0, 3.0, 4.0);
-        third["color"] = Parser::Sequence{static_cast<U64>(0), 1.0, static_cast<U64>(0), 0.25};
-
-        const auto boxes = Modules::ParseFrameBoxes(Parser::Sequence{first, second, third},
-                                                    rejected);
-        REQUIRE(rejected == 0);
-        REQUIRE(boxes.size() == 3);
-        REQUIRE(boxes[0].x == 10.0f);
-        REQUIRE(boxes[0].y == -4.0f);
-        REQUIRE(boxes[0].width == 2.5f);
-        REQUIRE(boxes[0].height == 8.0f);
-        REQUIRE(boxes[0].label == "pulse");
-        REQUIRE(boxes[0].color == ColorRGBA<F32>{1.0f, 0.5f, 1.0f, 1.0f});
-        REQUIRE(boxes[1].label.empty());
-        REQUIRE(boxes[1].color.r == 1.0f);
-        REQUIRE(boxes[1].color.g == 0.0f);
-        REQUIRE(boxes[1].color.a == Catch::Approx(128.0f / 255.0f));
-        REQUIRE(boxes[2].color == ColorRGBA<F32>{0.0f, 1.0f, 0.0f, 0.25f});
-    }
-
-    SECTION("A single map is one box") {
-        const auto boxes = Modules::ParseFrameBoxes(BoxEntry(1.0, 2.0, 3.0, 4.0), rejected);
-        REQUIRE(rejected == 0);
-        REQUIRE(boxes.size() == 1);
-    }
-
-    SECTION("Malformed entries are rejected") {
-        auto missing = BoxEntry(1.0, 2.0, 3.0, 4.0);
-        missing.erase("height");
-        auto negative = BoxEntry(1.0, 2.0, -3.0, 4.0);
-        auto nonFinite = BoxEntry(std::numeric_limits<F64>::quiet_NaN(), 2.0, 3.0, 4.0);
-        auto text = BoxEntry(std::string("1"), 2.0, 3.0, 4.0);
-        auto badColor = BoxEntry(1.0, 2.0, 3.0, 4.0);
-        badColor["color"] = std::vector<F64>{1.0, 0.0};
-        auto badLabel = BoxEntry(1.0, 2.0, 3.0, 4.0);
-        badLabel["label"] = 3.0;
-
-        const auto boxes = Modules::ParseFrameBoxes(Parser::Sequence{
-            missing, negative, nonFinite, text, badColor, badLabel, 7.0,
-            BoxEntry(0.0, 0.0, 1.0, 1.0),
-        }, rejected);
-        REQUIRE(rejected == 7);
-        REQUIRE(boxes.size() == 1);
-        REQUIRE(Modules::ParseFrameBoxes(std::string("box"), rejected).empty());
-        REQUIRE(rejected == 1);
-    }
-
-    SECTION("Labels are truncated and the box count is capped") {
-        auto entry = BoxEntry(0.0, 0.0, 1.0, 1.0);
-        entry["label"] = std::string(200, 'a');
-        Parser::Sequence many(Modules::kFrameMaxBoxes + 3, entry);
-        const auto boxes = Modules::ParseFrameBoxes(many, rejected);
-        REQUIRE(boxes.size() == Modules::kFrameMaxBoxes);
-        REQUIRE(rejected == 3);
-        REQUIRE(boxes[0].label.size() == Modules::kFrameMaxBoxLabelCharacters);
-    }
-}
-
 TEST_CASE("Frame publishes boxes from the input attribute with the captured frame",
           "[modules][frame][boxes]") {
     Tensor input;
@@ -1003,7 +974,7 @@ TEST_CASE("Frame publishes boxes from the input attribute with the captured fram
     auto* presenter = module->getImpl<Scheduler::Context>();
     REQUIRE(frame);
     REQUIRE(presenter);
-    const auto& boxes = frame->*FrameImplAccess::boxesMember();
+    const auto& boxes = frame->*FrameImplAccess::entriesMember();
 
     Runtime runtime("test", DeviceType::CPU, RuntimeType::NATIVE);
     REQUIRE(runtime.create({{"test", module}}) == Result::SUCCESS);
@@ -1012,9 +983,9 @@ TEST_CASE("Frame publishes boxes from the input attribute with the captured fram
         REQUIRE(runtime.compute({}, skipped, stalled, failed) == Result::SUCCESS);
         REQUIRE(failed.empty());
     };
-    const std::string key(Modules::kFrameBoxesAttribute);
+    const std::string key("boxes");
 
-    auto entry = BoxEntry(2.0, 3.0, 4.0, 2.0);
+    Parser::Map entry{{"x", 2.0}, {"y", 3.0}, {"width", 4.0}, {"height", 2.0}};
     entry["label"] = std::string("carrier");
     REQUIRE(input.setAttribute(key, Parser::Sequence{entry}) == Result::SUCCESS);
     compute();
@@ -1065,7 +1036,7 @@ TEST_CASE("Frame captures the base range and boxes from transparent overlays in 
             std::fill_n(first.data<F32>(), first.size(), 0.0f);
             std::fill_n(second.data<F32>(), second.size(), 0.0f);
 
-            auto box = BoxEntry(0.0, 0.0, 1.0, 1.0);
+            Parser::Map box{{"x", 0.0}, {"y", 0.0}, {"width", 1.0}, {"height", 1.0}};
             box["label"] = std::string("field");
             REQUIRE(first.setAttribute("boxes", Parser::Sequence{box, false}) == Result::SUCCESS);
             box["label"] = std::string("annotation");
@@ -1090,19 +1061,19 @@ TEST_CASE("Frame captures the base range and boxes from transparent overlays in 
             };
             REQUIRE(range() == std::pair<F32, F32>{-5.0f, 15.0f});
 
-            const auto& boxes = frame->*FrameImplAccess::boxesMember();
+            const auto& boxes = frame->*FrameImplAccess::entriesMember();
             REQUIRE(boxes.size() == 2);
             REQUIRE(boxes[0].label == "field");
             REQUIRE(boxes[1].label == "annotation");
             REQUIRE(boxes[1].color == ColorRGBA<F32>{0.0f, 1.0f, 0.0f, 1.0f});
 
-            REQUIRE(base.setAttribute("boxes", Parser::Sequence(Modules::kFrameMaxBoxes, box)) == Result::SUCCESS);
+            REQUIRE(base.setAttribute("boxes", Parser::Sequence(Value::MaxAnnotationBoxes, box)) == Result::SUCCESS);
             std::fill_n(base.data<F32>(), base.size(), 7.0f);
             REQUIRE(runtime.compute({}, skipped, stalled, failed) == Result::SUCCESS);
             REQUIRE(boxes.size() == 2);
             REQUIRE(range() == std::pair<F32, F32>{-5.0f, 15.0f});
             REQUIRE(PresentFrame(*presenter) == Result::SUCCESS);
-            REQUIRE(boxes.size() == Modules::kFrameMaxBoxes);
+            REQUIRE(boxes.size() == Value::MaxAnnotationBoxes);
             REQUIRE(range() == std::pair<F32, F32>{7.0f, 8.0f});
 
             Parser::Map edit;
