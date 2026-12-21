@@ -136,8 +136,12 @@ def test_mode(args, modcod, size):
                            'offset_db': offset, 'seed': seed, 'sha256': digest, 'seconds': elapsed,
                            'native': native, 'reference': reference}
         noisy.unlink()
-        print(f'{modcod:02} {name:10} {size:6} {snr:+6.2f} dB: native {native["failed"]}/{native["total"]}; '
-              + (f'reference {reference["failed"]}/{reference["total"]}' if reference else 'reference unsupported'), flush=True)
+        progress = f'{modcod:02} {name:10} {size:6} {snr:+6.2f} dB: native {native["failed"]}/{native["total"]}'
+        if reference is not None:
+            progress += f'; external reference {reference["failed"]}/{reference["total"]}'
+        elif args.reference:
+            progress += '; external reference does not support this MODCOD'
+        print(progress, flush=True)
         (source / 'results.json').write_text(json.dumps(sorted(results.values(), key=lambda r: r['es_no_db']), indent=2) + '\n')
 
     for offset in args.offsets:
