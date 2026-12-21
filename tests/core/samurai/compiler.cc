@@ -3953,3 +3953,287 @@ TEST_CASE("Samurai executes native F16 and CF16 kernels across GPU backends",
     RunHalfPrecisionParity<DeviceType::Vulkan>();
     RunHalfPrecisionParity<DeviceType::Metal>();
 }
+
+namespace {
+
+bool HasPtxLine(const std::string& ptx, const std::string& prefix, const std::string& needle) {
+    U64 start = 0;
+    while (start < ptx.size()) {
+        const std::size_t end = ptx.find('\n', start);
+        const std::string line = end == std::string::npos ? ptx.substr(start)
+                                                          : ptx.substr(start, end - start);
+        if (line.starts_with(prefix) && line.find(needle) != std::string::npos) {
+            return true;
+        }
+        if (end == std::string::npos) {
+            break;
+        }
+        start = end + 1;
+    }
+    return false;
+}
+
+#ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
+void CheckConstDivModCuda() {
+    RequireGpuDevice<DeviceType::CUDA>();
+
+    constexpr U64 kLaneCount = 32;
+    constexpr U64 kDivideOutputStride = 4;
+    constexpr U64 kRemainderOutputStride = 2;
+
+    constexpr const char* kDivideKernel = R"samurai(
+(kernel divide
+  (workgroup 32 1 1)
+  (spec (D U64))
+  (params (x (Buf U64)) (out (MutBuf U64)))
+  (let ((i gid.x) (v (load x i)) (j (* 4u64 i)) (w (cast U32 v)))
+    (store out j (/ v D))
+    (store out (+ j 1u64) (% v D))
+    (store out (+ j 2u64) (cast U64 (/ w (cast U32 D))))
+    (store out (+ j 3u64) (cast U64 (% w (cast U32 D))))))
+)samurai";
+    constexpr const char* kRemainderKernel = R"samurai(
+(kernel remainder_only
+  (workgroup 32 1 1)
+  (spec (D U64))
+  (params (x (Buf U64)) (out (MutBuf U64)))
+  (let ((i gid.x) (v (load x i)) (j (* 2u64 i)) (w (cast U32 v)))
+    (store out j (% v D))
+    (store out (+ j 1u64) (cast U64 (% w (cast U32 D))))))
+)samurai";
+
+    const U64 maxU64 = std::numeric_limits<U64>::max();
+    const U32 maxU32 = std::numeric_limits<U32>::max();
+    const std::vector<U64> divisors = {
+        1, 2, 3, 5, 6, 7, 14, 31, 137,
+        0x80000001ULL, 0xE0000000E0000000ULL, 0xE0000000E0000001ULL, 0xFFFFFFFBULL,
+        (U64{1} << 63) + 1, (U64{1} << 63) + 3, maxU64,
+    };
+
+    for (const U64 divisor : divisors) {
+        CAPTURE(divisor);
+        const U32 smallDivisor = static_cast<U32>(divisor);
+        const U64 multiple = maxU64 - maxU64 % divisor;
+        const U32 smallMultiple = maxU32 - maxU32 % smallDivisor;
+        std::vector<U64> inputs = {
+            0, 1, divisor - 1, divisor, divisor + 1, multiple - 1, multiple, maxU64 - 1, maxU64,
+            0x7FFFFFFF, 0x80000000, 0xFFFFFFFE, 0xFFFFFFFF, 0x100000000ULL,
+            static_cast<U64>(smallDivisor - 1), static_cast<U64>(smallDivisor), static_cast<U64>(smallDivisor + 1),
+            static_cast<U64>(smallMultiple - 1), static_cast<U64>(smallMultiple),
+            (U64{1} << 63) - 1, U64{1} << 63, (U64{1} << 63) + 1,
+        };
+        inputs.resize(kLaneCount);
+
+        Tensor inputTensor;
+        Tensor divideOutput;
+        Tensor remainderOutput;
+        const Buffer::Config shared{.residency = Residency::Shared};
+        REQUIRE(inputTensor.create(DeviceType::CUDA, DataType::U64, {kLaneCount}, shared) == Result::SUCCESS);
+        REQUIRE(divideOutput.create(DeviceType::CUDA,
+                                    DataType::U64,
+                                    {kLaneCount * kDivideOutputStride},
+                                    shared) == Result::SUCCESS);
+        REQUIRE(remainderOutput.create(DeviceType::CUDA,
+                                       DataType::U64,
+                                       {kLaneCount * kRemainderOutputStride},
+                                       shared) == Result::SUCCESS);
+        Tensor inputHost(DeviceType::CPU, inputTensor);
+        Tensor divideHost(DeviceType::CPU, divideOutput);
+        Tensor remainderHost(DeviceType::CPU, remainderOutput);
+        std::copy(inputs.begin(), inputs.end(), inputHost.data<U64>());
+
+        NativeCudaRuntimeContext runtime;
+        const Samurai::SpecMap specs{{"D", divisor}};
+        REQUIRE(runtime.createKernelFromSamurai("divide", kDivideKernel, specs) == Result::SUCCESS);
+        REQUIRE(runtime.createKernelFromSamurai("remainder_only", kRemainderKernel, specs) == Result::SUCCESS);
+
+        auto inputData = inputTensor.buffer().data();
+        auto divideData = divideOutput.buffer().data();
+        auto remainderData = remainderOutput.buffer().data();
+        void* divideArgs[] = {&inputData, &divideData};
+        void* remainderArgs[] = {&inputData, &remainderData};
+        const Extent3D<U64> blockSize = {kLaneCount, 1, 1};
+        REQUIRE(runtime.scheduleKernel("divide", nullptr, {1, 1, 1}, blockSize, divideArgs) == Result::SUCCESS);
+        REQUIRE(runtime.scheduleKernel("remainder_only", nullptr, {1, 1, 1}, blockSize, remainderArgs) == Result::SUCCESS);
+        REQUIRE(cudaDeviceSynchronize() == cudaSuccess);
+
+        for (U64 index = 0; index < inputs.size(); ++index) {
+            CAPTURE(index);
+            const U64 dividend = inputs[index];
+            const U32 smallDividend = static_cast<U32>(dividend);
+            const U64* actualDivide = divideHost.data<U64>() + kDivideOutputStride * index;
+            const U64* actualRemainder = remainderHost.data<U64>() + kRemainderOutputStride * index;
+            REQUIRE(actualDivide[0] == dividend / divisor);
+            REQUIRE(actualDivide[1] == dividend % divisor);
+            REQUIRE(actualDivide[2] == smallDividend / smallDivisor);
+            REQUIRE(actualDivide[3] == smallDividend % smallDivisor);
+            REQUIRE(actualRemainder[0] == dividend % divisor);
+            REQUIRE(actualRemainder[1] == smallDividend % smallDivisor);
+        }
+
+        REQUIRE(runtime.destroyKernel("remainder_only") == Result::SUCCESS);
+        REQUIRE(runtime.destroyKernel("divide") == Result::SUCCESS);
+    }
+}
+#else
+void CheckConstDivModCuda() {
+    SKIP("CUDA backend unavailable in this build.");
+}
+#endif
+
+}  // namespace
+
+TEST_CASE("Samurai optimizes only eligible unsigned PTX divisions", "[core][samurai][ptx]") {
+    constexpr const char* kQuotientsKernel = R"samurai(
+(kernel quotients
+  (workgroup 32 1 1)
+  (params (a (Buf U32)) (b (Buf U64)) (q (MutBuf U32)) (r (MutBuf U64)))
+  (let ((i gid.x) (x (load a i)) (y (load b i)))
+    (store q i (/ x 7u32))
+    (store r i (% y 3u64))))
+)samurai";
+    Samurai compiler;
+    Samurai::Options options;
+    options.target = Samurai::Target::PTX;
+    Samurai::Artifact artifact;
+    REQUIRE(compiler.compile(kQuotientsKernel, {}, options, artifact) == Result::SUCCESS);
+    REQUIRE(artifact.ptx.find("mul.hi.u32") != std::string::npos);
+    REQUIRE(artifact.ptx.find("sub.u32 %tu1,") != std::string::npos);
+    REQUIRE(artifact.ptx.find("shr.u32 %tu1, %tu1, 1;") != std::string::npos);
+    REQUIRE(artifact.ptx.find("add.u32 %tu0, %tu0, %tu1;") != std::string::npos);
+    REQUIRE(artifact.ptx.find("mul.hi.u64") != std::string::npos);
+    REQUIRE(artifact.ptx.find("sub.u64 %td1,") == std::string::npos);
+    REQUIRE(HasPtxLine(artifact.ptx, "    mad.lo.u64 ", ", %td0, 18446744073709551613, "));
+    REQUIRE(artifact.ptx.find("div.u32") == std::string::npos);
+    REQUIRE(artifact.ptx.find("rem.u64") == std::string::npos);
+
+    options.optimize = false;
+    REQUIRE(compiler.compile(kQuotientsKernel, {}, options, artifact) == Result::SUCCESS);
+    REQUIRE(artifact.ptx.find("mul.hi.u32") == std::string::npos);
+    REQUIRE(artifact.ptx.find("mul.hi.u64") == std::string::npos);
+    REQUIRE_FALSE(HasPtxLine(artifact.ptx, "    mad.lo.u64 ", ", %td0, 18446744073709551613, "));
+    REQUIRE(artifact.ptx.find("div.u32") != std::string::npos);
+    REQUIRE(artifact.ptx.find("rem.u64") != std::string::npos);
+
+    SECTION("U32 standalone remainder and U64 correction path emit expected PTX") {
+        constexpr const char* kSwappedKernel = R"samurai(
+(kernel swapped_quotients
+  (workgroup 32 1 1)
+  (params (a (Buf U32)) (b (Buf U64)) (r32 (MutBuf U32)) (q64 (MutBuf U64)))
+  (let ((i gid.x) (x (load a i)) (y (load b i)))
+    (store r32 i (% x 3u32))
+    (store q64 i (/ y 7u64))))
+)samurai";
+        Samurai::Options ptxOptions;
+        ptxOptions.target = Samurai::Target::PTX;
+        Samurai::Artifact ptxArtifact;
+        REQUIRE(compiler.compile(kSwappedKernel, {}, ptxOptions, ptxArtifact) == Result::SUCCESS);
+        REQUIRE(ptxArtifact.ptx.find("mul.hi.u32") != std::string::npos);
+        REQUIRE(ptxArtifact.ptx.find("sub.u32 %tu1,") == std::string::npos);
+        REQUIRE(HasPtxLine(ptxArtifact.ptx, "    mad.lo.u32 ", ", %tu0, 4294967293, "));
+        REQUIRE(ptxArtifact.ptx.find("mul.hi.u64") != std::string::npos);
+        REQUIRE(ptxArtifact.ptx.find("sub.u64 %td1,") != std::string::npos);
+        REQUIRE(ptxArtifact.ptx.find("shr.u64 %td1, %td1, 1;") != std::string::npos);
+        REQUIRE(ptxArtifact.ptx.find("add.u64 %td0, %td0, %td1;") != std::string::npos);
+        REQUIRE(ptxArtifact.ptx.find("rem.u32") == std::string::npos);
+        REQUIRE(ptxArtifact.ptx.find("div.u64") == std::string::npos);
+    }
+
+    SECTION("Powers of two, zero, dynamic, signed, narrow unsigned, and float divisions keep existing paths") {
+        constexpr const char* kPow2Kernel = R"samurai(
+(kernel pow2_divmod
+  (workgroup 32 1 1)
+  (params (a (Buf U32)) (b (Buf U64)) (q (MutBuf U32)) (r (MutBuf U64)))
+  (let ((i gid.x))
+    (store q i (/ (load a i) 8u32))
+    (store r i (% (load b i) 16u64))))
+)samurai";
+        constexpr const char* kZeroKernel = R"samurai(
+(kernel zero_divmod
+  (workgroup 32 1 1)
+  (params (a (Buf U32)) (b (Buf U64)) (q (MutBuf U32)) (r (MutBuf U64)))
+  (let ((i gid.x))
+    (store q i (/ (load a i) 0u32))
+    (store r i (% (load b i) 0u64))))
+)samurai";
+        constexpr const char* kDynamicKernel = R"samurai(
+(kernel dynamic_divmod
+  (workgroup 32 1 1)
+  (params (a (Buf U32)) (da (Buf U32)) (b (Buf U64)) (db (Buf U64))
+          (q (MutBuf U32)) (r (MutBuf U64)))
+  (let ((i gid.x))
+    (store q i (/ (load a i) (load da i)))
+    (store r i (% (load b i) (load db i)))))
+)samurai";
+        constexpr const char* kOtherTypesKernel = R"samurai(
+(kernel other_types_divmod
+  (workgroup 32 1 1)
+  (params (si (Buf I32)) (sl (Buf I64)) (bu (Buf U8)) (wu (Buf U16))
+          (fx (Buf F32)) (fd (Buf F64))
+          (oi (MutBuf I32)) (ol (MutBuf I64)) (ob (MutBuf U8)) (ow (MutBuf U16))
+          (ofx (MutBuf F32)) (ofd (MutBuf F64)))
+  (let ((i gid.x))
+    (store oi i (/ (load si i) 7i32))
+    (store ol i (% (load sl i) (cast I64 3i32)))
+    (store ob i (/ (load bu i) 7u8))
+    (store ow i (% (load wu i) (cast U16 3u32)))
+    (store ofx i (/ (load fx i) 7.0f))
+    (store ofd i (/ (load fd i) 3.0))))
+)samurai";
+        Samurai::Options ptxOptions;
+        ptxOptions.target = Samurai::Target::PTX;
+        Samurai::Artifact ptxArtifact;
+
+        REQUIRE(compiler.compile(kPow2Kernel, {}, ptxOptions, ptxArtifact) == Result::SUCCESS);
+        REQUIRE(ptxArtifact.ptx.find("mul.hi.") == std::string::npos);
+        REQUIRE(ptxArtifact.ptx.find("div.u32") == std::string::npos);
+        REQUIRE(ptxArtifact.ptx.find("rem.u64") == std::string::npos);
+        REQUIRE(ptxArtifact.ptx.find("shr.u32") != std::string::npos);
+        REQUIRE(ptxArtifact.ptx.find("and.b64") != std::string::npos);
+
+        REQUIRE(compiler.compile(kZeroKernel, {}, ptxOptions, ptxArtifact) == Result::SUCCESS);
+        REQUIRE(ptxArtifact.ptx.find("mul.hi.") == std::string::npos);
+        REQUIRE(ptxArtifact.ptx.find("div.u32") != std::string::npos);
+        REQUIRE(ptxArtifact.ptx.find("rem.u64") != std::string::npos);
+
+        REQUIRE(compiler.compile(kDynamicKernel, {}, ptxOptions, ptxArtifact) == Result::SUCCESS);
+        REQUIRE(ptxArtifact.ptx.find("mul.hi.") == std::string::npos);
+        REQUIRE(ptxArtifact.ptx.find("div.u32") != std::string::npos);
+        REQUIRE(ptxArtifact.ptx.find("L_rem64_") != std::string::npos);
+        REQUIRE(ptxArtifact.ptx.find("rem.u64") != std::string::npos);
+
+        REQUIRE(compiler.compile(kOtherTypesKernel, {}, ptxOptions, ptxArtifact) == Result::SUCCESS);
+        REQUIRE(ptxArtifact.ptx.find("mul.hi.") == std::string::npos);
+        REQUIRE(ptxArtifact.ptx.find("div.s32") != std::string::npos);
+        REQUIRE(ptxArtifact.ptx.find("rem.s64") != std::string::npos);
+        REQUIRE(ptxArtifact.ptx.find("div.u32") != std::string::npos);
+        REQUIRE(ptxArtifact.ptx.find("rem.u32") != std::string::npos);
+        REQUIRE(ptxArtifact.ptx.find("div.rn.f32") != std::string::npos);
+        REQUIRE(ptxArtifact.ptx.find("div.rn.f64") != std::string::npos);
+    }
+
+    SECTION("SPIR-V and MSL lowering remain unaffected") {
+        Samurai::Options spirvOptions;
+        spirvOptions.target = Samurai::Target::SPIRV;
+        Samurai::Artifact spirvArtifact;
+        REQUIRE(compiler.compile(kQuotientsKernel, {}, spirvOptions, spirvArtifact) == Result::SUCCESS);
+        REQUIRE(spirvArtifact.spirv.size() > 20);
+        REQUIRE(spirvArtifact.spirv[0] == spv::MagicNumber);
+        CHECK(CountSpirvOpcode(spirvArtifact.spirv, spv::OpUDiv) == 1);
+        CHECK(CountSpirvOpcode(spirvArtifact.spirv, spv::OpUMod) == 2);
+
+        Samurai::Options mslOptions;
+        mslOptions.target = Samurai::Target::MSL;
+        Samurai::Artifact mslArtifact;
+        REQUIRE(compiler.compile(kQuotientsKernel, {}, mslOptions, mslArtifact) == Result::SUCCESS);
+        REQUIRE(mslArtifact.msl.find("kernel void _samurai_entry(") != std::string::npos);
+        CHECK(mslArtifact.msl.find(" / ") != std::string::npos);
+        CHECK(mslArtifact.msl.find(" % ") != std::string::npos);
+        CHECK(mslArtifact.msl.find("mulhi(") == std::string::npos);
+    }
+}
+
+TEST_CASE("Samurai PTX constant division and remainder are exact at unsigned boundaries",
+          "[core][samurai][cuda]") {
+    CheckConstDivModCuda();
+}

@@ -13,13 +13,14 @@ U32 ParseSmVersion(const std::string& arch);
 
 class Context {
  public:
-    Context(const KernelIR& ir, std::string targetArch);
+    Context(const KernelIR& ir, std::string targetArch, bool optimize = true);
 
     const KernelIR& ir() const { return kernelIr; }
     const std::string& targetArch() const { return arch; }
     const std::string& ptxVersion() const { return ptxVer; }
     U32 smVersion() const { return smVer; }
     bool supportsSm(U32 minSm) const { return smVer >= minSm; }
+    bool optimize() const { return optimizeEnabled; }
 
     std::ostringstream& out() { return stream; }
     std::string str() const { return stream.str(); }
@@ -63,6 +64,7 @@ class Context {
     std::ostringstream stream;
     U32 labelCounter = 0;
     U32 warpMaskDepth = 0;
+    bool optimizeEnabled = true;
     bool unsupportedType = false;
 
     std::string unsupported(const char* kind, IRType t);

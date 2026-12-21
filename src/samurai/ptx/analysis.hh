@@ -15,6 +15,14 @@ class Analysis {
  public:
     explicit Analysis(const KernelIR& ir);
 
+    U64 constantOrZero(const ValueId id) const {
+        const auto it = intConsts.find(id);
+        if (it == intConsts.end()) {
+            return 0;
+        }
+        return it->second.second == IRType::U32 ? static_cast<U32>(it->second.first) : it->second.first;
+    }
+
     bool isIntConst(ValueId id) const { return intConsts.contains(id); }
 
     std::string immOrReg(const Context& ctx, ValueId id) const;
