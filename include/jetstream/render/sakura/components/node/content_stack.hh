@@ -18,6 +18,7 @@ struct NodeContentStack : public Component {
         F32 minimum = 0.0f;
         F32 grow = 1.0f;
         std::optional<F32> basis;
+        bool resizable = false;
 
         bool operator==(const Flex&) const = default;
     };
@@ -58,6 +59,8 @@ struct NodeContentStack : public Component {
  protected:
     Extent2D<F32> measure(const Context& ctx, Extent2D<F32> available) override;
     void layout(const Context& ctx) override;
+    bool mouseEvent(const MouseEvent& event) override;
+    std::optional<SurfaceCursor> cursorAt(const Extent2D<F32>& point) const override;
 
  private:
     struct Impl;

@@ -135,6 +135,7 @@ if not jst_is_windows
             'compositor/file_picker.cc',
             'compositor/gallery.cc',
             'compositor/layout.cc',
+            'compositor/surfaces.cc',
             'compositor/metrics.cc',
             'compositor/onboarding.cc',
             'compositor/picker.cc',

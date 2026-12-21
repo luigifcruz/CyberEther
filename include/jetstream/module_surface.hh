@@ -24,6 +24,7 @@ struct JETSTREAM_API Module::Surface {
     std::shared_ptr<Impl> impl;
 
     friend struct Module::Impl;
+    friend class Block;
 };
 
 }  // namespace Jetstream

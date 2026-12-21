@@ -548,6 +548,18 @@ TEST_CASE("Tiles describe configs and surfaces by block", "[core][compositor][ti
     REQUIRE(DescribeTile("config:") == "config:");
 }
 
+TEST_CASE("Plot labels distinguish child names even when their capitalization differs",
+          "[core][compositor][tiles]") {
+    CHECK(MakeSurfaceLabel("overview", 1, 1).empty());
+    CHECK(MakeSurfaceLabel("frame_left", 2, 1) == "Frame Left");
+    CHECK(MakeSurfaceLabel("frame_left", 1, 2) == "Frame Left");
+    CHECK(MakeSurfaceLabel("Frame_left", 2, 1) != MakeSurfaceLabel("frame_left", 2, 1));
+    CHECK(MakeSurfaceLabel("frame left", 2, 1) != MakeSurfaceLabel("frame_left", 2, 1));
+    CHECK(MakeSurfaceLabel("frame_", 2, 1) == "'frame_'");
+    CHECK(MakeSurfaceLabel("_", 2, 1) == "'_'");
+    CHECK(MakeSurfaceLabel("frame__left", 2, 1) == "'frame__left'");
+}
+
 TEST_CASE("Flowgraph labels fall back to identifiers", "[core][compositor][tiles]") {
     REQUIRE(MakeFlowgraphTitle("graph", nullptr) == "graph");
     REQUIRE(MakeFlowgraphTitle("graph", std::make_shared<Flowgraph>()) == "graph");

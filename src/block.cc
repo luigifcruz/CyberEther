@@ -4,6 +4,7 @@
 #include <jetstream/block_context.hh>
 #include <jetstream/block.hh>
 #include <jetstream/detail/block_impl.hh>
+#include <jetstream/detail/module_surface_impl.hh>
 
 namespace Jetstream {
 
@@ -158,7 +159,26 @@ Result Block::create(const std::string& name,
         return cleanupResult;
     };
 
-    const auto result = impl->create();
+    auto result = impl->create();
+    if (impl->_surfaces.size() > 1 &&
+        (result == Result::SUCCESS || result == Result::RELOAD || result == Result::INCOMPLETE)) {
+        for (const auto& [moduleName, entry] : impl->_modules) {
+            if (!entry.scheduled || (entry.module->taint() & Module::Taint::SURFACE) == Module::Taint::CLEAN) {
+                continue;
+            }
+            if (moduleName.empty() || moduleName.find(':') != std::string::npos) {
+                JST_ERROR("[BLOCK] Surface module '{}' in block '{}' needs a nonempty name without ':'.",
+                          moduleName,
+                          impl->_name);
+                result = Result::ERROR;
+                break;
+            }
+
+            auto& surface = *entry.module->surface()->impl;
+            std::lock_guard lock(surface.manifestMutex);
+            surface.scope = moduleName;
+        }
+    }
 
     if (result != Result::SUCCESS && result != Result::RELOAD) {
         impl->_diagnostic = JST_LOG_LAST_ERROR();

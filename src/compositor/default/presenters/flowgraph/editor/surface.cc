@@ -1,4 +1,5 @@
 #include "surface.hh"
+#include "../labels.hh"
 
 namespace Jetstream {
 
@@ -12,7 +13,8 @@ void FlowgraphSurfacePresenter::buildSurfaces(FlowgraphNode::BlockData& block,
                                               const Flowgraph::View::BlockData& blockData) const {
     const auto enqueue = context.callbacks.enqueueMail;
     for (const auto& surface : blockData.surfaces) {
-        for (const auto& manifest : surface->manifests()) {
+        const auto manifests = surface->manifests();
+        for (const auto& manifest : manifests) {
             if (!manifest.surface || manifest.surface->raw() == 0) {
                 continue;
             }
@@ -29,6 +31,7 @@ void FlowgraphSurfacePresenter::buildSurfaces(FlowgraphNode::BlockData& block,
                                                               SurfacePlacement::Attached);
             block.surfaces.push_back({
                 .id = jst::fmt::format("{}:surface:{}", nodeViewId, manifest.id),
+                .label = MakeSurfaceLabel(manifest.id, blockData.surfaces.size(), manifests.size()),
                 .texture = manifest.surface,
                 .height = static_cast<F32>(surfaceMeta.attachedHeight),
                 .detached = surfaceMeta.detached,

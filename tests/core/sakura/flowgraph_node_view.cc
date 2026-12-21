@@ -907,6 +907,87 @@ TEST_CASE("A cold surface seed restores the full persisted height with or withou
     CHECK(session.layouts.back().height > 400.0f);
 }
 
+TEST_CASE("Dragging a plot divider resizes only its two neighbors and restores their heights",
+          "[core][sakura][flowgraph][node-view]") {
+    const F32 scale = GENERATE(1.0f, 1.5f, 2.0f);
+    auto config = MakeConfig(MakeBlock("split"));
+    config.block.surfaces = {AttachedSurface("a"), AttachedSurface("b"), AttachedSurface("c")};
+    NodeSession session(config, scale);
+    auto& a = session.track("a", 240);
+    auto& b = session.track("b", 220);
+    auto& c = session.track("c", 200);
+    session.run();
+    const auto size = session.size();
+    const auto origin = session.origin();
+    const auto divider = [&](U64 lower) {
+        const auto plots = Find<Sakura::NodeSurface>(session.editor);
+        REQUIRE(plots.size() > lower);
+        const auto below = Peek::Frame(*plots.at(lower));
+        return Extent2D<F32>{below.x + below.width * 0.5f, below.y - scale * kGap * 0.5f};
+    };
+    const auto split = divider(1);
+    CHECK(Sakura::Access::cursor(session.host, split) == SurfaceCursor::ResizeNS);
+    CHECK(Sakura::Access::cursor(session.host, {split.x, split.y + kGap * scale}) != SurfaceCursor::ResizeNS);
+    const auto before = c.resizes.size();
+    session.gesture(split, session.px(0.0f, 40.0f));
+    CHECK(a.meta.attachedHeight == 280);
+    CHECK(b.meta.attachedHeight == 180);
+    CHECK(c.meta.attachedHeight == 200);
+    CHECK(c.resizes.size() == before);
+    CHECK(session.size() == size);
+    CHECK(session.origin() == origin);
+
+    SECTION("Clamp either side at the minimum") {
+        session.gesture(divider(2), session.px(0.0f, 200.0f));
+        CHECK(b.last() == 230);
+        CHECK(c.last() == kSurfaceMinimum);
+        session.gesture(divider(2), session.px(0.0f, -200.0f));
+        CHECK(b.last() == kSurfaceMinimum);
+        CHECK(c.last() == 230);
+        CHECK(a.last() == 280);
+    }
+    SECTION("Move and release in one frame") {
+        const auto point = divider(2);
+        const auto end = Extent2D<F32>{point.x, point.y + 20.0f * scale};
+        session.send(MouseEventType::Click, point);
+        session.tick();
+        session.send(MouseEventType::Move, end);
+        session.send(MouseEventType::Release, end);
+        session.run();
+        CHECK(b.last() == 200);
+        CHECK(c.last() == 180);
+    }
+    SECTION("Cancel a drag") {
+        const auto point = divider(2);
+        session.send(MouseEventType::Click, point);
+        session.tick();
+        session.send(MouseEventType::Cancel, point);
+        session.tick();
+        session.send(MouseEventType::Move, session.away());
+        session.run();
+        CHECK(b.last() == 180);
+        CHECK(c.last() == 200);
+    }
+    SECTION("Reopen with the saved node and surface sizes") {
+        NodeSession restored(config, scale, session.meta);
+        restored.track("a", a.meta.attachedHeight);
+        restored.track("b", b.meta.attachedHeight);
+        restored.track("c", c.meta.attachedHeight);
+        restored.run();
+        CHECK(restored.surface("a").last() == 280);
+        CHECK(restored.surface("b").last() == 180);
+        CHECK(restored.surface("c").last() == 200);
+    }
+    SECTION("A detached plot is skipped") {
+        b.meta.detached = true;
+        session.run();
+        const auto height = a.last();
+        session.gesture(divider(1), session.px(0.0f, 20.0f));
+        CHECK(a.last() == height + 20);
+        CHECK(b.last() == 180);
+    }
+}
+
 TEST_CASE("A cold restore preserves every surface alongside flexible fields",
           "[core][sakura][flowgraph][node-view]") {
     auto config = MakeConfig(MakeBlock("multi-block"));

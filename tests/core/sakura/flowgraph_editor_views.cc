@@ -123,7 +123,7 @@ struct MenuRig {
 
     void show() {
         menu.update({
-            .open = true,
+            .mode = FlowgraphNodeMenu::Mode::Block,
             .configDetachEnabled = configDetachEnabled,
             .configDetached = configDetached,
             .plotDetachEnabled = plotDetachEnabled,
@@ -194,6 +194,16 @@ struct NodeMenuRig {
         host.place(MakeContext(), kScreen);
         REQUIRE(host.popups.interactiveAt({kMenuX, y}));
         host.click(kMenuX, y);
+        node.update(config());
+        host.place(MakeContext(), kScreen);
+    }
+
+    void choosePlot(U64 row, bool all = false) {
+        constexpr F32 kSubmenuX = 230.0f;
+        const F32 y = kPlotY + RowY(row, all ? 1 : 0) - RowY(0, 0);
+        choose(kPlotY);
+        REQUIRE(host.popups.interactiveAt({kSubmenuX, y}));
+        host.click(kSubmenuX, y);
         node.update(config());
         host.place(MakeContext(), kScreen);
     }
@@ -1402,7 +1412,7 @@ TEST_CASE("Editor presenter sends copy, cut, duplicate, and select mail and pass
     CHECK(selected.selection == std::vector<std::string>{"fft_1"});
 }
 
-TEST_CASE("Node plot detach sends every attached surface out and the plot menu entry toggles them all",
+TEST_CASE("The header detaches a lone attached plot directly and the plot menu entry toggles them all",
           "[core][sakura][flowgraph][editor-views]") {
     NodeMenuRig rig;
     std::vector<std::string> calls;
@@ -1425,7 +1435,7 @@ TEST_CASE("Node plot detach sends every attached surface out and the plot menu e
 
     calls.clear();
     rig.node.update(rig.config());
-    rig.choose(kPlotY);
+    rig.choosePlot(2, true);
     CHECK(calls == std::vector<std::string>{"a:detach"});
 
     calls.clear();
@@ -1433,7 +1443,7 @@ TEST_CASE("Node plot detach sends every attached surface out and the plot menu e
     rig.node.update(rig.config());
     CHECK_FALSE(rig.node.takeNode().onDetach);
     rig.node.update(rig.config());
-    rig.choose(kPlotY);
+    rig.choosePlot(2, true);
     CHECK(calls == std::vector<std::string>{"a:attach", "b:attach"});
 
     calls.clear();
@@ -1443,6 +1453,82 @@ TEST_CASE("Node plot detach sends every attached surface out and the plot menu e
     rig.node.update(rig.config());
     rig.choose(kPlotY);
     CHECK(calls.empty());
+}
+
+TEST_CASE("The node header offers only attached plots and a separate detach-all action",
+          "[core][sakura][flowgraph][editor-views]") {
+    NodeMenuRig rig;
+    std::vector<std::string> calls;
+    const auto plot = [&](const std::string& label, bool detached) {
+        return FlowgraphNode::Surface{
+            .id = label,
+            .label = label,
+            .detached = detached,
+            .onDetach = [&calls, label](bool value) {
+                REQUIRE(value);
+                calls.push_back(label);
+            },
+        };
+    };
+    rig.surfaces = {plot("Trace", false), plot("Map", true), plot("Frame", false)};
+    rig.node.update(rig.config());
+    auto spec = rig.node.takeNode();
+    REQUIRE(spec.onDetach);
+    spec.onDetach();
+    rig.node.update(rig.config());
+    rig.host.place(MakeContext(), kScreen);
+    REQUIRE(calls.empty());
+    REQUIRE(rig.host.popups.interactiveAt({kMenuX, RowY(1, 0)}));
+
+    SECTION("Select one plot") {
+        rig.host.click(kMenuX, RowY(1, 0));
+        CHECK(calls == std::vector<std::string>{"Frame"});
+    }
+    SECTION("Detach all remaining plots") {
+        rig.host.click(kMenuX, RowY(2, 1));
+        CHECK(calls == std::vector<std::string>{"Trace", "Frame"});
+    }
+    SECTION("Dismiss without detaching") {
+        rig.host.click(20.0f, 20.0f);
+        CHECK(calls.empty());
+    }
+    SECTION("Close when there is no longer a choice") {
+        rig.surfaces.back().detached = true;
+        CHECK(calls.empty());
+    }
+    rig.node.update(rig.config());
+    rig.host.place(MakeContext(), kScreen);
+    CHECK_FALSE(rig.host.popups.interactiveAt({kMenuX, RowY(0, 0)}));
+}
+
+TEST_CASE("The plot submenu toggles only the selected surface",
+          "[core][sakura][flowgraph][editor-views]") {
+    NodeMenuRig rig;
+    std::vector<std::string> calls;
+    rig.surfaces = {
+        {.id = "a", .label = "Trace", .onDetach = [&](bool detached) {
+            calls.push_back(detached ? "detach trace" : "attach trace");
+        }},
+        {.id = "b", .label = "Frame", .detached = true, .onDetach = [&](bool detached) {
+            calls.push_back(detached ? "detach frame" : "attach frame");
+        }},
+    };
+
+    rig.node.update(rig.config());
+    SECTION("Reattach one plot") {
+        rig.choosePlot(1);
+        CHECK(calls == std::vector<std::string>{"attach frame"});
+    }
+    SECTION("Detach one plot") {
+        rig.choosePlot(0);
+        CHECK(calls == std::vector<std::string>{"detach trace"});
+    }
+    SECTION("A single plot still has a direct action") {
+        rig.surfaces.pop_back();
+        rig.node.update(rig.config());
+        rig.choose(kPlotY);
+        CHECK(calls == std::vector<std::string>{"detach trace"});
+    }
 }
 
 TEST_CASE("Attached surface presenter forwards plot input and cursor and reports detach requests as surface mail",

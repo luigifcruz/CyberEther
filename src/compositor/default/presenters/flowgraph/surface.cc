@@ -25,7 +25,8 @@ std::vector<FlowgraphDetachedSurface::Config> FlowgraphDetachedSurfacePresenter:
             if (!surface) {
                 continue;
             }
-            for (const auto& manifest : surface->manifests()) {
+            const auto manifests = surface->manifests();
+            for (const auto& manifest : manifests) {
                 if (!manifest.surface) {
                     continue;
                 }
@@ -46,9 +47,10 @@ std::vector<FlowgraphDetachedSurface::Config> FlowgraphDetachedSurfacePresenter:
                                                                   surfaceMetaKey,
                                                                   SurfacePlacement::Detached);
 
+                const auto label = MakeSurfaceLabel(manifest.id, blockData.surfaces.size(), manifests.size());
                 configs.push_back({
                     .id = key,
-                    .title = MakeSurfaceTileTitle(blockName, blockData.title),
+                    .title = MakeSurfaceTileTitle(blockName, blockData.title, label),
                     .configFields = BuildFlowgraphDetachedConfigFields(enqueue,
                                                                        context.state.flowgraph,
                                                                        flowgraphId,

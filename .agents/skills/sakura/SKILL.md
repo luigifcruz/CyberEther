@@ -204,7 +204,7 @@ One convention for every component size field:
 - **Defaults keep the component's usual look.** A component that normally fills its width defaults to `{Fill, 0}`. A caller that wants fill passes `Sakura::Fill` explicitly, never `0`.
 - **No extra flags or sentinels.** No `autoHeight`, `autoWidth` or `fill` booleans, no negative magic like "available minus 80", and no `std::optional` size.
 - **Limits** are separate fields (`maxWidth`, `maxHeight`, `minimumHeight`), where `0` means no limit.
-- **Allocation fields** have their own meaning. `Stack::Item::size` is a fixed main-axis size or natural (with `grow` to expand), `FloatingLayer::Window::size` seeds the initial window rect, and node content uses `NodeContentStack::Flex` (`minimum`, `grow`, `basis`).
+- **Allocation fields** have their own meaning. `Stack::Item::size` is a fixed main-axis size or natural (with `grow` to expand), `FloatingLayer::Window::size` seeds the initial window rect, and node content uses `NodeContentStack::Flex` (`minimum`, `grow`, `basis`, `resizable`). Set `resizable` on both adjacent flexible items to let the user drag the divider between them.
 
 ## Rules
 

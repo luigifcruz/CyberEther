@@ -757,7 +757,7 @@ struct NodeFrame : public Component {
         if (detachRect.width > 0.0f) {
             actionInstances.push_back({
                 .rect = {top.x + detachRect.x * r, top.y + detachRect.y * r, detachRect.width * r, detachRect.height * r},
-                .str = ICON_LC_MAXIMIZE_2,
+                .str = ICON_LC_EXTERNAL_LINK,
                 .color = ctx.color(f.hoveredButton == HeaderButton::Detach ? "text_primary" : "text_secondary"),
                 .fontSize = kNodeFont * r,
                 .alignment = {1, 1},
