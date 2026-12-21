@@ -23,31 +23,38 @@ struct Dvbs2Receiver : public Block::Config {
     JST_BLOCK_PARAMS(sampleRate, symbolRate, modcod, frameSize, pilots, rolloff, goldCode, maxIterations);
     JST_BLOCK_DESCRIPTION(
         "DVB-S2 Receiver",
-        "Recovers a single constant-coding DVB-S2 MPEG transport stream.",
+        "Recovers a DVB-S2 transport stream.",
         "# DVB-S2 Receiver\n"
         "\n"
-        "Connect channel-centered complex baseband from an SDR or sample file. Select "
-        "the transmitter's MODCOD, FEC frame size, pilots, roll-off and Gold code. "
-        "This receiver supports single-stream CCM MPEG-TS on the CPU.\n"
+        "Recovers one constant-coding DVB-S2 transport stream. Connect channel-centered "
+        "complex baseband from an SDR or sample file.\n"
         "\n"
-        "- **Signal (CF32):** contiguous flat or batched IQ in time order. Set the "
-        "symbol rate and provide 2 to 8 samples per symbol. Input sample-rate metadata "
-        "takes precedence over the fallback Sample Rate setting.\n"
-        "- **Stream (U8):** complete 188-byte MPEG-TS packets. The `byteCount` attribute "
-        "gives the valid prefix, with no fabricated packets on a reception gap.\n"
-        "- **Constellation (CF32):** corrected XFECFRAME cells scaled by 2/3 for display. "
-        "Soft demapping uses the original cells. The `packetCount` attribute gives "
-        "the number of new rows.\n"
+        "- **Match the transmitter.** Set its MODCOD, frame size, pilots, roll-off, and Gold code.\n"
+        "- **Set the symbol rate.** Input sample-rate metadata takes precedence over the fallback Sample Rate setting.\n"
         "\n"
-        "Lock indicates physical frame alignment, not valid transport. Check the rejected "
-        "BBFRAME and packet CRC readouts if lock is present but playback fails.\n"
+        "## Ports\n"
+        "\n"
+        "| Port | Type | Shape |\n"
+        "|---|---|---|\n"
+        "| **Signal** (in) | CF32 | Contiguous flat or batched IQ in time order, at 2 to 8 samples per symbol. |\n"
+        "| **Stream** (out) | U8 | Complete 188-byte MPEG-TS packets. The `byteCount` attribute gives the valid prefix. |\n"
+        "| **Constellation** (out) | CF32 | Corrected symbols scaled by 2/3 for display. The `packetCount` attribute gives the number of valid leading rows. |\n"
+        "\n"
+        "The demapper uses the original symbols. Reception gaps do not produce filler packets.\n"
         "\n"
         "## Readouts\n"
         "\n"
-        "| Readout | Meaning |\n"
+        "| Readout | Shows |\n"
         "|---|---|\n"
         "| **PL Header MER** | Modulation error ratio of the latest locked header, in dB. |\n"
-        "| **BBFRAME FER** | Fraction of observed frames rejected by FEC or header validation since start. Missed frames are not counted. |\n");
+        "| **BBFRAME FER** | Fraction of observed frames rejected by FEC or header validation since start. Missed frames are not counted. |\n"
+        "\n"
+        "## Troubleshooting\n"
+        "\n"
+        "| Symptom | Cause | Fix |\n"
+        "|---|---|---|\n"
+        "| Locked but no playback | Physical lock does not guarantee valid transport | Check rejected frame and packet CRC counts. |"
+    );
 };
 
 }  // namespace Jetstream::Blocks
