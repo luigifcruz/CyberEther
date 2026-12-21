@@ -37,6 +37,8 @@ constexpr U32 kSentinel = 1000;
 constexpr U32 kWideScalarCount = 16;
 constexpr U32 kPackedBytes = sizeof(U64) * (1 + kWideScalarCount);
 constexpr U64 kGridCount = 40;
+constexpr U64 kChainStageCount = 9;
+constexpr U64 kChainPackedBytes = 2 * (kChainStageCount - 1) * sizeof(U64) + sizeof(U32);
 constexpr U64 kTransformSize = 8192;
 constexpr U64 kLargestMappedTransform = 32768;
 constexpr U64 kTransformLaunches = 5;
@@ -56,6 +58,20 @@ constexpr const char* kConsume = R"samurai(
   (params (input (Buf U32)) (output (MutBuf U32)) (offset U64) (bias U32))
   (when (< gid.x 129u64)
     (store output gid.x (+ (load input (+ offset gid.x)) bias))))
+)samurai";
+constexpr const char* kPointwiseStep = R"samurai(
+(kernel step
+  (workgroup 64 1 1)
+  (params (output (MutBuf U32)) (input (Buf U32)))
+  (when (< gid.x 129u64)
+    (store output gid.x (+ (load input gid.x) 1u32))))
+)samurai";
+constexpr const char* kLaneConsumer = R"samurai(
+(kernel lane
+  (workgroup 64 1 1)
+  (params (input (Buf U32)) (output (MutBuf U32)))
+  (when (< gid.x 129u64)
+    (store output gid.x (+ (load input gid.x) (cast U32 lid.x)))))
 )samurai";
 constexpr const char* kProduceByte = R"samurai(
 (kernel produce_byte
@@ -320,6 +336,75 @@ void RequireDevice() {
 bool FusionEnabled() {
     const auto* option = std::getenv("JETSTREAM_SAMURAI_FUSION");
     return !option || std::string_view(option) != "0";
+}
+
+template<DeviceType D>
+void CheckLongChain() {
+    if constexpr (Backend::GetBackend<D>::enabled) {
+        DYNAMIC_SECTION("Device: " << D << " Runtime: " << RuntimeType::NATIVE << " Provider: samurai") {
+            RequireDevice<D>();
+            bool supportsFullChain = true;
+            if constexpr (D == DeviceType::Vulkan) {
+                const auto& state = Backend::State<D>();
+                if (!state->supportsShaderInt64()) {
+                    SKIP("Vulkan device lacks shaderInt64.");
+                }
+                const auto& limits = state->getPhysicalDeviceProperties().limits;
+                const auto bufferLimit = std::min(limits.maxPerStageDescriptorStorageBuffers,
+                                                  limits.maxDescriptorSetStorageBuffers);
+                if (bufferLimit < kChainStageCount - 1) {
+                    SKIP("Device cannot bind the first eight stages.");
+                }
+                supportsFullChain = bufferLimit >= kChainStageCount && limits.maxPushConstantsSize >= kChainPackedBytes;
+            }
+
+            // One producer and eight consumers: 17 original, 9 retained buffers.
+            Runtime::Modules modules;
+            std::vector<std::string> names;
+            std::array<std::shared_ptr<FusionStage<D>>, kChainStageCount> stages;
+            for (U64 i = 0; i < kChainStageCount; ++i) {
+                auto& stage = stages[i];
+                stage = std::make_shared<FusionStage<D>>();
+                stage->bias = 1;
+                if (i) {
+                    stage->input = stages[i - 1]->output.clone();
+                }
+                names.push_back("stage" + std::to_string(i));
+                modules.emplace(names.back(), MakeStage<D>(stage, names.back()));
+            }
+
+            Runtime runtime("chain", D, RuntimeType::NATIVE);
+            REQUIRE(runtime.create(modules) == Result::SUCCESS);
+            const auto run = [&](U64 expected) {
+                std::unordered_set<std::string> skipped, stalled, failed;
+                const auto before = Samurai::GetFusionStats();
+                REQUIRE(runtime.compute(names, skipped, stalled, failed) == Result::SUCCESS);
+                const auto after = Samurai::GetFusionStats();
+                CHECK(after.launches - before.launches == (FusionEnabled() ? expected : kChainStageCount));
+            };
+            run(supportsFullChain ? 1 : 2);
+            CHECK(modules.at(names.back())->timing().includedCycles == (FusionEnabled() && supportsFullChain ? 1 : 0));
+            for (U64 i = 0; i < kChainStageCount; ++i) {
+                for (U64 j = 0; j < kCount; ++j) {
+                    CHECK(stages[i]->hostOutput.template at<U32>(j) == j + i + 1);
+                }
+            }
+
+            // Revalidate the last edge even when the full variant is cached.
+            stages.back()->offset = 1;
+            run(2);
+            CHECK(stages.back()->hostOutput.template at<U32>(kCount - 1) == kSentinel + 1);
+            stages.back()->offset = 0;
+            stages.back()->output = stages.front()->output.clone();
+            run(2);
+            CHECK(stages.front()->hostOutput.template at<U32>(0) == kChainStageCount);
+
+            REQUIRE(runtime.destroy() == Result::SUCCESS);
+            for (auto& [name, module] : modules) {
+                REQUIRE(module->destroy() == Result::SUCCESS);
+            }
+        }
+    }
 }
 
 template<DeviceType D>
@@ -750,6 +835,54 @@ TEST_CASE("Samurai fuses aligned pointwise loads but preserves gather dependenci
             CHECK(combined.params.back().pushConstantOffset == kPackedBytes - sizeof(U64));
         }
     }
+}
+
+TEST_CASE("Samurai budgets retained buffers only for pointwise chains", "[core][samurai][fusion]") {
+    using detail::samurai::CompileFusion;
+    using detail::samurai::Fusion;
+    for (const auto& [target, name] : kTargets) {
+        DYNAMIC_SECTION("Target: " << name) {
+            const Samurai::Options options{.target = target};
+            const auto map = CompileProgram(options, kPointwiseStep);
+
+            // Fifteen maps retain the initial input and every output. The
+            // forwarded input is deliberately the second parameter.
+            Fusion chain;
+            for (U64 i = 0; i < Fusion::MaxBuffers - 1; ++i) {
+                chain.dispatches.push_back({map, kGroups, 1, 0});
+            }
+            chain.dispatches.front().input.reset();
+            chain.dispatches.back().output.reset();
+            Samurai::Artifact combined;
+            REQUIRE(CompileFusion(chain, combined) == Result::SUCCESS);
+            REQUIRE(combined.params.size() == Fusion::MaxBuffers);
+            for (U64 i = 0; i < combined.params.size(); ++i) {
+                CHECK(combined.params[i].binding == i);
+                CHECK(combined.params[i].isMutable == (i != 1));
+            }
+            chain.dispatches.back() = {CompileProgram(options, kGather), kGroups, 0, {}};
+            CHECK(CompileFusion(chain, combined) == Result::SKIP);
+
+            // A lane-dependent consumer can still forward in a short pair,
+            // but the extended budget is reserved for elementwise maps.
+            const auto lane = CompileProgram(options, kLaneConsumer);
+            chain.dispatches.back() = {lane, kGroups, 0, {}};
+            CHECK(CompileFusion(chain, combined) == Result::SKIP);
+            const Fusion pair{{chain.dispatches.front(), chain.dispatches.back()}};
+            CHECK(CompileFusion(pair, combined) == Result::SUCCESS);
+            chain.dispatches.back() = {map, kGroups, 1, 0};
+            chain.dispatches.push_back({map, kGroups, 1, {}});
+            CHECK(CompileFusion(chain, combined) == Result::SKIP);
+            chain.dispatches.assign(Fusion::MaxBuffers / 2 + 1, {map, kGroups});
+            CHECK(CompileFusion(chain, combined) == Result::SKIP);
+        }
+    }
+}
+
+TEST_CASE("Samurai rechecks aliases and offsets beyond 16 original buffers", "[core][samurai][fusion]") {
+    CheckLongChain<DeviceType::CUDA>();
+    CheckLongChain<DeviceType::Vulkan>();
+    CheckLongChain<DeviceType::Metal>();
 }
 
 TEST_CASE("Samurai preserves outputs and timing across changing dispatches", "[core][samurai][fusion]") {

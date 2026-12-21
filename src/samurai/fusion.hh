@@ -29,7 +29,23 @@ struct Kernel {
 
 struct Fusion {
     static constexpr U32 MaxBuffers = 16;
+    static constexpr U32 MaxStages = 16;
     static constexpr U32 MaxMappedElements = 32768;
+
+    // Stage::bind omits exactly one buffer for each forwarded input. Only
+    // extend chains of elementwise maps; keep the original limit otherwise.
+    struct BufferBudget {
+        U64 original = 0;
+        U32 forwarded = 0;
+        bool mapsOnly = true;
+
+        bool append(const Kernel& program, bool forwardsInput) {
+            original += program.ir.bufParams.size();
+            forwarded += forwardsInput;
+            mapsOnly &= program.elementwise;
+            return original <= MaxBuffers || (mapsOnly && original <= MaxBuffers + forwarded);
+        }
+    };
 
     struct Dispatch {
         std::shared_ptr<const Kernel> program;

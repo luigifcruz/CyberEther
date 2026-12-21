@@ -199,13 +199,17 @@ struct Candidate {
     };
 
     Fusion& fusion;
-    std::array<Binding, Fusion::MaxBuffers> bindings;
-    std::array<Command*, Fusion::MaxBuffers> commands;
-    U32 count = 0;
+
+    // Keep even the forwarded reads in the alias history. Each edge can
+    // remove at most one binding from the emitted kernel.
+    std::array<Binding, Fusion::MaxBuffers + Fusion::MaxStages - 1> bindings;
+    std::array<Command*, Fusion::MaxStages> commands;
+    Fusion::BufferBudget budget;
 
     bool append(Command& command) {
         auto& stages = fusion.dispatches;
         const U32 stage = stages.size();
+        U64 count = budget.original;
         if (stage >= commands.size() || count + command.buffers.size() > bindings.size() ||
             !command.eligible() || (stage && commands[stage - 1]->boundary)) {
             return false;
@@ -214,6 +218,9 @@ struct Candidate {
         // Check storage dependencies against all prior bindings.
 
         const auto& program = *command.kernel->program;
+        if (command.buffers.size() != program.ir.bufParams.size()) {
+            return false;
+        }
         std::optional<U32> input;
         std::optional<U32> output;
         for (U32 i = 0; i < command.buffers.size(); ++i) {
@@ -249,7 +256,8 @@ struct Candidate {
             }
             bindings[count++] = {storage, write, stage, i};
         }
-        if (stage > 1 && (!input || !stages.front().output)) {
+        if ((stage > 1 && (!input || !stages.front().output)) ||
+            !budget.append(program, input.has_value())) {
             return false;
         }
         if (stage) {

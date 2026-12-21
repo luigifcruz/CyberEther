@@ -505,8 +505,8 @@ U32 ScalarBase(U32 bytes, const Kernel& program) {
 
 Result CompileFusion(const Fusion& fusion, Samurai::Artifact& artifact) {
     const auto& dispatches = fusion.dispatches;
-    if (dispatches.size() < 2 || dispatches.front().input || dispatches.back().output ||
-        !dispatches.front().program) {
+    if (dispatches.size() < 2 || dispatches.size() > Fusion::MaxStages ||
+        dispatches.front().input || dispatches.back().output || !dispatches.front().program) {
         return Result::SKIP;
     }
     const auto& options = dispatches.front().program->options;
@@ -516,7 +516,7 @@ Result CompileFusion(const Fusion& fusion, Samurai::Artifact& artifact) {
     ir.wgX = 1;
     U32 groups = 0;
     U32 scalarBytes = 0;
-    U64 buffers = 0;
+    Fusion::BufferBudget budget;
     bool shared = false;
     std::optional<U64> permutation;
     for (U64 i = 0; i < dispatches.size(); ++i) {
@@ -527,11 +527,10 @@ Result CompileFusion(const Fusion& fusion, Samurai::Artifact& artifact) {
         const auto& program = *dispatch.program;
         ir.wgX = std::max(ir.wgX, program.ir.wgX);
         groups = std::max(groups, dispatch.groups);
-        buffers += program.ir.bufParams.size();
         scalarBytes = ScalarBase(scalarBytes, program) + program.ir.pushConstantBytes;
         if (program.options.target != options.target || program.options.arch != options.arch ||
             program.options.preserveFloat16Denorms != options.preserveFloat16Denorms ||
-            buffers > Fusion::MaxBuffers || scalarBytes > kMaxFusionScalars ||
+            scalarBytes > kMaxFusionScalars ||
             (shared && !program.ir.sharedVars.empty())) {
             return Result::SKIP;
         }
@@ -550,6 +549,9 @@ Result CompileFusion(const Fusion& fusion, Samurai::Artifact& artifact) {
             if (i && !CanForward(dispatches[i - 1], dispatch)) {
                 return Result::SKIP;
             }
+        }
+        if (!budget.append(program, dispatch.input.has_value())) {
+            return Result::SKIP;
         }
     }
     if (groups > std::numeric_limits<U32>::max() / ir.wgX) {
