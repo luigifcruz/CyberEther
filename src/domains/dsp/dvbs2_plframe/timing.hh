@@ -111,9 +111,16 @@ class Timing {
     CF32 dot(U64 center, U64 phase) const {
         CF32 result{};
         const U64 start = center < radius ? radius - center : 0;
-        const F32* weights = bank.data() + phase * width;
-        for (U64 i = start; i < width; ++i) {
-            result += history[(center + i - radius) % history.size()] * weights[i];
+        const U64 head = (center + start - radius) % history.size();
+        const U64 count = width - start;
+        const U64 contiguous = std::min(count, history.size() - head);
+        const F32* weights = bank.data() + phase * width + start;
+        const CF32* values = history.data();
+        for (U64 i = 0; i < contiguous; ++i) {
+            result += values[head + i] * weights[i];
+        }
+        for (U64 i = contiguous; i < count; ++i) {
+            result += values[i - contiguous] * weights[i];
         }
         return result;
     }
