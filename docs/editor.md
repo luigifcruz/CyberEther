@@ -29,7 +29,9 @@ Every flowgraph opens in its own tab. Use these controls to move around the canv
 | Zoom canvas in, out, or reset | **Cmd/Ctrl + Plus**, **Minus**, or **0** (session-only, not saved) |
 | Move a block with an inline plot | Drag the block header |
 | Zoom, pan, or place markers on a plot | Scroll, drag, or **Shift + Click** directly inside the plot |
-| Detach a plot into its own tile | Click the detach icon in the block header, or choose **Detach Plot** from the block menu |
+| Detach a plot into its own tile | Click the pop-out icon in the block header. If several plots are attached, choose one or **Detach All Plots**. |
+| Attach or detach a plot from the block menu | Right-click the block and open **Plots**. Blocks with one plot show **Attach Plot** or **Detach Plot** directly. |
+| Resize two stacked plots | Hover over the gap between the plots and drag the divider up or down. The flowgraph saves both heights. |
 | Open in-app documentation | **F1** |
 | Search inside documentation viewer | **Cmd/Ctrl + K** (when the documentation tab is active) |
 | Toggle integrated terminal | **Ctrl + Backtick** (when built with terminal support) |

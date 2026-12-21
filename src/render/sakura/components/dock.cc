@@ -81,7 +81,6 @@ constexpr F32 kFillRim = 0.14f;
 constexpr const char* kTabFont = Typography::DisplayFont;
 constexpr const char* kHeaderFont = Typography::DisplaySemiboldFont;
 constexpr F32 kBarMargin = 6.0f;
-constexpr F32 kSplitterLine = 2.0f;
 constexpr U64 kBoxCapacity = 128;
 constexpr F64 kHideDuration = 0.25;
 

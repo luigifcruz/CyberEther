@@ -100,6 +100,7 @@ struct FlowgraphNode {
 
     struct Surface {
         std::string id;
+        std::string label;
         std::shared_ptr<const Render::Texture> texture;
         F32 height = 512.0f;
         bool detached = false;
@@ -229,7 +230,7 @@ struct FlowgraphNode {
     std::vector<FlowgraphNodeMenu::DeviceOption> deviceOptions;
     FlowgraphNodeMenu menu;
     FlowgraphNodeInspector inspector;
-    bool menuOpen = false;
+    FlowgraphNodeMenu::Mode menuMode = FlowgraphNodeMenu::Mode::Closed;
     bool inspectorOpen = false;
     bool layoutChanged = false;
     std::optional<Layout> emittedLayout;

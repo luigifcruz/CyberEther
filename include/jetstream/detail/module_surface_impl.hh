@@ -11,6 +11,7 @@ namespace Jetstream {
 struct Module::Surface::Impl {
     EventBuffer eventBuffer;
     std::vector<SurfaceManifest> manifests;
+    std::string scope;
     std::atomic<SurfaceCursor> cursor{SurfaceCursor::Default};
 
     mutable std::mutex eventMutex;

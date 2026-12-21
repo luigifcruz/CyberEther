@@ -235,6 +235,12 @@ Modules that must **never** declare `STATELESS` include **SignalGenerator** (adv
 > [!IMPORTANT]
 > Settlement is not `SKIP`. Returning `SKIP` means no valid output exists for that frame, so downstream modules drop the frame too. Settlement means the previously computed output remains valid, so downstream modules keep running normally.
 
+## Surface IDs in Composite Blocks
+
+Give each visualization child a stable instance name in `moduleCreate`. A block with one surface provider keeps the module's manifest IDs, including `default`. With multiple providers, a child's `default` surface uses the child name. Other manifests use `child:localId`. Child names in a multi-provider block must be nonempty and cannot contain a colon. Each module registers unique, nonempty IDs and uses those same local IDs in `surfaceUpdateManifestSize`.
+
+For example, two Frame children named `frame_left` and `frame_right` both register `default`. The flowgraph exposes `frame_left` and `frame_right` for capture and saves their layout under `surface_frame_left` and `surface_frame_right`. Each child owns its input and resize events.
+
 ## Interactive Surface Input
 
 Surface modules consume an ordered stream of `InputEvent` values (`std::variant<MouseEvent, KeyEvent, FocusEvent>`, declared in `jetstream/surface.hh`) via `surfaceConsumeInputEvents()`, alongside resize and placement events from `surfaceConsumeSurfaceEvents()`:

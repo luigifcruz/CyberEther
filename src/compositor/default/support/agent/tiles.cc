@@ -205,15 +205,17 @@ std::vector<AgentTiles::Tile> AgentTiles::Catalog(Flowgraph& flowgraph) {
             if (!surface) {
                 continue;
             }
-            for (const auto& manifest : surface->manifests()) {
+            const auto manifests = surface->manifests();
+            for (const auto& manifest : manifests) {
                 if (manifest.id.empty()) {
                     continue;
                 }
                 SurfaceMeta meta;
                 flowgraph.metadata().get("surface_" + manifest.id, meta, block);
+                const auto label = MakeSurfaceLabel(manifest.id, data.surfaces.size(), manifests.size());
                 tiles.push_back({
                     .id = MakeSurfaceTileKey(block, manifest.id),
-                    .title = MakeSurfaceTileTitle(block, data.title),
+                    .title = MakeSurfaceTileTitle(block, data.title, label),
                     .block = block,
                     .surface = manifest.id,
                     .open = meta.detached,

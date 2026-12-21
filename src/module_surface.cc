@@ -138,7 +138,13 @@ Module::Surface::~Surface() {
 
 std::vector<SurfaceManifest> Module::Surface::manifests() const {
     std::lock_guard<std::mutex> lock(impl->manifestMutex);
-    return impl->manifests;
+    auto manifests = impl->manifests;
+    if (!impl->scope.empty()) {
+        for (auto& manifest : manifests) {
+            manifest.id = manifest.id == "default" ? impl->scope : impl->scope + ":" + manifest.id;
+        }
+    }
+    return manifests;
 }
 
 SurfaceCursor Module::Surface::cursor() const {

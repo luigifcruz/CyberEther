@@ -7,6 +7,47 @@ void FlowgraphNodeMenu::update(Config config) {
 
     this->config = std::move(config);
 
+    const bool multiple = this->config.plots.size() > 1;
+    Entry plotAction{
+        .label = this->config.plotDetached
+            ? (multiple ? ICON_LC_APP_WINDOW " Attach All Plots" : ICON_LC_APP_WINDOW " Attach Plot")
+            : (multiple ? ICON_LC_EXTERNAL_LINK " Detach All Plots" : ICON_LC_EXTERNAL_LINK " Detach Plot"),
+        .enabled = this->config.plotDetachEnabled,
+        .onClick = this->config.onTogglePlotDetach,
+    };
+    if (multiple) {
+        std::vector<Entry> plots;
+        plots.reserve(this->config.plots.size() + 2);
+        for (U64 i = 0; i < this->config.plots.size(); ++i) {
+            const auto& plot = this->config.plots[i];
+            if (this->config.mode == Mode::Plots && plot.detached) {
+                continue;
+            }
+            plots.push_back({
+                .label = (plot.detached ? ICON_LC_APP_WINDOW " Attach " : ICON_LC_EXTERNAL_LINK " Detach ") + plot.label,
+                .onClick = [this, i]() {
+                    if (this->config.onPlotSelect) {
+                        this->config.onPlotSelect(i);
+                    }
+                },
+            });
+        }
+        plots.push_back({.separator = true});
+        plots.push_back(std::move(plotAction));
+        if (this->config.mode == Mode::Plots) {
+            menu.update({
+                .entries = std::move(plots),
+                .open = true,
+                .onClose = this->config.onClose,
+            });
+            return;
+        }
+        plotAction = {
+            .label = ICON_LC_CHART_LINE " Plots",
+            .children = std::move(plots),
+        };
+    }
+
     std::vector<Entry> devices;
     devices.reserve(this->config.devices.size());
     for (U64 i = 0; i < this->config.devices.size(); ++i) {
@@ -59,12 +100,7 @@ void FlowgraphNodeMenu::update(Config config) {
                 .enabled = this->config.configDetachEnabled,
                 .onClick = this->config.onToggleConfigDetach,
             },
-            {
-                .label = this->config.plotDetached ? ICON_LC_MINIMIZE_2 " Attach Plot"
-                                                   : ICON_LC_MAXIMIZE_2 " Detach Plot",
-                .enabled = this->config.plotDetachEnabled,
-                .onClick = this->config.onTogglePlotDetach,
-            },
+            plotAction,
             {.separator = true},
             {
                 .label = ICON_LC_CPU " Change Device",
@@ -94,7 +130,7 @@ void FlowgraphNodeMenu::update(Config config) {
                 .onClick = this->config.onDelete,
             },
         },
-        .open = this->config.open,
+        .open = this->config.mode == Mode::Block,
         .onClose = this->config.onClose,
     });
 }

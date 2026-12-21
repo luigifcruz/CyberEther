@@ -246,7 +246,19 @@ const std::shared_ptr<Flowgraph::View>& Module::Impl::view() const {
 
 Result Module::Impl::surfaceCreateManifest(SurfaceManifest&& manifest) {
     std::lock_guard<std::mutex> lock(_surface->impl->manifestMutex);
+    if (manifest.id.empty()) {
+        JST_ERROR("[MODULE] Surface ID cannot be empty in module '{}'.", name());
+        return Result::ERROR;
+    }
+    for (const auto& existing : _surface->impl->manifests) {
+        if (existing.id == manifest.id) {
+            JST_ERROR("[MODULE] Surface '{}' already exists in module '{}'.", manifest.id, name());
+            return Result::ERROR;
+        }
+    }
+
     _surface->impl->manifests.push_back(std::move(manifest));
+
     return Result::SUCCESS;
 }
 

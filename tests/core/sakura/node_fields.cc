@@ -717,6 +717,137 @@ TEST_CASE("Flexible node stack items share the leftover height by grow and never
     CHECK(c.laidFrame == Rect{0.0f, 86.0f, 300.0f, 30.0f});
 }
 
+TEST_CASE("Node splitters highlight only the hovered or dragged gap", kTags) {
+    const auto ctx = MakeContext();
+    Probe a, b, c;
+    Sakura::NodeContentStack stack;
+    const Sakura::NodeContentStack::Flex flex{.minimum = 50.0f, .resizable = true};
+    stack.update({.items = {
+        {.child = &a, .flex = flex},
+        {.child = &b, .flex = flex},
+        {.child = &c, .flex = flex},
+    }});
+    Host host(stack);
+    const Rect bounds{0.0f, 0.0f, 300.0f, 316.0f};
+    host.place(ctx, bounds);
+    const auto boxes = Find<Sakura::Box>(stack);
+    REQUIRE(boxes.size() == 1);
+    const auto& handles = boxes.front()->config().instances;
+    REQUIRE(handles.size() == 2);
+    CHECK_FALSE(handles[0].visible);
+    CHECK_FALSE(handles[1].visible);
+
+    const auto send = [&](MouseEventType type, F32 y) {
+        host.send(Mouse(type, 20.0f, y));
+        host.place(ctx, bounds);
+    };
+    send(MouseEventType::Move, 104.0f);
+    CHECK(handles[0].visible);
+    CHECK(handles[0].backgroundColor == ctx.color("separator_hovered"));
+    CHECK_FALSE(handles[1].visible);
+    send(MouseEventType::Move, 212.0f);
+    CHECK_FALSE(handles[0].visible);
+    CHECK(handles[1].visible);
+    send(MouseEventType::Leave, 212.0f);
+    CHECK_FALSE(handles[1].visible);
+
+    send(MouseEventType::Move, 104.0f);
+    send(MouseEventType::Click, 104.0f);
+    send(MouseEventType::Move, 190.0f);
+    CHECK(handles[0].visible);
+    CHECK_FALSE(handles[1].visible);
+    send(MouseEventType::Release, 190.0f);
+    CHECK_FALSE(handles[0].visible);
+    CHECK_FALSE(handles[1].visible);
+}
+
+TEST_CASE("Released node splitters let both plots grow on the next resize", kTags) {
+    const F32 delta = GENERATE(0.0f, 20.0f);
+    const auto ctx = MakeContext();
+    Probe a, b;
+    Sakura::NodeContentStack stack;
+    using Flex = Sakura::NodeContentStack::Flex;
+    const auto update = [&](F32 offset) {
+        stack.update({.items = {
+            {.child = &a, .flex = Flex{.minimum = 50.0f, .basis = 100.0f + offset, .resizable = true}},
+            {.child = &b, .flex = Flex{.minimum = 50.0f, .basis = 100.0f - offset, .resizable = true}},
+        }});
+    };
+    update(0.0f);
+    Host host(stack);
+    const Rect bounds{0.0f, 0.0f, 300.0f, 208.0f};
+    host.place(ctx, bounds);
+    host.send(Mouse(MouseEventType::Click, 20.0f, 104.0f));
+    host.send(Mouse(MouseEventType::Move, 20.0f, 104.0f + delta));
+    host.place(ctx, bounds);
+    REQUIRE(a.laidFrame.height == 100.0f + delta);
+    const bool saved = GENERATE(false, true);
+    const F32 basis = saved ? delta : 0.0f;
+    update(basis);
+    host.place(ctx, bounds);
+    host.send(Mouse(MouseEventType::Release, 20.0f, 104.0f + delta));
+    host.place(ctx, bounds);
+    host.place(ctx, {0.0f, 0.0f, 300.0f, 248.0f});
+    CHECK(a.laidFrame.height == 120.0f + basis);
+    CHECK(b.laidFrame.height == 120.0f - basis);
+}
+
+TEST_CASE("Clicking a node splitter without moving preserves fractional plot heights", kTags) {
+    const bool atMinimum = GENERATE(false, true);
+    auto ctx = MakeContext();
+    ctx.pixelRatio = 0.8f;
+    Probe a, b, c;
+    Sakura::NodeContentStack stack;
+    const auto flex = [](F32 height) {
+        return Sakura::NodeContentStack::Flex{.minimum = 150.0f, .basis = height, .resizable = true};
+    };
+    stack.update({.items = {
+        {.child = &a, .flex = flex(atMinimum ? 153.0f : 200.0f)},
+        {.child = &b, .flex = flex(atMinimum ? 150.0f : 201.0f)},
+        {.child = &c, .flex = flex(atMinimum ? 152.0f : 204.0f)},
+    }});
+    Host host(stack);
+    const Rect bounds{0.0f, 0.0f, 300.0f, atMinimum ? 376.0f : 496.0f};
+    host.place(ctx, bounds);
+    const auto upper = a.laidFrame;
+    const auto lower = b.laidFrame;
+    const F32 gap = (upper.bottom() + lower.y) * 0.5f;
+    for (const auto type : {MouseEventType::Click, MouseEventType::Release}) {
+        REQUIRE(host.send(Mouse(type, 20.0f, gap)));
+        host.place(ctx, bounds);
+        CHECK(a.laidFrame == upper);
+        CHECK(b.laidFrame == lower);
+    }
+}
+
+TEST_CASE("Node splitters settle and repaint only on hover and drag changes", kRetentionTags) {
+    Probe a, b;
+    Sakura::NodeContentStack stack;
+    Bench bench(stack, {10.0f, 10.0f, 300.0f, 208.0f});
+    const Sakura::NodeContentStack::Flex flex{.minimum = 50.0f, .resizable = true};
+    const auto update = [&] {
+        stack.update({.items = {
+            {.child = &a, .flex = flex},
+            {.child = &b, .flex = flex},
+        }});
+    };
+    REQUIRE(bench.settle(update));
+    CheckHoverRepaintsOnce(bench.frames, bench.pointer, update, {160.0f, 114.0f}, {600.0f, 400.0f});
+    CheckLeaveRepaintsOnce(bench.frames, bench.pointer, update, {160.0f, 114.0f});
+
+    bench.pointer.send(Mouse(MouseEventType::Move, 160.0f, 114.0f));
+    CheckRepaintOnly(bench.frames, update);
+    bench.pointer.send(Mouse(MouseEventType::Click, 160.0f, 114.0f));
+    REQUIRE(bench.frames.settle(update));
+    bench.pointer.send(Mouse(MouseEventType::Move, 160.0f, 134.0f));
+    CheckRepaintOnly(bench.frames, update);
+    CHECK(QuietMoves(bench.frames, update, {{160.0f, 134.0f}, {170.0f, 134.0f}}, bench.sender()));
+    bench.pointer.send(Mouse(MouseEventType::Release, 170.0f, 134.0f));
+    REQUIRE(bench.frames.settle(update));
+    CHECK(Retains(bench.frames, update));
+    CHECK(bench.unchanged());
+}
+
 TEST_CASE("Node content stack metrics report natural, fixed, minimum and flexible basis heights", kTags) {
     const auto ctx = MakeContext();
     Probe a({0.0f, 20.0f});

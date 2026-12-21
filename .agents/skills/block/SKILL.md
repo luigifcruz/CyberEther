@@ -375,7 +375,7 @@ Two to four bullets, never more.
 Special cases:
 - **Source block.** It has no input to change, so the bullets carry what the user must know about the output, such as which modes are complex or whether the block paces itself.
 - **Hidden fixed value.** A fixed value that comes from a field the user cannot see, such as Audio's 48 kHz playback rate, goes in a bullet, not a Settings row. Leave out a hidden field that changes neither the data nor a value the user reads, such as axis labels.
-- **View with detached input.** When a view's mouse and keyboard input only reaches the detached window, use the standard bullet "**Controls work in a detached window.** Click the expand icon on the view to open it."
+- **Detachable plot.** For a block with a single plot, use the standard bullet "**Give the plot more room.** Click the pop-out icon in the block header to open the plot in its own tile."
 
 Calibrate against the examples:
 

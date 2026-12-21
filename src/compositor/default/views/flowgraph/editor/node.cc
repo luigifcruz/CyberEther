@@ -239,6 +239,10 @@ void FlowgraphNode::update(Config config) {
         }
     }
 
+    if (menuMode == FlowgraphNodeMenu::Mode::Plots && attachedSurfaceCount < 2) {
+        menuMode = FlowgraphNodeMenu::Mode::Closed;
+    }
+
     const bool verticalResize = (!configHidden && hasFlexibleFields) ||
                                 attachedSurfaceCount > 0;
     const auto resizeAxes = verticalResize
@@ -348,8 +352,12 @@ void FlowgraphNode::update(Config config) {
                 this->config.onConfigCollapse(!this->config.block.configCollapsed);
             }
         },
-        .onDetach = attachedSurfaceCount > 0 ? Sakura::Callback<void()>([this]() {
-            setSurfacesDetached(true);
+        .onDetach = attachedSurfaceCount > 0 ? Sakura::Callback<void()>([this, attachedSurfaceCount]() {
+            if (attachedSurfaceCount > 1) {
+                menuMode = FlowgraphNodeMenu::Mode::Plots;
+            } else {
+                setSurfacesDetached(true);
+            }
         }) : Sakura::Callback<void()>(),
         .pins = std::move(pins),
         .content = &content,
@@ -358,7 +366,7 @@ void FlowgraphNode::update(Config config) {
         .dimensions = nodeDimensions,
         .gridPosition = gridPosition,
         .onContextMenu = [this]() {
-            menuOpen = true;
+            menuMode = FlowgraphNodeMenu::Mode::Block;
         },
         .onGeometryChange = [this, verticalResize, isBusy](const NodeEditor::Geometry& next) {
             geometry = next;
@@ -380,13 +388,25 @@ void FlowgraphNode::update(Config config) {
         });
     }
 
+    std::vector<FlowgraphNodeMenu::PlotOption> plots;
+    if (surfaceCount > 1) {
+        plots.reserve(surfaceCount);
+        for (const auto& surface : block.surfaces) {
+            plots.push_back({
+                .label = surface.label,
+                .detached = surface.detached,
+            });
+        }
+    }
+
     menu.update({
-        .open = menuOpen,
+        .mode = menuMode,
         .targets = this->config.targets,
         .configDetachEnabled = hasConfigFields,
         .configDetached = block.configDetached,
         .plotDetachEnabled = hasSurfaces,
         .plotDetached = allSurfacesDetached,
+        .plots = std::move(plots),
         .frozen = block.frozen,
         .devices = deviceOptions,
         .onCopy = this->config.onCopy,
@@ -417,6 +437,16 @@ void FlowgraphNode::update(Config config) {
         .onTogglePlotDetach = [this, allSurfacesDetached]() {
             setSurfacesDetached(!allSurfacesDetached);
         },
+        .onPlotSelect = [this](const U64 index) {
+            if (index >= this->config.block.surfaces.size()) {
+                return;
+            }
+
+            const auto& surface = this->config.block.surfaces.at(index);
+            if (surface.onDetach) {
+                surface.onDetach(!surface.detached);
+            }
+        },
         .onReload = this->config.onReload,
         .onToggleFrozen = this->config.onToggleFrozen,
         .onDelete = this->config.onDelete,
@@ -434,7 +464,7 @@ void FlowgraphNode::update(Config config) {
             this->config.onDeviceSelect(option.device, option.runtime, option.provider);
         },
         .onClose = [this]() {
-            menuOpen = false;
+            menuMode = FlowgraphNodeMenu::Mode::Closed;
         },
     });
     inspector.update({
@@ -546,6 +576,7 @@ void FlowgraphNode::updateContent(const BlockData& block, bool isBusy, bool conf
                     .minimum = surfaceSpec.minimum,
                     .grow = surfaceSpec.grow,
                     .basis = std::max(surfaceSpec.minimum, block.surfaces[i].height),
+                    .resizable = true,
                 },
             });
         }

@@ -25,6 +25,7 @@ constexpr F32 kCellPaddingY = 4.0f;
 constexpr U64 kCellCharacters = 256;
 constexpr F32 kFramePaddingY = 5.0f;
 constexpr F32 kFrameRounding = Rounding::Control;
+constexpr F32 kSplitterLine = 2.0f;
 constexpr F32 kPanelRounding = Dock::TileRounding;
 constexpr F32 kCardPadX = 18.0f;
 constexpr F32 kLabelWeight = 0.15f;

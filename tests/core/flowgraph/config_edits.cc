@@ -23,6 +23,8 @@ struct ConfigEditModule : Module::Impl,
                           DynamicConfig<ConfigEditModuleConfig>,
                           NativeCpuRuntimeContext,
                           Scheduler::Context {
+    using Module::Impl::surfaceCreateManifest;
+    using Module::Impl::surfaceUpdateManifestSize;
     using Module::Impl::requestConfigChange;
     using Module::Impl::configChangeEnabled;
     using Module::Impl::configChangePending;
@@ -138,6 +140,31 @@ Parser::Map Level(F32 level) {
 }
 
 }  // namespace
+
+TEST_CASE_METHOD(FlowgraphFixture, "A block scopes repeated plot names while modules resize by local name",
+                 "[core][flowgraph][surfaces]") {
+    REQUIRE(flowgraph->blockCreate("edit", ConfigEditBlockConfig{}, {}) == Result::SUCCESS);
+    const auto surfaces = viewBlock("edit").surfaces;
+    REQUIRE(surfaces.size() == 2);
+    REQUIRE(Control()->surfaceCreateManifest({.id = "default"}) == Result::SUCCESS);
+    REQUIRE(Control("edit-mirror")->surfaceCreateManifest({.id = "default"}) == Result::SUCCESS);
+    REQUIRE(Control()->surfaceCreateManifest({.id = "detail"}) == Result::SUCCESS);
+    CHECK(Control()->surfaceCreateManifest({.id = "default"}) == Result::ERROR);
+    CHECK(Control()->surfaceCreateManifest({.id = ""}) == Result::ERROR);
+
+    constexpr Extent2D<U64> kSize{240, 160};
+    REQUIRE(Control()->surfaceUpdateManifestSize("detail", kSize) == Result::SUCCESS);
+    const auto control = surfaces[0]->manifests();
+    const auto mirror = surfaces[1]->manifests();
+    REQUIRE(control.size() == 2);
+    REQUIRE(mirror.size() == 1);
+    CHECK(control[0].id == "control");
+    CHECK(control[1].id == "control:detail");
+    CHECK(mirror[0].id == "mirror");
+    CHECK(control[1].size == kSize);
+    CHECK(control[0].size == Extent2D<U64>{});
+    CHECK(mirror[0].size == Extent2D<U64>{});
+}
 
 TEST_CASE_METHOD(FlowgraphFixture, "Presentation reads the last coherent block while reconfiguration waits",
                  "[core][flowgraph][config-edits][responsiveness]") {
