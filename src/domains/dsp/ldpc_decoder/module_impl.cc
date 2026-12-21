@@ -1003,6 +1003,7 @@ Result LdpcDecoderImpl::create() {
     outputs()["bits"].produced(name(), "bits", bits);
 
     JST_CHECK(failedChecks.create(device(), DataType::U32, {batchCount}));
+    JST_CHECK(failedChecks.propagateAttributes(llrs));
     outputs()["failedChecks"].produced(name(), "failedChecks", failedChecks);
 
     return Result::SUCCESS;

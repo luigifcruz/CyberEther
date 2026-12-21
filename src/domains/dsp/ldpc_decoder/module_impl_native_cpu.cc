@@ -1,3 +1,4 @@
+#include <jetstream/memory/attributes.hh>
 #include <jetstream/module_context.hh>
 #include <jetstream/registry.hh>
 #include <jetstream/runtime_context_native_cpu.hh>
@@ -6,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <vector>
 
 #include "module_impl.hh"
@@ -25,6 +27,7 @@ struct LdpcDecoderImplNativeCpu : public LdpcDecoderImpl,
     template<bool Layered>
     void updateChecks();
     void updateVariables();
+    template<bool StopAtFailure>
     U32 countFailedChecks() const;
     void packBits(U8* blockBits) const;
     U64 paddedBits(const SignalingFrame& frame, U64 group) const;
@@ -67,6 +70,8 @@ template<bool Layered>
 void LdpcDecoderImplNativeCpu::updateChecks() {
     const U32* checkOffsets = checkOffsetsCpu.data<U32>();
     const U32* checkVariables = checkVariablesCpu.data<U32>();
+    F32* const beliefs = posterior.data();
+    F32* const messages = checkMessages.data();
 
     // Layered min-sum: each subsequent check sees the updated beliefs.
     for (U64 check = 0; check < checkCount; ++check) {
@@ -76,12 +81,10 @@ void LdpcDecoderImplNativeCpu::updateChecks() {
         F32 smallest = std::numeric_limits<F32>::infinity();
         F32 secondSmallest = std::numeric_limits<F32>::infinity();
         U32 smallestEdge = first;
-        F32 totalSign = 1.0f;
+        bool negative = false;
         for (U32 edge = first; edge < last; ++edge) {
-            const F32 message = posterior[checkVariables[edge]] - checkMessages[edge];
-            if (message < 0.0f) {
-                totalSign = -totalSign;
-            }
+            const F32 message = beliefs[checkVariables[edge]] - messages[edge];
+            negative ^= message < 0.0f;
             const F32 magnitude = std::fabs(message);
             if (magnitude < smallest) {
                 secondSmallest = smallest;
@@ -92,14 +95,16 @@ void LdpcDecoderImplNativeCpu::updateChecks() {
             }
         }
 
+        const F32 scaledSmallest = scaleFactor * smallest;
+        const F32 scaledSecondSmallest = scaleFactor * secondSmallest;
         for (U32 edge = first; edge < last; ++edge) {
-            const F32 message = posterior[checkVariables[edge]] - checkMessages[edge];
-            const F32 magnitude = (edge == smallestEdge) ? secondSmallest : smallest;
-            const F32 sign = (message < 0.0f) ? -totalSign : totalSign;
-            const F32 update = scaleFactor * sign * magnitude;
-            checkMessages[edge] = update;
+            const U32 variable = checkVariables[edge];
+            const F32 message = beliefs[variable] - messages[edge];
+            const F32 magnitude = (edge == smallestEdge) ? scaledSecondSmallest : scaledSmallest;
+            const F32 update = (negative != (message < 0.0f)) ? -magnitude : magnitude;
+            messages[edge] = update;
             if constexpr (Layered) {
-                posterior[checkVariables[edge]] = message + update;
+                beliefs[variable] = message + update;
             }
         }
     }
@@ -118,17 +123,25 @@ void LdpcDecoderImplNativeCpu::updateVariables() {
     }
 }
 
+template<bool StopAtFailure>
 U32 LdpcDecoderImplNativeCpu::countFailedChecks() const {
     const U32* checkOffsets = checkOffsetsCpu.data<U32>();
     const U32* checkVariables = checkVariablesCpu.data<U32>();
+    const F32* beliefs = posterior.data();
 
     U32 failed = 0;
     for (U64 check = 0; check < checkCount; ++check) {
         U32 parity = 0;
         for (U32 edge = checkOffsets[check]; edge < checkOffsets[check + 1]; ++edge) {
-            parity ^= (posterior[checkVariables[edge]] < 0.0f) ? 1u : 0u;
+            parity ^= (beliefs[checkVariables[edge]] < 0.0f) ? 1u : 0u;
         }
-        failed += parity;
+        if constexpr (StopAtFailure) {
+            if (parity) {
+                return 1;
+            }
+        } else {
+            failed += parity;
+        }
     }
 
     return failed;
@@ -221,7 +234,12 @@ Result LdpcDecoderImplNativeCpu::computeSubmit() {
         JST_CHECK(readSignalingFrame(frame));
     }
 
-    for (U64 block = 0; block < batchCount; ++block) {
+    std::optional<U64> packetCount;
+    if (llrs.rank() == 2) {
+        JST_CHECK(ReadAttribute(llrs, "packetCount", packetCount));
+    }
+    const U64 activeCount = std::min(packetCount.value_or(batchCount), batchCount);
+    for (U64 block = 0; block < activeCount; ++block) {
         const F32* blockLlrs = allLlrs + block * inputBits;
         if (signaling.enabled && !frame.valid) {
             allFailedChecks[block] = static_cast<U32>(checkCount);
@@ -240,20 +258,22 @@ Result LdpcDecoderImplNativeCpu::computeSubmit() {
             }
         }
         std::copy(channel.begin(), channel.end(), posterior.begin());
-        std::fill(checkMessages.begin(), checkMessages.end(), 0.0f);
 
-        U32 failed = countFailedChecks();
-        for (U64 iteration = 0; iteration < maxIterations && failed > 0; ++iteration) {
+        U64 iteration = 0;
+        while (iteration < maxIterations && countFailedChecks<true>() != 0) {
+            if (iteration == 0) {
+                std::fill(checkMessages.begin(), checkMessages.end(), 0.0f);
+            }
             if (layered) {
                 updateChecks<true>();
             } else {
                 updateChecks<false>();
                 updateVariables();
             }
-            failed = countFailedChecks();
+            ++iteration;
         }
 
-        allFailedChecks[block] = failed;
+        allFailedChecks[block] = (iteration == maxIterations) ? countFailedChecks<false>() : 0;
         if (signaling.enabled) {
             packSignalingBits(frame, allBits + block * outputBytes);
         } else {
