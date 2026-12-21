@@ -25,6 +25,8 @@ struct UdpTransmitter : public Block::Config {
         "\n"
         "- **Each buffer is split into packets.** Every packet carries whole samples, "
         "up to Packet Size bytes.\n"
+        "- **Valid byte counts are honored.** If the input provides `byteCount`, only "
+        "its valid prefix, rounded down to complete samples, is sent.\n"
         "- **Delivery is not guaranteed.** Lost packets are not resent, and the block "
         "never waits for a reader.\n"
         "- **The stream has no header.** Type, shape, and sample rate are not sent, so "

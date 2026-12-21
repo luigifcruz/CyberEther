@@ -70,6 +70,7 @@ Signal-processing transforms, filters, demodulators, resamplers, waveform genera
 | DAB Receiver | `dab_receiver` | Decodes a DAB ensemble and its services. |
 | Decimator | `decimator` | Decimates a signal along its sample axis. |
 | Deinterleaver | `deinterleaver` | Undoes interleaving on symbols or soft bits. |
+| DVB-S2 Receiver | `dvbs2_receiver` | Recovers a single constant-coding DVB-S2 MPEG transport stream. |
 | FFT | `fft` | Performs the Fast Fourier Transform. |
 | Filter | `filter` | Filters and resamples a signal. |
 | Filter Taps | `filter_taps` | Generates FIR bandpass filter coefficients. |

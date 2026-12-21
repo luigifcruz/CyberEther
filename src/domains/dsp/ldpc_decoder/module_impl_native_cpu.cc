@@ -22,6 +22,7 @@ struct LdpcDecoderImplNativeCpu : public LdpcDecoderImpl,
     Result computeSubmit() override;
 
  private:
+    template<bool Layered>
     void updateChecks();
     void updateVariables();
     U32 countFailedChecks() const;
@@ -62,10 +63,12 @@ Result LdpcDecoderImplNativeCpu::create() {
     return Result::SUCCESS;
 }
 
+template<bool Layered>
 void LdpcDecoderImplNativeCpu::updateChecks() {
     const U32* checkOffsets = checkOffsetsCpu.data<U32>();
     const U32* checkVariables = checkVariablesCpu.data<U32>();
 
+    // Layered min-sum: each subsequent check sees the updated beliefs.
     for (U64 check = 0; check < checkCount; ++check) {
         const U32 first = checkOffsets[check];
         const U32 last = checkOffsets[check + 1];
@@ -93,7 +96,11 @@ void LdpcDecoderImplNativeCpu::updateChecks() {
             const F32 message = posterior[checkVariables[edge]] - checkMessages[edge];
             const F32 magnitude = (edge == smallestEdge) ? secondSmallest : smallest;
             const F32 sign = (message < 0.0f) ? -totalSign : totalSign;
-            checkMessages[edge] = scaleFactor * sign * magnitude;
+            const F32 update = scaleFactor * sign * magnitude;
+            checkMessages[edge] = update;
+            if constexpr (Layered) {
+                posterior[checkVariables[edge]] = message + update;
+            }
         }
     }
 }
@@ -208,6 +215,7 @@ Result LdpcDecoderImplNativeCpu::computeSubmit() {
     U8* allBits = bits.data<U8>();
     U32* allFailedChecks = failedChecks.data<U32>();
 
+    const bool layered = profile.starts_with("dvbs2_");
     SignalingFrame frame;
     if (signaling.enabled) {
         JST_CHECK(readSignalingFrame(frame));
@@ -234,10 +242,14 @@ Result LdpcDecoderImplNativeCpu::computeSubmit() {
         std::copy(channel.begin(), channel.end(), posterior.begin());
         std::fill(checkMessages.begin(), checkMessages.end(), 0.0f);
 
-        U32 failed = static_cast<U32>(checkCount);
+        U32 failed = countFailedChecks();
         for (U64 iteration = 0; iteration < maxIterations && failed > 0; ++iteration) {
-            updateChecks();
-            updateVariables();
+            if (layered) {
+                updateChecks<true>();
+            } else {
+                updateChecks<false>();
+                updateVariables();
+            }
             failed = countFailedChecks();
         }
 

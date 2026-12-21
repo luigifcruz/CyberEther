@@ -38,16 +38,22 @@ struct ProfileCase {
     const char* profile;
     U64 codewordBytes;
     const std::array<U32, 12>* polynomials;
+    U64 correctionLimit = kCorrectableErrors;
 };
 
-const std::array<ProfileCase, 2> kProfiles = {{
+const std::array<ProfileCase, 6> kProfiles = {{
     {"atsc3_64k", kLongCodewordBytes, &kLongMinimalPolynomials},
     {"atsc3_16k", kShortCodewordBytes, &kShortMinimalPolynomials},
+    {"dvbs2_normal_t12", 4050, &kLongMinimalPolynomials},
+    {"dvbs2_normal_t10", 5400, &kLongMinimalPolynomials, 10},
+    {"dvbs2_normal_t8", 7200, &kLongMinimalPolynomials, 8},
+    {"dvbs2_short", 900, &kShortMinimalPolynomials},
 }};
 
-std::vector<U8> MakeGenerator(const std::array<U32, 12>& polynomials) {
+std::vector<U8> MakeGenerator(const std::array<U32, 12>& polynomials, const U64 count = kCorrectableErrors) {
     std::vector<U8> generator = {1};
-    for (const U32 polynomial : polynomials) {
+    for (U64 index = 0; index < count; ++index) {
+        const U32 polynomial = polynomials[index];
         const U64 degree = static_cast<U64>(std::bit_width(polynomial)) - 1;
         std::vector<U8> product(generator.size() + degree, 0);
         for (U64 power = 0; power < generator.size(); ++power) {
@@ -111,16 +117,16 @@ void RequireBchValidationError(const Modules::BchDecoder& config, const Tensor& 
 
 }  // namespace
 
-TEST_CASE("BchDecoder - Corrects up to twelve bit errors per codeword", "[modules][bch_decoder][correction]") {
+TEST_CASE("BchDecoder - Corrects through the profile limit", "[modules][bch_decoder][correction]") {
     auto implementations = Registry::ListAvailableModules("bch_decoder");
     REQUIRE(!implementations.empty());
 
     for (const auto& profile : kProfiles) {
-        const std::vector<U8> generator = MakeGenerator(*profile.polynomials);
+        const std::vector<U8> generator = MakeGenerator(*profile.polynomials, profile.correctionLimit);
         const U64 checkBytes = (generator.size() - 1) / kBitsPerByte;
         const U64 payloadBytes = profile.codewordBytes - checkBytes;
         const U64 codewordBits = profile.codewordBytes * kBitsPerByte;
-        const U64 rows = kCorrectableErrors + 2;
+        const U64 rows = profile.correctionLimit + 2;
 
         std::vector<U8> original(profile.codewordBytes);
         FillRandomBytes(original.data(), original.size(), 17);
@@ -155,7 +161,7 @@ TEST_CASE("BchDecoder - Corrects up to twelve bit errors per codeword", "[module
                 const Tensor& valid = ctx.output("valid");
                 REQUIRE(payload.shape() == Shape{rows, payloadBytes});
                 REQUIRE(valid.shape() == Shape{rows});
-                for (U64 row = 0; row <= kCorrectableErrors; ++row) {
+                for (U64 row = 0; row <= profile.correctionLimit; ++row) {
                     INFO("Errors " << row);
                     REQUIRE(valid.at<U8>(row) == 1);
                     for (U64 index = 0; index < payloadBytes; ++index) {
@@ -163,6 +169,33 @@ TEST_CASE("BchDecoder - Corrects up to twelve bit errors per codeword", "[module
                     }
                 }
                 REQUIRE(valid.at<U8>(rows - 1) == 0);
+            }
+        }
+    }
+}
+
+TEST_CASE("BchDecoder - DVB-S2 randomizer restarts at each BBFRAME", "[modules][bch_decoder][descramble]") {
+    constexpr U64 kCodewordBytes = 900;
+    constexpr std::array<U8, 6> kPrefix{0x03, 0xF6, 0x08, 0x34, 0x30, 0xB8};
+    Tensor bits;
+    REQUIRE(bits.create(DeviceType::CPU, DataType::U8, {2, kCodewordBytes}) == Result::SUCCESS);
+    std::fill_n(bits.data<U8>(), 2 * kCodewordBytes, U8{0});
+
+    for (const auto& impl : Registry::ListAvailableModules("bch_decoder")) {
+        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            TestContext ctx("bch_decoder", impl.device, impl.runtime, impl.provider);
+            Modules::BchDecoder config;
+            config.profile = "dvbs2_short";
+            ctx.setConfig(config);
+            ctx.setInput("bits", bits);
+            REQUIRE(ctx.run() == Result::SUCCESS);
+
+            for (U64 row = 0; row < 2; ++row) {
+                REQUIRE(ctx.output("valid").at<U8>(row) == 1);
+                for (U64 index = 0; index < kPrefix.size(); ++index) {
+                    REQUIRE(ctx.output("payload").at<U8>(row, index) == kPrefix[index]);
+                }
             }
         }
     }

@@ -23,7 +23,7 @@ constexpr const char* kCheckKernelName = "bch_decoder_check_kernel";
 constexpr const char* kCheckKernelSource = R"samurai(
 (kernel bch_decoder_check_kernel
   (workgroup 64 1 1)
-  (spec (CHECK_BITS U64) (FIELD_ORDER U64))
+  (spec (CHECK_BITS U64) (FIELD_ORDER U64) (CORRECTION_LIMIT U64))
   (params
     (bits          (Buf U8))
     (checkTable    (Buf U32))
@@ -45,7 +45,9 @@ constexpr const char* kCheckKernelSource = R"samurai(
     (fits          U32))
   (let ((row (cast U32 (+ (* wid.x 64) lid.x)))
         (checkBits (cast U32 CHECK_BITS))
-        (fieldOrder (cast U32 FIELD_ORDER)))
+        (fieldOrder (cast U32 FIELD_ORDER))
+        (correctionLimit (cast U32 CORRECTION_LIMIT))
+        (syndromeCount (* 2u32 correctionLimit)))
     (when (< row batchCount)
       (let ((codewordBase (+ bitsOffset (* row codewordBytes)))
             (payloadBase (* row payloadBytes))
@@ -89,12 +91,12 @@ constexpr const char* kCheckKernelSource = R"samurai(
                 (store workspace (+ remainder 3u32) w3)
                 (store workspace (+ remainder 4u32) w4)
                 (store workspace (+ remainder 5u32) w5)
-                (for (index 0u32 24u32)
+                (for (index 0u32 syndromeCount)
                   (store workspace (+ syndromes index) 0u32))
                 (for (bit 0u32 checkBits)
                   (when (!= (& (>> (load workspace (+ remainder (/ bit 32u32))) (- 31u32 (% bit 32u32))) 1u32) 0u32)
                     (let ((base (- (+ (- (- checkBits 1u32) bit) fieldOrder) checkBits)))
-                      (for (index 0u32 24u32)
+                      (for (index 0u32 syndromeCount)
                         (store workspace (+ syndromes index)
                                (^ (load workspace (+ syndromes index))
                                   (load exponent (% (* (+ index 1u32) base) fieldOrder))))))))
@@ -103,7 +105,7 @@ constexpr const char* kCheckKernelSource = R"samurai(
                   (store workspace (+ previous index) 0u32))
                 (store workspace locator 1u32)
                 (store workspace previous 1u32)
-                (for (step 0u32 24u32)
+                (for (step 0u32 syndromeCount)
                   (let ((discrepancy (load workspace (+ syndromes step))))
                     (for (index 1u32 (+ degree 1u32))
                       (let ((a (load workspace (+ locator index)))
@@ -132,7 +134,7 @@ constexpr const char* kCheckKernelSource = R"samurai(
                             (set! previousDiscrepancy discrepancy)
                             (set! shift 1u32))
                           (set! shift (+ shift 1u32)))))))
-                (when (> degree 12u32)
+                (when (> degree correctionLimit)
                   (set! degree 0u32))
                 (for (index 1u32 13u32)
                   (let ((coefficient (load workspace (+ locator index))))
@@ -308,6 +310,7 @@ Result BchDecoderImplSamurai<D>::create() {
 
     checkSpecs = {
         {"CHECK_BITS", static_cast<U64>(checkBits)},
+        {"CORRECTION_LIMIT", checkBits / fieldBits},
         {"FIELD_ORDER", static_cast<U64>(fieldOrder)},
     };
     chienSpecs = {

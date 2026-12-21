@@ -252,9 +252,80 @@ const NucTable* FindNuc(const std::string& constellation) {
     return nullptr;
 }
 
+struct Dvbs2Constellation {
+    const char* name;
+    U64 bits;
+    F32 middleRatio;
+    F32 outerRatio;
+};
+
+constexpr std::array<Dvbs2Constellation, 13> kDvbs2Constellations{{
+    {"dvbs2_qpsk", 2, 0.0f, 1.0f},
+    {"dvbs2_8psk", 3, 0.0f, 1.0f},
+    {"dvbs2_16apsk_2_3", 4, 0.0f, 3.15f},
+    {"dvbs2_16apsk_3_4", 4, 0.0f, 2.85f},
+    {"dvbs2_16apsk_4_5", 4, 0.0f, 2.75f},
+    {"dvbs2_16apsk_5_6", 4, 0.0f, 2.70f},
+    {"dvbs2_16apsk_8_9", 4, 0.0f, 2.60f},
+    {"dvbs2_16apsk_9_10", 4, 0.0f, 2.57f},
+    {"dvbs2_32apsk_3_4", 5, 2.84f, 5.27f},
+    {"dvbs2_32apsk_4_5", 5, 2.72f, 4.87f},
+    {"dvbs2_32apsk_5_6", 5, 2.64f, 4.64f},
+    {"dvbs2_32apsk_8_9", 5, 2.54f, 4.33f},
+    {"dvbs2_32apsk_9_10", 5, 2.53f, 4.30f},
+}};
+
+const Dvbs2Constellation* FindDvbs2(const std::string& name) {
+    for (const auto& constellation : kDvbs2Constellations) {
+        if (name == constellation.name) {
+            return &constellation;
+        }
+    }
+
+    return nullptr;
+}
+
+template<std::size_t N>
+void BuildRing(const std::array<U64, N>& labels, const F32 radius, const F32 phase, CF32* points) {
+    constexpr F32 step = 2.0f * std::numbers::pi_v<F32> / N;
+    for (U64 index = 0; index < N; ++index) {
+        points[labels[index]] = std::polar(radius, phase + step * static_cast<F32>(index));
+    }
+}
+
+void BuildDvbs2(const Dvbs2Constellation& constellation, CF32* points) {
+    // ETSI EN 302 307-1 V1.4.1, figures 9-12 and tables 9-10.
+    constexpr F32 quarterPi = std::numbers::pi_v<F32> / 4.0f;
+    constexpr F32 twelfthPi = std::numbers::pi_v<F32> / 12.0f;
+    if (constellation.bits == 2) {
+        BuildRing(std::array<U64, 4>{0, 2, 3, 1}, 1.0f, quarterPi, points);
+    } else if (constellation.bits == 3) {
+        BuildRing(std::array<U64, 8>{1, 0, 4, 6, 2, 3, 7, 5}, 1.0f, 0.0f, points);
+    } else if (constellation.bits == 4) {
+        const F32 ratio = constellation.outerRatio;
+        const F32 inner = 2.0f / std::sqrt(1.0f + 3.0f * ratio * ratio);
+        BuildRing(std::array<U64, 4>{12, 14, 15, 13}, inner, quarterPi, points);
+        BuildRing(std::array<U64, 12>{4, 0, 8, 10, 2, 6, 7, 3, 11, 9, 1, 5},
+                  inner * ratio, twelfthPi, points);
+    } else {
+        const F32 middle = constellation.middleRatio;
+        const F32 outer = constellation.outerRatio;
+        const F32 inner = std::sqrt(8.0f / (1.0f + 3.0f * middle * middle + 4.0f * outer * outer));
+        BuildRing(std::array<U64, 4>{17, 21, 23, 19}, inner, quarterPi, points);
+        BuildRing(std::array<U64, 12>{16, 0, 1, 5, 4, 20, 22, 6, 7, 3, 2, 18},
+                  inner * middle, twelfthPi, points);
+        BuildRing(std::array<U64, 16>{24, 8, 25, 9, 13, 29, 12, 28, 30, 14, 31, 15, 11, 27, 10, 26},
+                  inner * outer, 0.0f, points);
+    }
+}
+
 bool BitsPerSymbolOf(const std::string& constellation, U64& bitsPerSymbol) {
     if (const NucTable* nuc = FindNuc(constellation)) {
         bitsPerSymbol = nuc->bitsPerSymbol;
+        return true;
+    }
+    if (const auto* dvbs2 = FindDvbs2(constellation)) {
+        bitsPerSymbol = dvbs2->bits;
         return true;
     }
 
@@ -401,6 +472,8 @@ Result SoftDemapperImpl::create() {
     JST_CHECK(constellationCpu.create(DeviceType::CPU, DataType::CF32, {U64{1} << bitsPerSymbol}));
     if (nuc != nullptr) {
         BuildNuc(nuc->quadrant, U64{1} << (bitsPerSymbol - 2), constellationCpu.data<CF32>());
+    } else if (const auto* dvbs2 = FindDvbs2(constellation)) {
+        BuildDvbs2(*dvbs2, constellationCpu.data<CF32>());
     } else if (constellation == "atsc3_qpsk") {
         for (U64 index = 0; index < kAtsc3Qpsk.size(); ++index) {
             constellationCpu.data<CF32>()[index] = kAtsc3Qpsk[index] / std::numbers::sqrt2_v<F32>;

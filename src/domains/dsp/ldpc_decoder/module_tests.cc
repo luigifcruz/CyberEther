@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <future>
 #include <optional>
 #include <random>
 #include <string>
@@ -270,6 +271,101 @@ void RequireLdpcValidationError(const Registry::ModuleRegistration& impl,
 }
 
 }  // namespace
+
+TEST_CASE("LdpcDecoder - DVB-S2 codewords match the independent encoder", "[modules][ldpc_decoder][dvbs2]") {
+    struct KnownAnswer {
+        const char* name;
+        U64 codeword;
+        U64 information;
+        std::vector<U64> parityTransitions;
+    };
+
+    const std::array<KnownAnswer, 21> cases{{
+#include "dvbs2_known_answers.inc"
+    }};
+    const auto implementations = Registry::ListAvailableModules("ldpc_decoder");
+    REQUIRE(!implementations.empty());
+
+    for (const auto& known : cases) {
+        for (const auto& impl : implementations) {
+            DYNAMIC_SECTION(known.name << " Device: " << impl.device << " Runtime: " << impl.runtime
+                            << " Provider: " << impl.provider) {
+                constexpr U64 kRows = 2;
+                constexpr U64 kFlippedIndex = 359;
+                Tensor llrs;
+                REQUIRE(llrs.create(DeviceType::CPU, DataType::F32, {kRows, known.codeword}) == Result::SUCCESS);
+                F32* clean = llrs.data<F32>();
+                std::fill_n(clean, known.information, 8.0f);
+                const std::array<U64, 4> ones{0, 359, 360, known.information - 1};
+                std::vector<U8> expected(known.information / 8);
+                for (const U64 bit : ones) {
+                    clean[bit] = -8.0f;
+                    expected[bit / 8] |= static_cast<U8>(0x80u >> (bit % 8));
+                }
+                U64 position = 0;
+                F32 value = 8.0f;
+                for (const U64 transition : known.parityTransitions) {
+                    std::fill(clean + known.information + position,
+                              clean + known.information + transition, value);
+                    position = transition;
+                    value = -value;
+                }
+                std::fill(clean + known.information + position, clean + known.codeword, value);
+                std::copy_n(clean, known.codeword, clean + known.codeword);
+                clean[known.codeword + kFlippedIndex] = 0.25f;
+
+                Modules::LdpcDecoder config;
+                config.profile = known.name;
+                TestContext ctx("ldpc_decoder", impl.device, impl.runtime, impl.provider);
+                ctx.setConfig(config);
+                ctx.setInput("llrs", llrs);
+                REQUIRE(ctx.run() == Result::SUCCESS);
+
+                const auto& bits = ctx.output("bits");
+                REQUIRE(bits.shape() == Shape{kRows, expected.size()});
+                for (U64 row = 0; row < kRows; ++row) {
+                    REQUIRE(ctx.output("failedChecks").at<U32>(row) == 0);
+                    REQUIRE(std::equal(expected.begin(), expected.end(), bits.data<U8>() + row * expected.size()));
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("LdpcDecoder - DVB-S2 native CPU instances compute independently", "[modules][ldpc_decoder][dvbs2]") {
+    constexpr U64 kNormalCodeword = 64800;
+    constexpr U64 kShortCodeword = 16200;
+    Tensor normalLlrs;
+    Tensor shortLlrs;
+    REQUIRE(normalLlrs.create(DeviceType::CPU, DataType::F32, {kNormalCodeword}) == Result::SUCCESS);
+    REQUIRE(shortLlrs.create(DeviceType::CPU, DataType::F32, {kShortCodeword}) == Result::SUCCESS);
+    std::fill_n(normalLlrs.data<F32>(), kNormalCodeword, 8.0f);
+    std::fill_n(shortLlrs.data<F32>(), kShortCodeword, 0.0f);
+    shortLlrs.data<F32>()[kShortCodeword - 1] = -8.0f;
+
+    const auto makeContext = [](const char* profile, Tensor& llrs) {
+        TestContext ctx("ldpc_decoder", DeviceType::CPU, RuntimeType::NATIVE, "generic");
+        Modules::LdpcDecoder config;
+        config.profile = profile;
+        config.maxIterations = 1;
+        ctx.setConfig(config);
+        ctx.setInput("llrs", llrs);
+        return ctx;
+    };
+
+    auto normal = makeContext("dvbs2_normal_1_2", normalLlrs);
+    auto shortened = makeContext("dvbs2_short_8_9", shortLlrs);
+    REQUIRE(normal.start() == Result::SUCCESS);
+    REQUIRE(shortened.start() == Result::SUCCESS);
+    auto normalResult = std::async(std::launch::async, [&] { return normal.compute(); });
+    auto shortResult = std::async(std::launch::async, [&] { return shortened.compute(); });
+    REQUIRE(normalResult.get() == Result::SUCCESS);
+    REQUIRE(shortResult.get() == Result::SUCCESS);
+    REQUIRE(normal.output("bits").shape() == Shape{4050});
+    REQUIRE(normal.output("failedChecks").at<U32>(0) == 0);
+    REQUIRE(shortened.output("bits").shape() == Shape{1800});
+    REQUIRE(shortened.output("failedChecks").at<U32>(0) == 1);
+}
 
 TEST_CASE("LdpcDecoder - 64K 10/15 corrects flipped bits", "[modules][ldpc_decoder][64k]") {
     auto implementations = Registry::ListAvailableModules("ldpc_decoder");

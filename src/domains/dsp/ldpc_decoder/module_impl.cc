@@ -632,7 +632,12 @@ struct Profile {
     bool detailSignaling = false;
 };
 
+#include "dvbs2_addresses.inc"
+
 bool FindProfile(const std::string& name, Profile& profile) {
+    if (name.starts_with("dvbs2_")) {
+        return FindDvbs2Profile(name, profile);
+    }
     if (name == "atsc3_64k_2_15") {
         profile = {&kAtsc364k2Of15Addresses, 64800, 8640, 1800, false, false};
         return true;

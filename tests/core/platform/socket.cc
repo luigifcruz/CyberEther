@@ -5,7 +5,9 @@
 #include <array>
 #include <vector>
 
+#include "jetstream/domains/io/udp_transmitter/module.hh"
 #include "jetstream/platform.hh"
+#include "jetstream/testing.hh"
 
 #if defined(JST_OS_WINDOWS)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -94,6 +96,35 @@ struct UdpPeer {
     }
 };
 
+}
+
+TEST_CASE("UDP transmitter sends only the declared byte prefix", "[core][platform][udp]") {
+    UdpPeer peer(AF_INET);
+    TestContext tx("udp_transmitter", DeviceType::CPU, RuntimeType::NATIVE, "generic");
+    auto samples = tx.createTensor<U8>({8});
+    constexpr std::array<U8, 8> kSamples{2, 3, 5, 7, 11, 13, 17, 19};
+    std::copy(kSamples.begin(), kSamples.end(), samples.data());
+    U64 validBytes = 0;
+    REQUIRE(samples.setDerivedAttribute("byteCount", [&]() -> std::any { return validBytes; }) == Result::SUCCESS);
+    Modules::UdpTransmitter config;
+    config.port = peer.config.port;
+    config.packetSize = 3;
+    tx.setConfig(config);
+    tx.setInput("buffer", samples);
+    REQUIRE(tx.start() == Result::SUCCESS);
+    REQUIRE(tx.compute() == Result::SUCCESS);
+    validBytes = 5;
+    REQUIRE(tx.compute() == Result::SUCCESS);
+
+    std::array<char, 8> received{};
+    REQUIRE(recv(peer.receiver.handle, received.data(), received.size(), 0) == 3);
+    REQUIRE(std::equal(kSamples.begin(), kSamples.begin() + 3, received.begin()));
+    REQUIRE(recv(peer.receiver.handle, received.data(), received.size(), 0) == 2);
+    REQUIRE(std::equal(kSamples.begin() + 3, kSamples.begin() + 5, received.begin()));
+    validBytes = 8;
+    REQUIRE(tx.compute() == Result::SUCCESS);
+    REQUIRE(recv(peer.receiver.handle, received.data(), received.size(), 0) == 3);
+    REQUIRE(std::equal(kSamples.begin(), kSamples.begin() + 3, received.begin()));
 }
 
 TEST_CASE("Connected UDP sockets preserve datagrams and can change destinations",

@@ -49,7 +49,7 @@ struct SoftDemapper : public Block::Config {
         "\n"
         "| Setting | Default | Range | Effect |\n"
         "|---|---|---|---|\n"
-        "| **Constellation** | 256-NUC | QPSK, QAM, and ATSC 3 NUC mappings | Symbol "
+        "| **Constellation** | 256-NUC | QPSK, QAM, ATSC 3 NUC, and DVB-S2 mappings | Symbol "
         "mapping used to compute bit likelihoods. |\n"
         "| **Noise Factor** | 0.5 | Above 0 | Scaling factor applied to estimated noise"
         " variance. |\n"
