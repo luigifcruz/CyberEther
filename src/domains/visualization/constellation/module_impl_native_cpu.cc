@@ -2,12 +2,19 @@
 #include <jetstream/scheduler_context.hh>
 #include <jetstream/module_context.hh>
 #include <jetstream/registry.hh>
+#include <jetstream/memory/attributes.hh>
 
 #include <algorithm>
 
 #include "module_impl.hh"
 
 namespace Jetstream::Modules {
+
+namespace {
+
+constexpr Extent2D<F32> kClippedPoint{2.0f, 2.0f};
+
+}  // namespace
 
 struct ConstellationImplNativeCpu : public ConstellationImpl,
                                     public NativeCpuRuntimeContext,
@@ -63,8 +70,20 @@ Result ConstellationImplNativeCpu::presentSubmit() {
 }
 
 Result ConstellationImplNativeCpu::computeSubmit() {
+    U64 validPointCount = numberOfPoints;
+    if (input.rank() == 2) {
+        std::optional<U64> packetCount;
+        JST_CHECK(ReadAttribute(input, "packetCount", packetCount));
+        if (packetCount) {
+            validPointCount = std::min(*packetCount, input.shape(0)) * input.shape(1);
+        }
+    }
+    if (validPointCount == 0) {
+        return Result::SUCCESS;
+    }
+
     const CF32* inputData = input.data<CF32>();
-    std::copy_n(inputData, numberOfPoints, samples.begin());
+    samples.assign(inputData, inputData + validPointCount);
     updateSamplesFlag = true;
 
     return Result::SUCCESS;
@@ -87,12 +106,13 @@ Result ConstellationImpl::updatePointPositions() {
         std::max(0.0f, paddingScale.x - pointMargin.x),
         std::max(0.0f, paddingScale.y - pointMargin.y),
     };
-    for (U64 i = 0; i < numberOfPoints; i++) {
+    for (U64 i = 0; i < displayedSamples.size(); i++) {
         positions[i] = {
             displayedSamples[i].real() * safeScale.x * interaction.zoom,
             displayedSamples[i].imag() * safeScale.y * interaction.zoom,
         };
     }
+    std::ranges::fill(positions.subspan(displayedSamples.size()), kClippedPoint);
 
     return Result::SUCCESS;
 }

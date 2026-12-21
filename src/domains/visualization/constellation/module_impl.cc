@@ -67,8 +67,10 @@ Result ConstellationImpl::create() {
     // Calculate number of points.
 
     numberOfPoints = input.size();
-    samples.assign(numberOfPoints, {});
-    displayedSamples.assign(numberOfPoints, {});
+    samples.clear();
+    displayedSamples.clear();
+    samples.reserve(numberOfPoints);
+    displayedSamples.reserve(numberOfPoints);
     updateSamplesFlag = false;
 
     return Result::SUCCESS;
@@ -202,7 +204,7 @@ Result ConstellationImpl::capture() {
         return Result::SUCCESS;
     }
 
-    std::copy(samples.begin(), samples.end(), displayedSamples.begin());
+    samples.swap(displayedSamples);
     updateSamplesFlag = false;
     updatePositionsFlag = true;
 
