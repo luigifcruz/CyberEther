@@ -1196,7 +1196,9 @@ TEST_CASE("SDR stream buffers never complete a frame across a gap",
         buffer.split(1);
         REQUIRE(buffer.push(1, ramp.data() + 20, 8));
         pops(0.0f);
+        REQUIRE_FALSE(metadata.discontinuity);
         pops(20.0f);
+        REQUIRE(metadata.discontinuity);
         REQUIRE(buffer.statistics().discardedSamples == 4);
     }
     SECTION("a gap on a frame boundary keeps every sample") {
@@ -1204,7 +1206,12 @@ TEST_CASE("SDR stream buffers never complete a frame across a gap",
         buffer.split(1);
         REQUIRE(buffer.push(1, ramp.data() + 20, 8));
         pops(0.0f);
+        REQUIRE_FALSE(metadata.discontinuity);
         pops(20.0f);
+        REQUIRE(metadata.discontinuity);
+        REQUIRE(buffer.push(1, ramp.data() + 28, 8));
+        pops(28.0f);
+        REQUIRE_FALSE(metadata.discontinuity);
         REQUIRE(buffer.statistics().discardedSamples == 0);
     }
     SECTION("timestamp jumps and epoch changes split without a reported gap") {
@@ -1241,6 +1248,26 @@ TEST_CASE("SDR stream buffers never complete a frame across a gap",
         REQUIRE(buffer.statistics().overwrittenSamples == 8);
         pops(20.0f);
         REQUIRE(buffer.statistics().discardedSamples == 4);
+    }
+    SECTION("a gap after draining waits for the next complete frame") {
+        REQUIRE(buffer.push(1, ramp.data(), 8));
+        pops(0.0f);
+        buffer.split(1);
+        REQUIRE(buffer.pop(frame.data(), 8, metadata) == Result::INCOMPLETE);
+        REQUIRE(buffer.push(1, ramp.data() + 20, 16));
+        pops(20.0f);
+        REQUIRE(metadata.discontinuity);
+        pops(28.0f);
+        REQUIRE_FALSE(metadata.discontinuity);
+    }
+    SECTION("queue overwrites mark the first surviving frame only") {
+        REQUIRE(buffer.push(1, ramp.data(), 8));
+        pops(0.0f);
+        REQUIRE(buffer.push(1, ramp.data() + 8, 40));
+        pops(16.0f);
+        REQUIRE(metadata.discontinuity);
+        pops(24.0f);
+        REQUIRE_FALSE(metadata.discontinuity);
     }
     SECTION("gaps of another generation and empty buffers split nothing") {
         buffer.split(1);
