@@ -29,9 +29,10 @@ U32 ParseSmVersion(const std::string& arch) {
     return version;
 }
 
-Context::Context(const KernelIR& ir, std::string targetArch)
+Context::Context(const KernelIR& ir, std::string targetArch, const bool optimize)
     : kernelIr(ir),
-      arch(targetArch.empty() ? "sm_80" : std::move(targetArch)) {
+      arch(targetArch.empty() ? "sm_80" : std::move(targetArch)),
+      optimizeEnabled(optimize) {
     stream.imbue(std::locale::classic());
     smVer = ParseSmVersion(arch);
     if (smVer >= 121) {

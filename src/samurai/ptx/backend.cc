@@ -151,7 +151,7 @@ TargetCaps Backend::caps(const Samurai::Options& options) const {
 Result Backend::lower(const KernelIR& ir,
                          const Samurai::Options& options,
                          Samurai::Artifact& artifact) {
-    Context ctx(ir, options.arch);
+    Context ctx(ir, options.arch, options.optimize);
     Analysis analysis(ir);
 
     EmitModuleHeader(ctx);
