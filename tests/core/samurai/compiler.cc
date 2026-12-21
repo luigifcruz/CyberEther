@@ -1535,6 +1535,18 @@ U64 FindSpirvOpcodeOffset(const std::vector<U32>& words, const U16 opcode) {
     return words.size();
 }
 
+U64 CountOccurrences(const std::string& text,
+                     const std::string& needle,
+                     const std::size_t limit) {
+    U64 count = 0;
+    std::size_t position = 0;
+    while ((position = text.find(needle, position)) != std::string::npos && position < limit) {
+        ++count;
+        position += needle.size();
+    }
+    return count;
+}
+
 bool HasSpirvU32Constant(const std::vector<U32>& words, const U32 expected) {
     constexpr U32 kSpirvU32Width = 32;
     U32 u32TypeId = 0;
@@ -3375,6 +3387,408 @@ TEST_CASE("Samurai preserves rounded products across reuse, subtraction and cont
             CHECK(CountSpirvOpcode(artifact.spirv, spv::OpFSub) == 2);
             CHECK(CountSpirvDecoration(artifact.spirv, spv::DecNoContraction) == 16);
         }
+    }
+}
+
+TEST_CASE("Samurai schedules independent PTX reads inside a straight-line region",
+          "[core][samurai][compiler][ptx]") {
+    Samurai compiler;
+
+    SECTION("Hoists independent read before sqrt while stopping at stores and barriers") {
+        constexpr const char* kScheduleKernel = R"samurai(
+(kernel schedule
+  (workgroup 32 1 1)
+  (params (a (Buf F32)) (b (MutBuf F32)))
+  (let ((i gid.x)
+        (x (sqrt (load a i)))
+        (y (load a (+ i 1u64))))
+    (store b i (+ x y))
+    (let ((z (load b i)))
+      (barrier)
+      (store b i (+ z (load a (+ i 2u64)))))))
+)samurai";
+        for (const bool optimize : {false, true}) {
+            CAPTURE(optimize);
+            Samurai::Options options;
+            options.optimize = optimize;
+            Samurai::Artifact artifact;
+            REQUIRE(compiler.compile(kScheduleKernel, {}, options, artifact) == Result::SUCCESS);
+            const auto& ptx = artifact.ptx;
+            const auto first = ptx.find("ld.global.f32");
+            REQUIRE(first != std::string::npos);
+            const auto second = ptx.find("ld.global.f32", first + 1);
+            const auto root = ptx.find("sqrt.rn.f32");
+            const auto store = ptx.find("st.global.f32");
+            const auto barrier = ptx.find("bar.sync");
+            REQUIRE(second != std::string::npos);
+            REQUIRE(root != std::string::npos);
+            REQUIRE(store != std::string::npos);
+            REQUIRE(barrier != std::string::npos);
+            if (optimize) {
+                const auto third = ptx.find("ld.global.f32", second + 1);
+                REQUIRE(third != std::string::npos);
+                REQUIRE(second < root);
+                REQUIRE(root < store);
+                REQUIRE(store < third);
+                REQUIRE(third < barrier);
+                REQUIRE(barrier < ptx.rfind("ld.global.f32"));
+            } else {
+                REQUIRE(root < second);
+            }
+        }
+
+        Samurai::Options spirvOptions;
+        spirvOptions.target = Samurai::Target::SPIRV;
+        Samurai::Artifact spirvArtifact;
+        REQUIRE(compiler.compile(kScheduleKernel, {}, spirvOptions, spirvArtifact) == Result::SUCCESS);
+        REQUIRE(!spirvArtifact.spirv.empty());
+        constexpr U32 kExtInstOpcodeWordOffset = 4;
+        std::vector<U64> spirvBufferLoads;
+        U64 spirvSqrtOffset = spirvArtifact.spirv.size();
+        U16 previousOp = 0;
+        for (U64 i = spv::HeaderWordCount; i < spirvArtifact.spirv.size();) {
+            const U32 count = spirvArtifact.spirv[i] >> spv::WordCountShift;
+            if (count == 0 || i + count > spirvArtifact.spirv.size()) {
+                break;
+            }
+            const U16 op = static_cast<U16>(spirvArtifact.spirv[i] & spv::OpCodeMask);
+            if (op == spv::OpLoad && previousOp == spv::OpAccessChain) {
+                spirvBufferLoads.push_back(i);
+            } else if (op == spv::OpExtInst && count > kExtInstOpcodeWordOffset &&
+                       spirvArtifact.spirv[i + kExtInstOpcodeWordOffset] == spv::GLSL_Sqrt &&
+                       spirvSqrtOffset == spirvArtifact.spirv.size()) {
+                spirvSqrtOffset = i;
+            }
+            previousOp = op;
+            i += count;
+        }
+        const U64 spirvFirstStore = FindSpirvOpcodeOffset(spirvArtifact.spirv, spv::OpStore);
+        const U64 spirvBarrier = FindSpirvOpcodeOffset(spirvArtifact.spirv, spv::OpControlBarrier);
+        REQUIRE(spirvBufferLoads.size() == 4);
+        REQUIRE(spirvSqrtOffset < spirvArtifact.spirv.size());
+        REQUIRE(spirvFirstStore < spirvArtifact.spirv.size());
+        REQUIRE(spirvBarrier < spirvArtifact.spirv.size());
+        REQUIRE(spirvBufferLoads[0] < spirvSqrtOffset);
+        REQUIRE(spirvSqrtOffset < spirvBufferLoads[1]);
+        REQUIRE(spirvBufferLoads[1] < spirvFirstStore);
+        REQUIRE(spirvFirstStore < spirvBufferLoads[2]);
+        REQUIRE(spirvBufferLoads[2] < spirvBarrier);
+        REQUIRE(spirvBarrier < spirvBufferLoads[3]);
+
+        Samurai::Options mslOptions;
+        mslOptions.target = Samurai::Target::MSL;
+        Samurai::Artifact mslArtifact;
+        REQUIRE(compiler.compile(kScheduleKernel, {}, mslOptions, mslArtifact) == Result::SUCCESS);
+        const auto mslRoot = mslArtifact.msl.find("sqrt(");
+        const auto mslFirstLoad = mslArtifact.msl.find("buf0[");
+        REQUIRE(mslRoot != std::string::npos);
+        REQUIRE(mslFirstLoad != std::string::npos);
+        const auto mslSecondLoad = mslArtifact.msl.find("buf0[", mslFirstLoad + 1);
+        REQUIRE(mslSecondLoad != std::string::npos);
+        REQUIRE(mslRoot < mslSecondLoad);
+    }
+
+    SECTION("Hoists independent reads before float division while preserving load order") {
+        constexpr const char* kDivideOrderKernel = R"samurai(
+(kernel schedule_div_order
+  (workgroup 32 1 1)
+  (params
+    (a (Buf F32))
+    (b (Buf F32))
+    (c (Buf F32))
+    (z (Buf CF32))
+    (out (MutBuf F32)))
+  (let ((i gid.x)
+        (q (/ (load a i) 3.0f))
+        (vb (load b i))
+        (vc (load c i))
+        (vz (load z i)))
+    (store out i (+ (+ (+ q vb) vc) (+ vz.re vz.im)))))
+)samurai";
+        Samurai::Artifact artifact;
+        REQUIRE(compiler.compile(kDivideOrderKernel, {}, {}, artifact) == Result::SUCCESS);
+        const auto& ptx = artifact.ptx;
+        const auto divideOffset = ptx.find("div.rn.f32");
+        const auto bufferA = ptx.find("add.u64 %td1, %buf0,");
+        const auto bufferB = ptx.find("add.u64 %td1, %buf1,");
+        const auto bufferC = ptx.find("add.u64 %td1, %buf2,");
+        const auto bufferZ = ptx.find("add.u64 %td1, %buf3,");
+        REQUIRE(divideOffset != std::string::npos);
+        REQUIRE(bufferA != std::string::npos);
+        REQUIRE(bufferB != std::string::npos);
+        REQUIRE(bufferC != std::string::npos);
+        REQUIRE(bufferZ != std::string::npos);
+        REQUIRE(bufferA < bufferB);
+        REQUIRE(bufferB < bufferC);
+        REQUIRE(bufferC < bufferZ);
+        REQUIRE(bufferZ < divideOffset);
+        REQUIRE(CountOccurrences(ptx, "ld.global.f32", divideOffset) == 3);
+        REQUIRE(CountOccurrences(ptx, "ld.global.v2.f32", divideOffset) == 1);
+    }
+
+    SECTION("Hoists independent read before standalone hypot and stops directly at a barrier") {
+        constexpr const char* kHypotBarrierKernel = R"samurai(
+(kernel schedule_hypot_barrier
+  (workgroup 32 1 1)
+  (params (z (Buf CF32)) (a (Buf F32)) (out (MutBuf F32)))
+  (let ((i gid.x)
+        (m (abs (load z i)))
+        (beforeBarrier (load a i)))
+    (barrier)
+    (store out i (+ (+ m beforeBarrier) (load a (+ i 1u64))))))
+)samurai";
+        for (const bool optimize : {false, true}) {
+            CAPTURE(optimize);
+            Samurai::Options options;
+            options.optimize = optimize;
+            Samurai::Artifact artifact;
+            REQUIRE(compiler.compile(kHypotBarrierKernel, {}, options, artifact) == Result::SUCCESS);
+            const auto& ptx = artifact.ptx;
+            const auto hypotRoot = ptx.find("sqrt.rn.f32");
+            const auto barrierOffset = ptx.find("bar.sync");
+            const auto firstFloatLoad = ptx.find("ld.global.f32");
+            REQUIRE(hypotRoot != std::string::npos);
+            REQUIRE(barrierOffset != std::string::npos);
+            REQUIRE(firstFloatLoad != std::string::npos);
+            const auto secondFloatLoad = ptx.find("ld.global.f32", firstFloatLoad + 1);
+            REQUIRE(secondFloatLoad != std::string::npos);
+            if (optimize) {
+                REQUIRE(firstFloatLoad < hypotRoot);
+                REQUIRE(hypotRoot < barrierOffset);
+                REQUIRE(barrierOffset < secondFloatLoad);
+            } else {
+                REQUIRE(hypotRoot < firstFloatLoad);
+            }
+        }
+    }
+
+    SECTION("Preserves load order and stops at dependent loads, atomics, stores, and control flow") {
+        constexpr const char* kDependentLoadKernel = R"samurai(
+(kernel schedule_dep_load
+  (workgroup 32 1 1)
+  (params (a (Buf F32)) (out (MutBuf F32)))
+  (let ((i gid.x)
+        (x (sqrt (load a i)))
+        (idx (cast U64 x))
+        (dep (load a idx))
+        (indep (load a (+ i 1u64))))
+    (store out i (+ dep indep))))
+)samurai";
+        Samurai::Artifact dependentArtifact;
+        REQUIRE(compiler.compile(kDependentLoadKernel, {}, {}, dependentArtifact) == Result::SUCCESS);
+        const auto dependentRoot = dependentArtifact.ptx.find("sqrt.rn.f32");
+        REQUIRE(dependentRoot != std::string::npos);
+        REQUIRE(CountOccurrences(dependentArtifact.ptx, "ld.global.f32", dependentRoot) == 1);
+
+        constexpr const char* kAtomicBoundaryKernel = R"samurai(
+(kernel schedule_atomic
+  (workgroup 32 1 1)
+  (params (a (Buf F32)) (acc (MutBuf F32)) (out (MutBuf F32)))
+  (let ((i gid.x)
+        (x (sqrt (load a i)))
+        (prev (atomic-add acc 0u64 x))
+        (y (load a (+ i 1u64))))
+    (store out i (+ prev y))))
+)samurai";
+        Samurai::Artifact atomicArtifact;
+        REQUIRE(compiler.compile(kAtomicBoundaryKernel, {}, {}, atomicArtifact) == Result::SUCCESS);
+        const auto atomicRoot = atomicArtifact.ptx.find("sqrt.rn.f32");
+        const auto atomicOffset = atomicArtifact.ptx.find("atom.global.add.f32");
+        const auto atomicFirstLoad = atomicArtifact.ptx.find("ld.global.f32");
+        REQUIRE(atomicRoot != std::string::npos);
+        REQUIRE(atomicOffset != std::string::npos);
+        REQUIRE(atomicFirstLoad != std::string::npos);
+        const auto atomicSecondLoad = atomicArtifact.ptx.find("ld.global.f32", atomicFirstLoad + 1);
+        REQUIRE(atomicSecondLoad != std::string::npos);
+        REQUIRE(atomicRoot < atomicOffset);
+        REQUIRE(atomicOffset < atomicSecondLoad);
+
+        constexpr const char* kControlBoundaryKernel = R"samurai(
+(kernel schedule_control
+  (workgroup 32 1 1)
+  (params (a (Buf F32)) (out (MutBuf F32)) (n U64))
+  (let ((i gid.x)
+        (x (sqrt (load a i))))
+    (when (< (+ i 1u64) n)
+      (store out i (+ x (load a (+ i 1u64)))))))
+)samurai";
+        Samurai::Artifact controlArtifact;
+        REQUIRE(compiler.compile(kControlBoundaryKernel, {}, {}, controlArtifact) == Result::SUCCESS);
+        const auto controlRoot = controlArtifact.ptx.find("sqrt.rn.f32");
+        const auto controlBranch = controlArtifact.ptx.find("bra L_endif_");
+        const auto controlEndif = controlArtifact.ptx.find("L_endif_0:");
+        const auto controlFirstLoad = controlArtifact.ptx.find("ld.global.f32");
+        REQUIRE(controlRoot != std::string::npos);
+        REQUIRE(controlBranch != std::string::npos);
+        REQUIRE(controlEndif != std::string::npos);
+        REQUIRE(controlFirstLoad != std::string::npos);
+        const auto controlGuardedLoad = controlArtifact.ptx.find("ld.global.f32", controlFirstLoad + 1);
+        REQUIRE(controlGuardedLoad != std::string::npos);
+        REQUIRE(CountOccurrences(controlArtifact.ptx, "ld.global.f32", controlRoot) == 1);
+        REQUIRE(controlRoot < controlBranch);
+        REQUIRE(controlBranch < controlGuardedLoad);
+        REQUIRE(controlGuardedLoad < controlEndif);
+
+        constexpr const char* kLocalBoundaryKernel = R"samurai(
+(kernel schedule_local
+  (workgroup 32 1 1)
+  (params (a (Buf F32)) (out (MutBuf F32)) (n U64))
+  (let ((i gid.x)
+        (acc 0.0f))
+    (for (step 0u64 n)
+      (let ((base (+ i step))
+            (x (/ (load a base) 3.0f))
+            (l acc)
+            (y (load a (+ base 1u64))))
+        (set! acc (+ x l))
+        (store out base (+ (+ acc y) (load a (+ base 2u64))))))))
+)samurai";
+        Samurai::Artifact localArtifact;
+        REQUIRE(compiler.compile(kLocalBoundaryKernel, {}, {}, localArtifact) == Result::SUCCESS);
+        const auto localDivide = localArtifact.ptx.find("div.rn.f32");
+        const auto localLoad = localArtifact.ptx.find(", %lv0;");
+        const auto localStore = localArtifact.ptx.find("mov.f32 %lv0,", localDivide);
+        const auto lastLoad = localArtifact.ptx.rfind("ld.global.f32");
+        REQUIRE(localDivide != std::string::npos);
+        REQUIRE(localLoad != std::string::npos);
+        REQUIRE(localStore != std::string::npos);
+        REQUIRE(lastLoad != std::string::npos);
+        // Load y crosses LocalLoad(acc), while the load after LocalStore(acc) stays after div.
+        REQUIRE(CountOccurrences(localArtifact.ptx, "ld.global.f32", localDivide) == 2);
+        REQUIRE(CountOccurrences(localArtifact.ptx, "ld.global.f32", localArtifact.ptx.size()) == 3);
+        REQUIRE(localDivide < localLoad);
+        REQUIRE(localLoad < localStore);
+        REQUIRE(localStore < lastLoad);
+
+        constexpr const char* kIntegerDivideKernel = R"samurai(
+(kernel schedule_int_div
+  (workgroup 32 1 1)
+  (params (a (Buf U32)) (b (Buf F32)) (out (MutBuf F32)) (d U32))
+  (let ((i gid.x)
+        (q (/ (load a i) d))
+        (y (load b i)))
+    (store out i (+ (cast F32 q) y))))
+)samurai";
+        Samurai::Artifact integerDivideArtifact;
+        REQUIRE(compiler.compile(kIntegerDivideKernel, {}, {}, integerDivideArtifact) == Result::SUCCESS);
+        const auto integerDivideOffset = integerDivideArtifact.ptx.find("div.u32");
+        const auto floatLoadOffset = integerDivideArtifact.ptx.find("ld.global.f32");
+        REQUIRE(integerDivideOffset != std::string::npos);
+        REQUIRE(floatLoadOffset != std::string::npos);
+        REQUIRE(integerDivideOffset < floatLoadOffset);
+    }
+
+    SECTION("Caps hoisted reads at the 32-word budget and 512-instruction lookahead") {
+        constexpr U64 kScalarTrailingReads = 33;
+        constexpr U64 kScalarExpectedBeforeSqrt = 33;
+        constexpr U64 kScalarTotalReads = kScalarTrailingReads + 1;
+        std::string scalarSource =
+            "(kernel schedule_budget_scalar\n"
+            "  (workgroup 32 1 1)\n"
+            "  (params (a (Buf F32)) (out (MutBuf F32)))\n"
+            "  (let ((i gid.x)\n"
+            "        (x (sqrt (load a i)))\n";
+        for (U64 k = 1; k <= kScalarTrailingReads; ++k) {
+            scalarSource += jst::fmt::format("        (v{} (load a (+ i {}u64)))\n", k, k);
+        }
+        scalarSource += "        (s (+ x v1)))\n    (store out i ";
+        for (U64 k = 2; k <= kScalarTrailingReads; ++k) {
+            scalarSource += "(+ ";
+        }
+        scalarSource += "s";
+        for (U64 k = 2; k <= kScalarTrailingReads; ++k) {
+            scalarSource += jst::fmt::format(" v{})", k);
+        }
+        scalarSource += ")))\n";
+
+        Samurai::Artifact scalarArtifact;
+        REQUIRE(compiler.compile(scalarSource, {}, {}, scalarArtifact) == Result::SUCCESS);
+        const auto scalarRootOffset = scalarArtifact.ptx.find("sqrt.rn.f32");
+        REQUIRE(scalarRootOffset != std::string::npos);
+        // 1 initial load for sqrt + 32 hoisted 1-word loads = 33 before sqrt; 34th stays after.
+        REQUIRE(CountOccurrences(scalarArtifact.ptx, "ld.global.f32", scalarRootOffset) == kScalarExpectedBeforeSqrt);
+        REQUIRE(CountOccurrences(scalarArtifact.ptx, "ld.global.f32", scalarArtifact.ptx.size()) == kScalarTotalReads);
+
+        // Mixed-width budget: 15 CF32 reads (30 words) + 1 F32 read (1 word) = 31 words hoisted.
+        // Next CF32 read (2 words) would total 33 > 32, so it and the trailing F32 read stay after sqrt.
+        constexpr U64 kMixedHoistedPairs = 15;
+        constexpr U64 kMixedTotalPairs = kMixedHoistedPairs + 1;
+        constexpr U64 kMixedHoistedScalarsBeforeSqrt = 2;
+        constexpr U64 kMixedTotalScalars = 3;
+        std::string mixedSource =
+            "(kernel schedule_budget_mixed\n"
+            "  (workgroup 32 1 1)\n"
+            "  (params (a (Buf F32)) (z (Buf CF32)) (out (MutBuf F32)))\n"
+            "  (let ((i gid.x)\n"
+            "        (x (sqrt (load a i)))\n";
+        for (U64 k = 0; k < kMixedHoistedPairs; ++k) {
+            mixedSource += jst::fmt::format("        (z{} (load z (+ i {}u64)))\n", k, k);
+        }
+        mixedSource += jst::fmt::format(
+            "        (s0 (load a (+ i 1u64)))\n"
+            "        (zOver (load z (+ i {}u64)))\n"
+            "        (sTrail (load a (+ i 2u64)))\n"
+            "        (acc (+ (+ (+ x s0) (+ zOver.re zOver.im)) sTrail)))\n"
+            "    (store out i ",
+            kMixedHoistedPairs);
+        for (U64 k = 0; k < kMixedHoistedPairs; ++k) {
+            mixedSource += "(+ ";
+        }
+        mixedSource += "acc";
+        for (U64 k = 0; k < kMixedHoistedPairs; ++k) {
+            mixedSource += jst::fmt::format(" (+ z{}.re z{}.im))", k, k);
+        }
+        mixedSource += ")))\n";
+
+        Samurai::Artifact mixedArtifact;
+        REQUIRE(compiler.compile(mixedSource, {}, {}, mixedArtifact) == Result::SUCCESS);
+        const auto mixedRootOffset = mixedArtifact.ptx.find("sqrt.rn.f32");
+        REQUIRE(mixedRootOffset != std::string::npos);
+        REQUIRE(CountOccurrences(mixedArtifact.ptx, "ld.global.v2.f32", mixedRootOffset) == kMixedHoistedPairs);
+        REQUIRE(CountOccurrences(mixedArtifact.ptx, "ld.global.v2.f32", mixedArtifact.ptx.size()) == kMixedTotalPairs);
+        REQUIRE(CountOccurrences(mixedArtifact.ptx, "ld.global.f32", mixedRootOffset) == kMixedHoistedScalarsBeforeSqrt);
+        REQUIRE(CountOccurrences(mixedArtifact.ptx, "ld.global.f32", mixedArtifact.ptx.size()) == kMixedTotalScalars);
+
+        // Lookahead cap: an independent read within 512 instructions hoists, while one past 512 stays after sqrt.
+        const auto buildLookaheadKernel = [](const std::string& name, const U64 chainLength) {
+            std::string source = jst::fmt::format(
+                "(kernel {}\n"
+                "  (workgroup 32 1 1)\n"
+                "  (params (a (Buf F32)) (out (MutBuf F32)))\n"
+                "  (let ((i gid.x)\n"
+                "        (x (sqrt (load a i)))\n"
+                "        (t0 (+ x x))\n",
+                name);
+            for (U64 k = 1; k < chainLength; ++k) {
+                source += jst::fmt::format("        (t{} (+ t{} x))\n", k, k - 1);
+            }
+            source += jst::fmt::format(
+                "        (y (load a (+ i 1u64))))\n"
+                "    (store out i (+ t{} y))))\n",
+                chainLength - 1);
+            return source;
+        };
+
+        constexpr U64 kWithinLookaheadOps = 16;
+        constexpr U64 kBeyondLookaheadOps = 512;
+        Samurai::Artifact withinArtifact;
+        REQUIRE(compiler.compile(buildLookaheadKernel("schedule_lookahead_in", kWithinLookaheadOps),
+                                 {},
+                                 {},
+                                 withinArtifact) == Result::SUCCESS);
+        const auto withinRootOffset = withinArtifact.ptx.find("sqrt.rn.f32");
+        REQUIRE(withinRootOffset != std::string::npos);
+        REQUIRE(CountOccurrences(withinArtifact.ptx, "ld.global.f32", withinRootOffset) == 2);
+
+        Samurai::Artifact beyondArtifact;
+        REQUIRE(compiler.compile(buildLookaheadKernel("schedule_lookahead_out", kBeyondLookaheadOps),
+                                 {},
+                                 {},
+                                 beyondArtifact) == Result::SUCCESS);
+        const auto beyondRootOffset = beyondArtifact.ptx.find("sqrt.rn.f32");
+        REQUIRE(beyondRootOffset != std::string::npos);
+        REQUIRE(CountOccurrences(beyondArtifact.ptx, "ld.global.f32", beyondRootOffset) == 1);
+        REQUIRE(CountOccurrences(beyondArtifact.ptx, "ld.global.f32", beyondArtifact.ptx.size()) == 2);
     }
 }
 

@@ -12,6 +12,9 @@ namespace Jetstream::detail::samurai {
 namespace {
 
 constexpr U64 kMaxIfConvertInsts = 16;
+constexpr U32 kReadScheduleWordBudget = 32;
+constexpr U64 kReadScheduleLookahead = 512;
+constexpr U32 kWordBytes = 4;
 
 bool IsPureOp(const OpCode op) {
     switch (op) {
@@ -164,6 +167,11 @@ class Optimizer {
         if (contractMulAddsBlock(ir.body, uses)) {
             dce(ir);
         }
+    }
+
+    void scheduleReads(KernelIR& ir) {
+        std::vector<bool> delayed(ir.nextValueId);
+        scheduleReadsBlock(ir.body, delayed);
     }
 
  private:
@@ -1453,6 +1461,74 @@ class Optimizer {
         return changed;
     }
 
+    // Correctly rounded division and square root can expand into sequences with
+    // conditional slow paths in target codegen. Expose independent global reads
+    // before those branches so hardware can overlap their latency.
+    static void scheduleReadsBlock(Block& blk, std::vector<bool>& delayed) {
+        for (U64 i = 0; i < blk.size();) {
+            auto& s = blk[i];
+            if (s.kind == Stmt::Kind::If) {
+                scheduleReadsBlock(s.thenBlock, delayed);
+                scheduleReadsBlock(s.elseBlock, delayed);
+            } else if (s.kind == Stmt::Kind::While) {
+                scheduleReadsBlock(s.condBlock, delayed);
+                scheduleReadsBlock(s.bodyBlock, delayed);
+            }
+            if (s.kind != Stmt::Kind::Inst ||
+                s.inst.id == kInvalidValue ||
+                s.inst.id >= delayed.size() ||
+                (s.inst.op != OpCode::Sqrt && s.inst.op != OpCode::Hypot &&
+                 !(s.inst.op == OpCode::Div && IsIRFloat(s.inst.type)))) {
+                ++i;
+                continue;
+            }
+
+            // Keep both partitions in program order. Stop at any store,
+            // barrier, control edge, other memory operation or dependent read.
+            // Bound both the work per window and the extra live load results.
+            U32 words = 0;
+            U64 end = i;
+            for (; end < blk.size() && end - i < kReadScheduleLookahead && words < kReadScheduleWordBudget; ++end) {
+                const auto& stmt = blk[end];
+                if (stmt.kind != Stmt::Kind::Inst) {
+                    break;
+                }
+                const auto& in = stmt.inst;
+                if (in.id == kInvalidValue || in.id >= delayed.size()) {
+                    break;
+                }
+                const bool read = in.op == OpCode::BufLoad;
+                if (!read && !IsPureOp(in.op) && in.op != OpCode::LocalLoad) {
+                    break;
+                }
+                const bool address = in.op == OpCode::ConstInt ||
+                                     (in.type == IRType::U64 && in.op == OpCode::Add);
+                const bool ready = (read || address) &&
+                    std::none_of(in.args.begin(), in.args.end(), [&](const ValueId id) {
+                        return id >= delayed.size() || delayed[id];
+                    });
+                if (read) {
+                    const U32 cost = (IRTypeSize(in.type) + kWordBytes - 1) / kWordBytes;
+                    if (!ready || words + cost > kReadScheduleWordBudget) {
+                        break;
+                    }
+                    words += cost;
+                }
+                delayed[in.id] = !ready;
+            }
+            if (words != 0) {
+                std::stable_partition(blk.begin() + static_cast<std::ptrdiff_t>(i),
+                                      blk.begin() + static_cast<std::ptrdiff_t>(end),
+                                      [&](const Stmt& stmt) {
+                                          return !delayed[stmt.inst.id];
+                                      });
+            }
+            for (; i < end; ++i) {
+                delayed[blk[i].inst.id] = false;
+            }
+        }
+    }
+
     static void collectUses(const Block& blk, std::vector<U64>& uses) {
         for (const auto& s : blk) {
             if (s.kind == Stmt::Kind::Inst) {
@@ -1532,6 +1608,13 @@ Result OptimizeIR(KernelIR& ir) {
 Result ContractMulAdds(KernelIR& ir) {
     Optimizer opt;
     opt.contractMulAdds(ir);
+
+    return Result::SUCCESS;
+}
+
+Result ScheduleReads(KernelIR& ir) {
+    Optimizer opt;
+    opt.scheduleReads(ir);
 
     return Result::SUCCESS;
 }
