@@ -83,6 +83,9 @@ TEST_CASE("DVB-S2 physical layer reconstructs mapped cells for all modes", "[dvb
                         REQUIRE(frame.header.profile->pls() == profile->pls());
                         REQUIRE(frame.header.symbol == kPrefix + frames * profile->physicalSymbols());
                         REQUIRE(frame.locked == (frames != 0));
+                        constexpr F32 kMinimumCleanHeaderMerPowerRatio = 10000.0f;
+                        REQUIRE(frame.header.residualPower <
+                                frame.header.amplitude * frame.header.amplitude / kMinimumCleanHeaderMerPowerRatio);
                         REQUIRE(MaxDifference(frame.cells, std::span(expected).subspan(frames * profile->dataSymbols(), profile->dataSymbols())) < 0.001f);
                         ++frames;
                     };

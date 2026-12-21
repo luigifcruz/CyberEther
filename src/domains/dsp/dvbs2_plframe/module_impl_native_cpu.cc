@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <numbers>
 #include <optional>
@@ -57,6 +58,7 @@ struct Dvbs2PlframeImplNativeCpu : public Module::Impl,
     Tools::Snapshot<bool> locked{false};
     Tools::Snapshot<U64> detected{0};
     Tools::Snapshot<F32> carrierHz{0.0f};
+    Tools::Snapshot<F32> merDb{std::numeric_limits<F32>::quiet_NaN()};
 };
 
 Result Dvbs2PlframeImplNativeCpu::validate() {
@@ -90,6 +92,7 @@ Result Dvbs2PlframeImplNativeCpu::define() {
     JST_CHECK(defineReadout("locked", [this]() -> std::any { return locked.get(); }));
     JST_CHECK(defineReadout("detected", [this]() -> std::any { return detected.get(); }));
     JST_CHECK(defineReadout("carrierHz", [this]() -> std::any { return carrierHz.get(); }));
+    JST_CHECK(defineReadout("merDb", [this]() -> std::any { return merDb.get(); }));
     return Result::SUCCESS;
 }
 
@@ -120,11 +123,15 @@ Result Dvbs2PlframeImplNativeCpu::computeSubmit() {
         frontend->reset();
         ++nextSequence;
         locked.publish(false);
+        merDb.publish(std::numeric_limits<F32>::quiet_NaN());
     }
     U64 rows = 0;
     const auto samples = std::span(signal.data<CF32>(), std::min(sampleCount.value_or(signal.size()), signal.size()));
     frontend->push(samples, [&](const Physical::Frame& frame) {
         locked.publish(frame.locked);
+        if (!frame.locked) {
+            merDb.publish(std::numeric_limits<F32>::quiet_NaN());
+        }
         if (!frame.header.profile) {
             return;
         }
@@ -133,11 +140,17 @@ Result Dvbs2PlframeImplNativeCpu::computeSubmit() {
             ++nextSequence;
             return;
         }
+        if (frame.locked) {
+            constexpr F32 kDecibelsPerBel = 10.0f;
+            const F32 signalPower = frame.header.amplitude * frame.header.amplitude;
+            merDb.publish(kDecibelsPerBel * std::log10(signalPower / frame.header.residualPower));
+        }
         std::copy(frame.cells.begin(), frame.cells.end(), cells.data<CF32>() + rows * profile.dataSymbols());
         sequence.data<U64>()[rows++] = nextSequence++;
     }, [&] {
         ++nextSequence;
         locked.publish(false);
+        merDb.publish(std::numeric_limits<F32>::quiet_NaN());
     });
     carrierHz.publish(static_cast<F32>(frontend->carrierState().applied() * sampleRate / (2 * std::numbers::pi_v<F64>)));
     count->value.store(rows, std::memory_order_relaxed);

@@ -1,10 +1,12 @@
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <optional>
 #include <span>
 #include <string_view>
 
 #include <jetstream/detail/block_impl.hh>
+#include <jetstream/domains/core/multiply_constant/module.hh>
 #include <jetstream/domains/dsp/bch_decoder/module.hh>
 #include <jetstream/domains/dsp/deinterleaver/module.hh>
 #include <jetstream/domains/dsp/dvbs2_plframe/module.hh>
@@ -39,6 +41,7 @@ Parser::Sequence Options(std::span<const std::string_view> values) {
 constexpr std::array<std::string_view, 2> kFrameSizes{"Normal", "Short"};
 constexpr std::array<std::string_view, 3> kRolloffs{"0.20", "0.25", "0.35"};
 constexpr std::array<F64, 3> kRolloffValues{0.20, 0.25, 0.35};
+constexpr F32 kConstellationDisplayScale = 2.0f / 3.0f;
 
 }  // namespace
 
@@ -60,7 +63,7 @@ struct Dvbs2ReceiverImpl : public Block::Impl, public DynamicConfig<Dvbs2Receive
 Result Dvbs2ReceiverImpl::define() {
     JST_CHECK(defineInterfaceInput("signal", "Signal", "Complex baseband of one DVB-S2 channel."));
     JST_CHECK(defineInterfaceOutput("stream", "Stream", "Recovered, CRC-checked MPEG-TS packets."));
-    JST_CHECK(defineInterfaceOutput("constellation", "Constellation", "Corrected XFECFRAME cells."));
+    JST_CHECK(defineInterfaceOutput("constellation", "Constellation", "Corrected XFECFRAME cells scaled for display."));
     JST_CHECK(defineInterfaceConfig("modcod", "MODCOD", "Modulation and code rate.",
                                     {{"type", "dropdown"}, {"options", Options(kModes)}}));
     JST_CHECK(defineInterfaceConfig("frameSize", "Frame Size", "Physical FECFRAME size.",
@@ -87,6 +90,32 @@ Result Dvbs2ReceiverImpl::define() {
         [this]() -> std::any { return jst::fmt::format("{:.1f} Hz", moduleReadout<F32>("plframe", "carrierHz").value_or(0.0f)); }));
     JST_CHECK(defineInterfaceMetric("badFrames", "Rejected BBFRAMEs", "Framing or FEC failures.", {{"type", "label"}},
         [this]() -> std::any { return std::to_string(moduleReadout<U64>("transport", "badFrames").value_or(0)); }));
+    JST_CHECK(defineInterfaceMetric("merDb",
+                                    "PL Header MER",
+                                    "Modulation error ratio of the last locked physical-layer header. Higher is better.",
+                                    {{"type", "label"}},
+        [this]() -> std::any {
+            const auto merDb = moduleReadout<F32>("plframe", "merDb");
+            if (!merDb || std::isnan(*merDb)) {
+                return std::string("N/A");
+            }
+
+            return jst::fmt::format("{:.1f} dB", *merDb);
+        }));
+
+    JST_CHECK(defineInterfaceMetric("fer",
+                                    "BBFRAME FER",
+                                    "Share of observed frames rejected by FEC or header validation since start. Frames missed before decoding are not counted.",
+                                    {{"type", "label"}},
+        [this]() -> std::any {
+            const auto fer = moduleReadout<F64>("transport", "fer");
+            if (!fer || *fer < 0) {
+                return std::string("N/A");
+            }
+
+            return jst::fmt::format("{:.3f}%", *fer * 100.0);
+        }));
+
     JST_CHECK(defineInterfaceMetric("badPackets", "Packet CRC Errors", "Discarded packets with incorrect CRC.", {{"type", "label"}},
         [this]() -> std::any { return std::to_string(moduleReadout<U64>("transport", "badPackets").value_or(0)); }));
     return Result::SUCCESS;
@@ -149,7 +178,12 @@ Result Dvbs2ReceiverImpl::create() {
         {"sequence", moduleGetOutput({"plframe", "sequence"})},
     }, DeviceType::CPU, RuntimeType::NATIVE, "generic"));
     JST_CHECK(moduleExposeOutput("stream", {"transport", "stream"}));
-    JST_CHECK(moduleExposeOutput("constellation", {"plframe", "cells"}));
+    auto multiplyConstantConfig = std::make_shared<Modules::MultiplyConstant>();
+    multiplyConstantConfig->constant = kConstellationDisplayScale;
+    JST_CHECK(moduleCreate("multiply_constant", multiplyConstantConfig,
+                           {{"factor", moduleGetOutput({"plframe", "cells"})}},
+                           DeviceType::CPU, RuntimeType::NATIVE, "generic"));
+    JST_CHECK(moduleExposeOutput("constellation", {"multiply_constant", "product"}));
     return Result::SUCCESS;
 }
 
@@ -159,6 +193,7 @@ JST_REGISTER_BLOCK(Dvbs2ReceiverImpl,
                    {"deinterleaver", false, DeviceType::CPU, RuntimeType::NATIVE, "generic"},
                    {"ldpc_decoder", false, DeviceType::CPU, RuntimeType::NATIVE, "generic"},
                    {"bch_decoder", false, DeviceType::CPU, RuntimeType::NATIVE, "generic"},
-                   {"dvbs2_transport", false, DeviceType::CPU, RuntimeType::NATIVE, "generic"});
+                   {"dvbs2_transport", false, DeviceType::CPU, RuntimeType::NATIVE, "generic"},
+                   {"multiply_constant", false, DeviceType::CPU, RuntimeType::NATIVE, "generic"});
 
 }  // namespace Jetstream::Blocks

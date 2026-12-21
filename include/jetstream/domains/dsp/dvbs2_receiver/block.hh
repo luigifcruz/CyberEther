@@ -35,11 +35,19 @@ struct Dvbs2Receiver : public Block::Config {
         "takes precedence over the fallback Sample Rate setting.\n"
         "- **Stream (U8):** complete 188-byte MPEG-TS packets. The `byteCount` attribute "
         "gives the valid prefix, with no fabricated packets on a reception gap.\n"
-        "- **Constellation (CF32):** rows of corrected XFECFRAME cells before soft demapping. "
-        "The `packetCount` attribute gives the number of new rows.\n"
+        "- **Constellation (CF32):** corrected XFECFRAME cells scaled by 2/3 for display. "
+        "Soft demapping uses the original cells. The `packetCount` attribute gives "
+        "the number of new rows.\n"
         "\n"
         "Lock indicates physical frame alignment, not valid transport. Check the rejected "
-        "BBFRAME and packet CRC readouts if lock is present but playback fails.\n");
+        "BBFRAME and packet CRC readouts if lock is present but playback fails.\n"
+        "\n"
+        "## Readouts\n"
+        "\n"
+        "| Readout | Meaning |\n"
+        "|---|---|\n"
+        "| **PL Header MER** | Modulation error ratio of the latest locked header, in dB. |\n"
+        "| **BBFRAME FER** | Fraction of observed frames rejected by FEC or header validation since start. Missed frames are not counted. |\n");
 };
 
 }  // namespace Jetstream::Blocks

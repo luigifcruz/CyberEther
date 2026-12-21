@@ -44,12 +44,15 @@ struct Dvbs2TransportImplNativeCpu : public Module::Impl,
     U64 rows = 0;
     U64 rowBytes = 0;
     U64 badFrames = 0;
+    U64 observedFrames = 0;
+    U64 failedFrames = 0;
     U64 badPackets = 0;
     std::optional<U64> previous;
     std::vector<Transport::Packet> packets;
     Transport transport;
     std::shared_ptr<StreamCount> count;
     Tools::Snapshot<U64> badFramesReadout{0};
+    Tools::Snapshot<F64> fer{-1.0};
     Tools::Snapshot<U64> badPacketsReadout{0};
 };
 
@@ -82,6 +85,7 @@ Result Dvbs2TransportImplNativeCpu::define() {
     JST_CHECK(defineInterfaceInput("sequence"));
     JST_CHECK(defineInterfaceOutput("stream"));
     JST_CHECK(defineReadout("badFrames", [this]() -> std::any { return badFramesReadout.get(); }));
+    JST_CHECK(defineReadout("fer", [this]() -> std::any { return fer.get(); }));
     JST_CHECK(defineReadout("badPackets", [this]() -> std::any { return badPacketsReadout.get(); }));
     return Result::SUCCESS;
 }
@@ -118,6 +122,8 @@ Result Dvbs2TransportImplNativeCpu::computeSubmit() {
         const bool fecValid = valid.data<U8>()[row] != 0;
         const auto batch = transport.push({payload.data<U8>() + row * rowBytes, rowBytes}, fecValid, packets);
         badFrames += !batch.headerValid || batch.discontinuity;
+        ++observedFrames;
+        failedFrames += !batch.headerValid;
         badPackets += batch.crcFailures;
         for (const auto& packet : std::span(packets).first(batch.packetCount)) {
             std::copy(packet.begin(), packet.end(), stream.data<U8>() + bytes);
@@ -125,6 +131,9 @@ Result Dvbs2TransportImplNativeCpu::computeSubmit() {
         }
     }
     badFramesReadout.publish(badFrames);
+    if (active != 0) {
+        fer.publish(static_cast<F64>(failedFrames) / observedFrames);
+    }
     badPacketsReadout.publish(badPackets);
     count->bytes.store(bytes, std::memory_order_relaxed);
     return bytes == 0 ? Result::SKIP : Result::SUCCESS;

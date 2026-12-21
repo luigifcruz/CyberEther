@@ -28,6 +28,7 @@ class Physical {
         F64 samplesPerSymbol;
         F32 amplitude;
         F32 frequencyDeviation;
+        F32 residualPower;
     };
 
     struct Frame {
@@ -592,7 +593,7 @@ class Physical {
         constexpr F32 kCenteredTimeEnergy = kSlotSymbols * (kSlotSymbols * kSlotSymbols - 1) / 12.0f;
         const F32 deviation = std::sqrt(residualPower / (2 * kCenteredTimeEnergy)) / amplitude;
         return Header{profile, first, firstSample, std::arg(peak), frequency,
-                      (lastSample - firstSample) / (kSlotSymbols - 1), amplitude, deviation};
+                      (lastSample - firstSample) / (kSlotSymbols - 1), amplitude, deviation, residualPower};
     }
 
     const Gold initialGold;
