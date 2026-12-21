@@ -1,11 +1,9 @@
 #ifndef JETSTREAM_DOMAINS_VISUALIZATION_FRAME_MODULE_IMPL_HH
 #define JETSTREAM_DOMAINS_VISUALIZATION_FRAME_MODULE_IMPL_HH
 
-#include <any>
 #include <optional>
-#include <array>
 #include <string>
-#include <string_view>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -19,6 +17,7 @@
 #include <jetstream/render/base/vertex.hh>
 #include <jetstream/render/base/draw.hh>
 #include <jetstream/render/colormap.hh>
+#include <jetstream/render/components/annotations.hh>
 #include <jetstream/render/components/axis.hh>
 #include <jetstream/render/components/shapes.hh>
 #include <jetstream/render/components/text.hh>
@@ -28,22 +27,6 @@ namespace Jetstream::Modules {
 constexpr F32 kFrameZoomSpeed = 0.15f;
 constexpr F32 kFrameMaxZoom = 64.0f;
 constexpr F32 kFrameDragThresholdPx = 4.0f;
-constexpr std::string_view kFrameBoxesAttribute = "boxes";
-constexpr U64 kFrameMaxBoxes = 64;
-constexpr U64 kFrameMaxBoxLabelCharacters = 48;
-
-struct FrameBox {
-    F32 x = 0.0f;
-    F32 y = 0.0f;
-    F32 width = 0.0f;
-    F32 height = 0.0f;
-    std::string label;
-    ColorRGBA<F32> color = {1.0f, 0.85f, 0.2f, 1.0f};
-
-    bool operator==(const FrameBox&) const = default;
-};
-
-JETSTREAM_API std::vector<FrameBox> ParseFrameBoxes(const std::any& value, U64& rejected);
 
 struct FrameImpl : public Module::Impl, public DynamicConfig<Frame> {
  public:
@@ -54,29 +37,54 @@ struct FrameImpl : public Module::Impl, public DynamicConfig<Frame> {
     Result reconfigure() override;
 
  protected:
-    Tensor input;
+    struct alignas(16) Uniforms {
+        I32 width;
+        I32 height;
+        I32 channels;
+        I32 useLut;
+        I32 interpolate;
+        F32 rangeMin;
+        F32 rangeScale;
+        F32 zoom;
+        F32 centerX;
+        F32 centerY;
+        F32 fitScaleX;
+        F32 fitScaleY;
+        F32 paddingScaleX;
+        F32 paddingScaleY;
+        I32 premultiplyForFilter;
 
+        bool operator==(const Uniforms&) const = default;
+    };
+
+    struct Layer {
+        Tensor input;
+        U64 channels = 0;
+        std::vector<F32> pixels;
+        std::vector<F32> pendingPixels;
+        Uniforms uniforms{};
+        Uniforms uploaded{};
+        std::shared_ptr<Render::Buffer> buffer;
+        std::shared_ptr<Render::Buffer> uniformBuffer;
+        std::shared_ptr<Render::Program> program;
+    };
+
+    std::vector<Layer> layers;
+    std::pair<F32, F32> pendingRange = {0.0f, 1.0f};
+    std::pair<F32, F32> capturedRange = {0.0f, 1.0f};
     U64 width = 0;
     U64 height = 0;
-    U64 channels = 0;
 
     std::string frameLabel;
 
-    std::vector<F32> pixels;
-    std::vector<F32> pendingPixels;
-    std::vector<FrameBox> pendingBoxes;
-    std::vector<FrameBox> boxes;
-    bool warnedBoxes = false;
-    bool boxesChanged = false;
-    U64 drawnBoxes = 0;
-    std::array<F32, 13> boxLayout = {};
+    using Annotations = Render::Components::Annotations;
+    std::vector<Annotations::Entry> pendingEntries;
+    std::vector<Annotations::Entry> entries;
+    Annotations::Contours pendingContours;
+    Annotations::Contours contours;
+    std::unordered_set<std::string> warnedAnnotations;
     bool updateFrameFlag = false;
     bool redrawFlag = false;
-
-    F32 autoRangeMin = 0.0f;
-    F32 autoRangeMax = 1.0f;
-    F32 displayRangeMin = 0.0f;
-    F32 displayRangeMax = 1.0f;
 
     SurfaceInteractionState interaction;
     std::optional<SurfaceTheme> appliedTheme;
@@ -97,53 +105,30 @@ struct FrameImpl : public Module::Impl, public DynamicConfig<Frame> {
 
     std::string cursorLabel;
 
-    struct {
-        int width;
-        int height;
-        int channels;
-        int useLut;
-        int interpolate;
-        float rangeMin;
-        float rangeScale;
-        float zoom;
-        float centerX;
-        float centerY;
-        float fitScaleX;
-        float fitScaleY;
-        float paddingScaleX;
-        float paddingScaleY;
-    } frameUniforms{};
-    decltype(frameUniforms) uploadedFrameUniforms{};
-
     std::shared_ptr<Render::Buffer> fillScreenVerticesBuffer;
     std::shared_ptr<Render::Buffer> fillScreenTextureVerticesBuffer;
     std::shared_ptr<Render::Buffer> fillScreenIndicesBuffer;
-    std::shared_ptr<Render::Buffer> frameBuffer;
-    std::shared_ptr<Render::Buffer> frameUniformBuffer;
 
     std::shared_ptr<Render::Texture> framebufferTexture;
     Render::Colormap lut;
 
-    std::shared_ptr<Render::Program> frameProgram;
     std::shared_ptr<Render::Surface> renderSurface;
-    std::shared_ptr<Render::Vertex> vertex;
-    std::shared_ptr<Render::Draw> drawVertex;
 
     std::shared_ptr<Render::Components::Axis> axis;
     std::shared_ptr<Render::Components::Text> text;
     std::shared_ptr<Render::Components::Shapes> selection;
-    std::shared_ptr<Render::Components::Shapes> boxOutlines;
-    std::shared_ptr<Render::Components::Text> boxLabels;
+    std::shared_ptr<Annotations> annotations;
 
     Result createPresent();
+    Result createLayer(Layer& layer);
     Result destroyPresent();
     Result capture();
     Result present();
     Result applyTheme();
     JETSTREAM_API std::pair<F32, F32> displayRange() const;
 
-    void stageBoxes();
-    Result updateBoxState();
+    void stageAnnotations();
+    Result updateAnnotations();
     JETSTREAM_API Extent2D<F32> imageToPlot(const Extent2D<F32>& image) const;
 
     void processInputEvents(const std::vector<InputEvent>& events);

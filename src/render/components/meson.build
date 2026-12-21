@@ -1,4 +1,5 @@
 src_lst += files([
+    'annotations.cc',
     'axis.cc',
     'font.cc',
     'text.cc',

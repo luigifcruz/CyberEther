@@ -36,6 +36,7 @@ core_test_domains = {
     ],
     'registry': ['registry/registry.cc'],
     'render': [
+        'render/annotations.cc',
         'render/axis_ticks.cc',
         'render/colormap.cc',
         'render/components.cc',
@@ -118,7 +119,10 @@ core_test_domains = {
     ],
     'settings': ['settings/settings.cc'],
     'surface': ['surface/surface.cc'],
-    'tools': ['tools/circular_buffer.cc'],
+    'tools': [
+        'tools/annotations.cc',
+        'tools/circular_buffer.cc',
+    ],
 }
 
 # Internal compositor and Sakura components are not exported from the Windows shared library.

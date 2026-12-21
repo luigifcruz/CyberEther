@@ -1,6 +1,7 @@
 #ifndef JETSTREAM_RENDER_COMPONENTS_MAP_CONTEXT_HH
 #define JETSTREAM_RENDER_COMPONENTS_MAP_CONTEXT_HH
 
+#include <array>
 #include <optional>
 #include <span>
 
@@ -59,10 +60,14 @@ struct JETSTREAM_API MapContext {
     std::optional<Uniforms> fitView(std::span<const Extent2D<F32>> points,
                                     F32 padding = 0.2f, F32 maxZoom = MaxZoom) const;
     bool projectLonLat(F64 lon, F64 lat, F32& ndcX, F32& ndcY) const;
+    bool projectSegment(Extent2D<F64> from, Extent2D<F64> to,
+                        Extent2D<F32>& start, Extent2D<F32>& end) const;
     glm::vec4 origin(F64 lon, F64 lat) const;
     Extent2D<F32> pixelSize() const;
+    std::array<F32, 4> globeProjection() const;
 
     static glm::vec3 LonLatToSphere(F32 lon, F32 lat);
+    static std::optional<Extent2D<F64>> ArcMidpoint(Extent2D<F64> a, Extent2D<F64> b);
     static glm::vec3 CameraUp(const glm::vec3& normal);
     static F32 WrapLongitude(F32 longitude);
     static Extent2D<F64> SubsolarPoint(F64 unixSeconds);

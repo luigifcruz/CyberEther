@@ -1,4 +1,5 @@
 src_lst += files([
+    'annotations.cc',
     'circular_buffer.cc',
     'json.cc',
 ])

@@ -2,6 +2,7 @@
 #extension GL_ARB_separate_shader_objects : enable
 #extension GL_GOOGLE_include_directive : require
 
+#include "../common/coverage.glsl"
 #include "camera.glsl"
 
 layout(location = 0) in vec2 vLocal;
@@ -15,7 +16,7 @@ void main() {
     float distance = uniforms.lineStyle > 0.5
         ? max(abs(vLocal.x - along), abs(vLocal.y))
         : length(vec2(vLocal.x - along, vLocal.y));
-    float alpha = clamp(vShape.y - distance + 0.5, 0.0, 1.0);
+    float alpha = strokeCoverage(distance, vShape.y, max(fwidth(distance), fwidth(vLocal.y)));
     alpha *= tileFade(vFade);
     if (alpha <= 0.0) {
         discard;

@@ -1,5 +1,8 @@
 #version 450
 #extension GL_ARB_separate_shader_objects : enable
+#extension GL_GOOGLE_include_directive : require
+
+#include "../common/coverage.glsl"
 
 layout(location = 0) in vec2 inLine;
 
@@ -21,7 +24,7 @@ layout(set = 0, binding = 0) uniform ShaderUniforms {
 
 void main() {
     float distance = abs(inLine.x);
-    float core = clamp(inLine.y + 0.5 - distance, 0.0, 1.0);
+    float core = strokeCoverage(inLine.x, inLine.y, fwidth(inLine.x));
     float halo = clamp(1.0 - (distance - inLine.y) / 3.0, 0.0, 1.0) * 0.25;
     outColor = vec4(1.0, 1.0, 1.0, max(core, halo));
 }

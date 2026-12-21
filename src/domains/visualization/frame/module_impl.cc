@@ -1,17 +1,15 @@
 #include "module_impl.hh"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
-#include <cstring>
 #include <limits>
-#include <optional>
 #include <span>
 
+#include "common.hh"
 #include "jetstream/constants.hh"
-#include "jetstream/parser.hh"
 #include "jetstream/render/base.hh"
 #include "resources/shaders/frame_shaders.hh"
+#include "tools/annotations.hh"
 
 namespace Jetstream::Modules {
 
@@ -21,10 +19,6 @@ constexpr ColorRGBA<F32> kBlack = {0.0f, 0.0f, 0.0f, 1.0f};
 
 constexpr F32 kSelectionFillAlpha = 0.15f;
 constexpr F32 kSelectionEdgeAlpha = 0.9f;
-
-}  // namespace
-
-namespace {
 
 bool IsValidFit(const std::string& fit) {
     return fit == "contain" || fit == "cover" || fit == "stretch";
@@ -44,186 +38,7 @@ const char* ChannelLabel(const U64 channels) {
     }
 }
 
-template<typename... Ts>
-std::optional<F64> AnyCastNumber(const std::any& value) {
-    std::optional<F64> result;
-    const auto cast = [&]<typename T>() {
-        if (const auto* typed = std::any_cast<T>(&value)) {
-            result = static_cast<F64>(*typed);
-            return true;
-        }
-        return false;
-    };
-    (cast.template operator()<Ts>() || ...);
-    return result;
-}
-
-std::optional<F64> AnyNumber(const std::any& value) {
-    return AnyCastNumber<F64, F32, I64, U64, I32, U32, I16, U16, I8, U8>(value);
-}
-
-template<typename T>
-std::optional<std::vector<F64>> TypedVectorNumbers(const std::any& value) {
-    const auto* typed = std::any_cast<std::vector<T>>(&value);
-    if (!typed) {
-        return std::nullopt;
-    }
-    return std::vector<F64>(typed->begin(), typed->end());
-}
-
-std::optional<std::vector<F64>> AnyNumbers(const std::any& value) {
-    if (auto numbers = TypedVectorNumbers<F64>(value)) {
-        return numbers;
-    }
-    if (auto numbers = TypedVectorNumbers<F32>(value)) {
-        return numbers;
-    }
-    if (auto numbers = TypedVectorNumbers<U64>(value)) {
-        return numbers;
-    }
-    if (auto numbers = TypedVectorNumbers<I64>(value)) {
-        return numbers;
-    }
-    if (const auto* sequence = std::any_cast<Parser::Sequence>(&value)) {
-        std::vector<F64> numbers;
-        numbers.reserve(sequence->size());
-        for (const auto& item : *sequence) {
-            const auto number = AnyNumber(item);
-            if (!number) {
-                return std::nullopt;
-            }
-            numbers.push_back(*number);
-        }
-        return numbers;
-    }
-    return std::nullopt;
-}
-
-std::optional<ColorRGBA<F32>> ParseHexColor(const std::string& text) {
-    if ((text.size() != 7 && text.size() != 9) || text[0] != '#') {
-        return std::nullopt;
-    }
-    std::array<F32, 4> channels = {0.0f, 0.0f, 0.0f, 1.0f};
-    for (std::size_t i = 0; i * 2 + 1 < text.size(); ++i) {
-        unsigned int byte = 0;
-        for (std::size_t j = 1 + i * 2; j < 3 + i * 2; ++j) {
-            const char c = text[j];
-            byte <<= 4;
-            if (c >= '0' && c <= '9') {
-                byte |= static_cast<unsigned int>(c - '0');
-            } else if (c >= 'a' && c <= 'f') {
-                byte |= static_cast<unsigned int>(c - 'a' + 10);
-            } else if (c >= 'A' && c <= 'F') {
-                byte |= static_cast<unsigned int>(c - 'A' + 10);
-            } else {
-                return std::nullopt;
-            }
-        }
-        channels[i] = static_cast<F32>(byte) / 255.0f;
-    }
-    return ColorRGBA<F32>{channels[0], channels[1], channels[2], channels[3]};
-}
-
-std::optional<ColorRGBA<F32>> ParseBoxColor(const std::any& value) {
-    if (const auto* text = std::any_cast<std::string>(&value)) {
-        return ParseHexColor(*text);
-    }
-    const auto numbers = AnyNumbers(value);
-    if (!numbers || (numbers->size() != 3 && numbers->size() != 4)) {
-        return std::nullopt;
-    }
-    std::array<F32, 4> channels = {0.0f, 0.0f, 0.0f, 1.0f};
-    for (std::size_t i = 0; i < numbers->size(); ++i) {
-        const F64 channel = (*numbers)[i];
-        if (!std::isfinite(channel)) {
-            return std::nullopt;
-        }
-        channels[i] = std::clamp(static_cast<F32>(channel), 0.0f, 1.0f);
-    }
-    return ColorRGBA<F32>{channels[0], channels[1], channels[2], channels[3]};
-}
-
-std::optional<FrameBox> ParseFrameBox(const std::any& value) {
-    const auto* entry = std::any_cast<Parser::Map>(&value);
-    if (!entry) {
-        return std::nullopt;
-    }
-
-    FrameBox box;
-    const std::array<std::pair<const char*, F32*>, 4> geometry = {{
-        {"x", &box.x}, {"y", &box.y}, {"width", &box.width}, {"height", &box.height},
-    }};
-    for (const auto& [key, target] : geometry) {
-        if (!entry->contains(key)) {
-            return std::nullopt;
-        }
-        const auto number = AnyNumber(entry->at(key));
-        if (!number || !std::isfinite(*number) ||
-            std::abs(*number) > std::numeric_limits<F32>::max()) {
-            return std::nullopt;
-        }
-        *target = static_cast<F32>(*number);
-    }
-    if (box.width < 0.0f || box.height < 0.0f) {
-        return std::nullopt;
-    }
-
-    if (entry->contains("label")) {
-        const auto* label = std::any_cast<std::string>(&entry->at("label"));
-        if (!label) {
-            return std::nullopt;
-        }
-        using Unicode = Render::Components::Text::Unicode;
-        const auto end = Unicode::Advance(*label, 0, kFrameMaxBoxLabelCharacters);
-        box.label = label->substr(0, end);
-    }
-
-    if (entry->contains("color")) {
-        const auto color = ParseBoxColor(entry->at("color"));
-        if (!color) {
-            return std::nullopt;
-        }
-        box.color = *color;
-    }
-
-    return box;
-}
-
 }  // namespace
-
-std::vector<FrameBox> ParseFrameBoxes(const std::any& value, U64& rejected) {
-    std::vector<FrameBox> boxes;
-    rejected = 0;
-
-    if (!value.has_value()) {
-        return boxes;
-    }
-
-    const auto* sequence = std::any_cast<Parser::Sequence>(&value);
-    if (!sequence) {
-        if (auto box = ParseFrameBox(value)) {
-            boxes.push_back(std::move(*box));
-        } else {
-            rejected = 1;
-        }
-        return boxes;
-    }
-
-    for (const auto& item : *sequence) {
-        auto box = ParseFrameBox(item);
-        if (!box) {
-            ++rejected;
-            continue;
-        }
-        if (boxes.size() == kFrameMaxBoxes) {
-            ++rejected;
-            continue;
-        }
-        boxes.push_back(std::move(*box));
-    }
-
-    return boxes;
-}
 
 Result FrameImpl::validate() {
     const auto& config = *candidate();
@@ -245,23 +60,21 @@ Result FrameImpl::validate() {
         return Result::ERROR;
     }
 
+    if (config.overlayCount > detail::kFrameMaxOverlays) {
+        JST_ERROR("[MODULE_FRAME] Overlay count must be between 0 and {} (got {}).",
+                  detail::kFrameMaxOverlays,
+                  config.overlayCount);
+        return Result::ERROR;
+    }
+
     if (!inputs().contains("frame")) {
         return Result::SUCCESS;
     }
 
-    const Tensor& inputTensor = inputs().at("frame").tensor;
-    if (!inputTensor.validShape()) {
-        return Result::SUCCESS;
-    }
-
-    if (inputTensor.rank() < 2 || inputTensor.rank() > 3) {
-        JST_ERROR("[MODULE_FRAME] Invalid input rank ({}), expected 2 or 3.",
-                  inputTensor.rank());
+    const U64 inputCount = layers.empty() ? config.overlayCount + 1 : layers.size();
+    if (inputs().size() > inputCount) {
+        JST_ERROR("[MODULE_FRAME] Expected {} inputs, got {}.", inputCount, inputs().size());
         return Result::ERROR;
-    }
-
-    if (inputTensor.size() == 0) {
-        return Result::SUCCESS;
     }
 
     const U64 maxElementCount = std::min({
@@ -269,16 +82,42 @@ Result FrameImpl::validate() {
         static_cast<U64>(std::numeric_limits<std::size_t>::max()) / sizeof(F32),
         static_cast<U64>(std::numeric_limits<std::ptrdiff_t>::max()) / sizeof(F32),
     });
-    if (inputTensor.size() > maxElementCount) {
-        JST_ERROR("[MODULE_FRAME] Frame size exceeds the supported rendering range.");
-        return Result::ERROR;
-    }
+    const Tensor& base = inputs().at("frame").tensor;
+    for (U64 i = 0; i < inputCount; ++i) {
+        const auto port = detail::FrameInputPortName(i);
+        if (!inputs().contains(port)) {
+            return Result::SUCCESS;
+        }
+        const Tensor& tensor = inputs().at(port).tensor;
+        if (!tensor.validShape() || tensor.size() == 0) {
+            return Result::SUCCESS;
+        }
 
-    const U64 channelCount = inputTensor.rank() == 3 ? inputTensor.shape(2) : 1;
-    if (channelCount != 1 && channelCount != 3 && channelCount != 4) {
-        JST_ERROR("[MODULE_FRAME] Invalid channel count ({}), expected 1, 3, or 4.",
-                  channelCount);
-        return Result::ERROR;
+        if (tensor.rank() < 2 || tensor.rank() > 3) {
+            JST_ERROR("[MODULE_FRAME] Invalid input rank ({}) on '{}', expected 2 or 3.", tensor.rank(), port);
+            return Result::ERROR;
+        }
+        if (tensor.size() > maxElementCount) {
+            JST_ERROR("[MODULE_FRAME] Frame size on '{}' exceeds the supported rendering range.", port);
+            return Result::ERROR;
+        }
+        if (tensor.shape(0) != base.shape(0) || tensor.shape(1) != base.shape(1)) {
+            JST_ERROR("[MODULE_FRAME] Input '{}' shape {} must match the rows and columns of {}.",
+                      port,
+                      tensor.shape(),
+                      base.shape());
+            return Result::ERROR;
+        }
+
+        const U64 channels = tensor.rank() == 3 ? tensor.shape(2) : 1;
+        if (i > 0 && channels != 4) {
+            JST_ERROR("[MODULE_FRAME] Overlay '{}' requires four RGBA channels (got {}).", port, channels);
+            return Result::ERROR;
+        }
+        if (channels != 1 && channels != 3 && channels != 4) {
+            JST_ERROR("[MODULE_FRAME] Invalid channel count ({}) on '{}', expected 1, 3, or 4.", channels, port);
+            return Result::ERROR;
+        }
     }
 
     return Result::SUCCESS;
@@ -287,43 +126,52 @@ Result FrameImpl::validate() {
 Result FrameImpl::define() {
     JST_CHECK(defineTaint(Module::Taint::SURFACE));
 
-    JST_CHECK(defineInterfaceInput("frame"));
+    for (U64 i = 0; i <= overlayCount; ++i) {
+        JST_CHECK(defineInterfaceInput(detail::FrameInputPortName(i)));
+    }
 
     return Result::SUCCESS;
 }
 
 Result FrameImpl::create() {
-    input = inputs().at("frame").tensor;
+    pendingRange = {0.0f, 1.0f};
+    capturedRange = pendingRange;
+    layers.resize(inputs().size());
+    for (U64 i = 0; i < layers.size(); ++i) {
+        auto& layer = layers[i];
+        layer.input = inputs().at(detail::FrameInputPortName(i)).tensor;
+        layer.channels = layer.input.rank() == 3 ? layer.input.shape(2) : 1;
+        layer.pixels.resize(layer.input.size());
+        layer.pendingPixels.resize(layer.input.size());
+    }
 
-    height = input.shape()[0];
-    width = input.shape()[1];
-    channels = (input.rank() == 3) ? input.shape()[2] : 1;
+    const auto& base = layers.front();
+    height = base.input.shape(0);
+    width = base.input.shape(1);
+    frameLabel = jst::fmt::format("{} x {}  {}", width, height, ChannelLabel(base.channels));
 
-    frameLabel = jst::fmt::format("{} x {}  {}", width, height, ChannelLabel(channels));
-
-    pixels.assign(input.size(), 0.0f);
-    pendingPixels.assign(input.size(), 0.0f);
-    pendingBoxes.clear();
-    boxes.clear();
-    warnedBoxes = false;
+    pendingEntries.clear();
+    entries.clear();
+    pendingContours = {};
+    contours = {};
+    warnedAnnotations.clear();
     updateFrameFlag = false;
-
-    autoRangeMin = 0.0f;
-    autoRangeMax = 1.0f;
-    displayRangeMin = 0.0f;
-    displayRangeMax = 1.0f;
 
     return Result::SUCCESS;
 }
 
 Result FrameImpl::destroy() {
     JST_CHECK(destroyPresent());
+    layers.clear();
+    overlayCount = 0;
+    candidate()->overlayCount = 0;
+
     return Result::SUCCESS;
 }
 
 Result FrameImpl::reconfigure() {
     const auto& config = *candidate();
-    if (config.overlay != overlay) {
+    if (config.overlay != overlay || config.overlayCount != overlayCount) {
         return Result::RECREATE;
     }
 
@@ -382,56 +230,9 @@ Result FrameImpl::createPresent() {
         JST_CHECK(window->build(fillScreenIndicesBuffer, cfg));
     }
 
-    {
-        Render::Vertex::Config cfg;
-        cfg.vertices = {
-            {fillScreenVerticesBuffer, 3},
-            {fillScreenTextureVerticesBuffer, 2},
-        };
-        cfg.indices = fillScreenIndicesBuffer;
-        JST_CHECK(window->build(vertex, cfg));
-    }
-
-    {
-        Render::Draw::Config cfg;
-        cfg.buffer = vertex;
-        cfg.mode = Render::Draw::Mode::TRIANGLES;
-        JST_CHECK(window->build(drawVertex, cfg));
-    }
-
-    {
-        Render::Buffer::Config cfg;
-        cfg.buffer = pixels.data();
-        cfg.size = pixels.size();
-        cfg.elementByteSize = sizeof(F32);
-        cfg.target = Render::Buffer::Target::STORAGE;
-        cfg.enableZeroCopy = false;
-        JST_CHECK(window->build(frameBuffer, cfg));
-    }
-
     JST_CHECK(lut.create(window, colormap));
-
-    {
-        Render::Buffer::Config cfg;
-        cfg.buffer = &frameUniforms;
-        cfg.elementByteSize = sizeof(frameUniforms);
-        cfg.size = 1;
-        cfg.target = Render::Buffer::Target::UNIFORM;
-        JST_CHECK(window->build(frameUniformBuffer, cfg));
-    }
-
-    {
-        Render::Program::Config cfg;
-        cfg.shaders = ShadersPackage["signal"];
-        cfg.draws = {drawVertex};
-        cfg.textures = {lut.texture()};
-        cfg.buffers = {
-            {frameUniformBuffer, Render::Program::Target::VERTEX |
-                                 Render::Program::Target::FRAGMENT},
-            {frameBuffer, Render::Program::Target::FRAGMENT},
-        };
-        cfg.enableAlphaBlending = true;
-        JST_CHECK(window->build(frameProgram, cfg));
+    for (auto& layer : layers) {
+        JST_CHECK(createLayer(layer));
     }
 
     if (overlay) {
@@ -486,39 +287,12 @@ Result FrameImpl::createPresent() {
     }
 
     {
-        Render::Components::Shapes::Config cfg;
-        cfg.pixelSize = {
-            2.0f / interaction.viewSize.x,
-            2.0f / interaction.viewSize.y,
-        };
-        cfg.elements["outlines"] = {
-            .type = Render::Components::Shapes::Type::RECT,
-            .numberOfInstances = kFrameMaxBoxes * 4,
-            .color = {1.0f, 1.0f, 1.0f, 1.0f},
-            .position = {-2.0f, -2.0f},
-            .size = {0.0f, 0.0f},
-        };
-        JST_CHECK(window->build(boxOutlines, cfg));
-        JST_CHECK(window->bind(boxOutlines));
-        drawnBoxes = 0;
-        boxesChanged = true;
-    }
-
-    {
-        Render::Components::Text::Config cfg;
-        cfg.maxCharacters = kFrameMaxBoxLabelCharacters;
-        cfg.color = {1.0f, 1.0f, 1.0f, 1.0f};
-        cfg.font = window->font("default_mono");
-        for (U64 i = 0; i < kFrameMaxBoxes; ++i) {
-            cfg.elements[jst::fmt::format("box{}", i)] = {
-                .scale = 0.8f,
-                .position = {-2.0f, -2.0f},
-                .alignment = {0, 0},
-                .fill = " ",
-            };
+        Annotations::Config config;
+        if (layers.front().channels == 1) {
+            config.field = layers.front().buffer;
         }
-        JST_CHECK(window->build(boxLabels, cfg));
-        JST_CHECK(window->bind(boxLabels));
+        JST_CHECK(window->build(annotations, config));
+        JST_CHECK(window->bind(annotations));
     }
 
     {
@@ -533,12 +307,13 @@ Result FrameImpl::createPresent() {
         surfaceConfig.multisampled = false;
         surfaceConfig.retained = true;
         surfaceConfig.clearColor = overlay ? interaction.theme.background : kBlack;
-        surfaceConfig.programs.push_back(frameProgram);
+        for (const auto& layer : layers) {
+            surfaceConfig.programs.push_back(layer.program);
+        }
         if (axis) {
             JST_CHECK(axis->surfaceUnderlay(surfaceConfig));
         }
-        JST_CHECK(boxOutlines->surface(surfaceConfig));
-        JST_CHECK(boxLabels->surface(surfaceConfig));
+        JST_CHECK(annotations->surface(surfaceConfig));
         if (axis) {
             JST_CHECK(axis->surfaceOverlay(surfaceConfig));
         }
@@ -562,6 +337,64 @@ Result FrameImpl::createPresent() {
     return Result::SUCCESS;
 }
 
+Result FrameImpl::createLayer(Layer& layer) {
+    auto& window = render();
+    std::shared_ptr<Render::Vertex> vertex;
+    std::shared_ptr<Render::Draw> drawVertex;
+
+    {
+        Render::Vertex::Config config;
+        config.vertices = {
+            {fillScreenVerticesBuffer, 3},
+            {fillScreenTextureVerticesBuffer, 2},
+        };
+        config.indices = fillScreenIndicesBuffer;
+        JST_CHECK(window->build(vertex, config));
+    }
+
+    {
+        Render::Draw::Config config;
+        config.buffer = vertex;
+        config.mode = Render::Draw::Mode::TRIANGLES;
+        JST_CHECK(window->build(drawVertex, config));
+    }
+
+    {
+        Render::Buffer::Config config;
+        config.buffer = layer.pixels.data();
+        config.size = layer.pixels.size();
+        config.elementByteSize = sizeof(F32);
+        config.target = Render::Buffer::Target::STORAGE;
+        config.enableZeroCopy = false;
+        JST_CHECK(window->build(layer.buffer, config));
+    }
+
+    {
+        Render::Buffer::Config config;
+        config.buffer = &layer.uniforms;
+        config.elementByteSize = sizeof(layer.uniforms);
+        config.size = 1;
+        config.target = Render::Buffer::Target::UNIFORM;
+        JST_CHECK(window->build(layer.uniformBuffer, config));
+    }
+
+    {
+        Render::Program::Config config;
+        config.shaders = ShadersPackage["signal"];
+        config.draws = {drawVertex};
+        config.textures = {lut.texture()};
+        config.buffers = {
+            {layer.uniformBuffer, Render::Program::Target::VERTEX |
+                                 Render::Program::Target::FRAGMENT},
+            {layer.buffer, Render::Program::Target::FRAGMENT},
+        };
+        config.enableAlphaBlending = true;
+        JST_CHECK(window->build(layer.program, config));
+    }
+
+    return Result::SUCCESS;
+}
+
 Result FrameImpl::destroyPresent() {
     auto& window = render();
 
@@ -570,9 +403,10 @@ Result FrameImpl::destroyPresent() {
     }
 
     JST_CHECK(window->unbind(renderSurface));
+    renderSurface.reset();
     JST_CHECK(window->unbind(selection));
-    JST_CHECK(window->unbind(boxLabels));
-    JST_CHECK(window->unbind(boxOutlines));
+    JST_CHECK(window->unbind(annotations));
+    annotations.reset();
     if (text) {
         JST_CHECK(window->unbind(text));
         text.reset();
@@ -616,26 +450,27 @@ Result FrameImpl::capture() {
         return Result::SUCCESS;
     }
 
-    displayRangeMin = autoRangeMin;
-    displayRangeMax = autoRangeMax;
-    if (boxes != pendingBoxes) {
-        boxes = pendingBoxes;
-        boxesChanged = true;
-    }
+    entries.swap(pendingEntries);
+    contours = std::move(pendingContours);
     updateFrameFlag = false;
     redrawFlag = true;
 
-    if (frameBuffer) {
-        std::copy(pendingPixels.begin(), pendingPixels.end(), pixels.begin());
-        JST_CHECK(frameBuffer->update());
+    capturedRange = pendingRange;
+    for (auto& layer : layers) {
+        if (layer.buffer) {
+            std::copy(layer.pendingPixels.begin(), layer.pendingPixels.end(), layer.pixels.begin());
+            JST_CHECK(layer.buffer->update());
+        }
     }
 
     return Result::SUCCESS;
 }
 
 std::pair<F32, F32> FrameImpl::displayRange() const {
-    F32 lower = autoRange ? displayRangeMin : 0.0f;
-    F32 upper = autoRange ? displayRangeMax : 1.0f;
+    if (!autoRange) {
+        return {0.0f, 1.0f};
+    }
+    auto [lower, upper] = capturedRange;
     if (!std::isfinite(lower) || !std::isfinite(upper) || upper <= lower) {
         lower = std::isfinite(lower) ? lower : 0.0f;
         upper = lower + 1.0f;
@@ -659,7 +494,7 @@ Result FrameImpl::present() {
     JST_CHECK(updateViewGeometry());
     processInputEvents(inputEvents);
 
-    if (!frameBuffer) {
+    if (!renderSurface) {
         return Result::SUCCESS;
     }
 
@@ -678,31 +513,34 @@ Result FrameImpl::present() {
     }
     JST_CHECK(updateTextState());
     JST_CHECK(updateSelectionState());
-    JST_CHECK(updateBoxState());
+    JST_CHECK(updateAnnotations());
 
-    const auto [lower, upper] = displayRange();
-
-    frameUniforms.width = static_cast<int>(width);
-    frameUniforms.height = static_cast<int>(height);
-    frameUniforms.channels = static_cast<int>(channels);
-    frameUniforms.useLut = (colormap != "grayscale") ? 1 : 0;
-    frameUniforms.interpolate = (interpolation == "bilinear") ? 1
-                               : (interpolation == "bicubic") ? 2
-                                                              : 0;
-    frameUniforms.rangeMin = lower;
-    frameUniforms.rangeScale = 1.0f / (upper - lower);
-    frameUniforms.zoom = view.zoom;
-    frameUniforms.centerX = view.center.x;
-    frameUniforms.centerY = view.center.y;
-    frameUniforms.fitScaleX = view.fitScale.x;
-    frameUniforms.fitScaleY = view.fitScale.y;
     const Extent2D<F32> padding = axis ? axis->paddingScale() : Extent2D<F32>{1.0f, 1.0f};
-    frameUniforms.paddingScaleX = padding.x;
-    frameUniforms.paddingScaleY = padding.y;
+    const auto [lower, upper] = displayRange();
+    for (U64 i = 0; i < layers.size(); ++i) {
+        auto& layer = layers[i];
+        const bool base = i == 0;
+        auto& uniforms = layer.uniforms;
+        uniforms.width = static_cast<I32>(width);
+        uniforms.height = static_cast<I32>(height);
+        uniforms.channels = static_cast<I32>(layer.channels);
+        uniforms.useLut = base && colormap != "grayscale";
+        uniforms.interpolate = interpolation == "bilinear" ? 1 : (interpolation == "bicubic" ? 2 : 0);
+        uniforms.premultiplyForFilter = !base && uniforms.interpolate != 0;
+        uniforms.rangeMin = base ? lower : 0.0f;
+        uniforms.rangeScale = base && upper > lower ? 1.0f / (upper - lower) : 1.0f;
+        uniforms.zoom = view.zoom;
+        uniforms.centerX = view.center.x;
+        uniforms.centerY = view.center.y;
+        uniforms.fitScaleX = view.fitScale.x;
+        uniforms.fitScaleY = view.fitScale.y;
+        uniforms.paddingScaleX = padding.x;
+        uniforms.paddingScaleY = padding.y;
 
-    if (std::memcmp(&frameUniforms, &uploadedFrameUniforms, sizeof(frameUniforms)) != 0) {
-        JST_CHECK(frameUniformBuffer->update());
-        uploadedFrameUniforms = frameUniforms;
+        if (uniforms != layer.uploaded) {
+            JST_CHECK(layer.uniformBuffer->update());
+            layer.uploaded = uniforms;
+        }
     }
 
     if (axis) {
@@ -712,8 +550,7 @@ Result FrameImpl::present() {
         JST_CHECK(text->present());
     }
     JST_CHECK(selection->present());
-    JST_CHECK(boxOutlines->present());
-    JST_CHECK(boxLabels->present());
+    JST_CHECK(annotations->present());
 
     if (redraw) {
         renderSurface->invalidate();
@@ -777,139 +614,82 @@ Extent2D<F32> FrameImpl::imageToPlot(const Extent2D<F32>& image) const {
     };
 }
 
-void FrameImpl::stageBoxes() {
-    pendingBoxes.clear();
+void FrameImpl::stageAnnotations() {
+    pendingEntries.clear();
+    pendingContours = {};
+    for (U64 i = 0; i < layers.size(); ++i) {
+        const auto& input = layers[i].input;
+        for (const auto& attribute : Value::AnnotationAttributes) {
+            if (!input.hasAttribute(attribute.key)) {
+                continue;
+            }
 
-    const std::string key(kFrameBoxesAttribute);
-    if (!input.hasAttribute(key)) {
+            const U64 rejected = Value::ParseAnnotations(attribute.kind,
+                                                         input.attribute(attribute.key),
+                                                         Annotations::Space::Pixels,
+                                                         pendingEntries);
+            if (rejected && warnedAnnotations.insert(attribute.key).second) {
+                JST_WARN("[MODULE_FRAME] Ignored {} {} in the '{}' attribute on '{}'. "
+                         "Expected maps with {}, up to {} shapes including {} boxes across all inputs.",
+                         rejected,
+                         rejected == 1 ? "entry" : "entries",
+                         attribute.key,
+                         detail::FrameInputPortName(i),
+                         attribute.pixelFields,
+                         Annotations::MaxEntries,
+                         Value::MaxAnnotationBoxes);
+            }
+        }
+    }
+
+    const auto& base = layers.front();
+    if (!base.input.hasAttribute("contours")) {
+        return;
+    }
+    if (base.channels != 1) {
+        if (warnedAnnotations.insert("contours").second) {
+            JST_WARN("[MODULE_FRAME] Ignored the 'contours' attribute on 'frame' because it requires "
+                     "a single channel and the input has {}.", base.channels);
+        }
         return;
     }
 
-    U64 rejected = 0;
-    pendingBoxes = ParseFrameBoxes(input.attribute(key), rejected);
-    if (rejected > 0 && !warnedBoxes) {
-        warnedBoxes = true;
-        JST_WARN("[MODULE_FRAME] Ignored {} entries of the '{}' attribute. Expected up to {} maps "
-                 "with numeric x, y, width, and height, and an optional label string and color.",
-                 rejected, key, kFrameMaxBoxes);
+    const auto attribute = base.input.attribute("contours");
+    if (const auto* map = std::any_cast<Parser::Map>(&attribute); map && map->empty()) {
+        return;
+    }
+    pendingContours = Value::ParseContours(attribute);
+    if (pendingContours.levels.empty() && warnedAnnotations.insert("contours").second) {
+        JST_WARN("[MODULE_FRAME] Ignored the 'contours' attribute on 'frame'. "
+                 "Expected a map with 1 to {} finite values in 'levels' and a valid line style.",
+                 Annotations::MaxLevels);
     }
 }
 
-Result FrameImpl::updateBoxState() {
-    if (!boxOutlines || !boxLabels) {
-        return Result::SUCCESS;
+Result FrameImpl::updateAnnotations() {
+    const auto padding = axis ? axis->paddingScale() : Extent2D<F32>{1, 1};
+    const auto size = interaction.viewSize;
+    const auto scale = interaction.scale;
+    const Annotations::Screen pixelSize{2 * scale / size.x, 2 * scale / size.y};
+    if (padding.x <= 0 || padding.y <= 0) {
+        // The axes consume the whole plot. Clear the previous frame's batches.
+        return annotations->begin({pixelSize, scale, {0, 0}});
     }
-
-    const auto& viewSize = interaction.viewSize;
-    const Extent2D<F32> padding = axis ? axis->paddingScale() : Extent2D<F32>{1.0f, 1.0f};
-    const U64 count = (width > 0 && height > 0) ? boxes.size() : 0;
-
-    if (count == 0 && drawnBoxes == 0) {
-        boxesChanged = false;
-        return Result::SUCCESS;
-    }
-
-    const std::array<F32, 13> layout = {
-        static_cast<F32>(viewSize.x), static_cast<F32>(viewSize.y), interaction.scale,
-        padding.x, padding.y, view.zoom, view.center.x, view.center.y,
-        view.fitScale.x, view.fitScale.y, static_cast<F32>(width), static_cast<F32>(height),
-        static_cast<F32>(count),
-    };
-    if (!boxesChanged && layout == boxLayout) {
-        return Result::SUCCESS;
-    }
-    boxesChanged = false;
-    boxLayout = layout;
-
-    JST_CHECK(boxOutlines->updatePixelSize({2.0f / viewSize.x, 2.0f / viewSize.y}));
-    const Extent2D<F32> textPixelSize = {
-        (2.0f * interaction.scale) / viewSize.x,
-        (2.0f * interaction.scale) / viewSize.y,
-    };
-    JST_CHECK(boxLabels->updatePixelSize(textPixelSize));
-
-    std::span<Extent2D<F32>> positions;
-    std::span<Extent2D<F32>> sizes;
-    std::span<ColorRGBA<F32>> colors;
-    JST_CHECK(boxOutlines->getPositions("outlines", positions));
-    JST_CHECK(boxOutlines->getSizes("outlines", sizes));
-    JST_CHECK(boxOutlines->getColors("outlines", colors));
-    std::fill(positions.begin(), positions.end(), Extent2D<F32>{-2.0f, -2.0f});
-    std::fill(sizes.begin(), sizes.end(), Extent2D<F32>{0.0f, 0.0f});
-
-    const F32 plotWidth = static_cast<F32>(viewSize.x) * padding.x;
-    const F32 plotHeight = static_cast<F32>(viewSize.y) * padding.y;
-    const F32 thickness = std::max(1.0f, 1.5f * interaction.scale);
-    const auto toNdc = [&](const F32 x, const F32 y) {
-        return Extent2D<F32>{(x * 2.0f - 1.0f) * padding.x, (1.0f - y * 2.0f) * padding.y};
-    };
-
-    const auto lower = clampToFrame({0.0f, 0.0f});
-    const auto upper = clampToFrame({1.0f, 1.0f});
-    constexpr F32 kEdgeEpsilon = 1e-6f;
-
-    const F32 frameWidth = static_cast<F32>(std::max<U64>(width, 1));
-    const F32 frameHeight = static_cast<F32>(std::max<U64>(height, 1));
-
-    const U64 labelCount = std::max(count, drawnBoxes);
-    for (U64 i = 0; i < labelCount; ++i) {
-        auto label = boxLabels->get(jst::fmt::format("box{}", i));
-        label.fill = " ";
-
-        if (i < count) {
-            const auto& box = boxes[i];
-            const auto a = imageToPlot({box.x / frameWidth, box.y / frameHeight});
-            const auto b = imageToPlot({(box.x + box.width) / frameWidth,
-                                        (box.y + box.height) / frameHeight});
-            const F32 x0 = std::max(a.x, lower.x);
-            const F32 x1 = std::min(b.x, upper.x);
-            const F32 y0 = std::max(a.y, lower.y);
-            const F32 y1 = std::min(b.y, upper.y);
-
-            if (x0 <= x1 && y0 <= y1) {
-                const F32 boxWidthPx = (x1 - x0) * plotWidth;
-                const F32 boxHeightPx = (y1 - y0) * plotHeight;
-                const F32 midX = (x0 + x1) * 0.5f;
-                const F32 midY = (y0 + y1) * 0.5f;
-                const U64 base = i * 4;
-
-                if (a.y >= lower.y - kEdgeEpsilon) {
-                    positions[base + 0] = toNdc(midX, y0);
-                    sizes[base + 0] = {boxWidthPx + thickness, thickness};
-                }
-                if (b.y <= upper.y + kEdgeEpsilon) {
-                    positions[base + 1] = toNdc(midX, y1);
-                    sizes[base + 1] = {boxWidthPx + thickness, thickness};
-                }
-                if (a.x >= lower.x - kEdgeEpsilon) {
-                    positions[base + 2] = toNdc(x0, midY);
-                    sizes[base + 2] = {thickness, boxHeightPx + thickness};
-                }
-                if (b.x <= upper.x + kEdgeEpsilon) {
-                    positions[base + 3] = toNdc(x1, midY);
-                    sizes[base + 3] = {thickness, boxHeightPx + thickness};
-                }
-                std::fill_n(colors.begin() + static_cast<std::ptrdiff_t>(base), 4, box.color);
-
-                if (!box.label.empty()) {
-                    const auto corner = toNdc(x0, y0);
-                    label.fill = box.label;
-                    label.color = box.color;
-                    label.position = {corner.x + textPixelSize.x * 3.0f,
-                                      corner.y - textPixelSize.y * 3.0f};
-                }
-            }
-        }
-
-        JST_CHECK(boxLabels->update(jst::fmt::format("box{}", i), label));
-    }
-
-    JST_CHECK(boxOutlines->updatePositions("outlines"));
-    JST_CHECK(boxOutlines->updateSizes("outlines"));
-    JST_CHECK(boxOutlines->updateColors("outlines"));
-    drawnBoxes = count;
-
-    return Result::SUCCESS;
+    const auto origin = imageToPlot({0, 0});
+    const Annotations::Point corner{(2 * origin.x - 1) * padding.x, (1 - 2 * origin.y) * padding.y};
+    const Annotations::Point span{2 * view.zoom * padding.x / view.fitScale.x,
+                                  -2 * view.zoom * padding.y / view.fitScale.y};
+    JST_CHECK(annotations->begin({
+        .pixelSize = pixelSize,
+        .scale = scale,
+        .clip = {std::min(padding.x, static_cast<F32>(span.x * 0.5)),
+                 std::min(padding.y, static_cast<F32>(-span.y * 0.5))},
+    }));
+    JST_CHECK(annotations->contours(contours, {.size = {width, height}, .origin = corner, .span = span}));
+    return annotations->draw(entries, [&](Annotations::Point point) {
+        return Annotations::Screen{static_cast<F32>(corner.x + span.x * point.x / width),
+                                   static_cast<F32>(corner.y + span.y * point.y / height)};
+    });
 }
 
 F32 FrameImpl::plotDistancePx(const Extent2D<F32>& a, const Extent2D<F32>& b) const {
@@ -1144,12 +924,14 @@ Result FrameImpl::updateAxisState() {
 void FrameImpl::updateCursorReadout() {
     std::string label = "n/a";
 
-    if (view.hasCursor && width > 0 && height > 0) {
+    const auto& base = layers.front();
+    const U64 channels = base.channels;
+    if (view.hasCursor && !base.pixels.empty()) {
         const auto image = plotToImage(view.cursor);
         if (image.x >= 0.0f && image.x < 1.0f && image.y >= 0.0f && image.y < 1.0f) {
             const U64 x = std::min(static_cast<U64>(image.x * static_cast<F32>(width)), width - 1);
             const U64 y = std::min(static_cast<U64>(image.y * static_cast<F32>(height)), height - 1);
-            const F32* data = pixels.data() + ((y * width) + x) * channels;
+            const F32* data = base.pixels.data() + ((y * width) + x) * channels;
 
             if (channels == 1) {
                 label = jst::fmt::format("X {}  Y {}  {:.4g}", x, y, data[0]);

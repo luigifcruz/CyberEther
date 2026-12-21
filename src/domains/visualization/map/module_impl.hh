@@ -36,11 +36,14 @@ struct MapImpl : public Module::Impl, public DynamicConfig<Map> {
         std::vector<Entry> targets;
         std::optional<MapObserver> observer;
         std::vector<MapCircle> circles;
+        std::vector<Render::Components::Annotations::Entry> entries;
+        std::shared_ptr<const MapField> field;
     };
 
     JETSTREAM_API static std::vector<Entry> ParseTargets(const Parser::Map& source);
     JETSTREAM_API static std::optional<MapObserver> ParseObserver(const Parser::Map& source);
     JETSTREAM_API static std::vector<MapCircle> ParseCircles(const Parser::Map& source);
+    JETSTREAM_API static std::shared_ptr<const MapField> ParseField(const Parser::Map& source);
     JETSTREAM_API static std::vector<MapTarget> CollectTargets(const std::map<std::string, Source>& sources,
                                                                U64 now);
 

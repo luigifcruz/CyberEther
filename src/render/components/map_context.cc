@@ -9,6 +9,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include "jetstream/logger.hh"
+#include "geomap_lines.hh"
 
 namespace Jetstream::Render::Components {
 
@@ -78,6 +79,17 @@ glm::vec3 MapContext::LonLatToSphere(F32 lon, F32 lat) {
     const F32 lr = glm::radians(lon);
     const F32 cl = std::cos(r);
     return {cl * std::sin(lr), std::sin(r), cl * std::cos(lr)};
+}
+
+std::optional<Extent2D<F64>> MapContext::ArcMidpoint(Extent2D<F64> a, Extent2D<F64> b) {
+    const auto sum = LonLatToSphereD(a.x, a.y) + LonLatToSphereD(b.x, b.y);
+    if (glm::length(sum) < 1.0e-12) {
+        // Antipodal endpoints have no unique shortest arc.
+        return std::nullopt;
+    }
+    Extent2D<F64> midpoint;
+    SphereToLonLat(glm::normalize(sum), midpoint.x, midpoint.y);
+    return midpoint;
 }
 
 glm::vec3 MapContext::CameraUp(const glm::vec3& n) {
@@ -256,6 +268,31 @@ bool MapContext::projectLonLat(F64 lon, F64 lat, F32& ndcX, F32& ndcY) const {
     return true;
 }
 
+bool MapContext::projectSegment(Extent2D<F64> from, Extent2D<F64> to,
+                                Extent2D<F32>& start, Extent2D<F32>& end) const {
+    const auto valid = [](Extent2D<F64> p) {
+        return std::isfinite(p.x) && std::isfinite(p.y) && std::abs(p.y) <= 90.0;
+    };
+    if (!valid(from) || !valid(to)) {
+        return false;
+    }
+
+    auto a = LonLatToSphere(from.x, from.y);
+    auto b = LonLatToSphere(to.x, to.y);
+    if (!GeoMapLines::clipLineToHorizon(a, b, glm::vec3(camera.targetNormal), camera.targetNormal.w)) {
+        return false;
+    }
+
+    const auto project = [&](const glm::vec3& p) {
+        const auto clip = worldViewProjection * glm::dvec4(p, 1.0);
+        return Extent2D<F32>{static_cast<F32>(clip.x / clip.w), static_cast<F32>(clip.y / clip.w)};
+    };
+    start = project(a);
+    end = project(b);
+
+    return true;
+}
+
 glm::vec4 MapContext::origin(F64 lon, F64 lat) const {
     return {camera.anchor.x, camera.anchor.y,
             static_cast<F32>(WrapDegrees(lon - static_cast<F64>(camera.anchor.x))),
@@ -265,6 +302,12 @@ glm::vec4 MapContext::origin(F64 lon, F64 lat) const {
 Extent2D<F32> MapContext::pixelSize() const {
     return {(2.0f * view.surfaceScale) / view.viewportWidth,
             (2.0f * view.surfaceScale) / view.viewportHeight};
+}
+
+std::array<F32, 4> MapContext::globeProjection() const {
+    const F64 height = BaseHeight / std::exp2(static_cast<F64>(view.zoom));
+    return {HalfFovTan * view.aspectRatio, HalfFovTan, static_cast<F32>(height),
+            static_cast<F32>(glm::radians(view.centerLat))};
 }
 
 Result MapNavigation::resize(const SurfaceEvent& event, MapContext& context) {

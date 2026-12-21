@@ -1,5 +1,6 @@
 shader_pkg_lst += [{
     'name': 'global',
+    'includes': files('../common/coverage.glsl'),
     'shaders': [
         files(['text.vert.glsl', 'text.frag.glsl']),
         files(['glyphs.vert.glsl', 'glyphs.frag.glsl']),

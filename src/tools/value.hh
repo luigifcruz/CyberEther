@@ -5,12 +5,58 @@
 #include "tools/text.hh"
 #include "tools/vector_types.hh"
 
+#include <cmath>
+#include <optional>
 #include <type_traits>
 
 namespace Jetstream::Value {
 
 inline bool KeyMatches(const std::string& key, const std::string& filter) {
     return filter.empty() || Text::ToLower(key).find(filter) != std::string::npos;
+}
+
+inline std::optional<F64> AnyNumber(const std::any& value) {
+    std::optional<F64> result;
+    const auto convert = [&]<typename T>() {
+        if (const auto* number = std::any_cast<T>(&value)) {
+            result = static_cast<F64>(*number);
+            return true;
+        }
+        return false;
+    };
+    const auto visit = [&]<typename... Types>() {
+        return (convert.template operator()<Types>() || ...);
+    };
+    if (!visit.template operator()<F64, F32, I64, U64, I32, U32, I16, U16, I8, U8>() ||
+        !std::isfinite(*result)) {
+        return std::nullopt;
+    }
+
+    return result;
+}
+
+inline std::optional<std::vector<F64>> AnyNumbers(const std::any& value) {
+    std::vector<F64> numbers;
+    if (const auto* sequence = std::any_cast<Parser::Sequence>(&value)) {
+        numbers.reserve(sequence->size());
+        for (const auto& item : *sequence) {
+            const auto number = AnyNumber(item);
+            if (!number) {
+                return std::nullopt;
+            }
+            numbers.push_back(*number);
+        }
+        return numbers;
+    }
+
+    const auto copy = [&](const auto& entries) {
+        numbers.assign(entries.begin(), entries.end());
+    };
+    if (!VectorTypes::VisitAs<F64, F32, U64, I64>(value, copy)) {
+        return std::nullopt;
+    }
+
+    return numbers;
 }
 
 inline std::string AnyToString(const std::any& value);

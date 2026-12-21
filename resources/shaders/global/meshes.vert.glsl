@@ -11,6 +11,7 @@ layout(location = 1) in vec4 inColor;
 layout(location = 2) in vec4 inPlace;
 
 layout(location = 0) out vec4 outColor;
+layout(location = 1) out float outCoverage;
 
 void main() {
     vec2 size = max(uniforms.frame.xy, vec2(1.0));
@@ -19,5 +20,7 @@ void main() {
                        1.0 - position.y / size.y * 2.0,
                        1.0,
                        1.0);
+    // Polyline meshes use transparent vertices for the outer fringe.
+    outCoverage = inColor.a > 0.0 ? 1.0 : 0.0;
     outColor = inColor;
 }

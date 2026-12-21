@@ -1,5 +1,8 @@
 #version 450
 #extension GL_ARB_separate_shader_objects : enable
+#extension GL_GOOGLE_include_directive : require
+
+#include "../common/coverage.glsl"
 
 layout(set = 0, binding = 0) uniform ShaderUniforms {
     vec4 rect;
@@ -75,6 +78,6 @@ void main() {
 
     float spot = radius * (0.8 + 0.35 * glow);
     float reach = length(px - center);
-    float mask = 1.0 - smoothstep(spot - 0.75, spot + 0.75, reach);
+    float mask = edgeCoverage(reach - spot, 1.0);
     outColor = vec4(color, mask * energy);
 }
