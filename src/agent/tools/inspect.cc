@@ -1,5 +1,5 @@
 #include "support/base.hh"
-#include "agent/provider/support/base.hh"
+#include "agent/support/base.hh"
 #include "jetstream/module.hh"
 #include "jetstream/module_surface.hh"
 #include "jetstream/runtime_context.hh"
@@ -322,7 +322,7 @@ Json InspectBlock(const Invocation& call) {
             if (!timing) {
                 return Response::Error("The flowgraph is unavailable for timing.");
             }
-            if (!Retry::Wait(std::chrono::milliseconds(milliseconds), call.cancel)) {
+            if (!Cancellable::Wait(std::chrono::milliseconds(milliseconds), call.cancel)) {
                 return Response::Error("tool cancelled");
             }
         }

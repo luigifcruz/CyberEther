@@ -5,4 +5,5 @@ endif
 
 subdir('provider')
 subdir('session')
+subdir('support')
 subdir('tools')

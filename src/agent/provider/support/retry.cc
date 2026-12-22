@@ -6,7 +6,6 @@
 #include <locale>
 #include <random>
 #include <sstream>
-#include <thread>
 
 namespace Jetstream::Agent::Detail {
 
@@ -109,21 +108,6 @@ std::optional<std::chrono::milliseconds> Retry::Delay(const Provider::Error& fai
     static thread_local std::mt19937 random(std::random_device{}());
     std::uniform_int_distribution<U64> jitter(backoff * 3 / 4, backoff);
     return std::chrono::milliseconds(jitter(random));
-}
-
-bool Retry::Wait(std::chrono::milliseconds delay, const Cancellation& cancelled) {
-    const auto deadline = std::chrono::steady_clock::now() + delay;
-    const auto step = std::chrono::steady_clock::duration(std::chrono::milliseconds(20));
-
-    while (!cancelled || !cancelled()) {
-        const auto remaining = deadline - std::chrono::steady_clock::now();
-        if (remaining <= remaining.zero()) {
-            return true;
-        }
-        std::this_thread::sleep_for(std::min(remaining, step));
-    }
-
-    return false;
 }
 
 }  // namespace Jetstream::Agent::Detail

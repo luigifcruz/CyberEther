@@ -1,4 +1,5 @@
 #include "support/base.hh"
+#include "agent/support/base.hh"
 
 #include "jetstream/logger.hh"
 #include "tools/random.hh"
@@ -452,7 +453,7 @@ class ChatCall {
 
         JST_WARN("[AGENT_CLIENT] {} Retrying in {} ms (attempt {} of {}).",
                  failure.message, delay->count(), retries + 1, config.retries);
-        if (!Detail::Retry::Wait(*delay, callbacks.shouldAbort)) {
+        if (!Detail::Cancellable::Wait(*delay, callbacks.shouldAbort)) {
             return failCancelled();
         }
 
