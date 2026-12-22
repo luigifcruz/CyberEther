@@ -49,9 +49,10 @@ TEST_CASE("Repeated phase correction in one runtime call matches separate submis
             REQUIRE(phase->create("phase", config, inputs) == Result::SUCCESS);
             Runtime runtime("repeated", impl.device, impl.runtime);
             REQUIRE(runtime.create({{"phase", phase}}) == Result::SUCCESS);
+            const auto request = runtime.requestTiming();
             std::unordered_set<std::string> skipped, stalled, failed;
             REQUIRE(runtime.compute({"phase", "phase"}, skipped, stalled, failed) == Result::SUCCESS);
-            CHECK(phase->timing().cycles == 2);
+            CHECK(runtime.timing().calls == 2);
 
             Tensor output;
             REQUIRE(output.create(impl.device, DataType::CF32, samples.shape(), shared) == Result::SUCCESS);

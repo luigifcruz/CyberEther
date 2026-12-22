@@ -1,6 +1,7 @@
 #include "jetstream/scheduler.hh"
 #include "jetstream/detail/scheduler_impl.hh"
 #include "jetstream/module.hh"
+#include "runtime/timing.hh"
 
 namespace Jetstream {
 
@@ -19,6 +20,7 @@ Scheduler::Scheduler(const SchedulerType& type) {
 
 Result Scheduler::create(const std::shared_ptr<Instance>& instance) {
     impl->instance = instance;
+    impl->timingControl = std::make_shared<Runtime::TimingControl>();
 
     return impl->create();
 }
@@ -47,9 +49,21 @@ bool Scheduler::paused() const {
     return impl->paused();
 }
 
-Result Scheduler::add(const std::shared_ptr<Module>& module) {
+std::shared_ptr<Runtime::TimingRequest> Scheduler::requestTiming() {
+    return impl->timingControl ? std::make_shared<Runtime::TimingRequest>(impl->timingControl) : nullptr;
+}
+
+U64 Scheduler::timingSession() const {
+    return impl->timingControl ? impl->timingControl->session.load(std::memory_order_acquire) : 0;
+}
+
+Runtime::Timing Scheduler::timing(const std::string& block) const {
+    return impl->timingControl ? impl->timingControl->snapshot(block) : Runtime::Timing{};
+}
+
+Result Scheduler::add(const std::shared_ptr<Module>& module, const std::string& block, const std::string& localName) {
     JST_DEBUG("[SCHEDULER] Adding module '{}'.", module->name());
-    return impl->add(module);
+    return impl->add(module, block, localName);
 }
 
 Result Scheduler::remove(const std::shared_ptr<Module>& module) {

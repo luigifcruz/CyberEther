@@ -550,13 +550,19 @@ TEST_CASE("Flowgraph view exposes consistent block state through every accessor"
     std::vector<Flowgraph::View::MetricEntry> metrics;
     std::vector<std::shared_ptr<Module::Surface>> surfaces;
     REQUIRE(view.metrics("source", metrics) == Result::SUCCESS);
+    CHECK(metrics.empty());
+    const auto timing = flowgraph.requestTiming();
+    REQUIRE(view.metrics("source", metrics) == Result::SUCCESS);
     REQUIRE(view.surfaces("source", surfaces) == Result::SUCCESS);
-    REQUIRE(metrics.size() == 1);
-    REQUIRE(metrics.front().name == "runtime:source");
-    REQUIRE(metrics.front().label == "source");
-    REQUIRE(metrics.front().format == Parser::Map{{"type", "timing"}, {"visibility", "internal"}});
-    REQUIRE(metrics.front().help == "Runtime timing collected by the scheduler.");
-    REQUIRE(std::any_cast<Module::Timing>(&metrics.front().value) != nullptr);
+    CHECK(metrics.empty());
+    CHECK(view.timing().session != 0);
+    CHECK(view.timing().entries.empty());
+    REQUIRE(flowgraph.compute() == Result::SUCCESS);
+    const auto snapshot = view.timing();
+    REQUIRE(snapshot.entries.size() == 1);
+    CHECK(snapshot.calls == 1);
+    CHECK(snapshot.entries.front().stages == std::vector<Runtime::Timing::Stage>{{"source", "source", "", 0}});
+    CHECK(view.timing("missing").entries.empty());
     REQUIRE(surfaces.empty());
 
     Flowgraph::View::BlockData block;
@@ -603,12 +609,7 @@ TEST_CASE("Flowgraph view exposes consistent block state through every accessor"
     REQUIRE(block.interfaceConfigs[1].label == "Value");
     REQUIRE(block.interfaceConfigs[1].format == Parser::Map{{"type", "float"}});
     REQUIRE(block.interfaceConfigs[1].help == "Output tensor value.");
-    CHECK((block.metrics.size() == 1 &&
-           block.metrics[0].name == "runtime:source" &&
-           block.metrics[0].label == "source" &&
-           block.metrics[0].format == Parser::Map{{"type", "timing"}, {"visibility", "internal"}} &&
-           block.metrics[0].help == "Runtime timing collected by the scheduler." &&
-           std::any_cast<Module::Timing>(&block.metrics[0].value) != nullptr));
+    CHECK(block.metrics.empty());
     REQUIRE(block.surfaces.empty());
 
     REQUIRE(view.info("missing", info) == Result::ERROR);

@@ -7,6 +7,7 @@
 #include <unordered_set>
 
 #include "jetstream/macros.hh"
+#include "jetstream/runtime.hh"
 #include "jetstream/types.hh"
 
 namespace Jetstream {
@@ -34,7 +35,11 @@ class JETSTREAM_API Scheduler {
     bool paused() const;
     Result destroy();
 
-    Result add(const std::shared_ptr<Module>& module);
+    [[nodiscard]] std::shared_ptr<Runtime::TimingRequest> requestTiming();
+    U64 timingSession() const;
+    Runtime::Timing timing(const std::string& block = {}) const;
+
+    Result add(const std::shared_ptr<Module>& module, const std::string& block = {}, const std::string& localName = {});
     Result remove(const std::shared_ptr<Module>& module);
     Result reload(const std::shared_ptr<Module>& module);
     Result synchronize(const std::function<Result()>& fn);

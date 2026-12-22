@@ -14,9 +14,12 @@
 
 #include <jetstream/backend/base.hh>
 #include <jetstream/detail/module_impl.hh>
+#include <jetstream/domains/core/ones_tensor/block.hh>
+#include <jetstream/registry.hh>
 #include <jetstream/runtime_context_samurai.hh>
 #include <jetstream/scheduler_context.hh>
 
+#include "flowgraph_fixture.hh"
 #include "samurai/fusion.hh"
 
 using namespace Jetstream;
@@ -338,6 +341,27 @@ bool FusionEnabled() {
     return !option || std::string_view(option) != "0";
 }
 
+U64 CompletedCalls(const Runtime::Timing& timing, const std::string& name) {
+    U64 calls = 0;
+    for (const auto& entry : timing.entries) {
+        if (std::ranges::find(entry.stages, name, &Runtime::Timing::Stage::module) != entry.stages.end()) {
+            calls += entry.calls - entry.skipped;
+        }
+    }
+    return calls;
+}
+
+U64 IncludedCalls(const Runtime::Timing& timing, const std::string& name) {
+    U64 calls = 0;
+    for (const auto& entry : timing.entries) {
+        const auto stage = std::ranges::find(entry.stages, name, &Runtime::Timing::Stage::module);
+        if (stage != entry.stages.begin() && stage != entry.stages.end()) {
+            calls += entry.calls;
+        }
+    }
+    return calls;
+}
+
 template<DeviceType D>
 void CheckLongChain() {
     if constexpr (Backend::GetBackend<D>::enabled) {
@@ -375,6 +399,7 @@ void CheckLongChain() {
 
             Runtime runtime("chain", D, RuntimeType::NATIVE);
             REQUIRE(runtime.create(modules) == Result::SUCCESS);
+            const auto request = runtime.requestTiming();
             const auto run = [&](U64 expected) {
                 std::unordered_set<std::string> skipped, stalled, failed;
                 const auto before = Samurai::GetFusionStats();
@@ -383,7 +408,7 @@ void CheckLongChain() {
                 CHECK(after.launches - before.launches == (FusionEnabled() ? expected : kChainStageCount));
             };
             run(supportsFullChain ? 1 : 2);
-            CHECK(modules.at(names.back())->timing().includedCycles == (FusionEnabled() && supportsFullChain ? 1 : 0));
+            CHECK(IncludedCalls(runtime.timing(), names.back()) == (FusionEnabled() && supportsFullChain ? 1 : 0));
             for (U64 i = 0; i < kChainStageCount; ++i) {
                 for (U64 j = 0; j < kCount; ++j) {
                     CHECK(stages[i]->hostOutput.template at<U32>(j) == j + i + 1);
@@ -425,6 +450,7 @@ void CheckExecution() {
             REQUIRE(runtime.create({{"producer", producer},
                                     {"consumer", consumer},
                                     {"final", finalStage}}) == Result::SUCCESS);
+            const auto timing = runtime.requestTiming();
             std::unordered_set<std::string> skipped;
             std::unordered_set<std::string> stalled;
             std::unordered_set<std::string> failed;
@@ -448,13 +474,31 @@ void CheckExecution() {
             CHECK(second->calls == 3);
             CHECK(first->submissions == 0);
             CHECK(second->submissions == 0);
-            CHECK(producer->timing().cycles == 3);
-            CHECK(consumer->timing().cycles == 3);
-            CHECK(producer->timing().fusedCycles == (enabled ? 2 : 0));
-            CHECK(consumer->timing().includedCycles == (enabled ? 2 : 0));
-            if (enabled) {
-                CHECK(producer->timing().fusionPartner == "consumer");
-                CHECK(consumer->timing().fusionLauncher == "producer");
+            const auto snapshot = runtime.timing();
+            CHECK(CompletedCalls(snapshot, "producer") == 3);
+            CHECK(CompletedCalls(snapshot, "consumer") == 3);
+            CHECK(IncludedCalls(snapshot, "producer") == 0);
+            CHECK(IncludedCalls(snapshot, "consumer") == (enabled ? 2 : 0));
+            CHECK(snapshot.calls == (enabled ? 4 : 6));
+            REQUIRE(snapshot.waits.contains("fusion"));
+            const auto& wait = snapshot.waits.at("fusion");
+            CHECK(wait.calls == 3);
+            CHECK_FALSE(wait.label.empty());
+            CHECK(wait.peakMs <= wait.totalMs);
+            F64 work = 0.0;
+            for (const auto& entry : snapshot.entries) {
+                work += entry.totalMs;
+            }
+            CHECK(work == snapshot.totalMs);
+            CHECK(snapshot.launches == snapshot.calls);
+            CHECK(snapshot.savedLaunches == (enabled ? 2 : 0));
+            CHECK(snapshot.entries.size() == (enabled ? 3 : 2));
+            for (const auto& entry : snapshot.entries) {
+                CHECK(entry.calls == (enabled ? (entry.fused() ? 2 : 1) : 3));
+                if (entry.fused()) {
+                    CHECK(entry.stages == std::vector<Runtime::Timing::Stage>{
+                        {"", "producer", "produce", 1}, {"", "consumer", "consume", 1}});
+                }
             }
 
             second->offset = 1;
@@ -462,7 +506,7 @@ void CheckExecution() {
             REQUIRE(runtime.compute({"producer", "consumer", "final"}, skipped, stalled, failed) == Result::SUCCESS);
             CHECK(second->calls == 4);
             CHECK(third->calls == 1);
-            CHECK(finalStage->timing().includedCycles == (enabled ? 1 : 0));
+            CHECK(IncludedCalls(runtime.timing(), "final") == (enabled ? 1 : 0));
             for (U64 i = 0; i < kCount; ++i) {
                 const auto value = i + 1 == kCount ? kSentinel : i + 1 + first->bias;
                 CHECK(third->hostOutput.template at<U32>(i) == value + second->bias + third->bias);
@@ -491,6 +535,14 @@ void CheckExecution() {
             REQUIRE(runtime.compute({"producer"}, skipped, stalled, failed) == Result::SUCCESS);
             CHECK(first->calls == committed);
             CHECK(first->submissions == 1);
+            const auto copied = runtime.timing();
+            const auto imperative = std::ranges::find_if(copied.entries, [](const auto& entry) {
+                return entry.launches() == 3;
+            });
+            REQUIRE(imperative != copied.entries.end());
+            CHECK_FALSE(imperative->fused());
+            CHECK(imperative->stages == std::vector<Runtime::Timing::Stage>{
+                {"", "producer", "produce", 1}, {"", "producer", "increment", 2}, {"", "producer", "increment", 3}});
             for (U64 i = 0; i < kCount; ++i) {
                 CHECK(first->hostExtra.template at<U32>(i) == i + first->bias + 1);
                 CHECK(first->hostOutput.template at<U32>(i) == i + first->bias + 2);
@@ -542,13 +594,13 @@ void CheckExecution() {
 
             first->invalid = false;
             second->outcome = Result::ERROR;
-            const auto producerCycles = producer->timing().cycles;
-            const auto consumerCycles = consumer->timing().cycles;
+            const auto beforeError = runtime.timing();
             REQUIRE(runtime.compute({"producer", "consumer", "final"}, skipped, stalled, failed) == Result::ERROR);
             CHECK(failed == std::unordered_set<std::string>{"consumer"});
             CHECK(first->calls == completed + 1);
-            CHECK(producer->timing().cycles == producerCycles + 1);
-            CHECK(consumer->timing().cycles == consumerCycles);
+            const auto afterError = runtime.timing();
+            CHECK(CompletedCalls(afterError, "producer") == CompletedCalls(beforeError, "producer") + 1);
+            CHECK(CompletedCalls(afterError, "consumer") == CompletedCalls(beforeError, "consumer"));
             CHECK(second->submissions == 1);
             CHECK(third->calls == 1);
 
@@ -561,7 +613,12 @@ void CheckExecution() {
 
             skipped.clear();
             second->outcome = Result::YIELD;
+            const auto beforeYield = runtime.timing();
             REQUIRE(runtime.compute({"consumer"}, skipped, stalled, failed) == Result::SUCCESS);
+            const auto afterYield = runtime.timing();
+            CHECK(afterYield.waits.at("fusion").calls == beforeYield.waits.at("fusion").calls + 1);
+            CHECK(afterYield.calls == beforeYield.calls);
+            CHECK(afterYield.totalMs == beforeYield.totalMs);
             CHECK(stalled.contains("consumer"));
             CHECK(second->calls == 4);
             CHECK(second->submissions == 3);
@@ -579,30 +636,30 @@ void CheckExecution() {
 
             third->outcome = Result::ERROR;
             ++first->bias;
-            const auto included = consumer->timing().includedCycles;
+            const auto included = IncludedCalls(runtime.timing(), "consumer");
             REQUIRE(runtime.compute({"producer", "consumer", "final"}, skipped, stalled, failed) == Result::ERROR);
             CHECK(failed == std::unordered_set<std::string>{"final"});
             CHECK(first->calls == completed + 4);
             CHECK(second->calls == 6);
             CHECK(third->calls == 2);
-            CHECK(consumer->timing().includedCycles == included + (enabled ? 1 : 0));
-            CHECK(consumer->timing().cycles == consumerCycles + 2);
-            CHECK(finalStage->timing().cycles == 2);
+            const auto rejected = runtime.timing();
+            CHECK(IncludedCalls(rejected, "consumer") == included + (enabled ? 1 : 0));
+            CHECK(CompletedCalls(rejected, "consumer") == CompletedCalls(beforeError, "consumer") + 2);
+            CHECK(CompletedCalls(rejected, "final") == 2);
             CHECK(second->hostOutput.template at<U32>(0) == first->bias + second->bias);
 
             const auto checkDeviceFailure = [&] {
                 CAPTURE(third->outcome, third->groups);
-                const auto cycles = producer->timing().cycles;
-                const auto partnerCycles = consumer->timing().cycles;
-                const auto finalCycles = finalStage->timing().cycles;
+                const auto before = runtime.timing();
                 const auto calls = first->calls;
                 const auto partnerCalls = second->calls;
                 const auto finalCalls = third->calls;
                 REQUIRE(runtime.compute({"producer", "consumer", "final"}, skipped, stalled, failed) == Result::ERROR);
                 CHECK(failed == std::unordered_set<std::string>{"final"});
-                CHECK(producer->timing().cycles == cycles);
-                CHECK(consumer->timing().cycles == partnerCycles);
-                CHECK(finalStage->timing().cycles == finalCycles);
+                const auto failure = runtime.timing();
+                for (const auto* name : {"producer", "consumer", "final"}) {
+                    CHECK(CompletedCalls(failure, name) == CompletedCalls(before, name));
+                }
                 CHECK(first->calls == calls);
                 CHECK(second->calls == partnerCalls);
                 CHECK(third->calls == finalCalls);
@@ -611,9 +668,10 @@ void CheckExecution() {
                 third->groups = kGroups;
                 REQUIRE(runtime.compute({"producer", "consumer", "final"}, skipped, stalled, failed) == Result::SUCCESS);
                 CHECK(failed.empty());
-                CHECK(producer->timing().cycles == cycles + 1);
-                CHECK(consumer->timing().cycles == partnerCycles + 1);
-                CHECK(finalStage->timing().cycles == finalCycles + 1);
+                const auto recovered = runtime.timing();
+                for (const auto* name : {"producer", "consumer", "final"}) {
+                    CHECK(CompletedCalls(recovered, name) == CompletedCalls(before, name) + 1);
+                }
                 CHECK(first->calls == calls + 1);
                 CHECK(second->calls == partnerCalls + 1);
                 CHECK(third->calls == finalCalls + 1);
@@ -685,6 +743,57 @@ struct PlannedStage : Module::Impl, DynamicConfig<FusionConfig>, SamuraiRuntimeC
 };
 
 template<DeviceType D>
+void CheckTimingVariants() {
+    if constexpr (Backend::GetBackend<D>::enabled) {
+        DYNAMIC_SECTION("Device: " << D << " Runtime: " << RuntimeType::NATIVE << " Provider: samurai") {
+            RequireDevice<D>();
+            constexpr U64 kVariantLimit = 64;
+            constexpr U64 kPatternBits = 7;
+            constexpr U64 kLaunches = kPatternBits + 1;
+            Tensor output;
+            REQUIRE(output.create(D, DataType::U32, {kCount}) == Result::SUCCESS);
+            U64 pattern = 0;
+            auto stage = std::make_shared<PlannedStage<D>>();
+            stage->kernels = {{"produce", kProduce}, {"increment", kIncrement}};
+            stage->describe = [&](Samurai::Plan& plan) {
+                plan.dispatch("produce", {kGroups, 1, 1}, {&output}, U32{0});
+                for (U64 bit = 0; bit < kPatternBits; ++bit) {
+                    plan.barrier();
+                    if (pattern & (U64{1} << bit)) {
+                        plan.dispatch("increment", {kGroups, 1, 1}, {&output});
+                    } else {
+                        plan.dispatch("produce", {kGroups, 1, 1}, {&output}, U32{0});
+                    }
+                }
+            };
+            auto module = MakeStage<D>(stage, "variable");
+            Runtime runtime("dynamic", D, RuntimeType::NATIVE);
+            REQUIRE(runtime.create({{"variable", module}}) == Result::SUCCESS);
+            auto request = runtime.requestTiming();
+            std::unordered_set<std::string> skipped, stalled, failed;
+            for (pattern = 0; pattern <= kVariantLimit; ++pattern) {
+                REQUIRE(runtime.compute({"variable"}, skipped, stalled, failed) == Result::SUCCESS);
+            }
+            pattern = 0;
+            REQUIRE(runtime.compute({"variable"}, skipped, stalled, failed) == Result::SUCCESS);
+            const auto snapshot = runtime.timing();
+            CHECK(snapshot.entries.size() == kVariantLimit);
+            CHECK(snapshot.calls == kVariantLimit + 2);
+            CHECK(snapshot.launches == snapshot.calls * kLaunches);
+            CHECK(snapshot.savedLaunches == 0);
+            CHECK(snapshot.unlisted.calls == 1);
+            CHECK(snapshot.unlisted.launches == kLaunches);
+            CHECK(std::ranges::count_if(snapshot.entries, [](const auto& entry) { return entry.calls == 2; }) == 1);
+            request.reset();
+            request = runtime.requestTiming();
+            CHECK(runtime.timing().unlisted.calls == 0);
+            REQUIRE(runtime.destroy() == Result::SUCCESS);
+            REQUIRE(module->destroy() == Result::SUCCESS);
+        }
+    }
+}
+
+template<DeviceType D>
 void CheckTransform(U64 size, bool mapped) {
     CAPTURE(size);
     Tensor input, scratch, transformed, projected, shifted, suffix;
@@ -736,6 +845,7 @@ void CheckTransform(U64 size, bool mapped) {
 
     Runtime runtime("transform", D, RuntimeType::NATIVE);
     REQUIRE(runtime.create(modules) == Result::SUCCESS);
+    auto timing = runtime.requestTiming();
     std::unordered_set<std::string> skipped, stalled, failed;
     const std::vector<std::string> chain{"map", "transform", "project", "shift"};
     const auto before = Samurai::GetFusionStats();
@@ -745,18 +855,30 @@ void CheckTransform(U64 size, bool mapped) {
     const U64 saved = enabled ? (mapped ? kMappedSavings : 1) : 0;
     CHECK(after.vertical - before.vertical == saved);
     CHECK(after.launches - before.launches == kTransformLaunches - saved);
+    const auto snapshot = runtime.timing();
+    CHECK(snapshot.launches == after.launches - before.launches);
+    CHECK(snapshot.savedLaunches == saved);
     CHECK(transform->commits == 1);
-    for (const auto& name : chain) {
-        CHECK(modules.at(name)->timing().cycles == 1);
-    }
+    const auto checkCalls = [&](const Runtime::Timing& timing) {
+        for (const auto& name : chain) {
+            CAPTURE(name);
+            CHECK(CompletedCalls(timing, name) == (mapped && enabled && name == "transform" ? 2 : 1));
+        }
+    };
+    checkCalls(snapshot);
     if (mapped && enabled) {
-        CHECK(modules.at("map")->timing().fusionPartner == "transform");
-        CHECK(modules.at("transform")->timing().fusionPartner == "project, shift");
-        CHECK(modules.at("transform")->timing().includedCycles == 0);
-        CHECK(modules.at("transform")->timing().partnerCycles == 1);
-        CHECK(modules.at("project")->timing().includedCycles == 1);
-        CHECK(modules.at("shift")->timing().includedCycles == 1);
-        CHECK(modules.at("shift")->timing().partnerCycles == 0);
+        REQUIRE(snapshot.entries.size() == 2);
+        CHECK(snapshot.calls == 2);
+        for (const auto& entry : snapshot.entries) {
+            REQUIRE(entry.fused());
+            if (entry.stages.front().module == "map") {
+                CHECK(entry.stages == std::vector<Runtime::Timing::Stage>{
+                    {"", "map", "map_complex", 1}, {"", "transform", "read_pass", 1}});
+            } else {
+                CHECK(entry.stages == std::vector<Runtime::Timing::Stage>{
+                    {"", "transform", "write_pass", 1}, {"", "project", "project", 1}, {"", "shift", "shift", 1}});
+            }
+        }
     }
 
     const std::array outputs{&input, &transformed, &projected, &shifted};
@@ -777,11 +899,26 @@ void CheckTransform(U64 size, bool mapped) {
     REQUIRE(runtime.compute({"transform", "project", "suffix"}, skipped, stalled, failed) == Result::SUCCESS);
     const U64 singleMap = mapped && enabled ? 1 : 0;
     CHECK(Samurai::GetFusionStats().launches - launches == kTransformLaunches - 1 - singleMap);
-    CHECK(modules.at("suffix")->timing().includedCycles == 0);
-    CHECK(modules.at("suffix")->timing().cycles == 1);
+    CHECK(IncludedCalls(runtime.timing(), "suffix") == 0);
+    CHECK(CompletedCalls(runtime.timing(), "suffix") == 1);
     const auto hostSuffix = Snapshot(suffix);
     REQUIRE(hostSuffix.size() == size - 1);
     CHECK(std::memcmp(results.back().data<F32>() + 1, hostSuffix.data(), hostSuffix.sizeBytes()) == 0);
+
+    timing.reset();
+    CHECK(runtime.timing().entries.empty());
+    const auto commits = transform->commits;
+    const auto untimed = Samurai::GetFusionStats();
+    REQUIRE(runtime.compute(chain, skipped, stalled, failed) == Result::SUCCESS);
+    CHECK(Samurai::GetFusionStats().launches - untimed.launches == kTransformLaunches - saved);
+    CHECK(transform->commits == commits + 1);
+    CHECK(runtime.timing().entries.empty());
+    timing = runtime.requestTiming();
+    CHECK(runtime.timing().session != snapshot.session);
+    CHECK(runtime.timing().calls == 0);
+    REQUIRE(runtime.compute(chain, skipped, stalled, failed) == Result::SUCCESS);
+    CHECK(transform->commits == commits + 2);
+    checkCalls(runtime.timing());
 
     REQUIRE(runtime.destroy() == Result::SUCCESS);
     for (auto& [name, module] : modules) {
@@ -889,6 +1026,66 @@ TEST_CASE("Samurai preserves outputs and timing across changing dispatches", "[c
     CheckExecution<DeviceType::CUDA>();
     CheckExecution<DeviceType::Vulkan>();
     CheckExecution<DeviceType::Metal>();
+}
+
+TEST_CASE("Timing bounds changing dispatch sequences while preserving totals and known rows",
+          "[core][samurai][fusion][timing]") {
+    CheckTimingVariants<DeviceType::CUDA>();
+    CheckTimingVariants<DeviceType::Vulkan>();
+    CheckTimingVariants<DeviceType::Metal>();
+}
+
+TEST_CASE_METHOD(FlowgraphFixture, "A shared launch appears once in the graph and in both contributing blocks",
+                 "[core][samurai][fusion][timing]") {
+    for (const auto& target : Registry::ListAvailableBlockTargets("multiply_constant")) {
+        if (target.provider != "samurai") {
+            continue;
+        }
+        DYNAMIC_SECTION("Device: " << target.device
+                        << " Runtime: " << target.runtime
+                        << " Provider: " << target.provider) {
+            Blocks::OnesTensor source;
+            source.shape = {kCount};
+            REQUIRE(flowgraph->blockCreate("source", source, {}, target.device, target.runtime, target.provider) == Result::SUCCESS);
+            TensorMap inputs;
+            inputs["factor"].requested("source", "buffer");
+            REQUIRE(flowgraph->blockCreate("gain", "multiply_constant", {}, inputs,
+                                           target.device, target.runtime, target.provider) == Result::SUCCESS);
+            const auto request = flowgraph->requestTiming();
+            REQUIRE(flowgraph->compute() == Result::SUCCESS);
+            const auto graph = flowgraph->view().timing();
+            const auto producer = flowgraph->view().timing("source");
+            const auto consumer = flowgraph->view().timing("gain");
+            REQUIRE(producer.entries.size() == 1);
+            REQUIRE(consumer.entries.size() == 1);
+            REQUIRE(graph.nodes.size() == 2);
+            REQUIRE(graph.links.size() == 1);
+            CHECK(graph.nodes[0].block == "source");
+            CHECK(graph.nodes[1].block == "gain");
+            CHECK(graph.nodes[0].lastGroup == producer.entries.front().id);
+            CHECK(graph.nodes[1].firstGroup == consumer.entries.front().id);
+            CHECK((graph.nodes[0].lastGroup == graph.nodes[1].firstGroup) == FusionEnabled());
+            const Runtime::Timing::Stage generate{"source", "ones_tensor", "ones_tensor_kernel", 1};
+            const Runtime::Timing::Stage scale{"gain", "multiply_constant", "multiply_constant_kernel", 1};
+            if (FusionEnabled()) {
+                REQUIRE(graph.entries.size() == 1);
+                CHECK(graph.entries.front().stages == std::vector<Runtime::Timing::Stage>{generate, scale});
+                CHECK(graph.savedLaunches == 1);
+                CHECK(producer.entries.front().stages == graph.entries.front().stages);
+                CHECK(consumer.entries.front().stages == graph.entries.front().stages);
+                CHECK(producer.totalMs == graph.totalMs);
+                CHECK(consumer.totalMs == graph.totalMs);
+            } else {
+                REQUIRE(graph.entries.size() == 2);
+                CHECK(graph.savedLaunches == 0);
+                CHECK(producer.entries.front().stages == std::vector<Runtime::Timing::Stage>{generate});
+                CHECK(consumer.entries.front().stages == std::vector<Runtime::Timing::Stage>{scale});
+                CHECK(producer.totalMs + consumer.totalMs == graph.totalMs);
+            }
+            CHECK(graph.calls == graph.entries.size());
+            CHECK(graph.launches == graph.calls);
+        }
+    }
 }
 
 TEST_CASE("Samurai keeps widened byte sums separate on PTX", "[core][samurai][fusion]") {

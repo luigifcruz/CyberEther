@@ -31,6 +31,7 @@ struct Invocation {
     const Graph& flowgraph;
     const std::string& created;
     const Json& args;
+    const Cancellation& cancel;
 };
 
 struct Entry {
@@ -44,6 +45,7 @@ struct Entry {
     std::function<Tools::Output(const Invocation&)> execute;
     NewGraph (*newGraph)(const Json& args) = nullptr;
     void (*annotate)(Json& body, const Json& args, const Layout& layout) = nullptr;
+    bool (*mayWait)(const Json& args) = nullptr;
 
     static Entry FromJson(Definition definition, Json (*execute)(const Graph&, const Json&));
     static Entry FromJson(Definition definition, Json (*execute)(const Invocation&));

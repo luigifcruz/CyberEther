@@ -227,6 +227,22 @@ void FlowgraphPane::update(Config config) {
             .onClose = environment.closeCallback(),
         });
     }
+    if (this->config.timing) {
+        if (!timing) {
+            timing.emplace();
+        }
+        timing->update(std::move(*this->config.timing));
+        layoutPanes.push_back({
+            .id = timing->id(),
+            .title = "Execution",
+            .group = this->config.layoutGroup,
+            .icon = ICON_LC_TIMER,
+            .content = &timing->component(),
+            .width = FlowgraphTiming::Width,
+            .padding = Sakura::Dock::ContentPadding,
+            .onClose = timing->closeCallback(),
+        });
+    }
     for (auto& pane : this->config.terminals) {
         layoutPanes.push_back(std::move(pane));
     }
@@ -242,6 +258,9 @@ void FlowgraphPane::update(Config config) {
         .flexPane = this->config.editorPane,
         .persistView = true,
     });
+    if (!this->config.timing) {
+        timing.reset();
+    }
 }
 
 void FlowgraphPane::appendPanes(std::vector<Sakura::Dock::Pane>& panes) {

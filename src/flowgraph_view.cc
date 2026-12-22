@@ -221,8 +221,8 @@ Result Flowgraph::View::metrics(const std::string& block, std::vector<MetricEntr
     std::lock_guard<std::recursive_mutex> lock(graph->blockMutex);
 
     if (!graph->blocks.contains(block)) {
-        if (graph->transientBlocks.contains(block)) {
-            metrics = graph->transientBlocks.at(block).metrics;
+        if (const auto found = graph->transientBlocks.find(block); found != graph->transientBlocks.end()) {
+            metrics = found->second.metrics;
             return Result::SUCCESS;
         }
 
@@ -232,6 +232,11 @@ Result Flowgraph::View::metrics(const std::string& block, std::vector<MetricEntr
 
     CopyMetricEntries(graph->blocks.at(block), metrics);
     return Result::SUCCESS;
+}
+
+Runtime::Timing Flowgraph::View::timing(const std::string& block) const {
+    const auto graph = impl.lock();
+    return graph && graph->created.load() ? graph->scheduler->timing(block) : Runtime::Timing{};
 }
 
 Result Flowgraph::View::surfaces(const std::string& block,
@@ -259,8 +264,8 @@ Result Flowgraph::View::snapshot(const std::string& block,
     std::lock_guard<std::recursive_mutex> lock(graph->blockMutex);
 
     if (!graph->blocks.contains(block)) {
-        if (graph->transientBlocks.contains(block)) {
-            data = graph->transientBlocks.at(block);
+        if (const auto found = graph->transientBlocks.find(block); found != graph->transientBlocks.end()) {
+            data = found->second;
             return Result::SUCCESS;
         }
 

@@ -45,7 +45,6 @@ class Retry {
     static JETSTREAM_API std::optional<std::chrono::milliseconds> Delay(
         const Provider::Error& failure, U32 attempt, U32 maxRetries,
         std::chrono::system_clock::time_point now = std::chrono::system_clock::now());
-    static bool Wait(std::chrono::milliseconds delay, const Cancellation& cancelled);
 };
 
 class Wire {

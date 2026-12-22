@@ -17,7 +17,8 @@ struct NativeCpuRuntime : public Runtime::Impl {
     Result compute(const std::vector<std::string>& modules,
                    std::unordered_set<std::string>& skippedModules,
                    std::unordered_set<std::string>& stalledModules,
-                   std::unordered_set<std::string>& failedModules) override;
+                   std::unordered_set<std::string>& failedModules,
+                   U64 timingSession) override;
 
  private:
     static inline std::shared_ptr<NativeCpuRuntimeContext> getRuntimeContext(const std::shared_ptr<Module>& module) {
@@ -72,12 +73,6 @@ Result NativeCpuRuntime::create(const Runtime::Modules& modules) {
             return result;
         }
 
-        Module::Timing timing;
-        timing.runtime = this->name;
-        timing.device = GetDevicePrettyName(device);
-        timing.backend = GetRuntimePrettyName(backend);
-        module->timing(timing);
-
         modulesMap[name] = {module, context};
         moduleNames.push_back(name);
     }
@@ -105,7 +100,8 @@ Result NativeCpuRuntime::destroy() {
 Result NativeCpuRuntime::compute(const std::vector<std::string>& modules,
                                  std::unordered_set<std::string>& skippedModules,
                                  std::unordered_set<std::string>& stalledModules,
-                                 std::unordered_set<std::string>& failedModules) {
+                                 std::unordered_set<std::string>& failedModules,
+                                 U64 timingSession) {
     const auto& targetNames = modules.empty() ? moduleNames : modules;
 
     for (const auto& name : targetNames) {
@@ -127,11 +123,13 @@ Result NativeCpuRuntime::compute(const std::vector<std::string>& modules,
             continue;
         }
 
-        const auto start = std::chrono::steady_clock::now();
+        using Clock = std::chrono::steady_clock;
+        const auto start = timingSession ? Clock::now() : Clock::time_point{};
         const auto result = entry->second.context->computeSubmit();
-        const auto end = std::chrono::steady_clock::now();
+        const auto end = timingSession ? Clock::now() : Clock::time_point{};
 
         if (result == Result::YIELD || result == Result::TIMEOUT) {
+            recordRetry(name, timingSession, result);
             stalledModules.insert(name);
             continue;
         }
@@ -141,9 +139,10 @@ Result NativeCpuRuntime::compute(const std::vector<std::string>& modules,
             return result;
         }
 
-        const F32 elapsedMs = std::chrono::duration<F32, std::milli>(end - start).count();
-
-        module->recordCycle(elapsedMs, result == Result::SKIP);
+        if (timingSession) {
+            const F32 elapsedMs = std::chrono::duration<F32, std::milli>(end - start).count();
+            record({.module = module.get()}, timingSession, elapsedMs, result == Result::SKIP);
+        }
 
         if (result == Result::SKIP) {
             skippedModules.insert(name);

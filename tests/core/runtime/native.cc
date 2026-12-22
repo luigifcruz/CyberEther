@@ -1,7 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
-#include <chrono>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -451,6 +450,7 @@ TEST_CASE("Native context defaults provide no-op runtime lifecycle", "[core][run
 
     Runtime runtime("native_context_default", DeviceType::CPU, RuntimeType::NATIVE);
     REQUIRE(runtime.create({{"native_context_default", module}}) == Result::SUCCESS);
+    const auto timing = runtime.requestTiming();
 
     std::unordered_set<std::string> skippedModules;
     std::unordered_set<std::string> stalledModules;
@@ -458,7 +458,65 @@ TEST_CASE("Native context defaults provide no-op runtime lifecycle", "[core][run
     REQUIRE(runtime.compute({"native_context_default"}, skippedModules, stalledModules, failedModules) == Result::SUCCESS);
     REQUIRE(skippedModules.empty());
     REQUIRE(failedModules.empty());
-    REQUIRE(module->timing().cycles == 1);
+    REQUIRE(runtime.timing().calls == 1);
+
+    REQUIRE(runtime.destroy() == Result::SUCCESS);
+    REQUIRE(module->destroy() == Result::SUCCESS);
+}
+
+TEST_CASE("Native timing requests share one session and restart with empty counters", "[core][runtime][native]") {
+    auto& state = skipTestState();
+    state.reset();
+    state.setResults("source", {Result::SUCCESS, Result::SKIP, Result::SUCCESS, Result::SKIP});
+    auto module = createModule("skip_test_source", "source");
+    Runtime runtime("test", DeviceType::CPU, RuntimeType::NATIVE);
+    REQUIRE(runtime.create({{"source", module}}) == Result::SUCCESS);
+
+    const auto compute = [&](Result result) {
+        std::unordered_set<std::string> skipped, stalled, failed;
+        REQUIRE(runtime.compute({"source"}, skipped, stalled, failed) == Result::SUCCESS);
+        REQUIRE(skipped.contains("source") == (result == Result::SKIP));
+        REQUIRE(stalled.empty());
+        REQUIRE(failed.empty());
+    };
+    compute(Result::SUCCESS);
+    compute(Result::SKIP);
+    CHECK(runtime.timing().session == 0);
+    CHECK(runtime.timing().calls == 0);
+
+    auto first = runtime.requestTiming();
+    compute(Result::SUCCESS);
+    auto second = runtime.requestTiming();
+    compute(Result::SKIP);
+    first.reset();
+    compute(Result::SUCCESS);
+    const auto snapshot = runtime.timing();
+    REQUIRE(snapshot.entries.size() == 1);
+    CHECK(snapshot.calls == 3);
+    CHECK(snapshot.skipped == 1);
+    CHECK(snapshot.launches == 0);
+    CHECK(snapshot.entries.front().stages == std::vector<Runtime::Timing::Stage>{{"", "source", "", 0}});
+    CHECK(snapshot.entries.front().runtime == "test");
+    CHECK(snapshot.totalMs == snapshot.entries.front().totalMs);
+    CHECK(snapshot.entries.front().peakMs >= snapshot.entries.front().lastMs);
+    CHECK(snapshot.entries.front().lastAtMs <= snapshot.elapsedMs);
+    second.reset();
+    CHECK(runtime.timing().session == 0);
+    CHECK(runtime.timing().entries.empty());
+
+    auto next = runtime.requestTiming();
+    CHECK(runtime.timing().session != snapshot.session);
+    CHECK(runtime.timing().calls == 0);
+    CHECK(runtime.timing().skipped == 0);
+    CHECK(runtime.timing().totalMs == 0.0);
+    CHECK(runtime.timing().entries.empty());
+    compute(Result::SUCCESS);
+    CHECK(runtime.timing().calls == 1);
+    next.reset();
+    compute(Result::SUCCESS);
+    CHECK(runtime.timing().calls == 0);
+    CHECK(state.callCount("source") == 7);
+    CHECK(state.initializeCallCount("source") == 1);
 
     REQUIRE(runtime.destroy() == Result::SUCCESS);
     REQUIRE(module->destroy() == Result::SUCCESS);
@@ -558,6 +616,7 @@ TEST_CASE("Native runtime continues independent modules after a stall", "[core][
             {"stall_other", other},
             {"stall_other_sink", otherSink},
         }) == Result::SUCCESS);
+        const auto timing = runtime.requestTiming();
 
         std::unordered_set<std::string> skippedModules;
         std::unordered_set<std::string> stalledModules;
@@ -571,8 +630,15 @@ TEST_CASE("Native runtime continues independent modules after a stall", "[core][
         REQUIRE(failedModules.empty());
         REQUIRE(state.submissions == std::vector<std::string>{
                                          "stall_source", "stall_other", "stall_other_sink"});
-        REQUIRE(source->timing().cycles == 0);
-        REQUIRE(otherSink->timing().cycles == 1);
+        const auto snapshot = runtime.timing();
+        REQUIRE(snapshot.calls == 2);
+        REQUIRE(snapshot.entries.size() == 2);
+        for (const auto* name : {"stall_other", "stall_other_sink"}) {
+            CAPTURE(name);
+            REQUIRE(std::ranges::any_of(snapshot.entries, [&](const auto& entry) {
+                return entry.stages.front().module == name && entry.calls == 1;
+            }));
+        }
 
         REQUIRE(runtime.destroy() == Result::SUCCESS);
         destroyModules(modules);
@@ -651,6 +717,7 @@ TEST_CASE("Native runtime propagates SKIP across compute barriers", "[core][runt
 
     REQUIRE(upstream.create({{"barrier_source", source}}) == Result::SUCCESS);
     REQUIRE(downstream.create({{"barrier_sink", sink}}) == Result::SUCCESS);
+    const auto timing = upstream.requestTiming();
 
     state.setResult("barrier_source", Result::SKIP);
 
@@ -665,10 +732,11 @@ TEST_CASE("Native runtime propagates SKIP across compute barriers", "[core][runt
     REQUIRE(skippedModules == std::unordered_set<std::string>{"barrier_source"});
     REQUIRE(stalledModules == std::unordered_set<std::string>{"barrier_sink"});
     REQUIRE(failedModules.empty());
-    REQUIRE(source->timing().cycles == 0);
-    REQUIRE(source->timing().skippedCycles == 1);
-    REQUIRE(source->timing().computeTime == 0.0);
-    REQUIRE(source->timing().lastCycle == std::chrono::steady_clock::time_point{});
+    const auto snapshot = upstream.timing();
+    REQUIRE(snapshot.entries.size() == 1);
+    REQUIRE(snapshot.entries.front().stages.front().module == "barrier_source");
+    REQUIRE(snapshot.calls == 1);
+    REQUIRE(snapshot.skipped == 1);
 
     REQUIRE(downstream.destroy() == Result::SUCCESS);
     REQUIRE(upstream.destroy() == Result::SUCCESS);
@@ -868,24 +936,4 @@ TEST_CASE("Native runtime treats RELOAD as successful progress",
 
     REQUIRE(runtime.destroy() == Result::SUCCESS);
     destroyModules(modules);
-}
-
-TEST_CASE("Module timing keeps every fusion partner and launcher it has seen", "[core][runtime][native]") {
-    auto module = createModule("native_context_default", "fusion_names");
-
-    module->recordCycle(1.0f, false, true, "a, b");
-    module->recordCycle(1.0f, false, true, "b, c");
-    module->recordCycle(1.0f, false, true, "");
-    module->recordCycle(0.0f, false, true, "x", true);
-    module->recordCycle(0.0f, false, true, "x", true);
-    module->recordCycle(0.0f, false, true, "y", true);
-
-    const auto timing = module->timing();
-    CHECK(timing.fusedCycles == 6);
-    CHECK(timing.includedCycles == 3);
-    CHECK(timing.partnerCycles == 2);
-    CHECK(timing.fusionPartner == "a, b, c");
-    CHECK(timing.fusionLauncher == "x, y");
-
-    REQUIRE(module->destroy() == Result::SUCCESS);
 }

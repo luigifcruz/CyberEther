@@ -7,6 +7,7 @@
 #include "labels.hh"
 #include "layout.hh"
 #include "surface.hh"
+#include "timing.hh"
 
 #include "../context.hh"
 
@@ -33,6 +34,7 @@ struct FlowgraphPanePresenter {
     FlowgraphDetachedSurfacePresenter surfaces;
     FlowgraphDetachedConfigPresenter configs;
     FlowgraphEnvironmentPresenter environment;
+    FlowgraphTimingPresenter timing;
 
     explicit FlowgraphPanePresenter(const PresenterContext& context);
     FlowgraphPane::Config build(const std::string& flowgraphId,

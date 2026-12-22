@@ -1863,6 +1863,38 @@ TEST_CASE("Divs ease between color keys, snap on first show, and round only the 
     CHECK(fill().backgroundColor == ctx.color("status_warning"));
 }
 
+TEST_CASE("Divs ease between widths and settle at the requested one", "[core][sakura][layout]") {
+    auto ctx = MakeContext();
+    Probe content({50.0f, 20.0f});
+    content.prepare();
+    Sakura::Div div;
+    Sakura::Overlay overlay;
+    Sakura::Stack row;
+    const bool stacked = GENERATE(false, true);
+    CAPTURE(stacked);
+    if (stacked) {
+        row.update({.axis = Sakura::Stack::Axis::Horizontal, .items = {{.child = &div}}});
+    } else {
+        overlay.update({.items = {{.child = &div, .anchor = Sakura::Anchor::TopLeft}}});
+    }
+    Host host(stacked ? static_cast<Sakura::Component&>(row) : overlay);
+    const auto width = [&](F32 size, F64 time) {
+        div.update({.content = &content, .size = {size, 0.0f}, .padding = 5.0f, .widthTransition = 0.2});
+        ctx.time = time;
+        host.place(ctx, {0.0f, 0.0f, 500.0f, 100.0f});
+        return Peek::Frame(div).width;
+    };
+
+    CHECK(width(0.0f, 0.0) == 60.0f);
+    CHECK(width(200.0f, 1.0) == 60.0f);
+    CHECK(width(200.0f, 1.1) == 130.0f);
+    CHECK(width(0.0f, 1.1) == 130.0f);
+    CHECK(width(0.0f, 1.2) == 95.0f);
+    CHECK(width(0.0f, 1.3) == 60.0f);
+    CHECK(width(200.0f, 5.0) == 60.0f);
+    CHECK(width(200.0f, 6.0) == 200.0f);
+}
+
 TEST_CASE("Divs run their context menu callback on a right click inside and keep left clicks for onClick",
           "[core][sakura][layout]") {
     Sakura::Div div;

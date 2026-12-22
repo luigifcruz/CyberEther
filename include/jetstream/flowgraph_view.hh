@@ -82,6 +82,7 @@ class JETSTREAM_API Flowgraph::View {
     Result interfaceOutputs(const std::string& block, std::vector<InterfaceEntry>& outputs) const;
     Result interfaceConfigs(const std::string& block, std::vector<InterfaceEntry>& configs) const;
     Result metrics(const std::string& block, std::vector<MetricEntry>& metrics) const;
+    Runtime::Timing timing(const std::string& block = {}) const;
     Result surfaces(const std::string& block,
                     std::vector<std::shared_ptr<Module::Surface>>& surfaces) const;
     bool canCapture() const;

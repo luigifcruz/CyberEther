@@ -88,7 +88,7 @@ struct AgentExecutor::Shared final : Agent::Tools::Host {
     Agent::Tools tools{*this};
 
     struct Reply {
-        Agent::Tools::Output output;
+        std::optional<Agent::Tools::Output> output;
         std::optional<Agent::Tools::Layout> layout;
         Agent::Tools::Call call;
     };
@@ -123,6 +123,10 @@ struct AgentExecutor::Shared final : Agent::Tools::Host {
         bool expire() const {
             Phase expected = Phase::Queued;
             return phase->compare_exchange_strong(expected, Phase::Expired);
+        }
+
+        void runOnCaller(Agent::Tools::Call call) const {
+            result->set_value({.call = std::move(call)});
         }
 
         void finish(Agent::Tools::Output output,
@@ -221,7 +225,7 @@ struct AgentExecutor::Shared final : Agent::Tools::Host {
         }
     }
 
-    Result run(const Request& request, Agent::Tools::Call& call) {
+    Result run(const Request& request, Agent::Tools::Call& call, const Agent::Cancellation& cancel = {}) {
         if (stopped.load() || !request.start()) {
             if (!call.create.empty()) {
                 failFocus(call.create);
@@ -239,7 +243,7 @@ struct AgentExecutor::Shared final : Agent::Tools::Host {
 
         Agent::Tools::Output output;
         try {
-            output = tools.run(call);
+            output = tools.run(call, cancel);
         } catch (...) {
             output = Agent::Tools::Error("Tool execution failed unexpectedly.", true);
         }
@@ -331,7 +335,12 @@ struct AgentExecutor::Shared final : Agent::Tools::Host {
             state.interface.pendingFocusedFlowgraph = call.create;
         }
 
-        auto command = [shared = shared, request, call]() mutable -> Result {
+        const auto permission = call.definition ? call.definition->flags.permission : Agent::Tools::Permission::Write;
+        auto command = [shared = shared, request, call, permission]() mutable -> Result {
+            if (call.mayWait && permission == Agent::Tools::Permission::Read) {
+                request.runOnCaller(std::move(call));
+                return Result::SUCCESS;
+            }
             return shared->run(request, call);
         };
 
@@ -339,7 +348,6 @@ struct AgentExecutor::Shared final : Agent::Tools::Host {
         const auto graph = std::find_if(graphs.begin(), graphs.end(), [&](const auto& item) {
             return call.flowgraph && item.second == call.flowgraph;
         });
-        const auto permission = call.definition ? call.definition->flags.permission : Agent::Tools::Permission::Write;
         const bool edits = permission == Agent::Tools::Permission::Edit && call.create.empty();
         if (edits && graph != graphs.end()) {
             callbacks.enqueueFlowgraphEdit({.flowgraph = graph->first, .command = std::move(command), .silent = true});
@@ -388,17 +396,15 @@ Agent::Tools::Output AgentExecutor::execute(const std::string& name,
                                             const std::string& args,
                                             const Agent::Cancellation& shouldAbort,
                                             std::shared_ptr<Binding> binding) {
-    auto result = std::make_shared<std::promise<Shared::Reply>>();
-    auto future = result->get_future();
-
-    const Shared::Request request{
+    Shared::Request request{
         name,
         args,
-        result,
+        std::make_shared<std::promise<Shared::Reply>>(),
         shouldAbort,
         std::make_shared<std::atomic<Shared::Phase>>(Shared::Phase::Queued),
         std::move(binding),
     };
+    auto future = request.result->get_future();
 
     struct Expire {
         const Shared::Request& request;
@@ -420,7 +426,31 @@ Agent::Tools::Output AgentExecutor::execute(const std::string& name,
     }
 
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-    while (future.wait_for(std::chrono::milliseconds(10)) != std::future_status::ready) {
+    for (;;) {
+        if (future.wait_for(std::chrono::milliseconds(10)) == std::future_status::ready) {
+            auto reply = future.get();
+            if (!reply.output) {
+                request.result = std::make_shared<std::promise<Shared::Reply>>();
+                future = request.result->get_future();
+                const auto cancelled = [&] {
+                    return shared->stopped.load() || request.aborted();
+                };
+                if (shared->run(request, reply.call, cancelled) != Result::SUCCESS) {
+                    return Agent::Tools::Error("Tool execution failed unexpectedly.");
+                }
+                if (shared->stopped.load()) {
+                    return Agent::Tools::Error("agent is shutting down");
+                }
+                if (request.aborted()) {
+                    return Agent::Tools::Error("tool cancelled");
+                }
+                continue;
+            }
+            if (reply.layout.has_value()) {
+                Agent::Tools::Annotate(reply.call, *reply.output, *reply.layout);
+            }
+            return std::move(*reply.output);
+        }
         if (shared->stopped.load()) {
             return Agent::Tools::Error("agent is shutting down");
         }
@@ -434,12 +464,6 @@ Agent::Tools::Output AgentExecutor::execute(const std::string& name,
             return Agent::Tools::Error("tool did not start within 30 seconds, so nothing changed");
         }
     }
-
-    auto reply = future.get();
-    if (reply.layout.has_value()) {
-        Agent::Tools::Annotate(reply.call, reply.output, *reply.layout);
-    }
-    return std::move(reply.output);
 }
 
 void AgentExecutor::layout(const std::string& flowgraph, Agent::Tools::Layout layout) {

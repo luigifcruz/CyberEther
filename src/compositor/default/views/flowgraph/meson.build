@@ -5,6 +5,7 @@ src_lst += files([
     'environment.cc',
     'pane.cc',
     'surface.cc',
+    'timing.cc',
 ])
 subdir('editor')
 subdir('modals')

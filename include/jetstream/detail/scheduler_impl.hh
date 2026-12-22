@@ -21,7 +21,7 @@ struct JETSTREAM_API Scheduler::Impl {
     virtual bool paused() const = 0;
     virtual Result destroy() = 0;
 
-    virtual Result add(const std::shared_ptr<Module>& module) = 0;
+    virtual Result add(const std::shared_ptr<Module>& module, const std::string& block, const std::string& localName) = 0;
     virtual Result remove(const std::shared_ptr<Module>& module) = 0;
     virtual Result reload(const std::shared_ptr<Module>& module) = 0;
     virtual Result synchronize(const std::function<Result()>& fn) = 0;
@@ -37,6 +37,7 @@ struct JETSTREAM_API Scheduler::Impl {
 
  protected:
     std::shared_ptr<Instance> instance;
+    std::shared_ptr<Runtime::TimingControl> timingControl;
 
     friend class Scheduler;
 };

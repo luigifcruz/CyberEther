@@ -192,10 +192,6 @@ Result Block::create(const std::string& name,
         return result;
     }
 
-    // Define internal metrics.
-
-    JST_CHECK(impl->defineModuleTiming());
-
     // Check if block provides all requested outputs.
 
     for (const auto& [key, _] : impl->_interface->outputs()) {
@@ -386,13 +382,6 @@ Result Block::reconfigure(const Parser::Map& config) {
             impl->_interface = activeInterface;
             throw;
         }
-        if (result != Result::SUCCESS && result != Result::RELOAD) {
-            impl->_interface = activeInterface;
-            return result == Result::RECREATE ? result : failReconfiguration(result);
-        }
-    }
-    {
-        const auto result = impl->defineModuleTiming();
         if (result != Result::SUCCESS && result != Result::RELOAD) {
             impl->_interface = activeInterface;
             return result == Result::RECREATE ? result : failReconfiguration(result);

@@ -204,6 +204,57 @@ TEST_CASE_METHOD(FlowgraphFixture, "Presentation reads the last coherent block w
     CHECK(std::any_cast<F32>(viewBlock("edit").config.at("threshold")) == 0.25f);
 }
 
+TEST_CASE_METHOD(FlowgraphFixture, "Reconfiguration preserves only the current session's timing rows",
+                 "[core][flowgraph][config-edits][timing]") {
+    REQUIRE(flowgraph->blockCreate("edit", ConfigEditBlockConfig{}, {}) == Result::SUCCESS);
+    auto timing = flowgraph->requestTiming();
+    REQUIRE(flowgraph->compute() == Result::SUCCESS);
+    const auto before = flowgraph->view().timing("edit");
+    REQUIRE(before.entries.size() == 2);
+
+    std::vector<Runtime::Timing> snapshots;
+    const auto capture = [&] {
+        Flowgraph::View::BlockData block;
+        CHECK(flowgraph->view().block("edit", block) == Result::SUCCESS);
+        CHECK(block.metrics.empty());
+        CHECK(flowgraph->view().metrics("edit", block.metrics) == Result::SUCCESS);
+        CHECK(block.metrics.empty());
+        snapshots.push_back(flowgraph->view().timing("edit"));
+    };
+    Control()->onReconfigure = [&] {
+        auto overlapping = flowgraph->requestTiming();
+        timing.reset();
+        capture();
+        overlapping.reset();
+        capture();
+        timing = flowgraph->requestTiming();
+        capture();
+    };
+
+    Parser::Map patch;
+    patch["threshold"] = 0.25f;
+    REQUIRE(flowgraph->blockReconfigure("edit", patch) == Result::SUCCESS);
+    REQUIRE(snapshots.size() == 3);
+    CHECK(snapshots.front().session == before.session);
+    REQUIRE(snapshots.front().entries.size() == before.entries.size());
+    for (U64 index = 0; index < before.entries.size(); ++index) {
+        CHECK(snapshots.front().entries[index].stages == before.entries[index].stages);
+        CHECK(snapshots.front().entries[index].calls == before.entries[index].calls);
+    }
+    CHECK(snapshots[1].session == 0);
+    CHECK(snapshots[1].entries.empty());
+    CHECK(snapshots[2].session != 0);
+    CHECK(snapshots[2].session != before.session);
+    CHECK(snapshots[2].entries.empty());
+    CHECK(flowgraph->view().timing().entries.empty());
+    REQUIRE(flowgraph->compute() == Result::SUCCESS);
+    CHECK(flowgraph->view().timing("edit").calls == 2);
+    const auto session = flowgraph->view().timing().session;
+    REQUIRE(flowgraph->blockDestroy("edit") == Result::SUCCESS);
+    CHECK(flowgraph->view().timing().session != session);
+    CHECK(flowgraph->view().timing().entries.empty());
+}
+
 TEST_CASE_METHOD(FlowgraphFixture, "Module edits are deferred, mapped, coalesced and applied to all children",
                  "[core][flowgraph][config-edits]") {
     REQUIRE(flowgraph->blockCreate("edit", ConfigEditBlockConfig{}, {}) == Result::SUCCESS);

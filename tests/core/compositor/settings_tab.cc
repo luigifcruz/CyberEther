@@ -136,6 +136,55 @@ TEST_CASE("Closing settings resets its sub-pages so late saves do not reopen it"
     CHECK(state.settings.registryPage == RegistryPage::Overview);
 }
 
+TEST_CASE("Show Timing follows the active flowgraph and releases it when hidden", "[core][compositor][settings-tab]") {
+    TestSupport::SettingsSandbox sandbox("compositor-timing");
+    sandbox.require();
+    DefaultCompositorState state;
+    DefaultCompositorCallbacks callbacks;
+    SettingsActions settings(state, callbacks);
+    WorkbenchActions workbench(state, callbacks);
+    auto first = std::make_shared<Flowgraph>();
+    auto second = std::make_shared<Flowgraph>();
+    for (const auto& graph : {first, second}) {
+        REQUIRE(graph->create({}, nullptr, nullptr, nullptr) == Result::SUCCESS);
+        REQUIRE(graph->blockCreate("source", "signal_generator", {}, {}) == Result::SUCCESS);
+    }
+    state.flowgraph.items["first"] = first;
+    workbench.reconcileFlowgraphs();
+    CHECK(first->view().timing().session == 0);
+
+    REQUIRE(settings.handle(MailSetDebugTimingEnabled{.value = true}) == Result::SUCCESS);
+    workbench.reconcileFlowgraphs();
+    REQUIRE(first->compute() == Result::SUCCESS);
+    workbench.reconcileFlowgraphs();
+    const auto measured = first->view().timing();
+    REQUIRE(measured.entries.size() == 1);
+    CHECK(measured.calls == 1);
+    CHECK(state.flowgraph.timing.flowgraph == "first");
+    state.flowgraph.items["second"] = second;
+    state.interface.focusedFlowgraph = "second";
+    workbench.reconcileFlowgraphs();
+    CHECK(first->view().timing().session == 0);
+    CHECK(second->view().timing().session != 0);
+    CHECK(state.flowgraph.timing.flowgraph == "second");
+
+    state.interface.focusedFlowgraph = "first";
+    workbench.reconcileFlowgraphs();
+    const auto restarted = first->view().timing();
+    REQUIRE(restarted.session != 0);
+    CHECK(restarted.session != measured.session);
+    CHECK(restarted.entries.empty());
+    CHECK(second->view().timing().session == 0);
+    REQUIRE(settings.handle(MailSetDebugTimingEnabled{.value = false}) == Result::SUCCESS);
+    workbench.reconcileFlowgraphs();
+    CHECK(first->view().timing().session == 0);
+    CHECK(state.flowgraph.timing.flowgraph.empty());
+    for (const auto& graph : {first, second}) {
+        REQUIRE(graph->blockDestroy("source") == Result::SUCCESS);
+        REQUIRE(graph->destroy() == Result::SUCCESS);
+    }
+}
+
 TEST_CASE("Show tips updates the interface state and persists the setting", "[core][compositor][settings-tab]") {
     TestSupport::SettingsSandbox sandbox("compositor-settings");
     sandbox.require();

@@ -26,6 +26,8 @@ struct FlowgraphEditor {
     static constexpr F32 ZoomPillWidth = 116.0f;
     static constexpr F32 ZoomScale = Sakura::Typography::Scale::Caption;
 
+    static Sakura::PillStepper::Config ZoomControls(Sakura::NodeEditor& editor);
+
     using FileDrop = Sakura::Callback<void(const std::vector<std::string>&, Extent2D<F32>)>;
 
     struct Measured {
@@ -44,9 +46,9 @@ struct FlowgraphEditor {
         std::string id;
         U64 selectionRequest = 0;
         std::vector<std::string> selection;
+        bool locateSelection = false;
         bool canUndo = false;
         bool canRedo = false;
-        bool debugTimingEnabled = false;
         bool measure = false;
         bool paused = false;
         Sakura::Callback<std::vector<FlowgraphBlockPicker::BlockOption>()> onBuildBlockOptions;

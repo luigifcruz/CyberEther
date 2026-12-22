@@ -167,4 +167,4 @@ def cleanup():
 Background threads run freely between compute cycles because CyberEther releases the Python interpreter lock between steps. Worker threads may call `print()` safely, though they must never touch `ctx` directly. Only `compute(ctx)` is allowed to read or write `ctx`.
 
 > [!WARNING]
-> Some compiled third-party client libraries hold the Python interpreter lock while blocking on network calls, which stalls every Python block in the process even from a background thread. If the timing display freezes as soon as a worker connects, switch to the library's async API on an event loop inside the worker thread, poll over plain HTTP with the standard library, or isolate the client in a helper subprocess.
+> Some compiled third-party client libraries hold the Python interpreter lock while blocking on network calls, which stalls every Python block in the process even from a background thread. If Python blocks freeze as soon as a worker connects, switch to the library's async API on an event loop inside the worker thread, poll over plain HTTP with the standard library, or isolate the client in a helper subprocess.

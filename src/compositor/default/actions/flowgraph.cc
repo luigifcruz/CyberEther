@@ -906,6 +906,12 @@ Result FlowgraphActions::handle(const MailSelectBlocks& msg) {
     auto& selection = state.flowgraph.selections[msg.flowgraph];
     selection.requests += 1;
     selection.blocks = msg.blockIds;
+    selection.locate = msg.locate;
+    if (msg.locate) {
+        LayoutActions::ReplacePane(state.flowgraph, msg.flowgraph, kLayoutTimingPane, {.pane = kLayoutTimingPane});
+        LayoutActions::ReplacePane(state.flowgraph, msg.flowgraph, kLayoutEditorPane, {.pane = kLayoutEditorPane});
+    }
+
     return Result::SUCCESS;
 }
 

@@ -10,30 +10,7 @@
 #include <emscripten/threading.h>
 #endif
 
-#include <algorithm>
-
 namespace Jetstream {
-
-namespace {
-
-void AppendNames(std::string& list, const std::string& names) {
-    if (list == names) {
-        return;
-    }
-    auto present = Parser::SplitString(list, ", ");
-    for (const auto& name : Parser::SplitString(names, ", ")) {
-        if (name.empty() || std::ranges::find(present, name) != present.end()) {
-            continue;
-        }
-        if (!list.empty()) {
-            list += ", ";
-        }
-        list += name;
-        present.push_back(name);
-    }
-}
-
-}  // namespace
 
 Module::Module(const DeviceType& device,
                const RuntimeType& runtime,
@@ -351,59 +328,12 @@ const Module::Taint& Module::taint() const {
     return impl->_taint;
 }
 
-Module::Timing Module::timing() const {
-    return impl->_timing.get();
+bool Module::settled() const {
+    return impl->_settled.load(std::memory_order_acquire);
 }
 
-void Module::timing(const Timing& timing) {
-    impl->_timing.publish(timing);
-}
-
-void Module::recordCycle(const F32& elapsedMs,
-                         const bool& skipped,
-                         const bool& fused,
-                         const std::string& partner,
-                         const bool& included) {
-    constexpr F64 RateWindowSeconds = 1.0;
-
-    auto timing = impl->_timing.get();
-
-    if (skipped) {
-        timing.skippedCycles += 1;
-        impl->_timing.publish(timing);
-        return;
-    }
-
-    const auto now = std::chrono::steady_clock::now();
-
-    if (timing.cycles == 0) {
-        timing.rateWindowStart = now;
-    } else {
-        timing.rateWindowCycles += 1;
-    }
-
-    timing.cycles += 1;
-    if (fused) {
-        AppendNames(included ? timing.fusionLauncher : timing.fusionPartner, partner);
-        ++timing.fusedCycles;
-        timing.includedCycles += included;
-        timing.partnerCycles += !included && !partner.empty();
-    }
-    timing.computeTime += elapsedMs;
-    timing.lastComputeTime = elapsedMs;
-    timing.lastCycle = now;
-
-    const F64 window = std::chrono::duration<F64>(now - timing.rateWindowStart).count();
-    const bool windowClosed = window >= RateWindowSeconds;
-    if (window > 0.0 && timing.rateWindowCycles > 0 && (windowClosed || timing.cyclesPerSecond == 0.0)) {
-        timing.cyclesPerSecond = static_cast<F64>(timing.rateWindowCycles) / window;
-    }
-    if (windowClosed) {
-        timing.rateWindowStart = now;
-        timing.rateWindowCycles = 0;
-    }
-
-    impl->_timing.publish(timing);
+void Module::setSettled(const bool& settled) {
+    impl->_settled.store(settled, std::memory_order_release);
 }
 
 const TensorMap& Module::inputs() const {

@@ -1,16 +1,20 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <jetstream/render/sakura/components/box.hh>
 #include <jetstream/render/sakura/components/button.hh>
 #include <jetstream/render/sakura/components/curves.hh>
+#include <jetstream/render/sakura/components/div.hh>
 #include <jetstream/render/sakura/components/dock.hh>
 #include <jetstream/render/sakura/components/label.hh>
 #include <jetstream/render/sakura/components/node/content_stack.hh>
 #include <jetstream/render/sakura/components/node/editor.hh>
 #include <jetstream/render/sakura/components/node/field.hh>
 #include <jetstream/render/sakura/components/node/text_input.hh>
-#include <jetstream/render/sakura/components/tree.hh>
+#include <jetstream/render/sakura/components/overlay.hh>
+#include <jetstream/render/sakura/components/stack.hh>
 #include <jetstream/render/sakura/typography.hh>
+#include <jetstream/render/tools/icons_lucide.hh>
 
 #include "harness.hh"
 #include "fonts.hh"
@@ -18,6 +22,7 @@
 #include "scene.hh"
 
 #include <algorithm>
+#include <array>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -49,8 +54,6 @@ struct Block {
     Content content{{0.0f, 80.0f}};
     Sakura::Component* field = nullptr;
     Sakura::NodeContentStack stack;
-    Sakura::Component* appendix = nullptr;
-    Sakura::NodeContentStack appendixStack;
     NodeEditor::Node spec;
     bool present = true;
     bool withContent = true;
@@ -74,6 +77,7 @@ struct Graph {
     Frames frames{host};
     std::vector<std::unique_ptr<Block>> blocks;
     std::vector<NodeEditor::Link> links;
+    std::vector<NodeEditor::Group> groups;
     std::vector<std::pair<PinRef, PinRef>> created;
     std::vector<std::string> destroyed;
     std::vector<Extent2D<F32>> menus;
@@ -86,16 +90,19 @@ struct Graph {
     std::vector<std::vector<std::string>> selections;
     std::vector<std::string> requestedSelection;
     U64 selectionRequest = 0;
+    bool locateSelection = false;
     std::optional<Rect> viewport;
     std::optional<Extent2D<F32>> center;
     U64 centerReports = 0;
     bool frameOnOpen = false;
+    Sakura::Component* overlay = nullptr;
     std::optional<NodeEditor::View> savedView;
     std::vector<NodeEditor::View> viewReports;
     std::vector<NodeEditor::Geometry> arranged;
     std::vector<std::pair<std::vector<std::string>, Extent2D<F32>>> drops;
     bool dropping = true;
     F32 scale = 1.0f;
+    bool locked = false;
 
     explicit Graph(F32 pixelRatio = 1.0f) {
         frames.ctx.render = &window;
@@ -136,10 +143,6 @@ struct Graph {
             block.stack.update({.id = block.id + ":content", .items = std::move(items)});
             NodeEditor::Node node = block.spec;
             node.content = block.withContent ? &block.stack : nullptr;
-            if (block.appendix) {
-                block.appendixStack.update({.id = block.id + ":appendix", .items = {{.child = block.appendix}}});
-                node.appendix = &block.appendixStack;
-            }
             node.onContextMenu = [&block] {
                 ++block.menus;
             };
@@ -166,11 +169,15 @@ struct Graph {
         editor.update({
             .id = "editor",
             .frameOnOpen = frameOnOpen,
+            .overlay = overlay,
             .scale = scale,
+            .locked = locked,
             .nodes = std::move(nodes),
             .links = links,
+            .groups = groups,
             .selection = requestedSelection,
             .selectionRequest = selectionRequest,
+            .locateSelection = locateSelection,
             .onEditorContextMenu = [this](Extent2D<F32> point) {
                 menus.push_back(point);
             },
@@ -771,6 +778,40 @@ TEST_CASE("Dragging a node moves it by the exact pointer delta without grid snap
     CheckPoint(*graph.center, 400.0f, 300.0f);
 }
 
+TEST_CASE("A locked editor pans from a node, never selects it and toggles it from its whole header",
+          "[core][sakura][node-editor]") {
+    Graph graph;
+    graph.locked = true;
+    Block& a = graph.add("a", {40.0f, 40.0f});
+    a.content.consume = false;
+    a.spec.header = true;
+    a.spec.collapsible = true;
+    graph.step();
+    const auto position = a.last().gridPosition;
+
+    graph.drag(100.0f, 100.0f, 113.0f, 107.0f);
+    graph.step();
+    CheckPoint(a.last().gridPosition, position.x, position.y);
+    CheckPoint(*graph.center, 387.0f, 293.0f);
+    graph.drag(113.0f, 107.0f, 100.0f, 100.0f);
+    graph.press(100.0f, 100.0f, MouseButton::Left, 1, {.shift = true});
+    graph.release(100.0f, 100.0f);
+    Tap(graph.host, KeyCode::A, {.control = true});
+    graph.step();
+    REQUIRE(graph.selections.size() == 1);
+    CHECK(graph.selections.front().empty());
+    CHECK(graph.arranged.empty());
+
+    CHECK(a.toggles == 0);
+    graph.drag(100.0f, 56.0f, 113.0f, 63.0f);
+    CHECK(a.toggles == 0);
+    graph.drag(113.0f, 63.0f, 100.0f, 56.0f);
+    graph.click(100.0f, 56.0f);
+    CHECK(a.toggles == 1);
+    graph.click(160.0f, 56.0f);
+    CHECK(a.toggles == 2);
+}
+
 TEST_CASE("Dragging a node at a pixel ratio of two moves it by half the pointer delta",
           "[core][sakura][node-editor]") {
     Graph graph(2.0f);
@@ -1151,6 +1192,247 @@ TEST_CASE("A pin covered by a foreground node cannot start a wire", "[core][saku
     CheckPoint(lid.last().gridPosition, 374.0f, 30.0f);
 }
 
+TEST_CASE("Wire badges keep their icon and rate inside a pill at every zoom",
+          "[core][sakura][node-editor]") {
+    const F32 zoom = GENERATE(0.6f, 1.0f, 1.5f);
+    Graph graph;
+    graph.frames.ctx.palette = DistinctPalette();
+    graph.add("a", {40.0f, 40.0f}, {120.0f, 0.0f}, ResizeAxes::X, {Output("out")});
+    graph.add("b", {400.0f, 40.0f}, {120.0f, 0.0f}, ResizeAxes::X, {Input("in")});
+    auto& link = graph.links.emplace_back(Wire("link", Ref("a", "out", false), Ref("b", "in", true)));
+    link.label = "12/s";
+    link.icon = ICON_LC_SKIP_FORWARD;
+    graph.savedView = NodeEditor::View{.zoom = zoom};
+    REQUIRE(Settle(graph));
+    const auto icons = Texts(graph.editor, link.icon);
+    const auto rates = Texts(graph.editor, link.label);
+    REQUIRE(icons.size() == 1);
+    REQUIRE(rates.size() == 1);
+    const auto icon = icons.front().rect.center();
+    const auto rate = rates.front().rect.center();
+    CHECK(icon.x < rate.x);
+    CHECK(std::ranges::any_of(Find<Sakura::Box>(graph.editor), [&](const auto* box) {
+        const auto& style = box->config();
+        return style.borderWidth > 0.0f && style.borderColor.a > 0.0f && style.strokeFringe &&
+               std::ranges::any_of(style.instances, [&](const auto& pill) {
+                   return pill.visible && pill.rect.contains(icon.x, icon.y) && pill.rect.contains(rate.x, rate.y) &&
+                          style.cornerRadius >= pill.rect.height / 2;
+               });
+    }));
+    CHECK(graph.step().clean());
+}
+
+TEST_CASE("A header meter fills the node in proportion and disappears at zero",
+          "[core][sakura][node-editor]") {
+    Graph graph;
+    graph.frames.ctx.palette = DistinctPalette();
+    auto& node = graph.add("a", {40.0f, 40.0f}, {160.0f, 0.0f}, ResizeAxes::None);
+    node.spec.header = true;
+    node.spec.title = "stage";
+    node.spec.value = "12.34 ms";
+    node.spec.meter = 0.25f;
+    node.spec.meterColorKey = "gallery_green";
+    REQUIRE(Settle(graph));
+    const auto meter = [&] {
+        F32 width = 0.0f;
+        for (const auto* box : Find<Sakura::Box>(graph.editor)) {
+            for (const auto& layer : box->config().instances) {
+                const auto green = graph.frames.ctx.color("gallery_green");
+                if (layer.visible && layer.backgroundColor == ColorRGBA<F32>{green.r, green.g, green.b, layer.backgroundColor.a}) {
+                    width = box->config().clip->width;
+                }
+            }
+        }
+        return width;
+    };
+    CHECK(Texts(graph.editor, node.spec.value).size() == 1);
+    const F32 quarter = meter();
+    CHECK(quarter > 0.0f);
+    node.spec.meter = 1.0f;
+    REQUIRE(Settle(graph));
+    CHECK(meter() == Catch::Approx(4.0f * quarter).margin(1.0f));
+    node.spec.meter = 0.0f;
+    REQUIRE(Settle(graph));
+    CHECK(meter() == 0.0f);
+    CHECK(graph.step().clean());
+}
+
+TEST_CASE("Wires pass under the groups they do not belong to",
+          "[core][sakura][node-editor]") {
+    Graph graph;
+    graph.add("a", {40.0f, 60.0f}, {120.0f, 0.0f}, ResizeAxes::None, {Output("out")});
+    graph.add("b", {260.0f, 60.0f}, {120.0f, 0.0f}, ResizeAxes::None);
+    graph.add("c", {480.0f, 60.0f}, {120.0f, 0.0f}, ResizeAxes::None, {Input("in")});
+    graph.groups = {{.title = "A", .colorKey = "gallery_blue", .nodes = {"a"}},
+                    {.title = "B", .colorKey = "gallery_blue", .nodes = {"b"}},
+                    {.title = "C", .colorKey = "gallery_blue", .nodes = {"c"}}};
+    graph.links.push_back(Wire("link", Ref("a", "out", false), Ref("c", "in", true)));
+    REQUIRE(Settle(graph));
+    const auto curves = Find<Sakura::Curves>(graph.editor);
+    REQUIRE(curves.size() >= 2);
+    const auto& under = curves[0]->config().instances;
+    const auto& over = curves[1]->config().instances;
+    REQUIRE(under.size() == 1);
+    REQUIRE(over.size() == 2);
+    CHECK(over[0].p3.x == Catch::Approx(under[0].p0.x).margin(0.1f));
+    CHECK(over[0].p3.y == Catch::Approx(under[0].p0.y).margin(0.1f));
+    CHECK(over[1].p0.x == Catch::Approx(under[0].p3.x).margin(0.1f));
+    CHECK(under[0].p0.x < graph.blocks[1]->spec.gridPosition->x);
+    CHECK(under[0].p3.x > graph.blocks[1]->spec.gridPosition->x + 120.0f);
+
+    graph.groups = {{.title = "All", .colorKey = "gallery_blue", .nodes = {"a", "b", "c"}}};
+    REQUIRE(Settle(graph));
+    const auto joined = Find<Sakura::Curves>(graph.editor);
+    REQUIRE_FALSE(joined.empty());
+    CHECK(joined[0]->config().instances.size() == 1);
+    CHECK(graph.step().clean());
+}
+
+TEST_CASE("Closely spaced parallel wires keep distinct clickable badges",
+          "[core][sakura][node-editor]") {
+    Graph graph;
+    auto& source = graph.add("src", {40.0f, 40.0f});
+    auto& destination = graph.add("dst", {40.0f, 220.0f});
+    source.spec.verticalPins = true;
+    destination.spec.verticalPins = true;
+    std::string clicked;
+    constexpr U64 kWires = 5;
+    for (U64 i = 0; i < kWires; ++i) {
+        const auto id = std::to_string(i);
+        source.spec.pins.push_back(Output(id));
+        destination.spec.pins.push_back(Input(id));
+        auto& link = graph.links.emplace_back(Wire(id, Ref("src", id, false), Ref("dst", id, true)));
+        link.icon = ICON_LC_CIRCLE_DASHED;
+        link.onClick = [&, id] { clicked = id; };
+    }
+    REQUIRE(Settle(graph));
+    graph.select({"src"});
+    REQUIRE(Settle(graph));
+    REQUIRE(graph.selections.back() == std::vector<std::string>{"src"});
+    const auto icons = Texts(graph.editor, ICON_LC_CIRCLE_DASHED);
+    REQUIRE(icons.size() == kWires);
+    for (U64 i = 0; i < icons.size(); ++i) {
+        const auto rect = icons[i].rect;
+        if (i) {
+            CHECK(icons[i - 1].rect.right() < rect.x);
+        }
+        graph.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
+        CHECK(clicked == std::to_string(i));
+        CHECK(graph.selections.back() == std::vector<std::string>{"src"});
+    }
+    CHECK(graph.step().clean());
+}
+
+TEST_CASE("Releasing a drag ends it in the editor that started it when two editors share the view",
+          "[core][sakura][node-editor]") {
+    SakuraTest::FakeWindow window;
+    std::array<NodeEditor, 2> editors;
+    std::array<std::optional<Rect>, 2> viewports;
+    Sakura::Stack row;
+    Host host{row};
+    Frames frames{host};
+    frames.ctx.render = &window;
+    const auto update = [&] {
+        for (U64 i = 0; i < editors.size(); ++i) {
+            editors[i].update({
+                .id = "editor" + std::to_string(i),
+                .nodes = {{.id = "node", .header = false, .title = "node", .dimensions = {120.0f, 60.0f},
+                           .gridPosition = Extent2D<F32>{40.0f, 40.0f}}},
+                .onViewportGridChange = [&viewports, i](Rect next) { viewports[i] = next; },
+            });
+        }
+        row.update({.axis = Sakura::Stack::Axis::Horizontal, .centerCross = false,
+                    .items = {{.child = &editors[0], .grow = 1.0f}, {.child = &editors[1], .grow = 1.0f}}});
+    };
+    REQUIRE(frames.settle(update));
+    const auto send = [&](MouseEventType type, F32 x, F32 y) {
+        host.send(Mouse(type, x, y));
+        frames.run(update);
+    };
+
+    for (U64 i = 0; i < editors.size(); ++i) {
+        CAPTURE(i);
+        const Rect frame = Peek::Frame(editors[i]);
+        REQUIRE(frame.width > 200.0f);
+        const F32 x = frame.x + frame.width * 0.75f;
+        const F32 y = frame.y + frame.height * 0.75f;
+        const auto before = viewports;
+        send(MouseEventType::Click, x, y);
+        send(MouseEventType::Move, x - 20.0f, y - 10.0f);
+        CHECK(viewports[i] != before[i]);
+        send(MouseEventType::Release, x - 20.0f, y - 10.0f);
+        const auto released = viewports;
+        send(MouseEventType::Move, x - 60.0f, y - 50.0f);
+        CHECK(viewports == released);
+        CHECK(viewports[1 - i] == before[1 - i]);
+    }
+}
+
+TEST_CASE("A wire popup asks to close once each time its anchor leaves the view", "[core][sakura][node-editor]") {
+    Graph graph;
+    graph.add("src", {40.0f, 40.0f}, {120.0f, 0.0f}, ResizeAxes::X, {Output("out")});
+    graph.add("dst", {400.0f, 40.0f}, {120.0f, 0.0f}, ResizeAxes::X, {Input("in")});
+    Probe popup({40.0f, 20.0f});
+    U64 dismissals = 0;
+    auto link = Wire("link", Ref("src", "out", false), Ref("dst", "in", true));
+    link.icon = ICON_LC_CIRCLE_DASHED;
+    link.popup = &popup;
+    link.onDismiss = [&] { ++dismissals; };
+    graph.links = {link};
+    REQUIRE(Settle(graph));
+    CHECK(dismissals == 0);
+
+    for (U64 pass = 1; pass <= 2; ++pass) {
+        graph.editor.center({5000.0f, 5000.0f, 1.0f, 1.0f});
+        REQUIRE(Settle(graph));
+        CHECK(dismissals == pass);
+        graph.editor.center({5010.0f, 5000.0f, 1.0f, 1.0f});
+        REQUIRE(Settle(graph));
+        CHECK(dismissals == pass);
+        graph.editor.center({280.0f, 60.0f, 1.0f, 1.0f});
+        REQUIRE(Settle(graph));
+        CHECK(dismissals == pass);
+    }
+}
+
+TEST_CASE("An editor overlay blocks clicks and hover only where it covers a wire",
+          "[core][sakura][node-editor]") {
+    Graph graph;
+    graph.add("src", {40.0f, 40.0f}, {120.0f, 0.0f}, ResizeAxes::X, {Output("out")});
+    graph.add("dst", {400.0f, 40.0f}, {120.0f, 0.0f}, ResizeAxes::X, {Input("in")});
+    bool asked = false;
+    U64 clicks = 0;
+    auto link = Wire("link", Ref("src", "out", false), Ref("dst", "in", true));
+    link.tooltip.content = [&asked]() -> Sakura::Component* {
+        asked = true;
+        return nullptr;
+    };
+    link.onClick = [&] { ++clicks; };
+    graph.links = {link};
+    Sakura::Div card;
+    card.update({});
+    Sakura::Overlay overlay;
+    overlay.update({.items = {{.child = &card, .anchor = Sakura::Anchor::TopLeft,
+                               .offset = {280.0f, 40.0f}, .size = {80.0f, 40.0f}}}});
+    graph.overlay = &overlay;
+    graph.step();
+    graph.move(260.0f, 55.0f);
+    REQUIRE(asked);
+    asked = false;
+    graph.move(288.0f, 55.0f);
+    graph.click(288.0f, 55.0f);
+    CHECK_FALSE(asked);
+    CHECK(clicks == 0);
+    graph.move(260.0f, 55.0f);
+    CHECK(asked);
+    graph.click(260.0f, 55.0f);
+    CHECK(clicks == 1);
+    graph.overlay = nullptr;
+    graph.step();
+    graph.click(288.0f, 55.0f);
+    CHECK(clicks == 2);
+}
+
 TEST_CASE("Hovering a wire requests its tooltip and the hover follows a moved node",
           "[core][sakura][node-editor]") {
     Graph graph;
@@ -1427,6 +1709,72 @@ TEST_CASE("Clicking the collapse chevron toggles the node but dragging from it d
     graph.drag(160.0f, 56.0f, 170.0f, 66.0f);
     CHECK(a.toggles == 1);
     CheckPoint(a.last().gridPosition, 50.0f, 50.0f);
+}
+
+TEST_CASE("Double clicking a node title selects it without toggling the chevron",
+          "[core][sakura][node-editor]") {
+    Graph graph;
+    Block& block = graph.add("a", {40.0f, 40.0f});
+    block.spec.header = true;
+    block.spec.collapsible = true;
+    block.content.consume = false;
+    graph.step();
+
+    graph.click(100.0f, 56.0f, 2);
+    CHECK(graph.copy() == std::vector<std::string>{"a"});
+    CHECK(block.toggles == 0);
+    graph.click(100.0f, 100.0f, 2);
+    CHECK(block.toggles == 0);
+    graph.click(160.0f, 56.0f);
+    CHECK(block.toggles == 1);
+    graph.press(100.0f, 56.0f, MouseButton::Left, 2);
+    graph.move(110.0f, 66.0f);
+    graph.release(110.0f, 66.0f);
+    CheckPoint(block.last().gridPosition, 50.0f, 50.0f);
+    CHECK(block.toggles == 1);
+    CHECK(graph.doubleClicks.empty());
+}
+
+TEST_CASE("Removing the subtitle releases its space and keeps the chevron beside the title",
+          "[core][sakura][node-editor]") {
+    Graph graph;
+    auto& block = graph.add("Group", {40.0f, 40.0f});
+    block.spec.header = true;
+    block.spec.subtitle = "Module";
+    block.content.consume = false;
+    block.spec.collapsible = true;
+    graph.step();
+    const auto height = block.last().dimensions.y;
+    const auto body = block.content.laidFrame;
+    const auto titles = Texts(graph.editor, "Group");
+    const auto subtitles = Texts(graph.editor, "Module");
+    REQUIRE(titles.size() == 1);
+    REQUIRE(subtitles.size() == 1);
+    const auto title = titles.front().rect;
+    const auto subtitle = subtitles.front().rect;
+    graph.click(160.0f, subtitle.center().y);
+    CHECK(block.toggles == 0);
+    graph.click(160.0f, title.center().y);
+    REQUIRE(block.toggles == 1);
+
+    block.spec.subtitle.clear();
+    graph.step();
+    CHECK(Texts(graph.editor, "Module").empty());
+    CHECK(Texts(graph.editor, "Group").at(0).rect == title);
+    const auto saved = subtitle.bottom() - title.bottom();
+    CHECK(saved >= subtitle.height);
+    CHECK(block.last().dimensions.y == Catch::Approx(height - saved));
+    CHECK(block.content.laidFrame.y == Catch::Approx(body.y - saved).margin(1.0f));
+    graph.click(160.0f, subtitle.center().y);
+    CHECK(block.toggles == 1);
+    graph.click(160.0f, title.center().y);
+    CHECK(block.toggles == 2);
+
+    block.spec.subtitle = "Module";
+    graph.step();
+    CHECK(block.last().dimensions.y == height);
+    CHECK(block.content.laidFrame == body);
+    CHECK(Texts(graph.editor, "Module").at(0).rect == subtitle);
 }
 
 TEST_CASE("Header buttons keep an inset from the right edge of the node", "[core][sakura][node-editor]") {
@@ -1729,103 +2077,6 @@ TEST_CASE("Pressing or panning the empty canvas clears the node selection", "[co
     CheckPoint(a.last().gridPosition, 40.0f, 40.0f);
 }
 
-TEST_CASE("Node appendices hang below the frame at its width without growing the node",
-          "[core][sakura][node-editor]") {
-    Graph graph;
-    auto& block = graph.add("analyzer", {100.0f, 100.0f});
-    REQUIRE(graph.frames.settle([&] { graph.update(); }));
-    const auto plain = block.last().dimensions;
-    const Rect body = block.content.laidFrame;
-
-    Probe appendix({0.0f, 40.0f});
-    block.appendix = &appendix;
-    REQUIRE(graph.frames.settle([&] { graph.update(); }));
-    CHECK(block.last().dimensions.x == plain.x);
-    CHECK(block.last().dimensions.y == plain.y);
-    CHECK(block.content.laidFrame == body);
-    const Rect hung = appendix.laidFrame;
-    CHECK(hung.height == Catch::Approx(40.0f));
-    CHECK(hung.x == Catch::Approx(body.x));
-    CHECK(hung.width == Catch::Approx(body.width));
-    CHECK(hung.y > body.y + body.height);
-
-    block.appendix = nullptr;
-    REQUIRE(graph.frames.settle([&] { graph.update(); }));
-    CHECK(block.last().dimensions.y == plain.y);
-}
-
-TEST_CASE("Node appendices settle and repaint on content changes", "[core][sakura][node-editor][retention]") {
-    MonoFontWindow window;
-    Graph graph;
-    graph.frames.ctx.render = &window;
-    graph.frames.ctx.palette = DistinctPalette();
-    auto& block = graph.add("analyzer", {100.0f, 100.0f}, {300.0f, 0.0f});
-    Sakura::Tree tree;
-    std::string value = "5 us";
-    block.appendix = &tree;
-    const auto update = [&] {
-        tree.update({.columns = {"Module", "Avg"}, .nodes = {{.label = "fft", .values = {value}}}});
-        graph.update();
-    };
-    REQUIRE(graph.frames.settle(update));
-    CHECK(DirtyFrames(graph.frames, update) == 0);
-    const U64 restructures = graph.frames.restructures;
-    const U64 rebuilds = graph.frames.rebuilds;
-
-    value = "6 us";
-    CHECK(RepaintOnly(graph.frames.run(update)));
-    const auto shown = Texts(graph.editor, value);
-    REQUIRE(shown.size() == 1);
-    CHECK(shown[0].rect.width > 0.0f);
-    CHECK(DirtyFrames(graph.frames, update) == 0);
-    CHECK(graph.frames.restructures == restructures);
-
-    block.appendix = nullptr;
-    REQUIRE(graph.frames.settle(update));
-    CHECK(graph.frames.restructures == restructures + 1);
-    CHECK(DirtyFrames(graph.frames, update) == 0);
-    CHECK(graph.frames.rebuilds == rebuilds);
-}
-
-TEST_CASE("Node appendices cover the nodes and pins below them", "[core][sakura][node-editor]") {
-    Graph graph;
-    U64 clicks = 0;
-    Sakura::Button button;
-    button.update({.str = "Covered", .size = {Sakura::Fill, 40.0f}, .onClick = [&] { ++clicks; }});
-    Block& back = graph.add("back", {20.0f, 20.0f}, {220.0f, 0.0f});
-    back.content.consume = false;
-    back.field = &button;
-    graph.add("src", {400.0f, 100.0f}, {120.0f, 0.0f}, ResizeAxes::X, {Output("out")});
-    graph.add("dst", {700.0f, 100.0f}, {120.0f, 0.0f}, ResizeAxes::X, {Input("in")});
-    Probe cover({0.0f, 40.0f});
-    Probe lid({0.0f, 40.0f});
-    Block& front = graph.add("front", {140.0f, 0.0f});
-    front.appendix = &cover;
-    graph.add("upper", {510.0f, 0.0f}).appendix = &lid;
-    REQUIRE(Settle(graph));
-
-    const Rect frame = Peek::Frame(button);
-    const F32 y = frame.y + frame.height * 0.5f;
-    const F32 covered = cover.laidFrame.x + 10.0f;
-    const F32 exposed = front.last().gridPosition.x - 10.0f;
-    REQUIRE(cover.laidFrame.contains(covered, y));
-    REQUIRE(frame.contains(covered, y));
-    REQUIRE(frame.contains(exposed, y));
-
-    graph.move(covered, y);
-    graph.click(covered, y);
-    CHECK(clicks == 0);
-    CHECK(cover.count(MouseEventType::Click) == 1);
-
-    graph.move(exposed, y);
-    graph.click(exposed, y);
-    CHECK(clicks == 1);
-
-    REQUIRE(lid.laidFrame.contains(536.0f, 115.0f));
-    graph.drag(536.0f, 115.0f, 700.0f, 115.0f);
-    CHECK(graph.created.empty());
-}
-
 TEST_CASE("Node titles and identifiers render in Space Grotesk while pin labels stay monospace",
           "[core][sakura][node-editor]") {
     Graph graph;
@@ -2103,6 +2354,20 @@ TEST_CASE("Escape clears the selection, Ctrl+A selects every node, and Ctrl+X an
     auto all = graph.selections.back();
     std::sort(all.begin(), all.end());
     CHECK(all == std::vector<std::string>{"a", "b", "c"});
+}
+
+TEST_CASE("Locating a stage brings its offscreen block into the editor once", "[core][sakura][node-editor]") {
+    Graph graph;
+    graph.add("fft", {2500.0f, 900.0f});
+    graph.step();
+    REQUIRE(graph.viewport);
+    CHECK_FALSE(graph.viewport->contains(2500.0f, 900.0f));
+    graph.locateSelection = true;
+    graph.select({"fft"});
+    graph.step();
+    CHECK(graph.selections.back() == std::vector<std::string>{"fft"});
+    CHECK(graph.viewport->contains(2500.0f, 900.0f));
+    CHECK(graph.step().clean());
 }
 
 TEST_CASE("A requested selection waits for its nodes and a click drops it", "[core][sakura][node-editor]") {

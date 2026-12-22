@@ -32,7 +32,8 @@ struct NativeVulkanRuntime : public Runtime::Impl {
     Result compute(const std::vector<std::string>& modules,
                    std::unordered_set<std::string>& skippedModules,
                    std::unordered_set<std::string>& stalledModules,
-                   std::unordered_set<std::string>& failedModules) override;
+                   std::unordered_set<std::string>& failedModules,
+                   U64 timingSession) override;
 
  private:
     static inline std::shared_ptr<NativeVulkanRuntimeContext> getRuntimeContext(const std::shared_ptr<Module>& module) {
@@ -89,6 +90,7 @@ struct NativeVulkanRuntime : public Runtime::Impl {
     VkFence fence = VK_NULL_HANDLE;
     VkQueryPool queryPool = VK_NULL_HANDLE;
     U32 queryCount = 0;
+    U64 querySession = 0;
     F32 timestampPeriod = 0.0f;
     U64 timestampMask = 0;
     bool submissionPending = false;
@@ -187,32 +189,18 @@ Result NativeVulkanRuntime::create(const Runtime::Modules& modules) {
             throw;
         }
 
-        Module::Timing timing;
-        timing.runtime = this->name;
-        timing.device = GetDevicePrettyName(device);
-        timing.backend = GetRuntimePrettyName(backend);
-        module->timing(timing);
-
         modulesMap[name] = module;
         moduleNames.push_back(name);
     }
 
-    // Create timestamp queries.
+    // Check timestamp support.
 
+    querySession = 0;
     const auto& limits = state->getPhysicalDeviceProperties().limits;
     const U32 timestampBits = state->getComputeTimestampValidBits();
     if (limits.timestampComputeAndGraphics && limits.timestampPeriod > 0.0f && timestampBits > 0 &&
         !moduleNames.empty()) {
-        VkQueryPoolCreateInfo queryInfo{};
-        queryInfo.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
-        queryInfo.queryType = VK_QUERY_TYPE_TIMESTAMP;
-        queryInfo.queryCount = static_cast<U32>(moduleNames.size() * kQueriesPerModule);
-        if (vkCreateQueryPool(vkDevice, &queryInfo, nullptr, &queryPool) != VK_SUCCESS) {
-            JST_ERROR("[RUNTIME_IMPL_NATIVE_VULKAN] Failed to create timestamp query pool.");
-            cleanupRuntime();
-            return Result::ERROR;
-        }
-        queryCount = queryInfo.queryCount;
+        queryCount = static_cast<U32>(moduleNames.size() * kQueriesPerModule);
         timestampPeriod = limits.timestampPeriod;
         timestampMask = timestampBits >= 64 ? ~U64{0} : (U64{1} << timestampBits) - 1;
     }
@@ -275,8 +263,8 @@ Result NativeVulkanRuntime::destroy() {
             if (queryPool != VK_NULL_HANDLE) {
                 vkDestroyQueryPool(device, queryPool, nullptr);
                 queryPool = VK_NULL_HANDLE;
-                queryCount = 0;
             }
+            queryCount = 0;
             if (commandPool != VK_NULL_HANDLE) {
                 vkDestroyCommandPool(device, commandPool, nullptr);
                 commandPool = VK_NULL_HANDLE;
@@ -295,7 +283,8 @@ Result NativeVulkanRuntime::destroy() {
 Result NativeVulkanRuntime::compute(const std::vector<std::string>& modules,
                                     std::unordered_set<std::string>& skippedModules,
                                     std::unordered_set<std::string>& stalledModules,
-                                    std::unordered_set<std::string>& failedModules) {
+                                    std::unordered_set<std::string>& failedModules,
+                                    U64 timingSession) {
     if (commandBuffer == VK_NULL_HANDLE || fence == VK_NULL_HANDLE) {
         JST_ERROR("[RUNTIME_IMPL_NATIVE_VULKAN] Runtime is not initialized.");
         return Result::ERROR;
@@ -319,6 +308,33 @@ Result NativeVulkanRuntime::compute(const std::vector<std::string>& modules,
         resetPendingTouchedContexts();
     }
 
+    // Create timestamp queries.
+
+    if (timingSession && queryCount && queryPool == VK_NULL_HANDLE && querySession != timingSession) {
+        VkQueryPoolCreateInfo queryInfo{};
+        queryInfo.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+        queryInfo.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        queryInfo.queryCount = queryCount;
+
+        VkQueryPool createdPool = VK_NULL_HANDLE;
+        const auto result = vkCreateQueryPool(device, &queryInfo, nullptr, &createdPool);
+        if (result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+            JST_WARN("[RUNTIME_IMPL_NATIVE_VULKAN] Using wall time because timestamp query pool allocation failed: {}.",
+                     JstVkResultToString(result));
+            querySession = timingSession;
+        } else if (result != VK_SUCCESS) {
+            JST_ERROR("[RUNTIME_IMPL_NATIVE_VULKAN] Failed to create timestamp query pool: {} ({}).",
+                      JstVkResultToString(result),
+                      static_cast<I32>(result));
+            return result == VK_ERROR_DEVICE_LOST ? Result::DEVICE_ERROR : Result::ERROR;
+        } else if (createdPool == VK_NULL_HANDLE) {
+            JST_ERROR("[RUNTIME_IMPL_NATIVE_VULKAN] Timestamp query pool creation returned a null handle.");
+            return Result::ERROR;
+        } else {
+            queryPool = createdPool;
+        }
+    }
+
     if (vkResetCommandBuffer(commandBuffer, 0) != VK_SUCCESS) {
         JST_ERROR("[RUNTIME_IMPL_NATIVE_VULKAN] Failed to reset command buffer.");
         return Result::ERROR;
@@ -332,17 +348,19 @@ Result NativeVulkanRuntime::compute(const std::vector<std::string>& modules,
         return Result::ERROR;
     }
 
-    if (queryPool != VK_NULL_HANDLE) {
+    const bool useQueries = timingSession && queryPool != VK_NULL_HANDLE;
+    if (useQueries) {
         vkCmdResetQueryPool(commandBuffer, queryPool, 0, queryCount);
     }
 
     const auto& targetNames = modules.empty() ? moduleNames : modules;
-    std::vector<std::pair<std::string, Execution>> executedModules;
-    Sequence sequence{modulesMap, targetNames, skippedModules, stalledModules};
+    std::vector<std::pair<const std::string&, Execution>> executedModules;
+    Sequence sequence{modulesMap, targetNames, skippedModules, stalledModules, timingSession};
     std::vector<U32> executedQueries;
     U32 nextQuery = 0;
 
-    const auto t0 = std::chrono::steady_clock::now();
+    using Clock = std::chrono::steady_clock;
+    const auto t0 = timingSession ? Clock::now() : Clock::time_point{};
     Result moduleResult = Result::SUCCESS;
 
     for (U64 index = 0; index < targetNames.size(); ++index) {
@@ -376,12 +394,12 @@ Result NativeVulkanRuntime::compute(const std::vector<std::string>& modules,
 
         auto execution = sequence.next(index);
         const U32 startQuery = nextQuery;
-        const bool timed = queryPool != VK_NULL_HANDLE && startQuery + 1 < queryCount;
+        const bool timed = useQueries && startQuery + 1 < queryCount;
         if (timed) {
             vkCmdWriteTimestamp(commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, queryPool, startQuery);
         }
 
-        const auto result = execution.submit(context, commandBuffer);
+        const auto result = execution.submit(context, commandBuffer, timingSession);
 
         if (timed) {
             vkCmdWriteTimestamp(commandBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queryPool, startQuery + 1);
@@ -389,6 +407,7 @@ Result NativeVulkanRuntime::compute(const std::vector<std::string>& modules,
         }
 
         if (result == Result::YIELD || result == Result::TIMEOUT) {
+            recordRetry(name, timingSession, result);
             stalledModules.insert(name);
             continue;
         }
@@ -400,7 +419,9 @@ Result NativeVulkanRuntime::compute(const std::vector<std::string>& modules,
         }
 
         executedModules.emplace_back(name, std::move(execution));
-        executedQueries.push_back(timed ? startQuery : kUntimed);
+        if (timingSession) {
+            executedQueries.push_back(timed ? startQuery : kUntimed);
+        }
         if (result == Result::SKIP) {
             skippedModules.insert(name);
         }
@@ -453,12 +474,16 @@ Result NativeVulkanRuntime::compute(const std::vector<std::string>& modules,
     }
     submissionPending = true;
 
+    const auto waitStart = timingSession ? Clock::now() : Clock::time_point{};
     if (waitForFenceHybrid(device, fence) != VK_SUCCESS) {
         JST_ERROR("[RUNTIME_IMPL_NATIVE_VULKAN] Failed while waiting for compute fence.");
         return Result::ERROR;
     }
     submissionPending = false;
 
+    if (timingSession) {
+        recordWait(timingSession, "Fence", std::chrono::duration<F64, std::milli>(Clock::now() - waitStart).count());
+    }
     resetPendingTouchedContexts();
 
     // Commit completed plans.
@@ -468,6 +493,10 @@ Result NativeVulkanRuntime::compute(const std::vector<std::string>& modules,
     }
 
     // Register timings.
+
+    if (!timingSession) {
+        return moduleResult;
+    }
 
     std::vector<U64> timestamps;
     if (nextQuery > 0) {
@@ -489,11 +518,12 @@ Result NativeVulkanRuntime::compute(const std::vector<std::string>& modules,
         const auto& [name, execution] = executedModules[i];
         const U32 startQuery = executedQueries[i];
         F32 elapsedMs = fallbackMs;
-        if (startQuery != kUntimed && startQuery + 1 < timestamps.size()) {
+        const bool measured = startQuery != kUntimed && startQuery + 1 < timestamps.size();
+        if (measured) {
             const U64 ticks = (timestamps[startQuery + 1] - timestamps[startQuery]) & timestampMask;
             elapsedMs = static_cast<F32>(static_cast<F64>(ticks) * timestampPeriod / kNanosecondsPerMillisecond);
         }
-        execution.record(elapsedMs, skippedModules.contains(name));
+        record(execution, timingSession, elapsedMs, skippedModules.contains(name), !measured);
     }
 
     return moduleResult;

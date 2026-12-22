@@ -779,6 +779,10 @@ bool Flowgraph::paused() const {
     return impl->created.load() && impl->scheduler && impl->scheduler->paused();
 }
 
+std::shared_ptr<Runtime::TimingRequest> Flowgraph::requestTiming() {
+    return impl->created.load() ? impl->scheduler->requestTiming() : nullptr;
+}
+
 U64 Flowgraph::moduleConfigEdits() const {
     return impl->moduleConfigEdits.load();
 }

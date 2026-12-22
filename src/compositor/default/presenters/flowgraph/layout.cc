@@ -9,6 +9,9 @@ std::string DescribeTile(const std::string& key) {
     if (key == kLayoutEnvironmentPane) {
         return "Environment";
     }
+    if (key == kLayoutTimingPane) {
+        return "Execution";
+    }
     if (key == kLayoutDescriptionPane) {
         return "Description";
     }

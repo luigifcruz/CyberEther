@@ -35,6 +35,11 @@ struct Polyline : public Component {
     };
 
 
+    static Extent2D<F32> BezierPoint(Extent2D<F32> p0,
+                                     Extent2D<F32> p1,
+                                     Extent2D<F32> p2,
+                                     Extent2D<F32> p3,
+                                     F32 t);
     static std::vector<Extent2D<F32>> Bezier(Extent2D<F32> p0,
                                              Extent2D<F32> p1,
                                              Extent2D<F32> p2,

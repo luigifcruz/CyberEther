@@ -126,7 +126,7 @@ void computePlan(Samurai::Plan& plan) const override {
 
 - **Planning is side-effect free.** The runtime can inspect several consecutive plans before launching any work. Use member tensors whose storage and layouts stay valid through submission. Scalar structs are copied when `dispatch()` is called. Use `plan.barrier()` between phases that require a grid-wide synchronization point.
 - **An empty plan selects `computeSubmit(handle)`.** Use this path for ordered copies, host side effects, control attributes needed by later modules, or work that can return `SKIP`, `YIELD` or `TIMEOUT`. It runs in order, once, and ends the current run of plans. A nonempty plan replaces the submit hook, including when fusion is disabled.
-- **The runtime calls `computeCommit()` once per completed nonempty plan after the GPU finishes successfully.** For example, a module can write at its current history index and advance that index in `computeCommit()`. If a later module rejects the frame, the runtime still commits and times earlier completed work before returning the error. Failed, skipped, and stalled modules don't commit. A GPU submission or execution failure prevents both commits and timing updates for the whole segment. Release kernels in `computeDeinitialize()` as usual.
+- **The runtime calls `computeCommit()` once per completed nonempty plan after the GPU finishes successfully.** For example, a module can write at its current history index and advance that index in `computeCommit()`. If a later module rejects the frame, the runtime commits earlier completed work before returning the error. When timing is enabled, it also records that work's duration before returning. Failed, skipped, and stalled modules don't commit. A GPU submission or execution failure prevents both commits and timing updates for the whole segment. Release kernels in `computeDeinitialize()` as usual.
 - **A repeated module name starts a new GPU segment.** If `Runtime::compute()` encounters a name already in the current segment, it finishes and commits that segment before planning the next occurrence. The repeated module sees the same state as it would in a separate call.
 
 ### Automatic Samurai fusion
@@ -139,7 +139,9 @@ Fusion works inside a plan and across adjacent plans in the same runtime segment
 
 Samurai can also run a pointwise map at a kernel's actual read or write index, even when one thread handles several elements. For these variants the compiler evaluates the integer address expressions and verifies that every element is visited exactly once. This optimization is limited to 32,768 elements per submission because larger batches can slow down. For a two-pass transform with a `plan.barrier()` between passes, a preceding map can fuse into the first pass and a following map into the second. The passes always launch separately.
 
-The timing overlay assigns the shared time to the first module. Modules fully covered by that launch show **included in** followed by the first module's name. A module with remaining dispatches owns the time for those launches. Each module counts the cycle once.
+The [Execution tile](/docs/editor#profiling-a-flowgraph) groups calls by their ordered stages, launch numbers, and timing source. A fused launch contributes its duration once. When fusion consumes only the first dispatch of a module, that dispatch appears in the preceding group and the remaining dispatches form a group of their own. A single pair of timestamps can cover several launches, which then share one duration.
+
+Profiling also times the existing CUDA stream, Vulkan fence, or Metal command buffer wait. These host waits can overlap device execution and are recorded separately. Enabling profiling adds no synchronization barrier to the schedule.
 
 Use `Samurai::GetFusionStats()` to read process-wide totals for launches, independent pairs (`horizontal`), and forwarded dependencies (`vertical`). Each fusion counted saves one launch. Fusion is enabled by default. Set `JETSTREAM_SAMURAI_FUSION=0` before creating the runtime contexts to disable it and compare with the original kernels.
 
@@ -207,7 +209,7 @@ How the scheduler settles modules:
 - Every `STATIC_OUTPUT` module starts a static branch (with or without inputs).
 - A `STATELESS` module inherits staticness only when it has inputs and every input producer is known and static (including across resolved block boundaries). Missing, live, or unannotated producers stop propagation.
 - Settlement occurs only after a module's runtime segment completes normally without returning `SKIP`, `YIELD`, `TIMEOUT`, or `ERROR`.
-- Settled modules skip runtime submission and source polling without entering `skippedModules`, carry no source frame numbers (so they never stall live joins), report zero current compute cost (restoring pre-settlement timing snapshots before invalidation), and keep their retained outputs available across device and runtime boundaries.
+- Settled modules skip runtime submission and source polling without entering `skippedModules`, carry no source frame numbers (so they never stall live joins), add no calls or measured work while settled, and keep their retained outputs available across device and runtime boundaries.
 - When every module in a graph is settled, the cycle reports no progress and the instance sleeps instead of spinning.
 
 | Event | Effect on Settlement |

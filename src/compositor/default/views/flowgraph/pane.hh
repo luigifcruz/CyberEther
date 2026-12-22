@@ -7,6 +7,7 @@
 #include "editor/base.hh"
 #include "environment.hh"
 #include "surface.hh"
+#include "timing.hh"
 #include "../components/callout.hh"
 
 #include "jetstream/render/tools/icons_lucide.hh"
@@ -51,6 +52,7 @@ struct FlowgraphPane {
         std::vector<FlowgraphDetachedConfig::Config> detachedConfigs;
         std::optional<FlowgraphDocumentation::Config> documentation;
         std::optional<FlowgraphEnvironment::Config> environment;
+        std::optional<FlowgraphTiming::Config> timing;
         std::vector<Sakura::Dock::Pane> terminals;
         std::vector<std::string> adopts;
         std::optional<Description> description;
@@ -92,6 +94,7 @@ struct FlowgraphPane {
     std::unordered_map<std::string, FlowgraphDetachedConfig> detachedConfigViews;
     FlowgraphDocumentation documentation;
     FlowgraphEnvironment environment;
+    std::optional<FlowgraphTiming> timing;
     Sakura::Markdown description;
     Sakura::Overlay paneOverlay;
     Sakura::Dock layoutDock;

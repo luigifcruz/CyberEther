@@ -39,6 +39,15 @@ Rect Place(const Context& ctx, const PopupRequest& request, F32 width, F32 heigh
                 rect.y = anchor.y - height;
             }
             break;
+        case PopupPlacement::BelowCenter: {
+            const F32 gap = Px(ctx, kPopupGap);
+            const F32 above = anchor.y - bounds.y - gap;
+            const F32 below = bounds.bottom() - anchor.bottom() - gap;
+            rect.x = anchor.x + (anchor.width - width) / 2;
+            rect.height = std::min(height, std::max({0.0f, above, below}));
+            rect.y = below < height && above > below ? anchor.y - gap - rect.height : anchor.bottom() + gap;
+            break;
+        }
         case PopupPlacement::BelowEnd:
         case PopupPlacement::AboveEnd: {
             const F32 above = anchor.y - height - Px(ctx, kPopupGap);
@@ -382,15 +391,18 @@ void PopupLayer::arrange(const Context& ctx) {
                 continue;
             }
             claimed.push_back(request.content);
-            const F64 since = requestedSince.try_emplace(request.content, ctx.time).first->second;
-            if (request.delayed && ctx.time - since < ctx.hoverDelay) {
-                requestFrame(since + ctx.hoverDelay);
+            auto& wait = waits.try_emplace(request.content, Wait{request.subject, ctx.time}).first->second;
+            if (wait.subject != request.subject) {
+                wait = {request.subject, ctx.time};
+            }
+            if (request.delayed && ctx.time - wait.since < ctx.hoverDelay) {
+                requestFrame(wait.since + ctx.hoverDelay);
                 continue;
             }
             shown.push_back(request);
         }
     }
-    std::erase_if(requestedSince, [&](const auto& entry) {
+    std::erase_if(waits, [&](const auto& entry) {
         return std::none_of(entries.begin(), entries.end(), [&](const Entry& owner) {
             return std::any_of(owner.requests.begin(), owner.requests.end(), [&](const PopupRequest& request) {
                 return request.content == entry.first;

@@ -159,10 +159,6 @@ struct JETSTREAM_API Block::Impl {
     std::string _diagnostic;
     bool _frozen = false;
 
-    // Timing
-
-    Result defineModuleTiming();
-
     // I/O
 
     TensorMap _inputs;

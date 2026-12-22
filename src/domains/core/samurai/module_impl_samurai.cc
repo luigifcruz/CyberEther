@@ -2,6 +2,7 @@
 #include <jetstream/registry.hh>
 #include <jetstream/runtime_context_samurai.hh>
 #include <jetstream/scheduler_context.hh>
+#include <jetstream/tools/snapshot.hh>
 
 #include <string>
 #include <vector>

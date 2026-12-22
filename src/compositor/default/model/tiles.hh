@@ -16,6 +16,7 @@ namespace Jetstream {
 inline constexpr const char* kLayoutEditorPane = "flowgraph";
 inline constexpr const char* kLayoutDocumentationPane = "documentation";
 inline constexpr const char* kLayoutEnvironmentPane = "environment";
+inline constexpr const char* kLayoutTimingPane = "timing";
 inline constexpr const char* kLayoutDescriptionPane = "description";
 
 std::string MakeSurfaceTileKey(const std::string& block, const std::string& surface);

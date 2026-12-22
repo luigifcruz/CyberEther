@@ -1466,6 +1466,16 @@ Sakura::Text* Named(Sakura::Component& root, const std::string& str) {
 
 }  // namespace
 
+TEST_CASE("Centered popups stay clear of the anchor even in a short window", "[core][sakura][shell]") {
+    const auto centered = [](Rect anchor) {
+        Probe content({100.0f, 50.0f});
+        return PlacePopup(content, {.anchor = anchor, .placement = Sakura::PopupPlacement::BelowCenter});
+    };
+    CHECK(centered({600.0f, 100.0f, 80.0f, 20.0f}) == Rect{590.0f, 126.0f, 100.0f, 50.0f});
+    CHECK(centered({600.0f, 570.0f, 80.0f, 20.0f}) == Rect{590.0f, 514.0f, 100.0f, 50.0f});
+    CHECK(centered({10.0f, 30.0f, 20.0f, 560.0f}) == Rect{0.0f, 0.0f, 100.0f, 24.0f});
+}
+
 TEST_CASE("Below end popups align to the anchor end and flip above it when there is no room below",
           "[core][sakura][shell]") {
     const auto belowEnd = [](Rect anchor) {

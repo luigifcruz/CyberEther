@@ -161,7 +161,7 @@ bool IsLayoutPane(const std::string& pane) {
 }
 
 bool IsTransientPane(const std::string& pane) {
-    return pane == kLayoutDocumentationPane ||
+    return pane == kLayoutDocumentationPane || pane == kLayoutTimingPane ||
            ParseTerminalPaneKey(pane).has_value() || ParseTerminalTabKey(pane).has_value();
 }
 

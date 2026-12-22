@@ -270,6 +270,7 @@ Result NativeCudaRuntimeContext::scheduleKernel(const std::string& name,
     JST_CUDA_CHECK_RESULT(result, Result::DEVICE_ERROR, [&]{
         JST_ERROR("[RUNTIME_CONTEXT_NATIVE_CUDA] Can't launch kernel '{}': {}.", name, err);
     });
+    recordKernel(name);
 
     return Result::SUCCESS;
 }

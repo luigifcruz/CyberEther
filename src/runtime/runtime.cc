@@ -4,10 +4,17 @@
 #include "jetstream/module_context.hh"
 #include "jetstream/scheduler_context.hh"
 #include "jetstream/runtime_context.hh"
+#include "timing.hh"
 
 #include <algorithm>
 
 namespace Jetstream {
+namespace {
+
+constexpr U64 kMaxVariantsPerModule = 64;
+constexpr U64 kMaxStagesPerEntry = 1024;
+
+}  // namespace
 
 #ifdef JETSTREAM_BACKEND_CPU_AVAILABLE
 std::shared_ptr<Runtime::Impl> NativeCpuRuntimeFactory();
@@ -100,9 +107,116 @@ Runtime::Runtime(const std::string& name, const DeviceType& device, const Runtim
     }
 }
 
-Result Runtime::create(const Modules& modules) {
+Result Runtime::create(const Modules& modules, const std::shared_ptr<TimingControl>& timing) {
     JST_DEBUG("[RUNTIME] Creating runtime.");
-    return impl->create(modules);
+    const auto result = impl->create(modules);
+    if (result != Result::SUCCESS && result != Result::RELOAD) {
+        return result;
+    }
+
+    impl->timingControl = timing ? timing : std::make_shared<TimingControl>();
+    for (const auto& [_, module] : modules) {
+        module->setSettled(false);
+    }
+
+    return result;
+}
+
+std::shared_ptr<Runtime::TimingRequest> Runtime::requestTiming() {
+    return impl->timingControl ? std::make_shared<TimingRequest>(impl->timingControl) : nullptr;
+}
+
+Runtime::Timing Runtime::timing() const {
+    return impl->timingControl ? impl->timingControl->snapshot() : Timing{};
+}
+
+void Runtime::Timing::summarize() {
+    totalMs = unlisted.totalMs;
+    calls = unlisted.calls;
+    skipped = unlisted.skipped;
+    launches = unlisted.launches;
+    savedLaunches = unlisted.savedLaunches;
+    for (const auto& entry : entries) {
+        totalMs += entry.totalMs;
+        calls += entry.calls;
+        skipped += entry.skipped;
+        launches += entry.launches() * entry.calls;
+        if (entry.fused()) {
+            savedLaunches += (entry.stages.size() - entry.launches()) * entry.calls;
+        }
+    }
+    std::ranges::sort(entries, [](const auto& left, const auto& right) {
+        return left.totalMs == right.totalMs ? left.id < right.id : left.totalMs > right.totalMs;
+    });
+}
+
+Runtime::Timing Runtime::TimingControl::snapshot(const std::string& block) {
+    Timing result;
+    std::vector<std::pair<std::shared_ptr<Module>, U64>> modules;
+    {
+        std::lock_guard lock(mutex);
+        result.session = session.load(std::memory_order_acquire);
+        if (!result.session) {
+            return result;
+        }
+        const auto elapsed = std::chrono::steady_clock::now() - started;
+        result.elapsedMs = std::chrono::duration<F64, std::milli>(elapsed).count();
+        result.workCycles = workCycles;
+        if (block.empty()) {
+            result.nodes = nodes;
+            result.links = links;
+            result.waits = waits;
+            for (auto& node : result.nodes) {
+                const auto owner = owners.find(node.module);
+                if (owner != owners.end() && !owner->second.block.empty()) {
+                    node.block = owner->second.block;
+                    node.module = owner->second.localName;
+                }
+            }
+        }
+        if (const auto found = unlisted.find(block); found != unlisted.end()) {
+            result.unlisted = found->second;
+        }
+        result.entries.reserve(nextId);
+        for (const auto& [_, variants] : entries) {
+            for (const auto& entry : variants) {
+                if (!block.empty() && std::ranges::none_of(entry.stages, [&](const auto& stage) {
+                    const auto owner = owners.find(stage.module);
+                    return owner != owners.end() && owner->second.block == block;
+                })) {
+                    continue;
+                }
+                result.entries.push_back(entry);
+            }
+        }
+        for (auto& entry : result.entries) {
+            for (auto& stage : entry.stages) {
+                const auto owner = owners.find(stage.module);
+                if (owner != owners.end() && !owner->second.block.empty()) {
+                    stage.block = owner->second.block;
+                    stage.module = owner->second.localName;
+                }
+            }
+        }
+        modules.reserve(owners.size());
+        for (const auto& [name, owner] : owners) {
+            if (block.empty() || owner.block == block) {
+                if (auto module = owner.module.lock()) {
+                    const auto index = indices.find(name);
+                    modules.emplace_back(std::move(module), index == indices.end() ? nodes.size() : index->second);
+                }
+            }
+        }
+    }
+    for (const auto& [module, index] : modules) {
+        const auto settled = module->settled();
+        result.settled += settled;
+        if (index < result.nodes.size()) {
+            result.nodes[index].settled = settled;
+        }
+    }
+    result.summarize();
+    return result;
 }
 
 Result Runtime::destroy() {
@@ -115,6 +229,12 @@ Runtime::Context::Plan* Runtime::Context::preparePlan() {
 }
 
 void Runtime::Context::computeCommit() {}
+
+void Runtime::Context::recordKernel(const std::string& name) {
+    if (trace) {
+        trace->push_back({.kernel = name, .launch = trace->size() + 1});
+    }
+}
 
 Runtime::Context::Diagnostic Runtime::Context::diagnostic() const {
     return {};
@@ -132,6 +252,7 @@ Result Runtime::compute(const std::vector<std::string>& modules,
     }
 
     impl->computeRunning.store(true, std::memory_order_release);
+    const U64 timingSession = impl->timingControl ? impl->timingControl->session.load(std::memory_order_acquire) : 0;
 
     // Commit each GPU segment before planning a repeated module.
 
@@ -143,7 +264,7 @@ Result Runtime::compute(const std::vector<std::string>& modules,
                 continue;
             }
 
-            result = impl->compute({first, it}, skippedModules, stalledModules, failedModules);
+            result = impl->compute({first, it}, skippedModules, stalledModules, failedModules, timingSession);
             if (result != Result::SUCCESS) {
                 break;
             }
@@ -153,8 +274,8 @@ Result Runtime::compute(const std::vector<std::string>& modules,
 
     if (result == Result::SUCCESS) {
         result = first == modules.begin()
-                     ? impl->compute(modules, skippedModules, stalledModules, failedModules)
-                     : impl->compute({first, modules.end()}, skippedModules, stalledModules, failedModules);
+                     ? impl->compute(modules, skippedModules, stalledModules, failedModules, timingSession)
+                     : impl->compute({first, modules.end()}, skippedModules, stalledModules, failedModules, timingSession);
     }
 
     impl->computeRunning.store(false, std::memory_order_release);
@@ -170,6 +291,7 @@ Runtime::Impl::Execution Runtime::Impl::Sequence::next(U64& index) {
     Execution execution{.module = modules.at(names[index]).get()};
     if (cursor == steps.size()) {
         steps.clear();
+        stages.clear();
         cursor = 0;
 
         // Collect consecutive eligible plans.
@@ -187,6 +309,9 @@ Runtime::Impl::Execution Runtime::Impl::Sequence::next(U64& index) {
             }
             for (U64 j = 0; j < plan->size(); ++j) {
                 steps.push_back({plan, j});
+                if (timingSession) {
+                    stages.push_back({.module = it->second.get(), .kernel = plan->kernelName(j)});
+                }
             }
         }
     }
@@ -198,10 +323,16 @@ Runtime::Impl::Execution Runtime::Impl::Sequence::next(U64& index) {
 
     auto* owner = steps[cursor].plan;
     execution.planned = true;
-    execution.fused = steps[cursor].index != 0;
+    execution.continuation = steps[cursor].index != 0;
     while (cursor < steps.size() && steps[cursor].plan == owner) {
         const auto count = owner->prepare(std::span(steps).subspan(cursor));
-        execution.fused |= count > 1;
+        if (timingSession) {
+            const auto launch = execution.stages.empty() ? 1 : execution.stages.back().launch + 1;
+            for (U64 i = cursor; i < cursor + count; ++i) {
+                stages[i].launch = launch;
+                execution.stages.push_back(std::move(stages[i]));
+            }
+        }
         for (U64 i = cursor + 1; i < cursor + count; ++i) {
             if (steps[i].index == 0) {
                 execution.partners.push_back(modules.at(names[index + 1 + execution.partners.size()]).get());
@@ -237,18 +368,122 @@ void Runtime::Impl::Execution::commit() const {
     }
 }
 
-void Runtime::Impl::Execution::record(F32 elapsedMs, bool skipped) const {
-    std::string names;
-    for (const auto* partner : partners) {
-        if (!names.empty()) {
-            names += ", ";
+void Runtime::Impl::recordRetry(const std::string& module, U64 session, Result result) {
+    if (!session) {
+        return;
+    }
+    std::lock_guard lock(timingControl->mutex);
+    const auto index = timingControl->indices.find(module);
+    if (session == timingControl->session.load(std::memory_order_acquire) && index != timingControl->indices.end()) {
+        auto& activity = timingControl->nodes[index->second].activity;
+        activity.timeouts += result == Result::TIMEOUT;
+        activity.yields += result == Result::YIELD;
+    }
+}
+
+void Runtime::Impl::recordWait(U64 session, const char* label, F64 elapsedMs) {
+    std::lock_guard lock(timingControl->mutex);
+    if (session == timingControl->session.load(std::memory_order_acquire)) {
+        auto& wait = timingControl->waits[name];
+        wait.label = label;
+        ++wait.calls;
+        wait.totalMs += elapsedMs;
+        wait.peakMs = std::max(wait.peakMs, elapsedMs);
+    }
+}
+
+void Runtime::Impl::record(const Execution& execution, U64 session, F32 elapsedMs, bool skipped, bool estimated) {
+    const auto& module = execution.module;
+
+    // Account for each distinct submission once, including partial fusion.
+
+    std::lock_guard lock(timingControl->mutex);
+    if (session != timingControl->session.load(std::memory_order_acquire)) {
+        return;
+    }
+    auto& variants = timingControl->entries[module->name()];
+    const auto& stages = execution.stages;
+    const auto mapGroup = [&](U64 id) {
+        const auto assign = [&](const Module* contributor, bool continuation) {
+            const auto index = timingControl->indices.find(contributor->name());
+            if (index != timingControl->indices.end()) {
+                auto& node = timingControl->nodes[index->second];
+                if (!continuation) {
+                    node.firstGroup = id;
+                }
+                node.lastGroup = id;
+            }
+        };
+        assign(module, execution.continuation);
+        for (const auto* partner : execution.partners) {
+            assign(partner, false);
         }
-        names += partner->name();
+    };
+    auto entry = std::ranges::find_if(variants, [&](const auto& candidate) {
+        if (estimated != candidate.estimated) {
+            return false;
+        }
+        if (stages.empty()) {
+            return !candidate.launches();
+        }
+        return std::ranges::equal(candidate.stages, stages, [&](const auto& left, const auto& right) {
+            return left.launch == right.launch && left.kernel == right.kernel &&
+                   left.module == (right.module ? right.module : module)->name();
+        });
+    });
+    if (entry == variants.end()) {
+        // Keep totals exact even when a dynamic plan exceeds the detail budget.
+
+        if (variants.size() >= kMaxVariantsPerModule || stages.size() > kMaxStagesPerEntry) {
+            mapGroup(0);
+            const U64 launches = stages.empty() ? 0 : stages.back().launch;
+            const auto accumulate = [&](Timing::Totals& totals) {
+                totals.totalMs += elapsedMs;
+                ++totals.calls;
+                totals.skipped += skipped;
+                totals.launches += launches;
+                totals.savedLaunches += stages.size() - launches;
+            };
+            accumulate(timingControl->unlisted[""]);
+            std::unordered_set<std::string> blocks;
+            const auto include = [&](const Module* contributor) {
+                const auto owner = timingControl->owners.find(contributor->name());
+                if (owner != timingControl->owners.end() && !owner->second.block.empty() &&
+                    blocks.insert(owner->second.block).second) {
+                    accumulate(timingControl->unlisted[owner->second.block]);
+                }
+            };
+            include(module);
+            for (const auto* partner : execution.partners) {
+                include(partner);
+            }
+            return;
+        }
+        auto& added = variants.emplace_back();
+        added.id = ++timingControl->nextId;
+        added.runtime = name;
+        added.device = GetDevicePrettyName(device);
+        added.backend = GetRuntimePrettyName(backend);
+        added.estimated = estimated;
+        added.stages.reserve(stages.size());
+        for (const auto& stage : stages) {
+            added.stages.push_back({.module = (stage.module ? stage.module : module)->name(),
+                                    .kernel = stage.kernel,
+                                    .launch = stage.launch});
+        }
+        if (stages.empty()) {
+            added.stages.push_back({.module = module->name()});
+        }
+        entry = std::prev(variants.end());
     }
-    module->recordCycle(elapsedMs, skipped, fused, names);
-    for (U64 i = 0; i < included; ++i) {
-        partners[i]->recordCycle(0.0f, false, true, module->name(), true);
-    }
+    mapGroup(entry->id);
+    ++entry->calls;
+    entry->skipped += skipped;
+    entry->totalMs += elapsedMs;
+    entry->lastMs = elapsedMs;
+    entry->peakMs = std::max(entry->peakMs, elapsedMs);
+    const auto elapsed = std::chrono::steady_clock::now() - timingControl->started;
+    entry->lastAtMs = std::chrono::duration<F64, std::milli>(elapsed).count();
 }
 
 bool Runtime::Impl::hasSkippedInputs(const std::shared_ptr<Module>& module,

@@ -22,7 +22,7 @@ std::string UnknownTool(const std::string& name) {
     return jst::fmt::format("Unknown tool '{}'. This is not a tool name. {}", name, Response::CutShort);
 }
 
-Tools::Output Dispatch(Host& host, const Call& call) {
+Tools::Output Dispatch(Host& host, const Call& call, const Cancellation& cancel) {
     try {
         const auto args = Json::parse(call.args, nullptr, false);
         if (!args.is_object()) {
@@ -34,7 +34,7 @@ Tools::Output Dispatch(Host& host, const Call& call) {
             return Response::Failure(UnknownTool(call.tool));
         }
 
-        return entry->execute({host, call.flowgraph, call.create, args});
+        return entry->execute({host, call.flowgraph, call.create, args, cancel});
     } catch (const std::exception& error) {
         return Response::Failure(jst::fmt::format("tool '{}' failed: {}", call.tool, error.what()));
     } catch (...) {
@@ -178,6 +178,10 @@ Tools::Call Tools::prepare(const std::shared_ptr<Flowgraph>& target, const std::
         call.flowgraph = target;
     }
 
+    if (entry->mayWait) {
+        call.mayWait = entry->mayWait(Detail::Json::parse(args, nullptr, false));
+    }
+
     if (!entry->newGraph) {
         return call;
     }
@@ -216,7 +220,7 @@ Tools::Output Tools::run(Call& call, const Cancellation& cancel) const {
         call.flowgraph = std::move(created);
     }
 
-    return Detail::Dispatch(host, call);
+    return Detail::Dispatch(host, call, cancel);
 }
 
 Tools::Output Tools::execute(const std::shared_ptr<Flowgraph>& target, const std::string& name,

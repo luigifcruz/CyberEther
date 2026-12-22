@@ -26,6 +26,7 @@ struct TextInput : public Component {
         bool focus = false;
         bool selectAllOnFocus = false;
         bool keepFocusOnSubmit = false;
+        bool clearOnCancel = false;
         bool multiline = false;
         bool password = false;
         bool disabled = false;

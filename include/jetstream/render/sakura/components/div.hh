@@ -31,6 +31,7 @@ struct Div : public Component {
         std::string selectedColorKey = "header_hovered";
         std::string borderColorKey = "border";
         F64 colorTransition = 0.0;
+        F64 widthTransition = 0.0;
         Callback<void()> onClick;
         Callback<void()> onDoubleClick;
         Callback<void()> onContextMenu;

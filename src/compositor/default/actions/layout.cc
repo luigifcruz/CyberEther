@@ -91,6 +91,9 @@ Result LayoutActions::handle(const MailSetFlowgraphLayout& msg) {
     if (tiles.has_value() && !state.environment.contains(msg.flowgraph)) {
         tiles = WithoutPane(*tiles, kLayoutEnvironmentPane);
     }
+    if (tiles.has_value() && state.timing.flowgraph != msg.flowgraph) {
+        tiles = WithoutPane(*tiles, kLayoutTimingPane);
+    }
     if (tiles.has_value() && (state.closedDescriptions.contains(msg.flowgraph) ||
         Text::IsBlank(state.items.at(msg.flowgraph)->description()))) {
         tiles = WithoutPane(*tiles, kLayoutDescriptionPane);
@@ -270,6 +273,23 @@ Result LayoutActions::handle(const MailSetFlowgraphEnvironmentSearch& msg) {
     if (entry != state.environment.end()) {
         entry->second = msg.value;
     }
+    return Result::SUCCESS;
+}
+
+Result LayoutActions::handle(const MailSetFlowgraphTimingSearch& msg) {
+    if (state.timing.flowgraph == msg.flowgraph) {
+        state.timing.search = msg.value;
+    }
+
+    return Result::SUCCESS;
+}
+
+Result LayoutActions::handle(const MailToggleFlowgraphTimingDetails& msg) {
+    auto& timing = state.timing;
+    if (timing.snapshot.session == msg.session && !timing.expanded.erase(msg.id)) {
+        timing.expanded.insert(msg.id);
+    }
+
     return Result::SUCCESS;
 }
 

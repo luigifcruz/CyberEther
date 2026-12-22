@@ -20,6 +20,7 @@ struct JETSTREAM_API Runtime::Context {
 
         virtual ~Plan() = default;
         virtual U64 size() const = 0;
+        virtual std::string kernelName(U64 index) const = 0;
         virtual U64 prepare(std::span<const Step> steps) = 0;
     };
 
@@ -37,6 +38,20 @@ struct JETSTREAM_API Runtime::Context {
     virtual void computeCommit();
 
     virtual Diagnostic diagnostic() const;
+
+ protected:
+    void recordKernel(const std::string& name);
+
+ private:
+    struct Dispatch {
+        const Module* module = nullptr;
+        std::string kernel;
+        U64 launch = 0;
+    };
+
+    std::vector<Dispatch>* trace = nullptr;
+
+    friend struct Runtime::Impl;
 };
 
 }  // namespace Jetstream

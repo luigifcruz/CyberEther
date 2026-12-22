@@ -25,7 +25,7 @@ namespace Jetstream::Sakura {
 
 namespace {
 
-constexpr F32 kHoverDelay = 0.15f;
+constexpr F32 kHoverDelay = 0.5f;
 constexpr U64 kDefaultFramebufferWidth = 512;
 constexpr U64 kDefaultFramebufferHeight = 512;
 constexpr const char* kRequiredFontName = Typography::MonoFont;

@@ -80,7 +80,6 @@
 #include <jetstream/render/sakura/components/text_view.hh>
 #include <jetstream/render/sakura/components/tip_banner.hh>
 #include <jetstream/render/sakura/components/toggle.hh>
-#include <jetstream/render/sakura/components/tree.hh>
 #include <jetstream/render/sakura/components/wave_line.hh>
 #include <jetstream/render/sakura/components/toast_layer.hh>
 #include <jetstream/render/sakura/components/voice.hh>
@@ -109,6 +108,7 @@
 #include <jetstream/render/sakura/components/node/stream_scope.hh>
 #include <jetstream/render/sakura/components/node/surface.hh>
 #include <jetstream/render/sakura/components/node/text_input.hh>
+#include <jetstream/render/sakura/components/node/tree.hh>
 #include <jetstream/render/sakura/components/node/tuner.hh>
 #include <jetstream/render/sakura/components/node/uint_input.hh>
 

@@ -28,7 +28,7 @@ struct TextInput::Impl {
 
     void focusChanged(bool focused) {
         if (focused) {
-            original = config.value;
+            original = config.clearOnCancel ? "" : config.value;
             return;
         }
         if (!cancelled && !submitted && config.submit == Submit::OnCommit && buffer != config.value &&

@@ -17,6 +17,7 @@ struct PillInput : public Component {
         std::string value;
         std::string hint;
         TextInput::Submit submit = TextInput::Submit::OnCommit;
+        bool clearOnCancel = false;
         bool password = false;
         bool disabled = false;
         F32 width = Fill;

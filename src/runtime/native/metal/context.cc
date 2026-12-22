@@ -402,6 +402,7 @@ Result NativeMetalRuntimeContext::scheduleKernel(const std::string& name,
         MTL::Size::Make(grid.x, grid.y, grid.z),
         MTL::Size::Make(kernel.workgroupSize.x, kernel.workgroupSize.y, kernel.workgroupSize.z));
     encoder->endEncoding();
+    recordKernel(name);
 
     return Result::SUCCESS;
 }
