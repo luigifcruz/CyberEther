@@ -39,6 +39,15 @@ Rect Place(const Context& ctx, const PopupRequest& request, F32 width, F32 heigh
                 rect.y = anchor.y - height;
             }
             break;
+        case PopupPlacement::BelowCenter: {
+            const F32 gap = Px(ctx, kPopupGap);
+            const F32 above = anchor.y - bounds.y - gap;
+            const F32 below = bounds.bottom() - anchor.bottom() - gap;
+            rect.x = anchor.x + (anchor.width - width) / 2;
+            rect.height = std::min(height, std::max({0.0f, above, below}));
+            rect.y = below < height && above > below ? anchor.y - gap - rect.height : anchor.bottom() + gap;
+            break;
+        }
         case PopupPlacement::BelowEnd:
         case PopupPlacement::AboveEnd: {
             const F32 above = anchor.y - height - Px(ctx, kPopupGap);

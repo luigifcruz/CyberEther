@@ -19,6 +19,8 @@
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <numeric>
+#include <ranges>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -36,9 +38,24 @@ constexpr F32 kGridSpacing = 23.0f;
 constexpr F32 kFrameMargin = 24.0f;
 constexpr F32 kBorderThickness = 2.0f;
 constexpr F32 kSelectedLighten = 0.25f;
+constexpr F32 kDimOpacity = 0.45f;
+constexpr F32 kLineTint = 0.58f;
 constexpr F32 kCornerRounding = 12.0f;
 constexpr F32 kEditorRounding = 10.0f;
 constexpr F32 kLinkThickness = 1.5f;
+constexpr F32 kLabelPadding = 6.0f;
+constexpr F32 kLabelHeight = 20.0f;
+constexpr F32 kLabelFont = 13.0f;
+constexpr F32 kLabelIcon = 14.0f;
+constexpr F32 kLabelGap = 3.0f;
+constexpr U64 kLabelSegments = 16;
+constexpr U64 kCrossingSteps = 32;
+constexpr U64 kCrossingRefinements = 12;
+constexpr F32 kMidpointWeight = 0.75f;
+constexpr F32 kGroupPadding = 16.0f;
+constexpr F32 kGroupHeader = 28.0f;
+constexpr F32 kGroupTint = 0.06f;
+constexpr F32 kLabelTint = 0.10f;
 constexpr F32 kLinkSegmentsPerLength = 0.2f;
 constexpr U64 kLinkCapacity = 4096;
 constexpr U64 kLinkMaxSegments = 256;
@@ -49,12 +66,16 @@ constexpr U64 kTextCapacity = 16;
 constexpr F32 kZoomMin = 0.5f;
 constexpr F32 kZoomMax = 2.0f;
 constexpr F32 kZoomStep = 0.05f;
+constexpr F32 kMinimumOpeningZoom = 0.75f;
 constexpr F32 kLinkHoverDistance = 10.0f;
 constexpr F32 kPinHoverRadius = 10.0f;
 constexpr F32 kTitleFont = Typography::FontSize * 1.15f;
 constexpr F32 kSubtitleFont = Typography::FontSize * 0.75f;
 constexpr F32 kSubtitlePull = 14.0f;
+constexpr F32 kSubtitleTop = kTitleFont + 2.0f * kPadding - kSubtitlePull;
 constexpr F32 kTitleGap = 8.0f;
+constexpr F32 kMeterTint = 0.22f;
+constexpr F32 kMeterMinWidth = 2.0f;
 constexpr F32 kHeaderIconInset = 3.0f;
 constexpr F32 kLoadingMinHeight = 96.0f;
 constexpr F32 kAutoPanSpeed = 1000.0f;
@@ -158,6 +179,48 @@ F32 DistanceToBezier(const Bezier& curve, Extent2D<F32> point) {
     return best;
 }
 
+Extent2D<F32> PointOnBezier(const Bezier& curve, F32 t) {
+    return Polyline::BezierPoint(curve.p0, curve.p1, curve.p2, curve.p3, t);
+}
+
+Bezier BezierSlice(const Bezier& curve, F32 from, F32 to) {
+    const auto handle = [&](F32 t, F32 length) {
+        const F32 u = 1.0f - t;
+        const auto slope = [&](F32 a, F32 b, F32 c, F32 d) {
+            return u * u * (b - a) + 2.0f * u * t * (c - b) + t * t * (d - c);
+        };
+        const auto point = PointOnBezier(curve, t);
+        return Extent2D<F32>{point.x + length * slope(curve.p0.x, curve.p1.x, curve.p2.x, curve.p3.x),
+                             point.y + length * slope(curve.p0.y, curve.p1.y, curve.p2.y, curve.p3.y)};
+    };
+    return {
+        .p0 = PointOnBezier(curve, from),
+        .p1 = handle(from, to - from),
+        .p2 = handle(to, from - to),
+        .p3 = PointOnBezier(curve, to),
+        .segments = std::max<U64>(1, static_cast<U64>(std::ceil(curve.segments * (to - from)))),
+    };
+}
+
+F32 BezierExit(const Bezier& curve, const Rect& rect, F32 from, F32 to) {
+    const auto inside = [&](F32 step) {
+        return rect.contains(PointOnBezier(curve, std::lerp(from, to, step)));
+    };
+    for (U64 i = 1; i <= kCrossingSteps; ++i) {
+        F32 outer = static_cast<F32>(i) / kCrossingSteps;
+        if (inside(outer)) {
+            continue;
+        }
+        F32 inner = static_cast<F32>(i - 1) / kCrossingSteps;
+        for (U64 round = 0; round < kCrossingRefinements; ++round) {
+            const F32 middle = std::midpoint(inner, outer);
+            (inside(middle) ? inner : outer) = middle;
+        }
+        return std::lerp(from, to, outer);
+    }
+    return to;
+}
+
 Rect BezierBounds(const Bezier& curve, F32 expand) {
     F32 minX = std::min({curve.p0.x, curve.p1.x, curve.p2.x, curve.p3.x});
     F32 minY = std::min({curve.p0.y, curve.p1.y, curve.p2.y, curve.p3.y});
@@ -257,6 +320,8 @@ struct NodeFrame : public Component {
     std::string displayTitle;
     F32 titleX = 0.0f;
     F32 subtitleX = 0.0f;
+    F32 titleFont = kTitleFont;
+    Rect valueRect;
     Rect chevronRect;
     Rect detachRect;
     Rect skullRect;
@@ -264,6 +329,8 @@ struct NodeFrame : public Component {
     std::optional<NodeEditor::Geometry> lastGeometry;
 
     Box chrome;
+    Box meter;
+    Box outline;
     Polyline shapes;
     Polyline grip;
     Label header;
@@ -274,6 +341,7 @@ struct NodeFrame : public Component {
     Polyline chase;
     Box badge;
     Label badgeText;
+    Box dimmer;
     TextMetrics metrics;
     bool loadingShown = false;
     struct Measured {
@@ -302,11 +370,11 @@ struct NodeFrame : public Component {
     }
 
     void rebuildChildren() {
-        std::vector<Component*> order = {&chrome, &shapes};
+        std::vector<Component*> order = {&chrome, &meter, &outline, &shapes};
         if (content) {
             order.push_back(content);
         }
-        order.insert(order.end(), {&grip, &header, &texts, &icons, &actions, &loadingBorder, &chase, &badge, &badgeText});
+        order.insert(order.end(), {&grip, &header, &texts, &icons, &actions, &loadingBorder, &chase, &badge, &badgeText, &dimmer});
         setChildren(order);
         showLoading(loadingShown);
     }
@@ -327,6 +395,7 @@ struct NodeFrame : public Component {
             rebuildChildren();
         }
         const bool loading = next.state == NodeState::Loading;
+        dimmer.setVisible(next.emphasis == NodeEditor::Emphasis::Dimmed);
         if (loading != loadingShown) {
             loadingShown = loading;
             showLoading(loading);
@@ -396,6 +465,8 @@ struct NodeFrame : public Component {
         bool any = false;
 
         displayTitle.clear();
+        titleFont = spec.value.empty() ? kTitleFont : kNodeFont;
+        valueRect = {};
         chevronRect = {};
         detachRect = {};
         skullRect = {};
@@ -406,21 +477,25 @@ struct NodeFrame : public Component {
             const F32 iconWidth = kNodeFont;
             const U64 iconCount = (hasChevron ? 1 : 0) + (hasDetach ? 1 : 0) + (hasDiagnostic ? 1 : 0);
             const F32 reserved = static_cast<F32>(iconCount) * (iconWidth + kTitleGap) + (iconCount > 0 ? kHeaderIconInset : 0.0f);
-            const F32 titleAvail = std::max(0.0f, width - reserved);
+            if (!spec.value.empty()) {
+                const F32 valueWidth = metrics.measure(Typography::MonoFont, spec.value, kNodeFont * r) / r;
+                valueRect = {std::max(0.0f, width - reserved - valueWidth), 0.0f, valueWidth, kNodeFont};
+            }
+            const F32 titleAvail = std::max(0.0f, spec.value.empty() ? width - reserved : valueRect.x - kTitleGap);
             const F32 centerSafe = std::max(0.0f, width - 2.0f * reserved);
-            const F32 titleWidth = metrics.measure(Typography::DisplaySemiboldFont, spec.title, kTitleFont * r) / r;
+            const F32 titleWidth = metrics.measure(Typography::DisplaySemiboldFont, spec.title, titleFont * r) / r;
             displayTitle = spec.title;
             F32 zone = width;
-            if (titleWidth > centerSafe) {
+            if (titleWidth > (spec.value.empty() ? centerSafe : titleAvail)) {
                 if (titleWidth > titleAvail) {
-                    displayTitle = metrics.ellipsize(Typography::DisplaySemiboldFont, spec.title, kTitleFont * r, titleAvail * r);
+                    displayTitle = metrics.ellipsize(Typography::DisplaySemiboldFont, spec.title, titleFont * r, titleAvail * r);
                 }
                 zone = titleAvail;
             }
-            const F32 displayWidth = metrics.measure(Typography::DisplaySemiboldFont, displayTitle, kTitleFont * r) / r;
-            titleX = std::max(0.0f, (zone - displayWidth) * 0.5f);
+            const F32 displayWidth = metrics.measure(Typography::DisplaySemiboldFont, displayTitle, titleFont * r) / r;
+            titleX = spec.value.empty() ? std::max(0.0f, (zone - displayWidth) * 0.5f) : 0.0f;
 
-            const F32 iconY = (kTitleFont - iconWidth) * 0.5f;
+            const F32 iconY = (titleFont - iconWidth) * 0.5f;
             F32 iconX = width - iconWidth - kHeaderIconInset;
             if (hasChevron) {
                 chevronRect = {iconX, iconY, iconWidth, iconWidth};
@@ -434,20 +509,27 @@ struct NodeFrame : public Component {
                 skullRect = {iconX, iconY, iconWidth, iconWidth};
             }
 
-            const F32 subtitleWidth = metrics.measure(Typography::DisplaySemiboldFont, spec.subtitle, kSubtitleFont * r) / r;
-            subtitleX = std::max(0.0f, (width - subtitleWidth) * 0.5f);
-            widest = std::max(widest, subtitleWidth);
-
-            const F32 contentOrigin = kTitleFont + 2.0f * kPadding;
-            const F32 subtitleTop = contentOrigin - kSubtitlePull;
-            lastBottom = subtitleTop + kSubtitleFont;
+            if (!spec.subtitle.empty()) {
+                const F32 subtitleWidth = metrics.measure(Typography::DisplaySemiboldFont, spec.subtitle, kSubtitleFont * r) / r;
+                subtitleX = std::max(0.0f, (width - subtitleWidth) * 0.5f);
+                widest = std::max(widest, subtitleWidth);
+            }
+            lastBottom = spec.subtitle.empty() ? titleFont : kSubtitleTop + kSubtitleFont;
             cursor = lastBottom + NodeContentStack::Spacing;
             any = true;
         }
 
         pins.assign(spec.pins.size(), {});
+        U64 inputs = 0;
+        U64 outputs = 0;
         for (U64 i = 0; i < spec.pins.size(); ++i) {
             const auto& pin = spec.pins[i];
+            if (spec.verticalPins) {
+                if (pin.side == NodeEditor::Pin::Side::Default) {
+                    ++(pin.isInput ? inputs : outputs);
+                }
+                continue;
+            }
             const F32 top = any ? cursor : 0.0f;
             const F32 labelWidth = metrics.measure(Typography::MonoFont, pin.label, kNodeFont * r) / r;
             widest = std::max(widest, labelWidth);
@@ -493,8 +575,21 @@ struct NodeFrame : public Component {
 
         rect = {origin.x, origin.y, widest + 2.0f * kPadding, height + 2.0f * kPadding};
 
+        U64 input = 0;
+        U64 output = 0;
         for (U64 i = 0; i < pins.size(); ++i) {
             const auto& pin = spec.pins[i];
+            if (spec.verticalPins) {
+                if (pin.side != NodeEditor::Pin::Side::Default) {
+                    const F32 middle = spec.header ? kPadding + titleFont * 0.5f : rect.height * 0.5f;
+                    pins[i].center = {pin.side == NodeEditor::Pin::Side::Left ? rect.x : rect.right(), rect.y + middle};
+                } else {
+                    const auto count = pin.isInput ? inputs : outputs;
+                    const auto slot = pin.isInput ? ++input : ++output;
+                    pins[i].center = {rect.x + rect.width * slot / (count + 1), pin.isInput ? rect.y : rect.bottom()};
+                }
+                continue;
+            }
             const F32 cy = origin.y + kPadding + pins[i].label.y + kNodeFont * 0.5f;
             pins[i].center = {pin.isInput ? rect.x : rect.right(), cy};
         }
@@ -527,7 +622,7 @@ struct NodeFrame : public Component {
         return headerGridRect(skullRect);
     }
 
-    HeaderButton headerButtonAt(const Extent2D<F32>& mouse) const {
+    HeaderButton headerButtonAt(const Extent2D<F32>& mouse, bool wholeRow = false) const {
         if (chevronRect.width > 0.0f && headerGridRect(chevronRect).contains(mouse.x, mouse.y)) {
             return HeaderButton::Chevron;
         }
@@ -536,6 +631,9 @@ struct NodeFrame : public Component {
         }
         if (skullRect.width > 0.0f && spec.onDiagnosticClick && headerGridRect(skullRect).contains(mouse.x, mouse.y)) {
             return HeaderButton::Diagnostic;
+        }
+        if (wholeRow && chevronRect.width > 0.0f && mouse.y < origin.y + 2.0f * kPadding + titleFont) {
+            return HeaderButton::Chevron;
         }
         return HeaderButton::None;
     }
@@ -553,8 +651,8 @@ struct NodeFrame : public Component {
     }
 
     Rect reach(const Rect& nodePx, F32 r) const {
-        const F32 margin = kBorderThickness * r;
-        const F32 side = kPinRadius * r + margin;
+        const F32 side = (kPinRadius + kBorderThickness) * r;
+        const F32 margin = spec.verticalPins ? side : kBorderThickness * r;
         return {nodePx.x - side, nodePx.y - margin, nodePx.width + 2.0f * side, nodePx.height + 2.0f * margin};
     }
 
@@ -591,25 +689,58 @@ struct NodeFrame : public Component {
         const Rect nodePx = toPx(f, rect);
         bodyRect = nodePx;
         const Rect clipRect = f.viewport;
-        const auto stateColor = ctx.color(StateColorKey(spec.state));
-        const auto pinColor = spec.state == NodeState::Normal ? ctx.color("node_pin") : stateColor;
+        const bool tinted = !spec.colorKey.empty() && spec.state == NodeState::Normal;
+        const auto stateColor = ctx.color(tinted ? spec.colorKey : StateColorKey(spec.state));
+        const bool highlighted = spec.emphasis == NodeEditor::Emphasis::Highlighted;
+        const auto background = ctx.color("node_background");
+        const auto line = tinted ? MixColor(background, stateColor, kLineTint) : stateColor;
+        auto border = f.selected ? stateColor : spec.value.empty() ? line : ctx.color("border");
+        if (highlighted && !f.selected) {
+            border = ctx.color("info_blue");
+        } else if (f.selected && !tinted) {
+            border = Lighten(border, kSelectedLighten, 1.0f);
+        }
+        const auto pin = !tinted && spec.state == NodeState::Normal ? ctx.color("node_pin") : line;
+        const auto pinColor = dimmer.visible() ? WithAlpha(pin, 1.0f - kDimOpacity) : pin;
         const F32 halfBorder = kBorderThickness * 0.5f * r;
         const F32 half = halfBorder - 0.5f * r / f.scaling;
+        const bool metered = !spec.value.empty();
+        const Rect shell = metered ? Snap(nodePx) : Inflate(nodePx, half);
+        const F32 radius = kCornerRounding * r + (metered ? 0.0f : halfBorder);
+        const F32 stroke = std::max(1.0f, std::round(highlighted || f.selected ? kBorderThickness * r : halfBorder));
+        const Rect fill = Inset(shell, stroke * 0.5f);
 
         chrome.update({
-            .instances = {{
-                .rect = {nodePx.x - half, nodePx.y - half, nodePx.width + 2.0f * half, nodePx.height + 2.0f * half},
-                .backgroundColor = ctx.color("node_background"),
-            }},
+            .instances = {{.rect = metered ? fill : shell, .backgroundColor = background}},
             .clip = clipRect,
-            .cornerRadius = kCornerRounding * r + halfBorder,
-            .borderWidth = kBorderThickness * r,
-            .borderColor = f.selected ? Lighten(stateColor, kSelectedLighten, 1.0f) : stateColor,
+            .cornerRadius = metered ? radius - stroke * 0.5f : radius,
+            .borderWidth = metered ? 0.0f : kBorderThickness * r,
+            .borderColor = border,
         });
+        outline.setVisible(metered);
+        outline.update({
+            .instances = {{.rect = shell, .backgroundColor = WithAlpha(background, 0.0f)}},
+            .clip = clipRect,
+            .cornerRadius = radius,
+            .borderWidth = stroke,
+            .borderColor = BlendOver(background, border),
+        });
+        if (dimmer.visible()) {
+            dimmer.update({
+                .instances = {{.rect = shell, .backgroundColor = WithAlpha(background, kDimOpacity)}},
+                .clip = clipRect,
+                .cornerRadius = radius,
+            });
+            layoutChild(ctx, dimmer, clipRect);
+        }
 
         const Extent2D<F32> gridOrigin = f.origin;
         std::vector<Polyline::Instance> shapeInstances;
-        for (const auto& pin : pins) {
+        for (U64 i = 0; i < pins.size(); ++i) {
+            const auto& pin = pins[i];
+            if (std::ranges::any_of(pins.begin(), pins.begin() + i, [&](const auto& drawn) { return drawn.center == pin.center; })) {
+                continue;
+            }
             shapeInstances.push_back({
                 .points = Polyline::Circle(pin.center, kPinRadius, kPinSegments),
                 .color = pinColor,
@@ -656,23 +787,40 @@ struct NodeFrame : public Component {
         std::vector<Label::Instance> textInstances;
         if (spec.header) {
             headerInstances.push_back({
-                .rect = {top.x + titleX * r, top.y, std::max(0.0f, contentWidth - titleX) * r, kTitleFont * r},
+                .rect = {top.x + titleX * r, top.y, std::max(0.0f, contentWidth - titleX) * r, titleFont * r},
                 .str = displayTitle,
                 .color = ctx.color("text_primary"),
-                .fontSize = kTitleFont * r,
+                .fontSize = titleFont * r,
                 .alignment = {0, 1},
             });
-            const F32 contentOrigin = kTitleFont + 2.0f * kPadding;
-            headerInstances.push_back({
-                .rect = {top.x + subtitleX * r, top.y + (contentOrigin - kSubtitlePull) * r,
-                         std::max(1.0f, rect.width - 2.0f * kPadding - subtitleX) * r, kSubtitleFont * r},
-                .str = spec.subtitle,
-                .color = ctx.color("text_secondary"),
-                .fontSize = kSubtitleFont * r,
+            if (!spec.subtitle.empty()) {
+                headerInstances.push_back({
+                    .rect = {top.x + subtitleX * r, top.y + kSubtitleTop * r,
+                             std::max(1.0f, rect.width - 2.0f * kPadding - subtitleX) * r, kSubtitleFont * r},
+                    .str = spec.subtitle,
+                    .color = ctx.color("text_secondary"),
+                    .fontSize = kSubtitleFont * r,
+                    .alignment = {0, 1},
+                });
+            }
+        }
+        if (spec.header && !spec.value.empty()) {
+            textInstances.push_back({
+                .rect = {top.x + valueRect.x * r, top.y, valueRect.width * r, valueRect.height * r},
+                .str = spec.value,
+                .color = ctx.color("text_primary"),
+                .fontSize = kNodeFont * r,
                 .alignment = {0, 1},
             });
         }
-        for (U64 i = 0; i < pins.size(); ++i) {
+        const F32 filled = fill.width * std::clamp(spec.meter, 0.0f, 1.0f);
+        meter.update({
+            .instances = {{.rect = fill, .visible = spec.header && filled >= kMeterMinWidth * r,
+                           .backgroundColor = WithAlpha(ctx.color(spec.meterColorKey), kMeterTint)}},
+            .clip = Intersect(clipRect, {fill.x, fill.y, filled, (2.0f * kPadding + titleFont) * r}),
+            .cornerRadius = radius - stroke * 0.5f,
+        });
+        for (U64 i = 0; !spec.verticalPins && i < pins.size(); ++i) {
             const auto& label = pins[i].label;
             textInstances.push_back({
                 .rect = {top.x + label.x * r, top.y + label.y * r, std::max(1.0f, label.width) * r, kNodeFont * r},
@@ -694,7 +842,7 @@ struct NodeFrame : public Component {
             .clip = clipRect,
             .fontName = Typography::MonoFont,
             .maxCharacters = 128,
-            .capacity = std::max<U64>({kTextCapacity, pins.size(), texts.config().capacity}),
+            .capacity = std::max<U64>({kTextCapacity, pins.size() + 1, texts.config().capacity}),
         });
 
         std::vector<Label::Instance> iconInstances;
@@ -747,7 +895,8 @@ struct NodeFrame : public Component {
 
         drawLoading(ctx, f, nodePx);
 
-        for (Component* part : {static_cast<Component*>(&chrome), static_cast<Component*>(&shapes),
+        for (Component* part : {static_cast<Component*>(&chrome), static_cast<Component*>(&meter),
+                                static_cast<Component*>(&outline), static_cast<Component*>(&shapes),
                                 static_cast<Component*>(&grip), static_cast<Component*>(&header),
                                 static_cast<Component*>(&texts), static_cast<Component*>(&icons),
                                 static_cast<Component*>(&actions)}) {
@@ -944,17 +1093,28 @@ struct GraphRoot : public Component {
     std::vector<std::string> selection;
     std::optional<std::vector<std::string>> reportedSelection;
     std::optional<std::vector<std::string>> pendingSelection;
+    bool locateSelection = false;
     bool configured = false;
 
     Polyline grid;
+    Box backgrounds;
+    Label groupTitles;
+    Label groupSubtitles;
+    Label groupValues;
+    std::vector<Rect> groupBounds;
+    Curves underpasses;
     Curves links;
+    Box tags;
+    Label tagText;
+    Label tagIcons;
+    TextMetrics metrics;
     Box marquee;
     Curves wire;
 
     Extent2D<F32> pan = {0.0f, 0.0f};
     bool framed = false;
     std::optional<Rect> framedBounds;
-    Extent2D<F32> framedViewport = {0.0f, 0.0f};
+    Rect framedViewport;
     F32 framedRatio = 0.0f;
     F32 ratio = 1.0f;
     F32 scaling = 1.0f;
@@ -984,6 +1144,8 @@ struct GraphRoot : public Component {
     std::string hoveredNode;
     std::optional<NodeEditor::PinRef> hoveredPin;
     std::string hoveredLink;
+    std::string clickedWire;
+    Extent2D<F32> wirePoint;
     std::string resizeHoverNode;
     HeaderButton hoveredButton = HeaderButton::None;
     std::string moveTarget;
@@ -991,6 +1153,12 @@ struct GraphRoot : public Component {
     struct LinkGeometry {
         std::string id;
         Bezier curve;
+        Rect tag;
+        U64 index;
+        F32 leave = 1.0f;
+        F32 enter = 1.0f;
+        std::optional<U64> startGroup;
+        std::optional<U64> endGroup;
         bool unresolved = false;
         NodeEditor::PinRef start;
         NodeEditor::PinRef end;
@@ -998,7 +1166,8 @@ struct GraphRoot : public Component {
     };
     std::vector<LinkGeometry> linkGeometry;
     std::unordered_set<std::string> shownLinks;
-    std::vector<Rect> nodeRects;
+    std::unordered_set<std::string> dismissedLinks;
+    std::vector<Rect> occupied;
 
     GraphRoot() {
         setClipsChildren(true);
@@ -1045,7 +1214,7 @@ struct GraphRoot : public Component {
     }
 
     void apply(NodeEditor::Config next) {
-        if (configured && next.selectionRequest != config.selectionRequest) {
+        if ((configured || next.locateSelection) && next.selectionRequest != config.selectionRequest) {
             pendingSelection = next.selection;
         }
         configured = true;
@@ -1090,11 +1259,18 @@ struct GraphRoot : public Component {
             interaction == Interaction::LinkCreation) {
             interaction = Interaction::None;
         }
+        childOrderDirty |= next.groups.empty() != config.groups.empty();
         next.nodes.clear();
         if (next != config || childOrderDirty) {
             invalidate(Dirty::Layout);
         }
         config = std::move(next);
+        if (!clickedWire.empty()) {
+            const auto* link = linkSpec(clickedWire);
+            if (!link || !link->popup) {
+                clickedWire.clear();
+            }
+        }
         rebuildOrder();
         applyPendingSelection();
         reportSelection();
@@ -1102,6 +1278,7 @@ struct GraphRoot : public Component {
 
     void setSelection(std::vector<std::string> ids) {
         pendingSelection.reset();
+        locateSelection = false;
         if (interaction == Interaction::Box) {
             interaction = Interaction::None;
             boxBase.clear();
@@ -1121,6 +1298,7 @@ struct GraphRoot : public Component {
         });
         if (present) {
             setSelection(std::move(*pendingSelection));
+            locateSelection = config.locateSelection && selection.size() == 1;
         }
     }
 
@@ -1137,7 +1315,20 @@ struct GraphRoot : public Component {
             return;
         }
         childOrderDirty = false;
-        std::vector<Component*> order = {&grid, &links};
+        std::vector<Component*> order = {&grid};
+        if (!config.groups.empty()) {
+            order.push_back(&underpasses);
+            order.push_back(&backgrounds);
+        }
+        order.push_back(&links);
+        if (!config.groups.empty()) {
+            order.push_back(&groupTitles);
+            order.push_back(&groupSubtitles);
+            order.push_back(&groupValues);
+        }
+        order.push_back(&tags);
+        order.push_back(&tagText);
+        order.push_back(&tagIcons);
         for (const auto& id : depth) {
             if (auto* frame = frameFor(id)) {
                 order.push_back(frame);
@@ -1199,6 +1390,9 @@ struct GraphRoot : public Component {
 
     std::optional<NodeEditor::PinRef> pinAt(Extent2D<F32> mouse) const {
         std::optional<NodeEditor::PinRef> found;
+        if (config.locked) {
+            return found;
+        }
         F32 bestPin = (kPinHoverRadius / scaling) * (kPinHoverRadius / scaling);
         for (const auto& id : depth) {
             const auto* frame = frameFor(id);
@@ -1230,13 +1424,16 @@ struct GraphRoot : public Component {
         const auto mouse = toGrid(point);
         const std::string topmost = topmostNodeAt(mouse);
         if (topmost.empty()) {
+            if (const auto* link = linkSpec(hoveredLink); link && link->onClick) {
+                return SurfaceCursor::Hand;
+            }
             return std::nullopt;
         }
         const auto* frame = frameFor(topmost);
         if (frame->spec.resize != ResizeAxes::None && frame->gripHandle().contains(mouse.x, mouse.y)) {
             return SurfaceCursor::ResizeNWSE;
         }
-        if (frame->headerButtonAt(mouse) != HeaderButton::None && !pinAt(mouse).has_value()) {
+        if (frame->headerButtonAt(mouse, config.locked) != HeaderButton::None && !pinAt(mouse).has_value()) {
             return SurfaceCursor::Hand;
         }
         return std::nullopt;
@@ -1271,7 +1468,7 @@ struct GraphRoot : public Component {
             hoveredNode = topmost;
             if (!hoveredNode.empty()) {
                 const auto* frame = frameFor(hoveredNode);
-                hoveredButton = frame->headerButtonAt(mouse);
+                hoveredButton = frame->headerButtonAt(mouse, config.locked);
             }
         }
 
@@ -1286,7 +1483,11 @@ struct GraphRoot : public Component {
                     }
                     continue;
                 }
-                if (!BezierBounds(link.curve, hoverDistance).contains(mouse.x, mouse.y)) {
+                if (!link.tag.empty() && link.tag.contains(mousePx->x, mousePx->y)) {
+                    hoveredLink = link.id;
+                    break;
+                }
+                if (!BezierBounds(link.curve, hoverDistance).contains(mouse.x, mouse.y) || obscured(link, mouse)) {
                     continue;
                 }
                 const F32 distance = DistanceToBezier(link.curve, mouse);
@@ -1328,30 +1529,127 @@ struct GraphRoot : public Component {
         invalidate(Dirty::Layout);
     }
 
-    void frameContent() {
-        if (framed || !config.frameOnOpen || depth.empty() || viewport.width <= 0.0f || viewport.height <= 0.0f) {
-            return;
+    void measureGroups() {
+        groupBounds.clear();
+        for (const auto& group : config.groups) {
+            auto& bounds = groupBounds.emplace_back();
+            for (const auto& id : group.nodes) {
+                const auto* node = frameFor(id);
+                if (!node) {
+                    continue;
+                }
+                bounds = bounds.empty() ? node->rect : Union(bounds, node->rect);
+            }
+            if (bounds.empty()) {
+                continue;
+            }
+            bounds = Inflate(bounds, kGroupPadding);
+            bounds.y -= kGroupHeader;
+            bounds.height += kGroupHeader;
         }
+    }
+
+    std::optional<U64> groupOf(const std::string& id) const {
+        for (U64 i = 0; i < config.groups.size(); ++i) {
+            const auto& nodes = config.groups[i].nodes;
+            if (std::ranges::find(nodes, id) != nodes.end()) {
+                return i;
+            }
+        }
+        return {};
+    }
+
+    bool obscured(const LinkGeometry& link, Extent2D<F32> point) const {
+        if (link.leave >= link.enter) {
+            return false;
+        }
+        for (U64 i = 0; i < groupBounds.size(); ++i) {
+            if (i != link.startGroup && i != link.endGroup && groupBounds[i].contains(point)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    std::optional<Rect> contentBounds() const {
         std::optional<Rect> bounds;
         for (const auto& id : depth) {
             const Rect& rect = frameFor(id)->rect;
             if (rect.width <= 0.0f || rect.height <= 0.0f) {
-                return;
+                return {};
             }
             bounds = bounds.has_value() ? Union(*bounds, rect) : rect;
         }
-        const Extent2D<F32> size = {viewport.width, viewport.height};
-        if (bounds == framedBounds && size == framedViewport && ratio == framedRatio) {
+        for (const auto& rect : groupBounds) {
+            if (!rect.empty()) {
+                bounds = bounds ? Union(*bounds, rect) : rect;
+            }
+        }
+        return bounds;
+    }
+
+    F32 gridRatio(const Context& ctx) const {
+        return std::max(1e-3f, ctx.pixelRatio) * zoom * std::max(1e-3f, config.scale);
+    }
+
+    void frameContent(const Context& ctx) {
+        if (framed || !config.frameOnOpen || depth.empty() || viewport.empty()) {
             return;
+        }
+        auto bounds = contentBounds();
+        if (!bounds) {
+            return;
+        }
+        const auto& padding = config.framePadding;
+        const Rect area{Px(ctx, padding.left), Px(ctx, padding.top),
+                        std::max(0.0f, viewport.width - Px(ctx, padding.left + padding.right)),
+                        std::max(0.0f, viewport.height - Px(ctx, padding.top + padding.bottom))};
+        if (bounds == framedBounds && area == framedViewport && ratio == framedRatio) {
+            return;
+        }
+        if (config.fitOnOpen) {
+            const F32 fit = std::min(area.width / (bounds->width + 2 * kFrameMargin),
+                                     area.height / (bounds->height + 2 * kFrameMargin)) * zoom / ratio;
+            const F32 next = std::clamp(std::floor(fit / kZoomStep) * kZoomStep, kMinimumOpeningZoom, 1.0f);
+            if (next < zoom || (next > zoom && fit >= next + kZoomStep / 2)) {
+                zoom = next;
+                ratio = gridRatio(ctx);
+                measureNodes(ctx);
+                bounds = contentBounds();
+                if (!bounds) {
+                    return;
+                }
+            }
         }
         const auto place = [&](F32 start, F32 extent, F32 available) {
             const F32 room = available / ratio;
-            return extent + 2.0f * kFrameMargin <= room ? (room - extent) * 0.5f - start : kFrameMargin - start;
+            const F32 margin = config.fitOnOpen ? 0.0f : kFrameMargin;
+            return extent + 2.0f * margin <= room ? (room - extent) * 0.5f - start : kFrameMargin - start;
         };
-        pan = {place(bounds->x, bounds->width, viewport.width), place(bounds->y, bounds->height, viewport.height)};
+        pan = {area.x / ratio + place(bounds->x, bounds->width, area.width),
+               area.y / ratio + place(bounds->y, bounds->height, area.height)};
         framedBounds = bounds;
-        framedViewport = size;
+        framedViewport = area;
         framedRatio = ratio;
+    }
+
+    void reframe() {
+        zoomTo(1.0f);
+        framed = false;
+        framedBounds.reset();
+        invalidate(Dirty::Layout);
+    }
+
+    void center(Rect rect) {
+        pan = {(viewport.width / ratio - rect.width) / 2 - rect.x,
+               (viewport.height / ratio - rect.height) / 2 - rect.y};
+        framed = true;
+        locateSelection = false;
+    }
+
+    void requestCenter(Rect rect) {
+        center(rect);
+        invalidate(Dirty::Layout);
     }
 
     void zoomStep(int direction) {
@@ -1415,16 +1713,7 @@ struct GraphRoot : public Component {
         }
     }
 
-    void layout(const Context& ctx) override {
-        viewport = frame();
-        ratio = std::max(1e-3f, ctx.pixelRatio) * zoom * std::max(1e-3f, config.scale);
-        scaling = std::max(1e-3f, ScalingFactor(ctx));
-        fringe = std::max(1e-3f, ctx.pixelRatio) / scaling;
-
-        autoPan(ctx);
-        updateDrags();
-        reportSelection();
-
+    void measureNodes(const Context& ctx) {
         Context measureCtx = ctx;
         measureCtx.pixelRatio = ratio;
         measureCtx.interfaceScale = ratio / PointRatio(ctx);
@@ -1433,17 +1722,69 @@ struct GraphRoot : public Component {
         for (const auto& id : depth) {
             frameFor(id)->measureLayout(measureCtx);
         }
-        frameContent();
+        measureGroups();
+    }
 
-        nodeRects.clear();
-        nodeRects.reserve(depth.size());
+    Rect linkTag(const Bezier& curve, F32 width) const {
+        const auto bounds = [&](Extent2D<F32> point) {
+            const auto center = toPx(point);
+            return Rect{center.x - width * ratio / 2, center.y - kLabelHeight * ratio / 2,
+                        width * ratio, kLabelHeight * ratio};
+        };
+        const auto clear = [&](Rect tag) {
+            const auto area = Inflate(tag, kPinRadius * ratio);
+            return std::ranges::none_of(occupied, [&](const Rect& rect) { return Overlaps(rect, area); });
+        };
+        const Rect tag = bounds(PointOnBezier(curve, 0.5f));
+        if (!Overlaps(tag, viewport) || clear(tag)) {
+            return tag;
+        }
+        const auto points = Polyline::Bezier(curve.p0, curve.p1, curve.p2, curve.p3, kLabelSegments);
+        const auto middle = kLabelSegments / 2;
+        for (U64 step = 1; step < middle; ++step) {
+            for (const auto index : {middle + step, middle - step}) {
+                const auto candidate = bounds(points[index]);
+                if (clear(candidate)) {
+                    return candidate;
+                }
+            }
+        }
+        return tag;
+    }
+
+    void layout(const Context& ctx) override {
+        viewport = frame();
+        ratio = gridRatio(ctx);
+        scaling = std::max(1e-3f, ScalingFactor(ctx));
+        fringe = std::max(1e-3f, ctx.pixelRatio) / scaling;
+
+        autoPan(ctx);
+        updateDrags();
+        reportSelection();
+        measureNodes(ctx);
+        frameContent(ctx);
+        if (locateSelection && !viewport.empty() && selection.size() == 1) {
+            center(frameFor(selection.front())->rect);
+        }
+
+        occupied.clear();
+        for (const auto& rect : groupBounds) {
+            if (rect.empty()) {
+                continue;
+            }
+            const auto corner = toPx({rect.x, rect.y});
+            occupied.push_back({corner.x, corner.y, rect.width * ratio, kGroupHeader * ratio});
+        }
         for (const auto& id : depth) {
             auto* node = frameFor(id);
             const auto p = toPx(Extent2D<F32>{node->rect.x, node->rect.y});
-            nodeRects.push_back({p.x, p.y, node->rect.width * ratio, node->rect.height * ratio});
+            const Rect rect{p.x, p.y, node->rect.width * ratio, node->rect.height * ratio};
             const bool onscreen = id == interactionNode ||
                                   (interaction == Interaction::LinkCreation && id == linkStart.nodeId) ||
-                                  Overlaps(node->reach(nodeRects.back(), ratio), viewport);
+                                  Overlaps(node->reach(rect, ratio), viewport);
+            if (onscreen && !config.groups.empty()) {
+                occupied.push_back(rect);
+            }
             if (node->visible() != onscreen) {
                 node->setVisible(onscreen);
             }
@@ -1451,7 +1792,9 @@ struct GraphRoot : public Component {
 
         linkGeometry.clear();
         std::unordered_set<std::string> shown;
-        for (const auto& link : config.links) {
+        metrics.setWindow(ctx.render);
+        for (U64 index = 0; index < config.links.size(); ++index) {
+            const auto& link = config.links[index];
             NodeFrame* startFrame = nullptr;
             NodeFrame* endFrame = nullptr;
             const auto* start = pinLayout(link.start, &startFrame);
@@ -1465,9 +1808,51 @@ struct GraphRoot : public Component {
                 continue;
             }
             shown.insert(link.id);
+            F32 tagWidth = link.icon.empty() ? 0.0f : kLabelHeight;
+            if (!link.label.empty()) {
+                const F32 prefix = link.icon.empty() ? 0.0f : kLabelIcon + kLabelGap;
+                tagWidth = metrics.measure(Typography::BodyBoldFont, link.label, kLabelFont * ratio) / ratio +
+                           prefix + 2 * kLabelPadding;
+            }
+            auto curve = LinkBezier(start->center, end->center, link.start.isInput, kLinkSegmentsPerLength);
+            if (startFrame->spec.verticalPins && endFrame->spec.verticalPins) {
+                const auto tangent = [&](const NodeFrame& frame, Extent2D<F32> point, F32 offset) {
+                    if (point.x == frame.rect.x || point.x == frame.rect.right()) {
+                        const F32 direction = point.x == frame.rect.x ? -1.0f : 1.0f;
+                        const F32 span = direction * (point.x == curve.p0.x ? curve.p3.x - curve.p0.x : curve.p0.x - curve.p3.x);
+                        const F32 reach = tagWidth ? (tagWidth / 2 + kPinRadius) / kMidpointWeight : kGroupPadding;
+                        return Extent2D<F32>{point.x + direction * std::max({kGroupPadding, reach, span / 2}), point.y};
+                    }
+                    return Extent2D<F32>{point.x, point.y + offset};
+                };
+                const F32 offset = std::min(curve.p1.x - curve.p0.x, std::abs(curve.p3.y - curve.p0.y) / 2);
+                curve.p1 = tangent(*startFrame, curve.p0, offset);
+                curve.p2 = tangent(*endFrame, curve.p3, -offset);
+            }
+            Rect tag;
+            if (tagWidth) {
+                tag = linkTag(curve, tagWidth);
+                if (Overlaps(tag, viewport)) {
+                    occupied.push_back(tag);
+                }
+            }
+            auto startGroup = groupOf(link.start.nodeId);
+            auto endGroup = groupOf(link.end.nodeId);
+            if (link.start.isInput) {
+                std::swap(startGroup, endGroup);
+            }
+            const bool crossing = startGroup != endGroup;
+            const F32 leave = !crossing ? 1.0f : startGroup ? BezierExit(curve, groupBounds[*startGroup], 0.0f, 1.0f) : 0.0f;
+            const F32 enter = !crossing || !endGroup ? 1.0f : BezierExit(curve, groupBounds[*endGroup], 1.0f, leave);
             linkGeometry.push_back({
                 .id = link.id,
-                .curve = LinkBezier(start->center, end->center, link.start.isInput, kLinkSegmentsPerLength),
+                .curve = curve,
+                .tag = tag,
+                .index = index,
+                .leave = leave,
+                .enter = enter,
+                .startGroup = startGroup,
+                .endGroup = endGroup,
                 .unresolved = link.unresolved,
                 .start = link.start,
                 .end = link.end,
@@ -1477,9 +1862,9 @@ struct GraphRoot : public Component {
 
         shownLinks = std::move(shown);
 
-        resolveHover();
-
         drawGrid(ctx);
+        drawGroups(ctx);
+        resolveHover();
         drawLinks(ctx);
 
         const Extent2D<F32> offset = panOffset();
@@ -1517,7 +1902,42 @@ struct GraphRoot : public Component {
         }
 
         requestDiagnosticPopups(ctx);
+        requestLinkPopups(ctx);
         requestTooltips(ctx);
+    }
+
+    void requestLinkPopups(const Context& ctx) {
+        std::unordered_set<std::string> dismissed;
+        for (const auto& link : config.links) {
+            if (!link.popup) {
+                continue;
+            }
+            const auto found = std::ranges::find(linkGeometry, link.id, &LinkGeometry::id);
+            Rect anchor;
+            if (found != linkGeometry.end()) {
+                anchor = found->tag;
+                if (clickedWire == link.id) {
+                    const auto point = toPx(wirePoint);
+                    anchor = {point.x, point.y, Hairline(ctx), Hairline(ctx)};
+                }
+            }
+            if (anchor.empty() || !Overlaps(anchor, viewport)) {
+                if (link.onDismiss && !dismissedLinks.contains(link.id)) {
+                    link.onDismiss();
+                }
+                dismissed.insert(link.id);
+                continue;
+            }
+            RequestPopup(ctx, {
+                .content = link.popup,
+                .anchor = anchor,
+                .placement = PopupPlacement::BelowCenter,
+                .panel = true,
+                .padding = kItemSpacing,
+                .onDismiss = link.onDismiss,
+            });
+        }
+        dismissedLinks = std::move(dismissed);
     }
 
     void requestDiagnosticPopups(const Context& ctx) {
@@ -1572,7 +1992,7 @@ struct GraphRoot : public Component {
             return;
         }
         for (const auto& link : linkGeometry) {
-            if (link.id == hoveredLink && !link.unresolved && link.tooltip) {
+            if (link.id == hoveredLink && !link.unresolved && link.tooltip && !config.links[link.index].popup) {
                 requestTooltip(ctx, {mousePx->x, mousePx->y, 1.0f, 1.0f}, link.tooltip());
                 break;
             }
@@ -1649,13 +2069,137 @@ struct GraphRoot : public Component {
         return {viewport.x + offset.x, viewport.y + offset.y};
     }
 
+    void drawGroups(const Context& ctx) {
+        if (config.groups.empty()) {
+            return;
+        }
+        std::vector<Box::Instance> fills;
+        std::vector<Label::Instance> titles;
+        std::vector<Label::Instance> subtitles;
+        std::vector<Label::Instance> values;
+        const auto canvas = ctx.color("background");
+        const F32 chevron = metrics.measure(Typography::NodeIconFont, ICON_FA_CHEVRON_RIGHT, kNodeFont * ratio);
+        const F32 trailing = kHeaderIconInset * ratio + (kNodeFont * ratio - chevron) * 0.5f;
+        for (U64 i = 0; i < config.groups.size(); ++i) {
+            const auto& group = config.groups[i];
+            const auto& rect = groupBounds[i];
+            if (rect.empty()) {
+                continue;
+            }
+            const auto corner = toPx({rect.x, rect.y});
+            const Rect bounds = Snap({corner.x, corner.y, rect.width * ratio, rect.height * ratio});
+            const auto color = ctx.color(group.colorKey);
+            fills.push_back({.rect = bounds, .backgroundColor = BlendOver(canvas, WithAlpha(color, kGroupTint))});
+            const F32 inset = (kGroupPadding + kPadding) * ratio;
+            const Rect header{bounds.x + inset, bounds.y, std::max(0.0f, bounds.width - 2 * inset - trailing),
+                              (kGroupHeader + kGroupPadding) * ratio};
+            F32 room = header.width;
+            if (!group.value.empty()) {
+                room -= metrics.measure(Typography::MonoFont, group.value, kNodeFont * ratio) + kTitleGap * ratio;
+                values.push_back({
+                    .rect = header,
+                    .str = group.value,
+                    .color = ctx.color(group.valueColorKey),
+                    .fontSize = kNodeFont * ratio,
+                    .alignment = {2, 1},
+                });
+            }
+            const auto title = metrics.ellipsize(Typography::DisplaySemiboldFont, group.title, kTitleFont * ratio,
+                                                 std::max(0.0f, room));
+            titles.push_back({
+                .rect = header,
+                .str = title,
+                .color = color,
+                .fontSize = kTitleFont * ratio,
+                .alignment = {0, 1},
+            });
+            const F32 lead = metrics.measure(Typography::DisplaySemiboldFont, title, kTitleFont * ratio) + kTitleGap * ratio;
+            if (!group.subtitle.empty() && room > lead) {
+                subtitles.push_back({
+                    .rect = {header.x + lead, header.y, room - lead, header.height},
+                    .str = metrics.ellipsize(Typography::BodyFont, group.subtitle, kNodeFont * ratio, room - lead),
+                    .color = ctx.color("text_secondary"),
+                    .fontSize = kNodeFont * ratio,
+                    .alignment = {0, 1},
+                });
+            }
+        }
+        backgrounds.update({.instances = std::move(fills), .clip = viewport, .cornerRadius = kCornerRounding * ratio,
+                            .borderWidth = Hairline(ctx), .borderColor = ctx.color("border")});
+        groupTitles.update({.instances = std::move(titles), .clip = viewport, .fontName = Typography::DisplaySemiboldFont});
+        groupSubtitles.update({.instances = std::move(subtitles), .clip = viewport, .fontName = Typography::BodyFont});
+        groupValues.update({.instances = std::move(values), .clip = viewport, .fontName = Typography::MonoFont});
+        layoutChild(ctx, backgrounds, viewport);
+        layoutChild(ctx, groupTitles, viewport);
+        layoutChild(ctx, groupSubtitles, viewport);
+        layoutChild(ctx, groupValues, viewport);
+    }
+
     void drawLinks(const Context& ctx) {
         const auto linkColor = ctx.color("node_link");
         const auto pendingColor = ctx.color("node_outline_pending");
+        const auto background = ctx.color("node_background");
+        const auto badge = BlendOver(background, ctx.color(kPillFill));
+        const auto textColor = ctx.color("pill_text");
         std::vector<Curves::Instance> wires;
+        std::vector<Curves::Instance> hidden;
+        std::vector<Box::Instance> fills;
+        std::vector<Label::Instance> labels;
+        std::vector<Label::Instance> icons;
         wires.reserve(linkGeometry.size());
         for (const auto& link : linkGeometry) {
-            wires.push_back(curveInstance(link.curve, link.unresolved ? pendingColor : linkColor));
+            const auto& spec = config.links[link.index];
+            const auto base = spec.colorKey.empty() ? linkColor : ctx.color(spec.colorKey);
+            const bool hovered = spec.popup || (spec.onClick && link.id == hoveredLink);
+            const auto alpha = spec.dimmed && !hovered ? 1.0f - kDimOpacity : 1.0f;
+            const auto color = spec.colorKey.empty() || hovered ? base : MixColor(background, base, kLineTint);
+            const auto wireColor = link.unresolved ? pendingColor : WithAlpha(color, alpha);
+            if (link.leave >= link.enter) {
+                wires.push_back(curveInstance(link.curve, wireColor));
+            } else {
+                hidden.push_back(curveInstance(BezierSlice(link.curve, link.leave, link.enter), wireColor));
+                if (link.leave > 0.0f) {
+                    wires.push_back(curveInstance(BezierSlice(link.curve, 0.0f, link.leave), wireColor));
+                }
+                if (link.enter < 1.0f) {
+                    wires.push_back(curveInstance(BezierSlice(link.curve, link.enter, 1.0f), wireColor));
+                }
+            }
+            if (!link.tag.empty()) {
+                const auto fill = hovered ? BlendOver(badge, WithAlpha(base, kLabelTint)) : badge;
+                fills.push_back({.rect = link.tag, .backgroundColor = fill});
+                const auto& icon = spec.icon;
+                const bool text = !spec.label.empty();
+                Rect label = link.tag;
+                if (!icon.empty()) {
+                    Rect glyph = link.tag;
+                    if (text) {
+                        glyph.x += kLabelPadding * ratio;
+                        glyph.width = kLabelIcon * ratio;
+                        label.x = glyph.right() + kLabelGap * ratio;
+                        label.width = link.tag.right() - kLabelPadding * ratio - label.x;
+                    }
+                    icons.push_back({.rect = glyph, .str = icon, .color = WithAlpha(ctx.color(spec.iconColorKey), alpha),
+                                     .fontSize = kLabelIcon * ratio, .alignment = {1, 1}});
+                }
+                if (text) {
+                    labels.push_back({.rect = label, .str = spec.label, .color = WithAlpha(textColor, alpha),
+                                      .fontSize = kLabelFont * ratio, .alignment = {1, 1}});
+                }
+            }
+        }
+        if (!config.groups.empty()) {
+            underpasses.setVisible(!hidden.empty());
+            underpasses.update({
+                .instances = std::move(hidden),
+                .origin = curveOrigin(),
+                .scale = ratio,
+                .clip = viewport,
+                .fringe = fringe,
+                .capacity = kLinkCapacity,
+                .maxSegments = kLinkMaxSegments,
+            });
+            layoutChild(ctx, underpasses, viewport);
         }
         links.update({
             .instances = std::move(wires),
@@ -1667,6 +2211,20 @@ struct GraphRoot : public Component {
             .maxSegments = kLinkMaxSegments,
         });
         layoutChild(ctx, links, viewport);
+        tags.update({
+            .instances = std::move(fills),
+            .clip = viewport,
+            .cornerRadius = kLabelHeight * ratio / 2,
+            .borderWidth = ratio,
+            .borderColor = ctx.color("border"),
+            .strokeFringe = true,
+        });
+        layoutChild(ctx, tags, viewport);
+        tagText.update({.instances = std::move(labels), .clip = viewport, .fontName = Typography::BodyBoldFont});
+        tagIcons.update({.instances = std::move(icons), .clip = viewport, .fontName = Typography::IconFont,
+                         .maxCharacters = 4});
+        layoutChild(ctx, tagText, viewport);
+        layoutChild(ctx, tagIcons, viewport);
     }
 
     void drawMarquee(const Context& ctx) {
@@ -1846,6 +2404,18 @@ struct GraphRoot : public Component {
     }
 
     bool mouseEvent(const MouseEvent& event) override {
+        if (config.overlay && interaction == Interaction::None && !middlePressed &&
+            event.type != MouseEventType::Leave && event.type != MouseEventType::Cancel &&
+            Access::pointerTarget(*config.overlay, event.position)) {
+            if (mousePx) {
+                MouseEvent leave = event;
+                leave.type = MouseEventType::Leave;
+                dispatchMouse(leave);
+                invalidate(Dirty::Layout);
+            }
+            return event.type == MouseEventType::Click || event.type == MouseEventType::Scroll ||
+                   event.type == MouseEventType::Zoom;
+        }
         if (event.type == MouseEventType::Click || event.type == MouseEventType::Scroll) {
             framed = true;
         }
@@ -2013,6 +2583,13 @@ struct GraphRoot : public Component {
 
         if (!hoveredLink.empty()) {
             const auto* link = linkSpec(hoveredLink);
+            if (link && link->onClick) {
+                const auto found = std::ranges::find(linkGeometry, link->id, &LinkGeometry::id);
+                clickedWire = found != linkGeometry.end() && found->tag.contains(mousePx->x, mousePx->y) ? "" : link->id;
+                wirePoint = mouse;
+                link->onClick();
+                return true;
+            }
             if (link && hoveredPin.has_value()) {
                 const auto* frame = frameFor(hoveredPin->nodeId);
                 bool detach = false;
@@ -2027,7 +2604,7 @@ struct GraphRoot : public Component {
                     if (config.onLinkDestroyed) {
                         config.onLinkDestroyed(link->id);
                     }
-                } else {
+                } else if (config.onLinkCreated) {
                     interaction = Interaction::LinkCreation;
                     linkStart = *hoveredPin;
                 }
@@ -2042,8 +2619,10 @@ struct GraphRoot : public Component {
         }
 
         if (hoveredPin.has_value()) {
-            interaction = Interaction::LinkCreation;
-            linkStart = *hoveredPin;
+            if (config.onLinkCreated) {
+                interaction = Interaction::LinkCreation;
+                linkStart = *hoveredPin;
+            }
             return true;
         }
 
@@ -2053,24 +2632,29 @@ struct GraphRoot : public Component {
                 interaction = Interaction::Content;
                 interactionNode = hoveredNode;
                 contentButtons = ButtonBit(MouseButton::Left);
-                selection = {hoveredNode};
-                raise(selection);
+                if (!config.locked) {
+                    selection = {hoveredNode};
+                    raise(selection);
+                }
                 return true;
             }
-            if (event.modifiers.shift || event.modifiers.control || event.modifiers.super) {
+            if (!config.locked && (event.modifiers.shift || event.modifiers.control || event.modifiers.super)) {
                 toggleSelection(hoveredNode);
                 return true;
             }
             armedButton = hoveredButton;
             buttonPressMouse = *mousePx;
-            beginNodeDrag(hoveredNode);
-            return true;
+            if (!config.locked) {
+                beginNodeDrag(hoveredNode);
+                return true;
+            }
+            interactionNode = hoveredNode;
         }
 
         if (doubleClick && config.onEditorDoubleClick) {
             config.onEditorDoubleClick(mouse);
         }
-        if (event.modifiers.shift) {
+        if (event.modifiers.shift && !config.locked) {
             interaction = Interaction::Box;
             boxStart = mouse;
             boxBase = selection;
@@ -2133,12 +2717,13 @@ struct GraphRoot : public Component {
             case Interaction::Box:
                 selectInBox(toGrid(*mousePx));
                 break;
+            case Interaction::Pan:
             case Interaction::Node: {
                 auto* frame = frameFor(interactionNode);
                 if (armedButton != HeaderButton::None && mousePx.has_value() && frame) {
                     const F32 dx = std::abs(mousePx->x - buttonPressMouse.x) / ratio;
                     const F32 dy = std::abs(mousePx->y - buttonPressMouse.y) / ratio;
-                    if (frame->headerButtonAt(toGrid(*mousePx)) == armedButton && dx < kButtonDragTolerance &&
+                    if (frame->headerButtonAt(toGrid(*mousePx), config.locked) == armedButton && dx < kButtonDragTolerance &&
                         dy < kButtonDragTolerance) {
                         frame->pressHeaderButton(armedButton);
                     }
@@ -2191,6 +2776,13 @@ NodeEditor::NodeEditor() {
 NodeEditor::~NodeEditor() = default;
 
 void NodeEditor::update(Config config) {
+    if (config.overlay != impl->root.config.overlay || (config.overlay && !hasChild(*config.overlay))) {
+        std::vector<Component*> order = {&impl->background, &impl->root, &impl->corners, &impl->border};
+        if (config.overlay) {
+            order.push_back(config.overlay);
+        }
+        setChildren(order);
+    }
     impl->root.apply(std::move(config));
 }
 
@@ -2225,6 +2817,9 @@ void NodeEditor::layout(const Context& ctx) {
         .strokeFringe = true,
     });
     layoutChild(ctx, impl->border, bounds);
+    if (config.overlay) {
+        layoutChild(ctx, *config.overlay, bounds);
+    }
 
     if (config.onViewportGridChange && !bounds.empty()) {
         const auto origin = root.toGrid({bounds.x, bounds.y});
@@ -2262,6 +2857,10 @@ bool NodeEditor::keyEvent(const KeyEvent& event) {
         return true;
     }
     if (event.key == KeyCode::Escape) {
+        if (initial && !AnyModifier(event.modifiers) && config.onEscapeShortcut) {
+            config.onEscapeShortcut();
+            return true;
+        }
         if (!initial || AnyModifier(event.modifiers) ||
             (root.selection.empty() && root.interaction != GraphRoot::Interaction::Box)) {
             return false;
@@ -2287,7 +2886,7 @@ bool NodeEditor::keyEvent(const KeyEvent& event) {
         case KeyCode::D:
             return shortcut(config.onDuplicateShortcut);
         case KeyCode::A:
-            if (!initial || root.depth.empty()) {
+            if (!initial || root.depth.empty() || config.locked) {
                 return false;
             }
             root.setSelection(root.depth);
@@ -2357,6 +2956,14 @@ void NodeEditor::zoomStep(int direction) {
 
 void NodeEditor::zoomReset() {
     impl->root.zoomTo(1.0f);
+}
+
+void NodeEditor::reframe() {
+    impl->root.reframe();
+}
+
+void NodeEditor::center(Rect gridBounds) {
+    impl->root.requestCenter(gridBounds);
 }
 
 void NodeEditor::stopFraming() {

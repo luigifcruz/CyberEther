@@ -227,6 +227,22 @@ U64 IndexCapacity(U64 vertexCapacity) {
 
 }  // namespace
 
+Extent2D<F32> Polyline::BezierPoint(Extent2D<F32> p0,
+                                    Extent2D<F32> p1,
+                                    Extent2D<F32> p2,
+                                    Extent2D<F32> p3,
+                                    F32 t) {
+    const F32 u = 1.0f - t;
+    const F32 w0 = u * u * u;
+    const F32 w1 = 3.0f * u * u * t;
+    const F32 w2 = 3.0f * u * t * t;
+    const F32 w3 = t * t * t;
+    return {
+        w0 * p0.x + w1 * p1.x + w2 * p2.x + w3 * p3.x,
+        w0 * p0.y + w1 * p1.y + w2 * p2.y + w3 * p3.y,
+    };
+}
+
 std::vector<Extent2D<F32>> Polyline::Bezier(Extent2D<F32> p0,
                                             Extent2D<F32> p1,
                                             Extent2D<F32> p2,
@@ -238,16 +254,7 @@ std::vector<Extent2D<F32>> Polyline::Bezier(Extent2D<F32> p0,
     points.push_back(p0);
     const F32 step = 1.0f / static_cast<F32>(segments);
     for (U64 i = 1; i <= segments; ++i) {
-        const F32 t = step * static_cast<F32>(i);
-        const F32 u = 1.0f - t;
-        const F32 w0 = u * u * u;
-        const F32 w1 = 3.0f * u * u * t;
-        const F32 w2 = 3.0f * u * t * t;
-        const F32 w3 = t * t * t;
-        points.push_back({
-            w0 * p0.x + w1 * p1.x + w2 * p2.x + w3 * p3.x,
-            w0 * p0.y + w1 * p1.y + w2 * p2.y + w3 * p3.y,
-        });
+        points.push_back(BezierPoint(p0, p1, p2, p3, step * static_cast<F32>(i)));
     }
     return points;
 }
