@@ -147,6 +147,7 @@ FlowgraphEditor::Config FlowgraphEditorPresenter::build(const std::string& flowg
         selection != context.state.flowgraph.selections.end()) {
         config.selectionRequest = selection->second.requests;
         config.selection = selection->second.blocks;
+        config.locateSelection = selection->second.locate;
     }
 
     const auto& agent = context.state.agent;

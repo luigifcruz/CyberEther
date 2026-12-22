@@ -1,6 +1,34 @@
 #include "workbench.hh"
+#include "layout.hh"
 
 namespace Jetstream {
+namespace {
+
+constexpr auto kTimingRefresh = std::chrono::milliseconds(250);
+constexpr U64 kTimingSamples = 32;
+constexpr F64 kWindowMs = 2000.0;
+
+using Timing = DefaultCompositorState::FlowgraphState::Timing;
+
+Timing::Sample Sample(const Runtime::Timing& snapshot) {
+    Timing::Sample sample{
+        .elapsedMs = snapshot.elapsedMs,
+        .workCycles = snapshot.workCycles,
+        .totals = {snapshot.totalMs, snapshot.calls, snapshot.skipped, snapshot.launches, snapshot.savedLaunches},
+        .links = snapshot.links,
+    };
+    sample.groups.reserve(snapshot.entries.size());
+    for (const auto& entry : snapshot.entries) {
+        sample.groups.emplace(entry.id, Runtime::Timing::Totals{entry.totalMs, entry.calls, entry.skipped});
+    }
+    sample.activity.reserve(snapshot.nodes.size());
+    for (const auto& node : snapshot.nodes) {
+        sample.activity.push_back(node.activity);
+    }
+    return sample;
+}
+
+}  // namespace
 
 WorkbenchActions::WorkbenchActions(DefaultCompositorState& state,
                                    DefaultCompositorCallbacks& callbacks) :
@@ -153,7 +181,7 @@ void WorkbenchActions::settlePendingFocus() {
     Focus(state, std::nullopt);
 }
 
-void WorkbenchActions::reconcileFlowgraphs() {
+void WorkbenchActions::reconcileFlowgraphs(std::chrono::steady_clock::time_point now) {
     auto& ui = state.interface;
     const auto& items = state.flowgraph.items;
     for (const auto& name : knownFlowgraphs) {
@@ -179,13 +207,43 @@ void WorkbenchActions::reconcileFlowgraphs() {
 
     const auto active = state.debug.timingEnabled ? state.activeFlowgraph() : std::nullopt;
     const auto flowgraph = active ? items.at(*active) : nullptr;
-    if (!flowgraph) {
+    auto& timing = state.flowgraph.timing;
+    if (timingRequest && (!flowgraph || timedFlowgraph.lock() != flowgraph || timing.flowgraph != active)) {
+        LayoutActions::KeepPanes(state.flowgraph, timing.flowgraph, [](const std::string& pane) {
+            return pane != kLayoutTimingPane;
+        });
+        timing = {};
         timingRequest.reset();
         timedFlowgraph.reset();
-    } else if (!timingRequest || timedFlowgraph.lock() != flowgraph) {
-        timingRequest = flowgraph->requestTiming();
-        timedFlowgraph = flowgraph;
     }
+    if (!flowgraph) {
+        return;
+    }
+    if (!timingRequest) {
+        timingRequest = flowgraph->requestTiming();
+        if (!timingRequest) {
+            return;
+        }
+        timedFlowgraph = flowgraph;
+        timing.flowgraph = *active;
+    } else if (timing.sampled != std::chrono::steady_clock::time_point{} && now - timing.sampled < kTimingRefresh) {
+        return;
+    }
+
+    auto snapshot = flowgraph->view().timing();
+    timing.sampled = now;
+    if (snapshot.session != timing.snapshot.session) {
+        timing.expanded.clear();
+        timing.history.clear();
+        timing.baseline = {};
+    }
+    timing.history.push_back(Sample(snapshot));
+    while (timing.history.size() > 1 && (snapshot.elapsedMs - timing.history[1].elapsedMs >= kWindowMs ||
+                                        timing.history.size() > kTimingSamples)) {
+        timing.history.pop_front();
+    }
+    timing.baseline = timing.history.front();
+    timing.snapshot = std::move(snapshot);
 }
 
 void WorkbenchActions::Forget(DefaultCompositorState& state, const std::string& flowgraph) {

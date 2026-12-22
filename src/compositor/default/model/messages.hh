@@ -383,6 +383,16 @@ struct MailSetFlowgraphEnvironmentSearch {
     std::string value;
 };
 
+struct MailSetFlowgraphTimingSearch {
+    std::string flowgraph;
+    std::string value;
+};
+
+struct MailToggleFlowgraphTimingDetails {
+    U64 session = 0;
+    std::string id;
+};
+
 struct MailOpenTerminal {
     std::string flowgraph;
     std::optional<U64> split;
@@ -754,6 +764,7 @@ struct MailDuplicateBlock {
 struct MailSelectBlocks {
     std::string flowgraph;
     std::vector<std::string> blockIds;
+    bool locate = false;
 };
 
 struct MailSetNodeMeta {
@@ -952,6 +963,8 @@ struct Mail final : TaggedBox<MailInlineBytes,
                           MailClearMapsCache,
                           MailSetFlowgraphEnvironmentVisible,
                           MailSetFlowgraphEnvironmentSearch,
+                          MailSetFlowgraphTimingSearch,
+                          MailToggleFlowgraphTimingDetails,
                           MailOpenTerminal,
                           MailCloseTerminal,
                           MailCloseTerminalTab,

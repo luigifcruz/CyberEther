@@ -160,11 +160,13 @@ TEST_CASE("Show Timing follows the active flowgraph and releases it when hidden"
     const auto measured = first->view().timing();
     REQUIRE(measured.entries.size() == 1);
     CHECK(measured.calls == 1);
+    CHECK(state.flowgraph.timing.flowgraph == "first");
     state.flowgraph.items["second"] = second;
     state.interface.focusedFlowgraph = "second";
     workbench.reconcileFlowgraphs();
     CHECK(first->view().timing().session == 0);
     CHECK(second->view().timing().session != 0);
+    CHECK(state.flowgraph.timing.flowgraph == "second");
 
     state.interface.focusedFlowgraph = "first";
     workbench.reconcileFlowgraphs();
@@ -176,6 +178,7 @@ TEST_CASE("Show Timing follows the active flowgraph and releases it when hidden"
     REQUIRE(settings.handle(MailSetDebugTimingEnabled{.value = false}) == Result::SUCCESS);
     workbench.reconcileFlowgraphs();
     CHECK(first->view().timing().session == 0);
+    CHECK(state.flowgraph.timing.flowgraph.empty());
     for (const auto& graph : {first, second}) {
         REQUIRE(graph->blockDestroy("source") == Result::SUCCESS);
         REQUIRE(graph->destroy() == Result::SUCCESS);

@@ -45,6 +45,8 @@ struct LayoutActions {
     Result handle(const MailSetFlowgraphEnvironmentVisible& msg);
     Result handle(const MailCloseFlowgraphDescription& msg);
     Result handle(const MailSetFlowgraphEnvironmentSearch& msg);
+    Result handle(const MailSetFlowgraphTimingSearch& msg);
+    Result handle(const MailToggleFlowgraphTimingDetails& msg);
 
  private:
     static std::optional<TileMeta> WithoutPane(const TileMeta& tiles, const std::string& pane);

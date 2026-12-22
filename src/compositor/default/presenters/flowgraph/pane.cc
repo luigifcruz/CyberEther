@@ -7,7 +7,8 @@ FlowgraphPanePresenter::FlowgraphPanePresenter(const PresenterContext& context) 
                                                                                    layout(context),
                                                                                    surfaces(context),
                                                                                    configs(context),
-                                                                                   environment(context) {}
+                                                                                   environment(context),
+                                                                                   timing(context) {}
 
 FlowgraphPane::Config FlowgraphPanePresenter::build(const std::string& flowgraphId,
                                                     const std::shared_ptr<Flowgraph>& flowgraph) const {
@@ -25,6 +26,7 @@ FlowgraphPane::Config FlowgraphPanePresenter::build(const std::string& flowgraph
         .detachedConfigs = configs.build(flowgraphId, flowgraph),
         .documentation = documentation(flowgraphId),
         .environment = environment.build(flowgraphId, flowgraph),
+        .timing = timing.build(flowgraphId, flowgraph->paused()),
         .description = description(flowgraphId, flowgraph, enqueue),
         .empty = flowgraph->view().empty(),
         .unsaved = context.state.flowgraphUnsaved(flowgraphId),

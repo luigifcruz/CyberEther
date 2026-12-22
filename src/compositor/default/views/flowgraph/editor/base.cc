@@ -2,6 +2,18 @@
 
 namespace Jetstream {
 
+Sakura::PillStepper::Config FlowgraphEditor::ZoomControls(Sakura::NodeEditor& editor) {
+    return {
+        .label = jst::fmt::format("{}%", std::lround(editor.zoom() * 100.0f)),
+        .canDecrement = editor.canZoom(-1),
+        .canIncrement = editor.canZoom(1),
+        .size = {ZoomPillWidth, PillHeight},
+        .onDecrement = [&editor]() { editor.zoomStep(-1); },
+        .onIncrement = [&editor]() { editor.zoomStep(1); },
+        .onReset = [&editor]() { editor.zoomReset(); },
+    };
+}
+
 void FlowgraphEditor::update(Config config) {
     this->config = std::move(config);
 
@@ -231,6 +243,7 @@ void FlowgraphEditor::update(Config config) {
         .links = std::move(links),
         .selection = this->config.selection,
         .selectionRequest = this->config.selectionRequest,
+        .locateSelection = this->config.locateSelection,
         .onEditorContextMenu = [this](Extent2D<F32> gridPosition) {
             flowgraphContextMenuGridPos = gridPosition;
             flowgraphContextMenuOpen = true;
@@ -332,7 +345,6 @@ void FlowgraphEditor::update(Config config) {
     }
     items.push_back({.child = &flowgraphContextMenu});
     items.push_back({.child = &blockPicker.component()});
-    const F32 zoom = nodeEditor.zoom();
     runButton.update({
         .icon = this->config.paused ? ICON_LC_PLAY : ICON_LC_PAUSE,
         .iconColorKey = this->config.paused ? "run_state_paused" : "run_state_running",
@@ -368,21 +380,7 @@ void FlowgraphEditor::update(Config config) {
         .size = {PillHeight, PillHeight},
         .onClick = this->config.onInfo,
     });
-    zoomPill.update({
-        .label = jst::fmt::format("{}%", std::lround(zoom * 100.0f)),
-        .canDecrement = nodeEditor.canZoom(-1),
-        .canIncrement = nodeEditor.canZoom(1),
-        .size = {ZoomPillWidth, PillHeight},
-        .onDecrement = [this]() {
-            nodeEditor.zoomStep(-1);
-        },
-        .onIncrement = [this]() {
-            nodeEditor.zoomStep(1);
-        },
-        .onReset = [this]() {
-            nodeEditor.zoomReset();
-        },
-    });
+    zoomPill.update(ZoomControls(nodeEditor));
     F32 edge = PillMargin;
     const auto place = [&](Sakura::Component& child, F32 width) {
         items.push_back({

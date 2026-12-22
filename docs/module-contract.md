@@ -139,7 +139,7 @@ Fusion works inside a plan and across adjacent plans in the same runtime segment
 
 Samurai can also run a pointwise map at a kernel's actual read or write index, even when one thread handles several elements. For these variants the compiler evaluates the integer address expressions and verifies that every element is visited exactly once. This optimization is limited to 32,768 elements per submission because larger batches can slow down. For a two-pass transform with a `plan.barrier()` between passes, a preceding map can fuse into the first pass and a following map into the second. The passes always launch separately.
 
-[Execution timing](/docs/metadata#block-metrics) groups calls by their ordered stages, launch numbers, and timing source. A fused launch contributes its duration once. When fusion consumes only the first dispatch of a module, that dispatch appears in the preceding group and the remaining dispatches form a group of their own. A single pair of timestamps can cover several launches, which then share one duration.
+The [Execution tile](/docs/editor#profiling-a-flowgraph) groups calls by their ordered stages, launch numbers, and timing source. A fused launch contributes its duration once. When fusion consumes only the first dispatch of a module, that dispatch appears in the preceding group and the remaining dispatches form a group of their own. A single pair of timestamps can cover several launches, which then share one duration.
 
 Profiling also times the existing CUDA stream, Vulkan fence, or Metal command buffer wait. These host waits can overlap device execution and are recorded separately. Enabling profiling adds no synchronization barrier to the schedule.
 

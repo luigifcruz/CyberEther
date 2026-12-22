@@ -72,7 +72,29 @@ Open **Settings** from the titlebar (or press **Cmd/Ctrl + Comma**) to configure
 - **About:** Build version and application details.
 - **Legal:** License terms and third-party acknowledgments.
 
-**Show Timing** collects module timings for the active flowgraph, which the [Assistant and MCP tools](/docs/intelligence) can read. It is off by default. Switching tabs or turning it off stops collection unless another tool is sampling the same graph. Each new session starts with fresh statistics. Modules with static output stay idle until they need to run again.
+## Profiling a Flowgraph
+
+Turn on **Show Timing** with **Cmd/Ctrl + Alt + T** to open **Execution** for the active flowgraph. Profiling is off by default. You can dock the tile beside the editor or maximize it. Drag anywhere to pan, or use the zoom controls. The nodes stay where they are, since the scheduler owns their order and connections.
+
+The controls stay in place as you pan and zoom. The cycle time sits at the top left, and search, copy, and zoom at the lower right.
+
+1. **Find the bottleneck.** Stages run from top to bottom inside a box for each device, and the pipeline continues in the next column when the tile is wide enough. Each stage shows its name and its average cost per cycle over the last two seconds or so. The tint that fills a stage from the left compares that cost with the most expensive stage. The number at the top right of a box adds up its stages. Every stage and the cycle time use the same count of completed compute cycles that made progress on the main thread. A stage that runs on half the cycles contributes half its per-call cost. The cycle time covers the main thread only. If no cycle completed, the costs cover the whole measurement window instead.
+2. **Check the threads.** Most stages run on the main thread, one after another. A box labeled **Thread 2** or higher runs at the same time on a thread of its own, and its top right shows how much of the window its stages took. Open the cycle time to see the same reading for the main thread. A reading above 90% turns amber, because that thread has little room left to keep up.
+3. **Locate a stage.** Search by block, module, kernel, device, or thread. A blue outline marks each matching stage in place, and unrelated stages and wires dim. In an open stage, a blue row marks the matching module or kernel, or the closed branch that contains it. Searching leaves the camera, the open branches, and the scroll position as they are. **Escape** clears the search.
+4. **Open a stage.** Click a stage to see its share of all measured work, its call rate, and its session peak. The average cost per call appears when the stage does not run once every cycle, and the number of kernel launches when one call makes several. Retries and polls appear only when they happen, and skips only when no badge on the outgoing wire already shows them. The tree below lists the modules and kernels in launch order. Click the crosshair to locate a block in the editor. Click the top row of the stage to close it.
+5. **Follow a wire.** One wire joins two stages, however many inputs they share. An amber badge appears only when inputs are skipped, throttled, or discarded. Click a wire to see its rates and what the badge means. When a wire carries several inputs, the rates show the busiest one. Click elsewhere to dismiss the popover.
+
+A name such as **fft +2** marks stages that run as one execution group: the first module and two more. The profiler counts their shared duration once. **Idle** means the stage made no calls in the current window, and **Last seen** then shows when it last ran. **Settled** means the scheduler can reuse a static output. **Waiting** means the stage has no completed calls yet.
+
+In the tree, click a module or **Sequence** to open or close its branch. Rest the pointer on a module or kernel to see its full block, module, and kernel names. A sequence shows one copy of an exact pattern of consecutive launches. The count on the right includes that copy. For example, **Sequence x6** with a **Sequence x50** inside it repeats the inner pattern 50 times in each of six passes. A **Fused launch** branch holds the stages that share one launch. CPU calls and opaque libraries can appear without kernel names. A note marks a GPU duration estimated from wall time when device timestamps are unavailable.
+
+A direct `SKIP` can send an empty frame through several links without running the downstream modules. A buffered worker can accept input and skip output. A retry (`YIELD` or `TIMEOUT`) keeps the input. Polls count checks for input that was not ready.
+
+Click the cycle time to expand its card with the session totals and include earlier execution groups in the canvas and search results. **Window** is the time covered by the current measurements. **Elapsed** is the time since profiling started. The profiler keeps up to 64 execution variants per submitting module and up to 1,024 stages per group. Additional calls still count toward total work and appear as unlisted calls.
+
+Click the copy button to put the current measurements on the clipboard as text, including the readings and trees of closed stages. Paste them into a report or an AI assistant. The built-in Assistant can read the same timing on its own, as [Intelligence](/docs/intelligence) describes.
+
+Switching away from the flowgraph, closing the tile, or turning off **Show Timing** releases the editor's request. Another tool sampling the same graph can keep collection active. A new session or a runtime rebuild starts fresh statistics. The tile stays out of saved layouts.
 
 ## Live Markdown in Note Blocks
 

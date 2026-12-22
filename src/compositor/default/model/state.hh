@@ -33,6 +33,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <deque>
 #include <filesystem>
 #include <future>
 #include <map>
@@ -324,6 +325,25 @@ struct DefaultCompositorState {
     };
 
     struct FlowgraphState {
+        struct Timing {
+            struct Sample {
+                F64 elapsedMs = 0.0;
+                U64 workCycles = 0;
+                Runtime::Timing::Totals totals;
+                std::unordered_map<U64, Runtime::Timing::Totals> groups;
+                std::vector<Runtime::Timing::Link> links;
+                std::vector<Runtime::Timing::Activity> activity;
+            };
+
+            std::string flowgraph;
+            Runtime::Timing snapshot;
+            std::chrono::steady_clock::time_point sampled;
+            std::deque<Sample> history;
+            Sample baseline;
+            std::unordered_set<std::string> expanded;
+            std::string search;
+        };
+
         struct BlockSnapshot {
             std::string name;
             Flowgraph::View::BlockData data;
@@ -338,6 +358,7 @@ struct DefaultCompositorState {
         struct Selection {
             U64 requests = 0;
             std::vector<std::string> blocks;
+            bool locate = false;
         };
 
         struct ConfigDraft {
@@ -361,6 +382,7 @@ struct DefaultCompositorState {
         std::unordered_map<std::string, ConfigDraft> configDrafts;
         std::unordered_map<std::string, Documentation> documentation;
         std::unordered_map<std::string, std::string> environment;
+        Timing timing;
         std::unordered_set<std::string> closedDescriptions;
         std::unordered_map<std::string, Selection> selections;
         SurfaceTracks surfaces;

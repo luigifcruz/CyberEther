@@ -6,9 +6,11 @@
 
 #include "compositor/default/actions/layout.hh"
 #include "compositor/default/actions/flowgraph.hh"
+#include "compositor/default/actions/workbench.hh"
 #include "compositor/default/presenters/flowgraph/pane.hh"
 #include "compositor/default/views/flowgraph/pane.hh"
 #include "compositor/default/views/terminal.hh"
+#include "environment.hh"
 #include "flowgraph_fixture.hh"
 #include "jetstream/render/tools/icons_lucide.hh"
 
@@ -865,6 +867,49 @@ TEST_CASE("A narrow pane shortens the dependency message and keeps its button in
     CHECK(button.x >= 0.0f);
     CHECK(button.right() <= 300.0f);
     CHECK(button.width > 0.0f);
+}
+
+TEST_CASE("Show Timing docks beside the editor and closing the tile releases the graph",
+          "[core][sakura][flowgraph][pane][timing]") {
+    TestSupport::SettingsSandbox sandbox("sakura-timing");
+    sandbox.require();
+    PaneRig rig;
+    rig.screen = kWideScreen;
+    WorkbenchActions workbench(rig.state, rig.callbacks);
+    SettingsActions settings(rig.state, rig.callbacks);
+    rig.frame();
+    rig.deliver();
+    CHECK_FALSE(rig.header("Execution"));
+
+    REQUIRE(settings.handle(MailSetDebugTimingEnabled{.value = true}) == Result::SUCCESS);
+    workbench.reconcileFlowgraphs();
+    rig.frame();
+    rig.deliver();
+    REQUIRE(rig.header("Execution"));
+    REQUIRE(rig.graph().view().timing().session != 0);
+    REQUIRE(LayoutPanes(rig.state.flowgraph.layouts.at(kGraph)) == std::vector<std::string>{"flowgraph", "timing"});
+    REQUIRE(rig.tiles().size() == 1);
+    const auto editors = Find<Sakura::NodeEditor>(rig.layoutDock());
+    REQUIRE(editors.size() == 2);
+    CHECK(Peek::Frame(*editors.back()).x > Peek::Frame(*rig.tiles().front()).right());
+    REQUIRE(LayoutActions(rig.state.flowgraph).prepareSave(kGraph) == Result::SUCCESS);
+    TileMeta saved;
+    REQUIRE(rig.graph().metadata().get("layout", saved) == Result::SUCCESS);
+    CHECK(LayoutPanes(saved) == std::vector<std::string>{"flowgraph"});
+
+    const auto close = CloseOf({rig.screen.width - FlowgraphTiming::Width - 6.0f, 38.0f, FlowgraphTiming::Width, 556.0f});
+    rig.host.click(close.x, close.y);
+    REQUIRE(rig.count<MailSetDebugTimingEnabled>() == 1);
+    REQUIRE(settings.handle(*rig.last<MailSetDebugTimingEnabled>()) == Result::SUCCESS);
+    workbench.reconcileFlowgraphs();
+    rig.deliver();
+    rig.frame();
+    rig.deliver();
+    CHECK_FALSE(rig.state.debug.timingEnabled);
+    CHECK(rig.graph().view().timing().session == 0);
+    CHECK_FALSE(rig.header("Execution"));
+    CHECK(Find<Sakura::NodeEditor>(rig.layoutDock()).size() == 1);
+    CHECK(LayoutPanes(rig.state.flowgraph.layouts.at(kGraph)) == std::vector<std::string>{"flowgraph"});
 }
 
 TEST_CASE("Documentation from a node opens one tile beside the editor with that block's markdown",

@@ -9,6 +9,9 @@ src_lst += files([
     'pane.cc',
     'surface.cc',
     'surface_callbacks.cc',
+    'timing.cc',
+    'timing_plan.cc',
+    'timing_report.cc',
 ])
 subdir('editor')
 subdir('modals')

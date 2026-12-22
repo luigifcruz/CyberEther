@@ -40,7 +40,7 @@ void DeveloperSettingsView::update(Config config) {
         .rows = {
             {
                 .label = "Show Timing",
-                .description = "Collect module timings for the active flowgraph.",
+                .description = "Open the Execution tile to inspect runtime activity, synchronization, and kernel fusion.",
                 .control = &timingToggle,
             },
             {

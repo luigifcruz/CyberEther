@@ -28,6 +28,45 @@ TileMeta Row(const std::vector<std::string>& panes) {
 
 }  // namespace
 
+TEST_CASE("The timing tile stays out of saved layouts and ignores late dock updates",
+          "[core][compositor][layout][timing]") {
+    DefaultCompositorState::FlowgraphState state;
+    LayoutActions actions(state);
+    auto flowgraph = std::make_shared<Flowgraph>();
+    state.items["graph"] = flowgraph;
+    state.timing.flowgraph = "graph";
+    const MailSetFlowgraphLayout layout{.flowgraph = "graph", .tiles = Row({"flowgraph", "timing"})};
+    REQUIRE(actions.handle(layout) == Result::SUCCESS);
+    CHECK(ContainsTilePane(state.layouts.at("graph"), kLayoutTimingPane));
+    REQUIRE(actions.prepareSave("graph") == Result::SUCCESS);
+    TileMeta saved;
+    REQUIRE(flowgraph->metadata().get("layout", saved) == Result::SUCCESS);
+    CHECK(Panes(saved) == std::vector<std::string>{"flowgraph"});
+    state.timing = {};
+    REQUIRE(actions.handle(layout) == Result::SUCCESS);
+    CHECK_FALSE(ContainsTilePane(state.layouts.at("graph"), kLayoutTimingPane));
+}
+
+TEST_CASE("Locating an execution stage reveals the block editor while preserving the dock widths",
+          "[core][compositor][layout][timing]") {
+    DefaultCompositorState state;
+    DefaultCompositorCallbacks callbacks;
+    FlowgraphActions actions(state, callbacks);
+    state.flowgraph.items["graph"] = std::make_shared<Flowgraph>();
+    auto& layout = state.flowgraph.layouts["graph"];
+    layout = Row({"flowgraph", "timing"});
+    layout.children->front().minimized = true;
+    layout.children->back().maximized = true;
+    REQUIRE(actions.handle(MailSelectBlocks{"graph", {"spectrum"}}) == Result::SUCCESS);
+    CHECK(layout.children->back().maximized.value_or(false));
+    REQUIRE(actions.handle(MailSelectBlocks{"graph", {"spectrum"}, true}) == Result::SUCCESS);
+    REQUIRE(layout.children->size() == 2);
+    CHECK_FALSE(layout.children->front().minimized.value_or(false));
+    CHECK_FALSE(layout.children->back().maximized.value_or(false));
+    CHECK(layout.children->back().size == 400.0f);
+    CHECK(state.flowgraph.selections.at("graph").locate);
+}
+
 TEST_CASE("Layout restoration waits for saved metadata and restores the layout once",
           "[core][compositor][layout][metadata]") {
     DefaultCompositorState::FlowgraphState state;

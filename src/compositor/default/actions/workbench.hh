@@ -16,6 +16,7 @@
 #include "jetstream/platform.hh"
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -50,7 +51,7 @@ struct WorkbenchActions {
     Result handle(const MailSetDocsQuery& msg);
     Result handle(const MailFocusDocs&);
     void settlePendingFocus();
-    void reconcileFlowgraphs();
+    void reconcileFlowgraphs(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
     static void Forget(DefaultCompositorState& state, const std::string& flowgraph);
     void reconcileModal();
     void settleStartTab();
