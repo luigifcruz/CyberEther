@@ -2203,10 +2203,9 @@ struct GraphRoot : public Component {
         for (const auto& id : depth) {
             frameFor(id)->dispatch(event);
         }
-        interaction = Interaction::None;
         interactionNode.clear();
         dragOrigins.clear();
-        return true;
+        return std::exchange(interaction, Interaction::None) != Interaction::None;
     }
 };
 

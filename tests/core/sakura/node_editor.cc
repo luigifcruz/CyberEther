@@ -9,6 +9,7 @@
 #include <jetstream/render/sakura/components/node/editor.hh>
 #include <jetstream/render/sakura/components/node/field.hh>
 #include <jetstream/render/sakura/components/node/text_input.hh>
+#include <jetstream/render/sakura/components/stack.hh>
 #include <jetstream/render/sakura/components/tree.hh>
 #include <jetstream/render/sakura/typography.hh>
 
@@ -18,6 +19,7 @@
 #include "scene.hh"
 
 #include <algorithm>
+#include <array>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -1149,6 +1151,51 @@ TEST_CASE("A pin covered by a foreground node cannot start a wire", "[core][saku
 
     CHECK(graph.created.empty());
     CheckPoint(lid.last().gridPosition, 374.0f, 30.0f);
+}
+
+TEST_CASE("Releasing a drag ends it in the editor that started it when two editors share the view",
+          "[core][sakura][node-editor]") {
+    SakuraTest::FakeWindow window;
+    std::array<NodeEditor, 2> editors;
+    std::array<std::optional<Rect>, 2> viewports;
+    Sakura::Stack row;
+    Host host{row};
+    Frames frames{host};
+    frames.ctx.render = &window;
+    const auto update = [&] {
+        for (U64 i = 0; i < editors.size(); ++i) {
+            editors[i].update({
+                .id = "editor" + std::to_string(i),
+                .nodes = {{.id = "node", .header = false, .title = "node", .dimensions = {120.0f, 60.0f},
+                           .gridPosition = Extent2D<F32>{40.0f, 40.0f}}},
+                .onViewportGridChange = [&viewports, i](Rect next) { viewports[i] = next; },
+            });
+        }
+        row.update({.axis = Sakura::Stack::Axis::Horizontal, .centerCross = false,
+                    .items = {{.child = &editors[0], .grow = 1.0f}, {.child = &editors[1], .grow = 1.0f}}});
+    };
+    REQUIRE(frames.settle(update));
+    const auto send = [&](MouseEventType type, F32 x, F32 y) {
+        host.send(Mouse(type, x, y));
+        frames.run(update);
+    };
+
+    for (U64 i = 0; i < editors.size(); ++i) {
+        CAPTURE(i);
+        const Rect frame = Peek::Frame(editors[i]);
+        REQUIRE(frame.width > 200.0f);
+        const F32 x = frame.x + frame.width * 0.75f;
+        const F32 y = frame.y + frame.height * 0.75f;
+        const auto before = viewports;
+        send(MouseEventType::Click, x, y);
+        send(MouseEventType::Move, x - 20.0f, y - 10.0f);
+        CHECK(viewports[i] != before[i]);
+        send(MouseEventType::Release, x - 20.0f, y - 10.0f);
+        const auto released = viewports;
+        send(MouseEventType::Move, x - 60.0f, y - 50.0f);
+        CHECK(viewports == released);
+        CHECK(viewports[1 - i] == before[1 - i]);
+    }
 }
 
 TEST_CASE("Hovering a wire requests its tooltip and the hover follows a moved node",
