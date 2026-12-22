@@ -72,19 +72,6 @@ graph:
         attachedHeight: 321
         detached: false
         configCollapsed: true
-  - name: ts
-    module: udp_transmitter
-    device: cpu
-    runtime: native
-    provider: generic
-    config:
-      address: '127.0.0.1'
-      port: 5507
-      packetSize: 1316
-    input:
-      buffer: '${graph.receiver.output.stream}'
-    meta:
-      node: {x: 700, y: 475, width: 175, height: 0}
   - name: constellation
     module: constellation
     device: cpu
@@ -94,6 +81,34 @@ graph:
       signal: '${graph.receiver.output.constellation}'
     meta:
       node: {x: 900, y: 475, width: 250, height: 316}
+  - name: video
+    module: video_decoder
+    device: cpu
+    runtime: native
+    provider: generic
+    config:
+      inputFormat: mpegts
+    input:
+      stream: '${graph.receiver.output.stream}'
+    meta:
+      node: {x: 1190, y: 0, width: 225, height: 0}
+  - name: picture
+    module: frame
+    device: cpu
+    runtime: native
+    provider: generic
+    config:
+      fit: contain
+      autoRange: false
+      overlay: false
+    input:
+      frame: '${graph.video.output.frame}'
+    meta:
+      node: {x: 1190, y: 385, width: 460, height: 340}
+      surface_default:
+        attachedHeight: 260
+        detached: false
+        configCollapsed: true
 meta:
   layout:
     pane: flowgraph

@@ -38,7 +38,7 @@ graph:
       a: '${graph.iq.output.signal}'
       b: '${graph.noise.output.signal}'
     meta:
-      node: {x: 232, y: 130, width: 140, height: 0}
+      node: {x: 233.6, y: 0.47, width: 140, height: 0}
   - name: realtime
     module: throttle
     device: cpu
@@ -50,7 +50,7 @@ graph:
     input:
       buffer: '${graph.channel.output.sum}'
     meta:
-      node: {x: 428, y: 130, width: 160, height: 0}
+      node: {x: 415.21, y: 0.47, width: 160, height: 0}
   - name: receiver
     module: dvbs2_receiver
     device: cpu
@@ -68,7 +68,7 @@ graph:
     input:
       signal: '${graph.realtime.output.buffer}'
     meta:
-      node: {x: 644, y: 100, width: 320, height: 0}
+      node: {x: 618.41, y: -2.35, width: 320, height: 0}
   - name: constellation
     module: constellation
     device: cpu
@@ -77,21 +77,36 @@ graph:
     input:
       signal: '${graph.receiver.output.constellation}'
     meta:
-      node: {x: 1020, y: 325, width: 200, height: 0}
-  - name: ffplay
-    module: udp_transmitter
+      node: {x: 1026.4, y: 385.77, width: 251.17, height: 308.0}
+  - name: video
+    module: video_decoder
     device: cpu
     runtime: native
     provider: generic
     config:
-      address: '127.0.0.1'
-      port: 5500
-      packetSize: 1316
+      inputFormat: mpegts
     input:
-      buffer: '${graph.receiver.output.stream}'
+      stream: '${graph.receiver.output.stream}'
     meta:
-      node: {x: 1020, y: 0, width: 176, height: 0}
+      node: {x: 1024.93, y: -1.6, width: 244.19, height: 0}
+  - name: picture
+    module: frame
+    device: cpu
+    runtime: native
+    provider: generic
+    config:
+      fit: contain
+      autoRange: false
+      overlay: false
+    input:
+      frame: '${graph.video.output.frame}'
+    meta:
+      node: {x: 1311.17, y: -1.99, width: 460, height: 340}
+      surface_default:
+        attachedHeight: 260
+        detached: false
+        configCollapsed: true
 meta:
   layout:
     pane: flowgraph
-  editor: {x: 22, y: 14, zoom: 0.67}
+  editor: {x: 20.4, y: 17.2, zoom: 0.67}

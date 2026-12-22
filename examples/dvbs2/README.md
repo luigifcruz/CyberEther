@@ -12,21 +12,17 @@ python3 tests/dvbs2/demo.py build/dvbs2-example
 
 Start CyberEther from the repository root and open `examples/dvbs2/clean.yml` or `examples/dvbs2/impaired.yml`. The generator also writes copies with absolute IQ paths into the output directory if you start CyberEther from elsewhere.
 
-Start the player before opening the flowgraph:
+The picture appears in the **Frame** block. Native video decoding requires FFmpeg 6 or newer shared libraries. If CyberEther cannot find them, set `CYBERETHER_FFMPEG_DIRECTORY` to their directory before launching.
 
-```sh
-ffplay udp://127.0.0.1:5500
-```
-
-Open one flowgraph at a time; they share the UDP port. These are playback examples, not RF sensitivity tests.
+These are playback examples, not RF sensitivity tests.
 
 ## Live RTL-SDR with Pluto transmit
 
-[Open the live graph](live-rtlsdr.yml) in a native Linux build of CyberEther with RTL-SDR support. It shows an RF spectrum and waterfall, the recovered constellation, and sends MPEG-TS to UDP port 5507. The graph starts with no device selected so it does not depend on a particular serial number.
+[Open the live graph](live-rtlsdr.yml) in a native Linux build of CyberEther with RTL-SDR support. It shows an RF spectrum and waterfall, the recovered constellation, and decoded video in **Frame**. The graph starts with no device selected so it does not depend on a particular serial number.
 
 1. Connect the RTL-SDR and Pluto on Linux. Use antennas or a properly attenuated coax link, not a direct unattenuated cable. Transmit only on a frequency and at a power permitted at your location. The example uses **1291 MHz**. If you change it, update both the graph and the transmitter.
 2. Open `examples/dvbs2/live-rtlsdr.yml` from this checkout. If you launch CyberEther from `build/`, run `./cyberether ../examples/dvbs2/live-rtlsdr.yml`. In the SDR block, choose your RTL-SDR under **Device**. The graph requests **30 dB** manual RX gain with bias tee off and receives at **1 MS/s**.
-3. Run `ffplay udp://127.0.0.1:5507` before starting the transmitter.
+3. Watch **Frame** in CyberEther.
 4. If you do not already have a video MPEG-TS file, generate one with FFmpeg and libx264 from the repository root:
 
    ```sh
@@ -47,4 +43,4 @@ Open one flowgraph at a time; they share the UDP port. These are playback exampl
 
    The last argument sets **TX attenuation**, not RTL-SDR gain. Start attenuated. Stop transmission with Ctrl+C.
 
-Look for the signal in the waterfall, PL lock, a QPSK constellation, and video in `ffplay`. Check the SDR buffer loss and receiver BBFRAME FER readouts if video breaks up. The receiver profile is selected manually and must match the transmitter. This repeating video demo checks live decoding, not packet-perfect delivery. For a continuity measurement, use a finite numbered TS source without `--in-repeat`, capture UDP instead of using `ffplay`, and compare packet IDs and bytes against the source within the received span.
+Look for the signal in the waterfall, PL lock, a QPSK constellation, and video in **Frame**. Check the SDR buffer loss and receiver BBFRAME FER readouts if video breaks up. The receiver profile is selected manually and must match the transmitter. This repeating video demo checks live decoding, not packet-perfect delivery. For a continuity measurement, use a finite numbered TS source without `--in-repeat`, capture the decoded MPEG-TS, and compare packet IDs and bytes against the source within the received span.
