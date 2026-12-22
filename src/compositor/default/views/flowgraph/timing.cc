@@ -306,7 +306,7 @@ Sakura::Padding FlowgraphTiming::updateControls() {
     reading.items.push_back({.child = &headlineTail, .size = inset});
     headline.update(std::move(reading));
     header.update({.content = &headline, .size = {Fill, headerHeight}, .rounding = rounding,
-                   .corners = open ? Box::TopLeft | Box::TopRight : Box::AllCorners, .border = false,
+                   .corners = static_cast<U8>(open ? Box::TopLeft | Box::TopRight : Box::AllCorners), .border = false,
                    .colorKey = "transparent", .hoveredColorKey = "card_surface",
                    .onClick = [this] { config.onToggle("session"); }});
 
