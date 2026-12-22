@@ -265,11 +265,15 @@ The `moduleReadout` call returns an empty optional until the module is created, 
 | `progressbar` | `std::pair<std::string, F32>` | Displays a label and a fill fraction from `0` to `1`. Add `warning_above` or `error_above` (higher is worse), or `warning_below` or `error_below` (lower is worse) to color the bar amber or red. Return `NaN` when no reading is available yet to keep the bar empty and uncolored. |
 | `table` | `Parser::Map` with `columns` and `rows` | Renders tabular readings with one cell per column per row. Build vectors with `Parser::Serialize`, and note that cell strings may include tabs and line breaks. |
 
-Metrics render inside the block node by default. Set `visibility` to `internal` for metrics meant for dedicated views (such as runtime timing or Python diagnostics). Internal metrics stay hidden from the node body while remaining readable from C++ and from Python (when convertible). The `visibility` property applies to metrics only.
+Metrics render inside the block node by default. Set `visibility` to `internal` for metrics meant for dedicated views (such as Python diagnostics). Internal metrics stay hidden from the node body while remaining readable from C++ and from Python (when convertible). The `visibility` property applies to metrics only.
 
 Other C++ code reads metrics via `Flowgraph::View::metrics(blockName, entries)`. Python scripts read them through `ctx.metrics` (see [Block Metrics](/docs/python-context#block-metrics)).
 
-Runtime metrics (`runtime:<module>`) appear only during timing collection. In C++, hold `auto request = flowgraph.requestTiming();` while the graph runs and read its metrics before releasing the request. Standalone schedulers and runtimes also support `requestTiming()` after creation. Overlapping requests share statistics. The last release stops collection, and the next request starts fresh.
+Execution timing belongs to the flowgraph. In C++, hold `auto request = flowgraph.requestTiming();` while the graph runs and read `flowgraph.view().timing()` before releasing the request. Pass a block name to `timing()` for the complete execution groups involving that block, including fused work shared with other blocks. Standalone schedulers and runtimes support `requestTiming()` and `timing()` after creation. Overlapping requests share statistics. The last release stops collection, and the next request starts fresh.
+
+The full flowgraph snapshot includes scheduler `nodes`, `links`, and host `waits` by runtime segment. Link endpoints index `nodes`. Use each node's `firstGroup` and `lastGroup` to look up execution IDs in `entries`. These counters span the session, which can start partway through a cycle. To calculate recent rates, subtract snapshots with the same `session` and divide by the change in `elapsedMs` converted to seconds.
+
+For work per cycle, divide each group's change in `totalMs` by the graph's change in `workCycles`. This counter advances once per completed cycle that submitted work and made progress on the main compute thread. A standalone runtime has no scheduler cycles. When `workCycles` is unchanged, report work over the window instead.
 
 ### Metric Best Practices
 

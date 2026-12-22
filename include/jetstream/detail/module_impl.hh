@@ -13,7 +13,6 @@
 #include "jetstream/module_interface.hh"
 #include "jetstream/module_surface.hh"
 #include "jetstream/runtime.hh"
-#include "jetstream/tools/snapshot.hh"
 
 namespace Jetstream {
 
@@ -117,17 +116,8 @@ struct JETSTREAM_API Module::Impl {
     Module::State _state = Module::State::NONE;
     Taint _taint = Taint::CLEAN;
 
-    // Timing
+    // Settlement
 
-    struct TimingSnapshot {
-        Timing value;
-        std::shared_ptr<Runtime::TimingControl> control;
-        U64 session = 0;
-
-        void selectSession(U64 current);
-    };
-
-    Tools::Snapshot<TimingSnapshot> _timing;
     std::atomic<bool> _settled = false;
 
     // I/O

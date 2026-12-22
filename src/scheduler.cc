@@ -57,9 +57,13 @@ U64 Scheduler::timingSession() const {
     return impl->timingControl ? impl->timingControl->session.load(std::memory_order_acquire) : 0;
 }
 
-Result Scheduler::add(const std::shared_ptr<Module>& module) {
+Runtime::Timing Scheduler::timing(const std::string& block) const {
+    return impl->timingControl ? impl->timingControl->snapshot(block) : Runtime::Timing{};
+}
+
+Result Scheduler::add(const std::shared_ptr<Module>& module, const std::string& block, const std::string& localName) {
     JST_DEBUG("[SCHEDULER] Adding module '{}'.", module->name());
-    return impl->add(module);
+    return impl->add(module, block, localName);
 }
 
 Result Scheduler::remove(const std::shared_ptr<Module>& module) {

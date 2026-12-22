@@ -616,6 +616,7 @@ TEST_CASE("Scheduler propagates SKIP only through dependent modules",
     REQUIRE(fixture.scheduler.add(independent) == Result::SUCCESS);
     REQUIRE(fixture.scheduler.add(source) == Result::SUCCESS);
 
+    const auto request = fixture.scheduler.requestTiming();
     state.clearEvents();
     std::unordered_set<std::string> failedModules = {"stale"};
     REQUIRE(fixture.scheduler.compute(failedModules) == Result::SUCCESS);
@@ -624,6 +625,21 @@ TEST_CASE("Scheduler propagates SKIP only through dependent modules",
     REQUIRE(state.count("compute", "skip_middle") == 0);
     REQUIRE(state.count("compute", "skip_sink") == 0);
     REQUIRE(state.count("compute", "skip_independent") == 1);
+    const auto snapshot = fixture.scheduler.timing();
+    CHECK(snapshot.skipped == 1);
+    CHECK(snapshot.workCycles == 1);
+    CHECK(snapshot.calls == 2);
+    REQUIRE(snapshot.nodes.size() == 4);
+    REQUIRE(snapshot.links.size() == 2);
+    for (const auto& link : snapshot.links) {
+        CHECK(link.empty == 1);
+        CHECK(link.skipped == (snapshot.nodes[link.from].module == "skip_source" ? 1 : 0));
+        CHECK(link.consumed == 0);
+        CHECK(link.throttled == 0);
+        CHECK(link.discarded == 0);
+        CHECK(snapshot.nodes[link.to].firstGroup == 0);
+        CHECK(snapshot.nodes[link.to].domain == 0);
+    }
 }
 
 TEST_CASE("Scheduler reports a runtime submission failure and stops its segment",
@@ -663,6 +679,7 @@ TEST_CASE("Scheduler polls YIELD and TIMEOUT sources once per cycle",
     auto source = fixture.module("polling_source");
     REQUIRE(fixture.scheduler.add(source) == Result::SUCCESS);
 
+    auto request = fixture.scheduler.requestTiming();
     state.clearEvents();
     std::unordered_set<std::string> failedModules;
     REQUIRE(fixture.scheduler.compute(failedModules) == Result::SUCCESS);
@@ -677,6 +694,19 @@ TEST_CASE("Scheduler polls YIELD and TIMEOUT sources once per cycle",
     REQUIRE(failedModules.empty());
     REQUIRE(state.count("pending_compute", "polling_source") == 3);
     REQUIRE(state.count("compute", "polling_source") == 1);
+    const auto snapshot = fixture.scheduler.timing();
+    REQUIRE(snapshot.nodes.size() == 1);
+    CHECK(snapshot.nodes.front().activity.pendingPolls == 2);
+    CHECK(snapshot.workCycles == 1);
+    CHECK(snapshot.nodes.front().activity.timeouts == 0);
+    CHECK(snapshot.nodes.front().activity.yields == 0);
+    request.reset();
+    request = fixture.scheduler.requestTiming();
+    const auto next = fixture.scheduler.timing();
+    REQUIRE(next.nodes.size() == 1);
+    CHECK(next.nodes.front().activity.pendingPolls == 0);
+    CHECK(next.workCycles == 0);
+    CHECK(next.nodes.front().lastGroup == 0);
 }
 
 TEST_CASE("Scheduler propagates source polling errors without submitting compute",
@@ -1519,14 +1549,18 @@ TEST_CASE("Scheduler settles fully static branches without stopping mixed inputs
     REQUIRE(state.count("compute", "live_source") == 3);
     REQUIRE(state.count("compute", "mixed_merge") == 3);
     REQUIRE(state.count("compute", "mixed_sink") == 3);
-    REQUIRE(staticLeft->timing().computeTime == 0.0f);
-    REQUIRE(staticTransform->timing().computeTime == 0.0f);
-    REQUIRE(staticMerge->timing().computeTime == 0.0f);
-    REQUIRE(staticLeft->timing().settled);
-    REQUIRE(staticTransform->timing().settled);
-    REQUIRE(staticMerge->timing().settled);
-    REQUIRE(staticLeft->timing().lastCycle != std::chrono::steady_clock::time_point{});
-    REQUIRE_FALSE(liveSource->timing().settled);
+    REQUIRE(staticLeft->settled());
+    REQUIRE(staticTransform->settled());
+    REQUIRE(staticMerge->settled());
+    REQUIRE_FALSE(liveSource->settled());
+    const auto snapshot = fixture.scheduler.timing();
+    REQUIRE(snapshot.settled == 4);
+    REQUIRE(snapshot.entries.size() == modules.size());
+    for (const auto& entry : snapshot.entries) {
+        const auto& name = entry.stages.front().module;
+        CAPTURE(name);
+        REQUIRE(entry.calls == (name.starts_with("static_") ? 1 : 3));
+    }
 
     REQUIRE(fixture.shutdown() == Result::SUCCESS);
 }
@@ -1549,13 +1583,17 @@ TEST_CASE("Restarting timing during submission excludes the in-flight runtime ca
     };
     std::unordered_set<std::string> failed;
     REQUIRE(fixture.scheduler.compute(failed) == Result::SUCCESS);
-    CHECK(source->timing().cycles == 0);
-    CHECK(sink->timing().cycles == 0);
+    CHECK(fixture.scheduler.timing().entries.empty());
+    CHECK(fixture.scheduler.timing().workCycles == 0);
+    REQUIRE(fixture.scheduler.timing().links.size() == 1);
+    CHECK(fixture.scheduler.timing().links.front().consumed == 0);
 
     state.configure("source").computeAction = {};
     REQUIRE(fixture.scheduler.compute(failed) == Result::SUCCESS);
-    CHECK(source->timing().cycles == 1);
-    CHECK(sink->timing().cycles == 1);
+    CHECK(fixture.scheduler.timing().calls == 2);
+    CHECK(fixture.scheduler.timing().entries.size() == 2);
+    CHECK(fixture.scheduler.timing().workCycles == 1);
+    CHECK(fixture.scheduler.timing().links.front().consumed == 1);
     CHECK(state.count("compute", "source") == 2);
     CHECK(state.count("compute", "sink") == 2);
     REQUIRE(fixture.shutdown() == Result::SUCCESS);
@@ -1575,18 +1613,53 @@ TEST_CASE("Starting and stopping timing preserves settled outputs", "[core][runt
     std::unordered_set<std::string> failed;
     REQUIRE(fixture.scheduler.compute(failed) == Result::SUCCESS);
     CHECK(fixture.scheduler.timingSession() == 0);
-    CHECK(source->timing().settled);
+    CHECK(source->settled());
     auto request = fixture.scheduler.requestTiming();
     CHECK(fixture.scheduler.timingSession() != 0);
     REQUIRE(fixture.scheduler.compute(failed) == Result::SUCCESS);
-    CHECK(source->timing().settled);
-    CHECK(source->timing().cycles == 0);
-    CHECK(live->timing().cycles == 1);
+    CHECK(source->settled());
+    const auto snapshot = fixture.scheduler.timing();
+    CHECK(snapshot.settled == 1);
+    REQUIRE(snapshot.nodes.size() == 2);
+    CHECK(snapshot.nodes.front().settled);
+    CHECK(snapshot.nodes.front().firstGroup == 0);
+    CHECK_FALSE(snapshot.nodes.back().settled);
+    REQUIRE(snapshot.entries.size() == 1);
+    CHECK(snapshot.entries.front().stages.front().module == "live");
+    CHECK(snapshot.calls == 1);
     request.reset();
     REQUIRE(fixture.scheduler.compute(failed) == Result::SUCCESS);
     CHECK(state.count("compute", "static") == 1);
     CHECK(state.count("compute", "live") == 3);
     CHECK(fixture.scheduler.timingSession() == 0);
+    REQUIRE(fixture.shutdown() == Result::SUCCESS);
+}
+
+TEST_CASE("Timing survives a rebuild that leaves some segments without a runtime", "[core][runtime][scheduler]") {
+    auto& state = syntheticState();
+    state.reset();
+    state.configure("source").pendingComputeResults = {Result::SUCCESS, Result::YIELD};
+    auto& boundary = state.configure("boundary");
+    boundary.taint = Module::Taint::BUFFERED;
+    boundary.inputs = {"in"};
+    boundary.initializeResults = {Result::SUCCESS, Result::ERROR};
+    SchedulerFixture fixture;
+    auto source = fixture.module("source");
+    auto sink = fixture.module("boundary", makeInputs({{"in", "source"}}));
+    REQUIRE(fixture.scheduler.add(source) == Result::SUCCESS);
+    REQUIRE(fixture.scheduler.add(sink) == Result::SUCCESS);
+    const auto request = fixture.scheduler.requestTiming();
+    std::unordered_set<std::string> failed;
+    REQUIRE(fixture.scheduler.compute(failed) == Result::SUCCESS);
+    CHECK(fixture.scheduler.timing().nodes.size() == 2);
+
+    REQUIRE(fixture.scheduler.reload(sink) == Result::ERROR);
+    REQUIRE(fixture.scheduler.compute(failed) == Result::SUCCESS);
+    REQUIRE(fixture.scheduler.compute(failed) == Result::SUCCESS);
+    const auto snapshot = fixture.scheduler.timing();
+    CHECK(snapshot.calls == 1);
+    CHECK(snapshot.nodes.empty());
+    CHECK(snapshot.links.empty());
     REQUIRE(fixture.shutdown() == Result::SUCCESS);
 }
 
@@ -1653,8 +1726,11 @@ TEST_CASE("Scheduler invalidates settlement only for state mutations",
         REQUIRE(fixture.scheduler.compute(failedModules) == Result::SUCCESS);
         REQUIRE(state.count("compute", "lifecycle_static") == 2);
 
+        const auto snapshot = fixture.scheduler.timing();
+        REQUIRE(snapshot.calls > 0);
+        REQUIRE(snapshot.totalMs > 0.0);
+
         REQUIRE(fixture.shutdown() == Result::SUCCESS);
-        REQUIRE(source->timing().computeTime > 0.0f);
     }
 
     SECTION("input mutation disables settlement for the whole graph") {
@@ -1937,6 +2013,7 @@ TEST_CASE("Scheduler drops the sibling frame when one join input skips",
     REQUIRE(fixture.scheduler.add(live) == Result::SUCCESS);
     REQUIRE(fixture.scheduler.add(join) == Result::SUCCESS);
 
+    const auto request = fixture.scheduler.requestTiming();
     state.clearEvents();
     computeCycles(fixture.scheduler, 1);
     REQUIRE(state.count("compute", "sibling_skip") == 1);
@@ -1952,6 +2029,14 @@ TEST_CASE("Scheduler drops the sibling frame when one join input skips",
     REQUIRE(state.count("compute", "sibling_skip") == 3);
     REQUIRE(state.count("compute", "sibling_live") == 3);
     REQUIRE(state.count("compute", "sibling_join") == 2);
+    const auto snapshot = fixture.scheduler.timing();
+    REQUIRE(snapshot.links.size() == 2);
+    CHECK(snapshot.skipped == 1);
+    for (const auto& link : snapshot.links) {
+        CHECK(link.consumed == 2);
+        CHECK(link.empty == (snapshot.nodes[link.from].module == "sibling_skip" ? 1 : 0));
+        CHECK(link.discarded == (snapshot.nodes[link.from].module == "sibling_live" ? 1 : 0));
+    }
 
     REQUIRE(fixture.shutdown() == Result::SUCCESS);
 }
@@ -2009,14 +2094,23 @@ TEST_CASE("Scheduler resumes a stalled consumer on its held input",
             REQUIRE(fixture.scheduler.add(sink) == Result::SUCCESS);
             REQUIRE(fixture.scheduler.add(ticker) == Result::SUCCESS);
 
+            const auto request = fixture.scheduler.requestTiming();
             state.clearEvents();
             computeCycles(fixture.scheduler, 1);
             REQUIRE(state.count("compute", "resume_source") == 1);
             REQUIRE(state.count("compute", "resume_sink") == 1);
+            const auto snapshot = fixture.scheduler.timing();
+            REQUIRE(snapshot.links.size() == 1);
+            const auto& node = snapshot.nodes[snapshot.links.front().to];
+            CHECK(node.activity.yields == (status == Result::YIELD ? 1 : 0));
+            CHECK(node.activity.timeouts == (status == Result::TIMEOUT ? 1 : 0));
+            CHECK(snapshot.links.front().consumed == 0);
+            CHECK(snapshot.skipped == 0);
 
             computeCycles(fixture.scheduler, 1);
             REQUIRE(state.count("compute", "resume_source") == 1);
             REQUIRE(state.count("compute", "resume_sink") == 2);
+            CHECK(fixture.scheduler.timing().links.front().consumed == 1);
 
             computeCycles(fixture.scheduler, 1);
             REQUIRE(state.count("compute", "resume_source") == 2);
@@ -2194,10 +2288,17 @@ TEST_CASE("Scheduler keeps the producer of a throttled consumer flowing",
     REQUIRE(fixture.scheduler.add(source) == Result::SUCCESS);
     REQUIRE(fixture.scheduler.add(consumer) == Result::SUCCESS);
 
+    const auto request = fixture.scheduler.requestTiming();
     state.clearEvents();
     computeCycles(fixture.scheduler, 3);
     REQUIRE(state.count("compute", "throttle_source") == 3);
     REQUIRE(state.count("compute", "throttle_consumer") == 1);
+    const auto snapshot = fixture.scheduler.timing();
+    REQUIRE(snapshot.links.size() == 1);
+    CHECK(snapshot.links.front().consumed == 1);
+    CHECK(snapshot.links.front().throttled == 2);
+    CHECK(snapshot.links.front().empty == 0);
+    CHECK(snapshot.skipped == 0);
 
     std::this_thread::sleep_for(std::chrono::milliseconds(120));
 
@@ -4061,12 +4162,33 @@ TEST_CASE("Scheduler drains multiple outputs from a single input across an buffe
         REQUIRE(fixture.scheduler.add(module) == Result::SUCCESS);
     }
 
+    const auto request = fixture.scheduler.requestTiming();
     state.clearEvents();
     computeCycles(fixture.scheduler, 6);
 
     REQUIRE(state.count("compute", "async_source") == 1);
     REQUIRE(state.count("compute", "async_boundary") == 4);
     REQUIRE(state.count("compute", "async_sink") == 4);
+    const auto snapshot = fixture.scheduler.timing();
+    REQUIRE(snapshot.nodes.size() == 3);
+    REQUIRE(snapshot.links.size() == 2);
+    CHECK(snapshot.nodes[0].domain == 0);
+    CHECK(snapshot.nodes[1].domain == 1);
+    CHECK(snapshot.nodes[1].buffered);
+    CHECK(snapshot.nodes[1].segment == 0);
+    CHECK(snapshot.nodes[2].domain == 1);
+    CHECK(snapshot.nodes[2].segment == 1);
+    CHECK(snapshot.links[0].from == 0);
+    CHECK(snapshot.links[0].to == 1);
+    CHECK(snapshot.links[0].handoff);
+    CHECK(snapshot.links[0].offered == 1);
+    CHECK(snapshot.links[0].consumed == 1);
+    CHECK_FALSE(snapshot.links[1].handoff);
+    CHECK(snapshot.links[1].consumed == 4);
+    for (const auto& node : snapshot.nodes) {
+        CHECK(node.firstGroup != 0);
+        CHECK(node.firstGroup == node.lastGroup);
+    }
 
     const auto& sinkReads = state.reads["async_sink"];
     REQUIRE(sinkReads.size() == 4);

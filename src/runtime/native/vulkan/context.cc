@@ -683,6 +683,7 @@ Result NativeVulkanRuntimeContext::scheduleKernel(const std::string& name,
                   static_cast<U32>(grid.x),
                   static_cast<U32>(grid.y),
                   static_cast<U32>(grid.z));
+    recordKernel(name);
 
     VkMemoryBarrier barrier{};
     barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;

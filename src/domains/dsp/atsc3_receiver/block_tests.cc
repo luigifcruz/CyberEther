@@ -282,11 +282,20 @@ TEST_CASE_METHOD(FlowgraphFixture,
             }
             REQUIRE(flowgraph->view().metrics("receiver", metrics) == Result::SUCCESS);
             REQUIRE(std::any_cast<std::string>(MetricValue(metrics, "locked")) == "Locked");
-            const auto timing = std::any_cast<Module::Timing>(MetricValue(metrics, "runtime:atsc3_frame_sync"));
-            CHECK(timing.cycles > 0);
-            CHECK(timing.skippedCycles > 0);
-            CHECK(timing.cycles + timing.skippedCycles == kTimingBuffers);
+            const auto timing = flowgraph->view().timing("receiver");
+            U64 calls = 0;
+            U64 skipped = 0;
+            for (const auto& entry : timing.entries) {
+                if (entry.stages.front().module == "atsc3_frame_sync") {
+                    calls += entry.calls;
+                    skipped += entry.skipped;
+                }
+            }
+            CHECK(calls > skipped);
+            CHECK(skipped > 0);
+            CHECK(calls == kTimingBuffers);
             request.reset();
+            CHECK(flowgraph->view().timing().session == 0);
             for (U64 buffer = 0; buffer < kTimingBuffers; ++buffer) {
                 REQUIRE(flowgraph->compute() == Result::SUCCESS);
             }

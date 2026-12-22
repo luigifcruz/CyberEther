@@ -1070,7 +1070,7 @@ TEST_CASE("Tensor inspection does not dereference device memory", "[agent][tools
     CHECK(Json::parse(metadata.content)["tensor"]["dtype"] == "F32");
 }
 
-TEST_CASE("Block inspection reports real module timing", "[agent][tools][inspect]") {
+TEST_CASE("Block and flowgraph inspection share execution timing outside block metrics", "[agent][tools][inspect]") {
     REQUIRE(Registry::DrainStaticRegistrations() == Result::SUCCESS);
     LiveFrames() = 0;
     auto graph = std::make_shared<Flowgraph>();
@@ -1081,12 +1081,8 @@ TEST_CASE("Block inspection reports real module timing", "[agent][tools][inspect
     const auto timingOf = [&](const std::string& name) {
         const auto body = Json::parse(
             Execute(graph, "inspect_block", {{"name", name}, {"include_config", false}}).content);
-        for (const auto& metric : body["metrics"]) {
-            if (metric["name"].get<std::string>().starts_with("runtime:")) {
-                return metric["value"];
-            }
-        }
-        return Json{};
+        CHECK(body["metrics"].empty());
+        return body.value("timing", Json{});
     };
 
     CHECK(timingOf("live").is_null());
@@ -1097,10 +1093,8 @@ TEST_CASE("Block inspection reports real module timing", "[agent][tools][inspect
     CHECK(Execute(graph, "inspect_block", {{"name", "live"}, {"timing_ms", true}}).error);
     auto request = graph->requestTiming();
     const auto idle = timingOf("live");
-    CHECK(idle["cycles"] == 0);
-    CHECK_FALSE(idle["runtime"].get<std::string>().empty());
-    CHECK_FALSE(idle.contains("last_compute_ms"));
-    CHECK_FALSE(idle.contains("cycles_per_second"));
+    CHECK(idle["calls"] == 0);
+    CHECK(idle["executions"].empty());
 
     REQUIRE(graph->start() == Result::SUCCESS);
     for (U64 cycle = 0; cycle < 5; ++cycle) {
@@ -1108,32 +1102,52 @@ TEST_CASE("Block inspection reports real module timing", "[agent][tools][inspect
     }
 
     const auto live = timingOf("live");
-    CHECK(live["cycles"].get<U64>() >= 2);
-    CHECK(live["last_compute_ms"].get<F64>() >= 0.0);
-    CHECK(live["average_compute_ms"].get<F64>() >= 0.0);
-    CHECK(live["cycles_per_second"].get<F64>() > 0.0);
-    CHECK(live["last_cycle_age_ms"].get<F64>() >= 0.0);
-    CHECK_FALSE(live.contains("settled"));
+    CHECK(live["calls"].get<U64>() >= 2);
+    REQUIRE(live["executions"].size() == 1);
+    const auto& entry = live["executions"].front();
+    CHECK_FALSE(entry["runtime"].get<std::string>().empty());
+    CHECK(entry["last_ms"].get<F64>() >= 0.0);
+    CHECK(entry["average_ms"].get<F64>() >= 0.0);
+    CHECK(entry["peak_ms"].get<F64>() >= entry["last_ms"].get<F64>());
+    CHECK(entry["total_ms"] == live["total_ms"]);
+    CHECK(entry["stages"].front()["block"] == "live");
+    CHECK_FALSE(entry["stages"].front().contains("kernel"));
+    CHECK(live["settled_modules"] == 0);
 
     const auto taps = timingOf("taps");
-    CHECK(taps["cycles"] == 1);
-    CHECK(taps["settled"] == true);
-    CHECK(taps.contains("last_compute_ms"));
-    CHECK_FALSE(taps.contains("average_compute_ms"));
-    CHECK_FALSE(taps.contains("cycles_per_second"));
+    CHECK(taps["calls"] == 1);
+    CHECK(taps["settled_modules"] == 1);
+    CHECK(taps["executions"].front()["stages"].front()["module"] == "filter_taps");
+    const auto overview = Execute(graph, "inspect_flowgraph", {{"timing_ms", 1}});
+    REQUIRE_FALSE(overview.error);
+    const auto all = Json::parse(overview.content)["timing"];
+    CHECK(all["session"] == live["session"]);
+    CHECK(all["work_cycles"] == live["calls"]);
+    CHECK(live["work_cycles"] == all["work_cycles"]);
+    CHECK(all["calls"] == live["calls"].get<U64>() + 1);
+    CHECK(all["executions"].size() == 2);
+    REQUIRE(all["nodes"].size() == 2);
+    CHECK(all["nodes"][0]["domain"] == 0);
+    CHECK(all["nodes"][0]["first_group"] == all["nodes"][0]["last_group"]);
+    CHECK(all["links"].is_array());
+    CHECK(all["host_waits"].empty());
+    CHECK_FALSE(live.contains("nodes"));
+    CHECK(all["settled_modules"] == 1);
+    CHECK(all["total_ms"] == live["total_ms"].get<F64>() + taps["total_ms"].get<F64>());
+    CHECK(Execute(graph, "inspect_flowgraph", {{"timing_ms", 2001}}).error);
 
     const auto shared = Execute(graph, "inspect_block", {{"name", "live"}, {"timing_ms", 1}});
     REQUIRE_FALSE(shared.error);
-    CHECK(timingOf("live")["cycles"] == live["cycles"]);
+    CHECK(timingOf("live")["calls"] == live["calls"]);
     request.reset();
     CHECK(timingOf("live").is_null());
 
     const auto sample = Execute(graph, "inspect_block", {{"name", "taps"}, {"timing_ms", 1}});
     REQUIRE_FALSE(sample.error);
-    const auto metrics = Json::parse(sample.content)["metrics"];
-    REQUIRE(metrics.size() == 1);
-    CHECK(metrics.front()["value"]["settled"] == true);
-    CHECK(metrics.front()["value"]["cycles"] == 0);
+    const auto timing = Json::parse(sample.content)["timing"];
+    CHECK(timing["settled_modules"] == 1);
+    CHECK(timing["calls"] == 0);
+    CHECK(timing["executions"].empty());
     CHECK(timingOf("taps").is_null());
 
     REQUIRE(graph->stop() == Result::SUCCESS);
@@ -1145,14 +1159,20 @@ TEST_CASE("Block inspection samples a running graph and releases timing", "[agen
     REQUIRE(fixture.advances());
     const auto sample = Execute(fixture.graph, "inspect_block", {{"name", "stall"}, {"timing_ms", 100}});
     REQUIRE_FALSE(sample.error);
-    const auto metrics = Json::parse(sample.content)["metrics"];
-    REQUIRE(metrics.size() == 1);
-    CHECK(metrics.front()["name"] == "runtime:source");
-    CHECK(metrics.front()["value"]["cycles"].get<U64>() > 0);
-    CHECK(metrics.front()["value"].contains("average_compute_ms"));
+    const auto executions = Json::parse(sample.content)["timing"]["executions"];
+    REQUIRE(executions.size() == 1);
+    CHECK(executions.front()["stages"].front()["module"] == "source");
+    CHECK(executions.front()["calls"].get<U64>() > 0);
+    CHECK(executions.front().contains("average_ms"));
+    CHECK(executions.front().at("last_call_age_ms").get<F64>() >= 0.0);
     const auto immediate = Execute(fixture.graph, "inspect_block", {{"name", "stall"}});
     REQUIRE_FALSE(immediate.error);
     CHECK(Json::parse(immediate.content)["metrics"].empty());
+    CHECK_FALSE(Json::parse(immediate.content).contains("timing"));
+    const auto graph = Execute(fixture.graph, "inspect_flowgraph", {{"timing_ms", 100}});
+    REQUIRE_FALSE(graph.error);
+    CHECK(Json::parse(graph.content)["timing"]["calls"].get<U64>() > 0);
+    CHECK(fixture.graph->view().timing().session == 0);
     CHECK(fixture.advances());
 }
 
@@ -1161,8 +1181,7 @@ TEST_CASE("Cancelling a headless block inspection releases the active sample", "
     NullHost host;
     bool sampling = false;
     const auto cancelled = [&] {
-        std::vector<Flowgraph::View::MetricEntry> metrics;
-        sampling = fixture.graph->view().metrics("stall", metrics) == Result::SUCCESS && !metrics.empty();
+        sampling = fixture.graph->view().timing().session != 0;
         return sampling;
     };
 
@@ -1173,9 +1192,7 @@ TEST_CASE("Cancelling a headless block inspection releases the active sample", "
     CHECK(sampling);
     CHECK(result.error);
     CHECK(Json::parse(result.content)["error"] == "tool cancelled");
-    std::vector<Flowgraph::View::MetricEntry> metrics;
-    REQUIRE(fixture.graph->view().metrics("stall", metrics) == Result::SUCCESS);
-    CHECK(metrics.empty());
+    CHECK(fixture.graph->view().timing().session == 0);
     CHECK(fixture.advances());
 }
 

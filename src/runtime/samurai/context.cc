@@ -409,6 +409,11 @@ struct ComputePlan : Runtime::Context::Plan, Samurai::Plan {
         return count;
     }
 
+    std::string kernelName(U64 index) const override {
+        const auto* kernel = commands[index].kernel;
+        return kernel ? kernel->name : std::string{};
+    }
+
     void append(const std::string& name,
                 const Extent3D<U64>& grid,
                 Bindings buffers,

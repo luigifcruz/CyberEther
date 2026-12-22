@@ -21,6 +21,7 @@
 #include <cstring>
 #include <limits>
 #include <numbers>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -372,7 +373,7 @@ TEST_CASE("FFT - Windowed spectrum preserves every intermediate output",
 
             Runtime runtime("spectrum", impl.device, impl.runtime);
             REQUIRE(runtime.create(modules) == Result::SUCCESS);
-            const auto timing = runtime.requestTiming();
+            const auto request = runtime.requestTiming();
             std::unordered_set<std::string> skipped, stalled, failed;
             REQUIRE(runtime.compute(order, skipped, stalled, failed) == Result::SUCCESS);
             REQUIRE(skipped.empty());
@@ -381,11 +382,24 @@ TEST_CASE("FFT - Windowed spectrum preserves every intermediate output",
 
             const auto* option = std::getenv("JETSTREAM_SAMURAI_FUSION");
             const bool fused = impl.provider == "samurai" && (!option || std::string_view(option) != "0");
-            CHECK(modules.at("multiply")->timing().fusionPartner == (fused ? "fft" : ""));
-            CHECK(modules.at("fft")->timing().fusionPartner == (fused ? "amplitude, range" : ""));
-            CHECK(modules.at("fft")->timing().includedCycles == 0);
-            CHECK(modules.at("amplitude")->timing().includedCycles == (fused ? 1 : 0));
-            CHECK(modules.at("range")->timing().includedCycles == (fused ? 1 : 0));
+            const auto timing = runtime.timing();
+            std::set<std::vector<std::string>> groups;
+            for (const auto& entry : timing.entries) {
+                CHECK(entry.calls == 1);
+                std::vector<std::string> names;
+                for (const auto& stage : entry.stages) {
+                    if (names.empty() || names.back() != stage.module) {
+                        names.push_back(stage.module);
+                    }
+                }
+                groups.insert(std::move(names));
+            }
+            CHECK(groups.size() == timing.calls);
+            if (fused) {
+                CHECK(groups == std::set<std::vector<std::string>>{{"multiply", "fft"}, {"fft", "amplitude", "range"}});
+            } else {
+                CHECK(groups == std::set<std::vector<std::string>>{{"multiply"}, {"fft"}, {"amplitude"}, {"range"}});
+            }
 
             const auto download = [&](Tensor tensor) {
                 TestContext copy("duplicate", impl.device, impl.runtime, impl.provider);

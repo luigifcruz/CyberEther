@@ -37,8 +37,9 @@ class JETSTREAM_API Scheduler {
 
     [[nodiscard]] std::shared_ptr<Runtime::TimingRequest> requestTiming();
     U64 timingSession() const;
+    Runtime::Timing timing(const std::string& block = {}) const;
 
-    Result add(const std::shared_ptr<Module>& module);
+    Result add(const std::shared_ptr<Module>& module, const std::string& block = {}, const std::string& localName = {});
     Result remove(const std::shared_ptr<Module>& module);
     Result reload(const std::shared_ptr<Module>& module);
     Result synchronize(const std::function<Result()>& fn);

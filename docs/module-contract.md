@@ -139,7 +139,9 @@ Fusion works inside a plan and across adjacent plans in the same runtime segment
 
 Samurai can also run a pointwise map at a kernel's actual read or write index, even when one thread handles several elements. For these variants the compiler evaluates the integer address expressions and verifies that every element is visited exactly once. This optimization is limited to 32,768 elements per submission because larger batches can slow down. For a two-pass transform with a `plan.barrier()` between passes, a preceding map can fuse into the first pass and a following map into the second. The passes always launch separately.
 
-Module timing assigns the shared time to the first module. A module with remaining dispatches owns the time for those launches. Each module counts the cycle once.
+[Execution timing](/docs/metadata#block-metrics) groups calls by their ordered stages, launch numbers, and timing source. A fused launch contributes its duration once. When fusion consumes only the first dispatch of a module, that dispatch appears in the preceding group and the remaining dispatches form a group of their own. A single pair of timestamps can cover several launches, which then share one duration.
+
+Profiling also times the existing CUDA stream, Vulkan fence, or Metal command buffer wait. These host waits can overlap device execution and are recorded separately. Enabling profiling adds no synchronization barrier to the schedule.
 
 Use `Samurai::GetFusionStats()` to read process-wide totals for launches, independent pairs (`horizontal`), and forwarded dependencies (`vertical`). Each fusion counted saves one launch. Fusion is enabled by default. Set `JETSTREAM_SAMURAI_FUSION=0` before creating the runtime contexts to disable it and compare with the original kernels.
 
@@ -207,7 +209,7 @@ How the scheduler settles modules:
 - Every `STATIC_OUTPUT` module starts a static branch (with or without inputs).
 - A `STATELESS` module inherits staticness only when it has inputs and every input producer is known and static (including across resolved block boundaries). Missing, live, or unannotated producers stop propagation.
 - Settlement occurs only after a module's runtime segment completes normally without returning `SKIP`, `YIELD`, `TIMEOUT`, or `ERROR`.
-- Settled modules skip runtime submission and source polling without entering `skippedModules`, carry no source frame numbers (so they never stall live joins), report zero current compute cost while settled, and keep their retained outputs available across device and runtime boundaries.
+- Settled modules skip runtime submission and source polling without entering `skippedModules`, carry no source frame numbers (so they never stall live joins), add no calls or measured work while settled, and keep their retained outputs available across device and runtime boundaries.
 - When every module in a graph is settled, the cycle reports no progress and the instance sleeps instead of spinning.
 
 | Event | Effect on Settlement |

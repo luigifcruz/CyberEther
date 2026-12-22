@@ -1,7 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "compositor/default/actions/metrics.hh"
-#include "compositor/default/actions/workbench.hh"
 #include "compositor/default/presenters/flowgraph/editor/node.hh"
 
 #include <algorithm>
@@ -126,58 +125,6 @@ TEST_CASE("New and returning block metrics show their current value immediately"
     Publish(state, "2.0 MB/s");
     actions.refresh(start + MetricActions::RefreshInterval / 2);
     CHECK(Shown(state) == "2.0 MB/s");
-}
-
-TEST_CASE("Show Timing refreshes a new session even when the previous sample ended between polls",
-          "[core][compositor][metrics][timing]") {
-    DefaultCompositorState state;
-    DefaultCompositorCallbacks callbacks;
-    WorkbenchActions workbench(state, callbacks);
-    MetricActions actions(state.flowgraph);
-    const auto createGraph = [&] {
-        auto graph = std::make_shared<Flowgraph>();
-        REQUIRE(graph->create({}, nullptr, nullptr, nullptr) == Result::SUCCESS);
-        REQUIRE(graph->blockCreate("source", "signal_generator", {}, {}) == Result::SUCCESS);
-        state.flowgraph.items["graph"] = graph;
-        return graph;
-    };
-    auto graph = createGraph();
-    workbench.reconcileFlowgraphs();
-
-    const auto refresh = [&](Clock::time_point now) {
-        Flowgraph::View::BlockData block;
-        REQUIRE(graph->view().block("source", block) == Result::SUCCESS);
-        REQUIRE(block.metrics.size() == 1);
-        state.flowgraph.blocks.clear();
-        Add(state, "graph", "source", std::move(block.metrics.front()));
-        actions.refresh(now);
-        return std::any_cast<Module::Timing>(Current(state).value).cycles;
-    };
-
-    const auto start = Clock::now();
-    auto sample = graph->requestTiming();
-    REQUIRE(graph->compute() == Result::SUCCESS);
-    CHECK(refresh(start) == 1);
-    SECTION("The agent releases the last request on the same graph") {
-        sample.reset();
-    }
-    SECTION("A new graph takes the same name") {
-        sample.reset();
-        REQUIRE(graph->destroy() == Result::SUCCESS);
-        graph = createGraph();
-    }
-
-    state.debug.timingEnabled = true;
-    workbench.reconcileFlowgraphs();
-    const auto restarted = start + MetricActions::RefreshInterval / 2;
-    CHECK(refresh(restarted) == 0);
-    REQUIRE(graph->compute() == Result::SUCCESS);
-    CHECK(refresh(start + MetricActions::RefreshInterval) == 0);
-    CHECK(refresh(restarted + MetricActions::RefreshInterval) == 1);
-
-    state.debug.timingEnabled = false;
-    workbench.reconcileFlowgraphs();
-    REQUIRE(graph->destroy() == Result::SUCCESS);
 }
 
 TEST_CASE("Colon-containing metric identities refresh and disappear independently", "[core][compositor][metrics]") {

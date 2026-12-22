@@ -149,37 +149,33 @@ TEST_CASE("Show Timing follows the active flowgraph and releases it when hidden"
         REQUIRE(graph->create({}, nullptr, nullptr, nullptr) == Result::SUCCESS);
         REQUIRE(graph->blockCreate("source", "signal_generator", {}, {}) == Result::SUCCESS);
     }
-    const auto metrics = [](const std::shared_ptr<Flowgraph>& graph) {
-        Flowgraph::View::BlockData block;
-        REQUIRE(graph->view().block("source", block) == Result::SUCCESS);
-        return block.metrics;
-    };
     state.flowgraph.items["first"] = first;
     workbench.reconcileFlowgraphs();
-    CHECK(metrics(first).empty());
+    CHECK(first->view().timing().session == 0);
 
     REQUIRE(settings.handle(MailSetDebugTimingEnabled{.value = true}) == Result::SUCCESS);
     workbench.reconcileFlowgraphs();
     REQUIRE(first->compute() == Result::SUCCESS);
     workbench.reconcileFlowgraphs();
-    const auto measured = metrics(first);
-    REQUIRE(measured.size() == 1);
-    CHECK(std::any_cast<Module::Timing>(measured.front().value).cycles == 1);
+    const auto measured = first->view().timing();
+    REQUIRE(measured.entries.size() == 1);
+    CHECK(measured.calls == 1);
     state.flowgraph.items["second"] = second;
     state.interface.focusedFlowgraph = "second";
     workbench.reconcileFlowgraphs();
-    CHECK(metrics(first).empty());
-    CHECK(metrics(second).size() == 1);
+    CHECK(first->view().timing().session == 0);
+    CHECK(second->view().timing().session != 0);
 
     state.interface.focusedFlowgraph = "first";
     workbench.reconcileFlowgraphs();
-    const auto restarted = metrics(first);
-    REQUIRE(restarted.size() == 1);
-    CHECK(std::any_cast<Module::Timing>(restarted.front().value).cycles == 0);
-    CHECK(metrics(second).empty());
+    const auto restarted = first->view().timing();
+    REQUIRE(restarted.session != 0);
+    CHECK(restarted.session != measured.session);
+    CHECK(restarted.entries.empty());
+    CHECK(second->view().timing().session == 0);
     REQUIRE(settings.handle(MailSetDebugTimingEnabled{.value = false}) == Result::SUCCESS);
     workbench.reconcileFlowgraphs();
-    CHECK(metrics(first).empty());
+    CHECK(first->view().timing().session == 0);
     for (const auto& graph : {first, second}) {
         REQUIRE(graph->blockDestroy("source") == Result::SUCCESS);
         REQUIRE(graph->destroy() == Result::SUCCESS);

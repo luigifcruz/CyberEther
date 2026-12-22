@@ -37,6 +37,7 @@
 #include <jetstream/logger.hh>
 #include <jetstream/platform.hh>
 #include <jetstream/viewport/adapters/generic.hh>
+#include "runtime/timing.hh"
 
 #include <algorithm>
 #include <atomic>
@@ -93,7 +94,7 @@ struct SynchronousScheduler : public Scheduler::Impl {
     Result resume() override;
     bool paused() const override;
 
-    Result add(const std::shared_ptr<Module>& module) override;
+    Result add(const std::shared_ptr<Module>& module, const std::string& block, const std::string& localName) override;
     Result remove(const std::shared_ptr<Module>& module) override;
     Result reload(const std::shared_ptr<Module>& module) override;
     Result synchronize(const std::function<Result()>& fn) override;
@@ -109,10 +110,14 @@ struct SynchronousScheduler : public Scheduler::Impl {
     struct BoundaryChannel {
         std::atomic<U64> offeredSequence{0};
         std::atomic<U64> ackedSequence{0};
+        U64 producer = 0;
+        U64 timingLink = 0;
     };
 
     struct Node {
         std::string name;
+        U64 timingIndex = 0;
+        U64 firstLink = 0;
         std::vector<U64> producers;
         std::vector<U64> reads;
         std::vector<U64> aliases;
@@ -129,6 +134,7 @@ struct SynchronousScheduler : public Scheduler::Impl {
         bool ranWithFreshInputs = false;
         bool retrying = false;
         bool empty = true;
+        bool skipped = false;
         bool surface = false;
         U64 sequence = 0;
         U64 frame = 0;
@@ -142,6 +148,7 @@ struct SynchronousScheduler : public Scheduler::Impl {
     };
 
     struct Domain {
+        U64 timingSession = 0;
         std::shared_mutex dataMutex;
         std::mutex sharedMutex;
         std::condition_variable computeCond;
@@ -464,7 +471,9 @@ bool SynchronousScheduler::paused() const {
     return pausing.load(std::memory_order_acquire);
 }
 
-Result SynchronousScheduler::add(const std::shared_ptr<Module>& module) {
+Result SynchronousScheduler::add(const std::shared_ptr<Module>& module,
+                                 const std::string& block,
+                                 const std::string& localName) {
     if ((module->taint() & Module::Taint::SURFACE) != Module::Taint::CLEAN) {
         const auto& ctx = module->context();
         if (!ctx || !ctx->scheduler()) {
@@ -482,9 +491,11 @@ Result SynchronousScheduler::add(const std::shared_ptr<Module>& module) {
         }
 
         modules[module->name()] = module;
+        timingControl->assign(module->name(), {block, localName, module});
 
         const auto rollback = [&]() -> Result {
             modules.erase(module->name());
+            timingControl->release(module->name());
             JST_CHECK(this->rebuildOrder());
             return this->rebuildRuntimes();
         };
@@ -527,6 +538,7 @@ Result SynchronousScheduler::remove(const std::shared_ptr<Module>& module) {
 
         modules.erase(module->name());
         const Result orderResult = this->rebuildOrder();
+        timingControl->release(module->name());
         if (orderResult != Result::SUCCESS) {
             destroyRuntimes();
             return orderResult;
@@ -920,6 +932,7 @@ Result SynchronousScheduler::computeDomain(const U64 domainIndex,
 
     struct SourcePoll {
         U64 index;
+        U64 timingIndex;
         std::shared_ptr<Module> module;
         bool async;
     };
@@ -929,6 +942,7 @@ Result SynchronousScheduler::computeDomain(const U64 domainIndex,
     std::vector<U8> readyNodes;
     std::vector<U8> acceptInputNodes;
     U64 localGeneration = 0;
+    U64 pollSession = 0;
     U64 localRuntimeCount = 0;
     {
         std::shared_lock topoLock(topologyMutex);
@@ -943,6 +957,7 @@ Result SynchronousScheduler::computeDomain(const U64 domainIndex,
 
         domain = domains[domainIndex];
         localGeneration = currentGeneration();
+        pollSession = timingControl->session.load(std::memory_order_acquire);
 
         std::shared_lock dataLock(domain->dataMutex);
 
@@ -962,6 +977,7 @@ Result SynchronousScheduler::computeDomain(const U64 domainIndex,
             if (!domain->nodes[index].settled) {
                 localSourceModules.push_back({
                     index,
+                    domain->nodes[index].timingIndex,
                     modules.at(domain->nodes[index].name),
                     domain->nodes[index].async,
                 });
@@ -1036,6 +1052,7 @@ Result SynchronousScheduler::computeDomain(const U64 domainIndex,
         }
 
         if (result == Result::YIELD || result == Result::TIMEOUT) {
+            timingControl->recordPoll(pollSession, entry.timingIndex);
             continue;
         }
 
@@ -1109,6 +1126,7 @@ Result SynchronousScheduler::computeDomain(const U64 domainIndex,
             }
 
             const auto& segment = domain->runtimes[i];
+            domain->timingSession = timingControl->session.load(std::memory_order_acquire);
             pendingModules.reserve(segment.nodes.size());
 
             for (const auto index : segment.nodes) {
@@ -1186,6 +1204,13 @@ Result SynchronousScheduler::computeDomain(const U64 domainIndex,
     }
 
     domainProgressed = progressed;
+
+    if (pollSession && domainIndex == 0 && cycleStarted && progressed && result == Result::SUCCESS) {
+        std::lock_guard lock(timingControl->mutex);
+        if (pollSession == timingControl->session.load(std::memory_order_acquire)) {
+            ++timingControl->workCycles;
+        }
+    }
 
     if (reportRound && progressed) {
         ReportComputeProgress();
@@ -1929,6 +1954,7 @@ Result SynchronousScheduler::rebuildOrder() {
 
         Node localNode;
         localNode.name = globalNodes[index].name;
+        localNode.timingIndex = index;
         localNode.constant = globalNodes[index].constant;
         localNode.fixed = globalNodes[index].fixed;
         localNode.throttled = globalNodes[index].throttled;
@@ -1974,6 +2000,7 @@ Result SynchronousScheduler::rebuildOrder() {
                 }
             } else {
                 auto channel = std::make_unique<BoundaryChannel>();
+                channel->producer = producerGlobal;
                 BoundaryChannel* channelPtr = channel.get();
                 channels.push_back(std::move(channel));
 
@@ -2002,6 +2029,15 @@ Result SynchronousScheduler::rebuildOrder() {
 }
 
 void SynchronousScheduler::destroyRuntimes() {
+    if (timingControl) {
+        std::lock_guard lock(timingControl->mutex);
+        timingControl->nodes.clear();
+        timingControl->links.clear();
+        timingControl->indices.clear();
+        if (timingControl->requests) {
+            timingControl->begin();
+        }
+    }
     for (auto& domain : std::ranges::reverse_view(domains)) {
         for (auto& segment : std::ranges::reverse_view(domain->runtimes)) {
             if (segment.runtime) {
@@ -2015,6 +2051,9 @@ void SynchronousScheduler::destroyRuntimes() {
 Result SynchronousScheduler::rebuildRuntimes() {
     destroyRuntimes();
 
+    std::vector<Runtime::Timing::Node> nodes(modules.size());
+    std::vector<Runtime::Timing::Link> links;
+    std::unordered_map<std::string, U64> indices;
     for (U64 domainIndex = 0; domainIndex < domains.size(); ++domainIndex) {
         const auto& domain = domains[domainIndex];
         if (domain->nodes.empty()) {
@@ -2039,6 +2078,27 @@ Result SynchronousScheduler::rebuildRuntimes() {
             auto runtime = std::make_shared<Runtime>(runtimeName, currentDevice, currentRuntime);
             JST_CHECK(runtime->create(segmentModules, timingControl));
 
+            for (const auto index : segmentNodes) {
+                auto& node = domain->nodes[index];
+                indices.emplace(node.name, node.timingIndex);
+                nodes[node.timingIndex] = {
+                    .module = node.name,
+                    .runtime = runtimeName,
+                    .device = GetDevicePrettyName(currentDevice),
+                    .backend = GetRuntimePrettyName(currentRuntime),
+                    .domain = domainIndex,
+                    .segment = domain->runtimes.size(),
+                    .buffered = isBuffered,
+                };
+                node.firstLink = links.size();
+                for (const auto producer : node.producers) {
+                    links.push_back({.from = domain->nodes[producer].timingIndex, .to = node.timingIndex});
+                }
+                if (node.incomingChannel) {
+                    node.incomingChannel->timingLink = links.size();
+                    links.push_back({.from = node.incomingChannel->producer, .to = node.timingIndex, .handoff = true});
+                }
+            }
             domain->runtimes.push_back({std::move(runtime), std::move(segmentNodes)});
             segmentModules.clear();
             segmentNodes.clear();
@@ -2066,6 +2126,13 @@ Result SynchronousScheduler::rebuildRuntimes() {
         }
 
         JST_CHECK(flushSegment());
+    }
+
+    {
+        std::lock_guard lock(timingControl->mutex);
+        timingControl->nodes = std::move(nodes);
+        timingControl->links = std::move(links);
+        timingControl->indices = std::move(indices);
     }
 
     return Result::SUCCESS;
@@ -2207,6 +2274,7 @@ bool SynchronousScheduler::align(Domain& domain,
                     raise(domain.lostStamp, source, frame);
                 }
                 node.reads[slot] = domain.nodes[producer].sequence;
+                timingControl->recordLink(domain.timingSession, node.firstLink + slot, &Runtime::Timing::Link::discarded);
                 discarded = true;
                 changed = true;
                 touch(domain);
@@ -2224,6 +2292,7 @@ bool SynchronousScheduler::align(Domain& domain,
         node.stamp = domain.lostStamp;
         node.sequence += 1;
         node.empty = true;
+        node.skipped = false;
         node.retrying = false;
         progressed = true;
         touch(domain);
@@ -2288,6 +2357,10 @@ bool SynchronousScheduler::bubble(Domain& domain, const U64 index, const bool wh
         }
 
         node.reads[slot] = domain.nodes[producer].sequence;
+        timingControl->recordLink(domain.timingSession, node.firstLink + slot,
+                                  whole ? &Runtime::Timing::Link::throttled :
+                                  domain.nodes[producer].empty ? &Runtime::Timing::Link::empty : &Runtime::Timing::Link::discarded,
+                                  !whole && domain.nodes[producer].skipped);
         lost = true;
     }
 
@@ -2298,6 +2371,7 @@ bool SynchronousScheduler::bubble(Domain& domain, const U64 index, const bool wh
     node.stamp = stamp;
     node.sequence += 1;
     node.empty = true;
+    node.skipped = false;
     node.retrying = false;
     touch(domain);
 
@@ -2330,6 +2404,8 @@ bool SynchronousScheduler::isRunnable(Domain& domain,
             if (isFresh(domain, node, 0)) {
                 if (domain.nodes[producer].empty) {
                     node.reads[0] = domain.nodes[producer].sequence;
+                    timingControl->recordLink(domain.timingSession, node.firstLink,
+                                              &Runtime::Timing::Link::empty, domain.nodes[producer].skipped);
                     progressed = true;
                     touch(domain);
                 } else if (acceptInputNodes[index] != 0) {
@@ -2469,10 +2545,12 @@ bool SynchronousScheduler::advance(Domain& domain,
             if (ingested) {
                 if (node.incomingChannel != nullptr) {
                     node.incomingChannel->ackedSequence.store(node.pendingAckSequence, std::memory_order_release);
+                    timingControl->recordLink(domain.timingSession, node.incomingChannel->timingLink, &Runtime::Timing::Link::consumed);
                     boundaryActivity = true;
                 } else {
                     for (U64 slot = 0; slot < node.producers.size(); ++slot) {
                         node.reads[slot] = domain.nodes[node.producers[slot]].sequence;
+                        timingControl->recordLink(domain.timingSession, node.firstLink + slot, &Runtime::Timing::Link::consumed);
                     }
                 }
                 progressed = true;
@@ -2490,6 +2568,7 @@ bool SynchronousScheduler::advance(Domain& domain,
             freshSurface |= node.surface;
 
             for (auto* channel : node.outgoingChannels) {
+                timingControl->recordLink(domain.timingSession, channel->timingLink, &Runtime::Timing::Link::offered);
                 channel->offeredSequence.store(node.sequence, std::memory_order_release);
                 boundaryActivity = true;
             }
@@ -2522,6 +2601,7 @@ bool SynchronousScheduler::advance(Domain& domain,
 
         for (U64 slot = 0; slot < node.producers.size(); ++slot) {
             node.reads[slot] = domain.nodes[node.producers[slot]].sequence;
+            timingControl->recordLink(domain.timingSession, node.firstLink + slot, &Runtime::Timing::Link::consumed);
         }
 
         node.frame += 1;
@@ -2529,10 +2609,12 @@ bool SynchronousScheduler::advance(Domain& domain,
         node.sequence += 1;
         node.retrying = false;
         node.empty = skippedModules.contains(node.name);
+        node.skipped = node.empty;
         freshSurface |= node.surface && !node.empty;
 
         if (!node.empty && !node.outgoingChannels.empty()) {
             for (auto* channel : node.outgoingChannels) {
+                timingControl->recordLink(domain.timingSession, channel->timingLink, &Runtime::Timing::Link::offered);
                 channel->offeredSequence.store(node.sequence, std::memory_order_release);
                 boundaryActivity = true;
             }

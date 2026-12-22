@@ -130,6 +130,7 @@ Result PythonRuntime::compute(const std::vector<std::string>& modules,
         const auto end = timingSession ? Clock::now() : Clock::time_point{};
 
         if (result == Result::YIELD || result == Result::TIMEOUT) {
+            recordRetry(name, timingSession, result);
             stalledModules.insert(name);
             continue;
         }
@@ -141,7 +142,7 @@ Result PythonRuntime::compute(const std::vector<std::string>& modules,
 
         if (timingSession) {
             const F32 elapsedMs = std::chrono::duration<F32, std::milli>(end - start).count();
-            module->recordCycle(elapsedMs, result == Result::SKIP, false, {}, false, timingSession);
+            record({.module = module.get()}, timingSession, elapsedMs, result == Result::SKIP);
         }
 
         if (result == Result::SKIP) {

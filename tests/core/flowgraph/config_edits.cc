@@ -209,17 +209,17 @@ TEST_CASE_METHOD(FlowgraphFixture, "Reconfiguration preserves only the current s
     REQUIRE(flowgraph->blockCreate("edit", ConfigEditBlockConfig{}, {}) == Result::SUCCESS);
     auto timing = flowgraph->requestTiming();
     REQUIRE(flowgraph->compute() == Result::SUCCESS);
-    const auto before = viewBlock("edit").metrics;
-    REQUIRE(before.size() == 2);
+    const auto before = flowgraph->view().timing("edit");
+    REQUIRE(before.entries.size() == 2);
 
-    using Metrics = std::vector<Flowgraph::View::MetricEntry>;
-    std::vector<Metrics> snapshots;
-    std::vector<Metrics> metrics;
+    std::vector<Runtime::Timing> snapshots;
     const auto capture = [&] {
         Flowgraph::View::BlockData block;
         CHECK(flowgraph->view().block("edit", block) == Result::SUCCESS);
-        snapshots.push_back(std::move(block.metrics));
-        CHECK(flowgraph->view().metrics("edit", metrics.emplace_back()) == Result::SUCCESS);
+        CHECK(block.metrics.empty());
+        CHECK(flowgraph->view().metrics("edit", block.metrics) == Result::SUCCESS);
+        CHECK(block.metrics.empty());
+        snapshots.push_back(flowgraph->view().timing("edit"));
     };
     Control()->onReconfigure = [&] {
         auto overlapping = flowgraph->requestTiming();
@@ -234,18 +234,25 @@ TEST_CASE_METHOD(FlowgraphFixture, "Reconfiguration preserves only the current s
     Parser::Map patch;
     patch["threshold"] = 0.25f;
     REQUIRE(flowgraph->blockReconfigure("edit", patch) == Result::SUCCESS);
-    for (const auto& reads : {snapshots, metrics}) {
-        REQUIRE(reads.size() == 3);
-        REQUIRE(reads.front().size() == before.size());
-        for (U64 index = 0; index < before.size(); ++index) {
-            CHECK(reads.front()[index].name == before[index].name);
-            CHECK(std::any_cast<Module::Timing>(reads.front()[index].value).cycles ==
-                  std::any_cast<Module::Timing>(before[index].value).cycles);
-        }
-        CHECK(reads[1].empty());
-        CHECK(reads[2].empty());
+    REQUIRE(snapshots.size() == 3);
+    CHECK(snapshots.front().session == before.session);
+    REQUIRE(snapshots.front().entries.size() == before.entries.size());
+    for (U64 index = 0; index < before.entries.size(); ++index) {
+        CHECK(snapshots.front().entries[index].stages == before.entries[index].stages);
+        CHECK(snapshots.front().entries[index].calls == before.entries[index].calls);
     }
-    CHECK(viewBlock("edit").metrics.size() == before.size());
+    CHECK(snapshots[1].session == 0);
+    CHECK(snapshots[1].entries.empty());
+    CHECK(snapshots[2].session != 0);
+    CHECK(snapshots[2].session != before.session);
+    CHECK(snapshots[2].entries.empty());
+    CHECK(flowgraph->view().timing().entries.empty());
+    REQUIRE(flowgraph->compute() == Result::SUCCESS);
+    CHECK(flowgraph->view().timing("edit").calls == 2);
+    const auto session = flowgraph->view().timing().session;
+    REQUIRE(flowgraph->blockDestroy("edit") == Result::SUCCESS);
+    CHECK(flowgraph->view().timing().session != session);
+    CHECK(flowgraph->view().timing().entries.empty());
 }
 
 TEST_CASE_METHOD(FlowgraphFixture, "Module edits are deferred, mapped, coalesced and applied to all children",

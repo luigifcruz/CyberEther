@@ -1135,7 +1135,7 @@ TEST_CASE("Block reconfiguration refreshes formats from applied child state",
                                         {{"label", "second"}, {"value", "after"}}});
         REQUIRE(updated->configs().size() == 1);
         REQUIRE(updated->outputs().size() == 1);
-        REQUIRE(updated->metrics().size() == 3);
+        REQUIRE(updated->metrics().size() == 1);
         REQUIRE(updated->configs().front().second.label == "Value");
         REQUIRE(std::any_cast<std::string>(updated->metrics().front().second.metric()) == "ready");
 

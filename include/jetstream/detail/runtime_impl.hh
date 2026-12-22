@@ -38,27 +38,45 @@ struct JETSTREAM_API Runtime::Impl {
         std::vector<Module*> partners;
         U64 included = 0;
         bool planned = false;
-        bool fused = false;
+        bool continuation = false;
+        std::vector<Context::Dispatch> stages;
 
         template<typename Context, typename Handle>
-        Result submit(const std::shared_ptr<Context>& context, const Handle& handle) const {
-            return planned ? context->submitPlan(handle) : context->computeSubmit(handle);
+        Result submit(const std::shared_ptr<Context>& context, const Handle& handle, U64 timingSession) {
+            if (planned) {
+                return context->submitPlan(handle);
+            }
+            if (!timingSession) {
+                return context->computeSubmit(handle);
+            }
+
+            struct Reset {
+                std::vector<Runtime::Context::Dispatch>*& trace;
+                ~Reset() { trace = nullptr; }
+            } reset{context->trace};
+            context->trace = &stages;
+            return context->computeSubmit(handle);
         }
 
         void fail(std::unordered_set<std::string>& failed) const;
         void commit() const;
-        void record(U64 session, F32 elapsedMs, bool skipped) const;
     };
+
+    void record(const Execution& execution, U64 session, F32 elapsedMs, bool skipped, bool estimated = false);
+    void recordRetry(const std::string& module, U64 session, Result result);
+    void recordWait(U64 session, const char* label, F64 elapsedMs);
 
     struct Sequence {
         const Modules& modules;
         const std::vector<std::string>& names;
         const std::unordered_set<std::string>& skipped;
         const std::unordered_set<std::string>& stalled;
+        U64 timingSession;
 
         Execution next(U64& index);
 
         std::vector<Context::Plan::Step> steps;
+        std::vector<Context::Dispatch> stages;
         U64 cursor = 0;
     };
 

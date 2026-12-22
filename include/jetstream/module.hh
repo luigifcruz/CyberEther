@@ -2,7 +2,6 @@
 #define JETSTREAM_MODULE_HH
 
 #include <any>
-#include <chrono>
 #include <memory>
 #include <string>
 #include <utility>
@@ -26,26 +25,6 @@ class JETSTREAM_API Module {
     struct Context;
     struct Interface;
     struct Surface;
-
-    struct Timing {
-        std::string runtime;
-        std::string device;
-        std::string backend;
-        U64 cycles = 0;
-        U64 skippedCycles = 0;
-        U64 fusedCycles = 0;
-        U64 includedCycles = 0;
-        U64 partnerCycles = 0;
-        std::string fusionPartner;
-        std::string fusionLauncher;
-        F64 computeTime = 0.0;
-        F32 lastComputeTime = 0.0f;
-        F64 cyclesPerSecond = 0.0;
-        std::chrono::steady_clock::time_point lastCycle;
-        std::chrono::steady_clock::time_point rateWindowStart;
-        U64 rateWindowCycles = 0;
-        bool settled = false;
-    };
 
     struct Config {
         virtual ~Config() = default;
@@ -117,17 +96,10 @@ class JETSTREAM_API Module {
     const State& state() const;
     const Module::Taint& taint() const;
 
-    // Timing
+    // Settlement
 
-    Timing timing() const;
-    void timing(const Timing& timing, const std::shared_ptr<Runtime::TimingControl>& control = {});
+    bool settled() const;
     void setSettled(const bool& settled);
-    void recordCycle(const F32& elapsedMs,
-                     const bool& skipped,
-                     const bool& fused = false,
-                     const std::string& partner = {},
-                     const bool& included = false,
-                     const U64& session = 0);
 
     // I/O
 

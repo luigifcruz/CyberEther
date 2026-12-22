@@ -15,7 +15,6 @@
 #include "jetstream/flowgraph_view.hh"
 #include "jetstream/registry.hh"
 
-#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -178,7 +177,7 @@ TEST_CASE("Agent timing samples leave the command queue responsive and release w
 
     AgentExecutor bridge(state, callbacks);
     const auto execute = bridge.bind();
-    SECTION("A completed sample returns metrics with the measured layout") {
+    SECTION("A completed sample returns timing with the measured layout") {
         auto sample = std::async(std::launch::async, [&] {
             return execute("inspect_block", R"({"name":"source","timing_ms":1})", {});
         });
@@ -191,18 +190,14 @@ TEST_CASE("Agent timing samples leave the command queue responsive and release w
         REQUIRE(sample.wait_for(0ms) == std::future_status::ready);
         const auto response = nlohmann::json::parse(sample.get().content);
         CHECK(response.at("layout_status") == "measured");
-        CHECK(std::ranges::any_of(response.at("metrics"), [](const nlohmann::json& metric) {
-            return metric.at("name").get<std::string>().starts_with("runtime:");
-        }));
+        CHECK(response.at("metrics").empty());
+        CHECK(response.at("timing").at("session").get<U64>() != 0);
+        CHECK(response.at("timing").at("executions").empty());
         shutdown.done = true;
     }
 
     const auto sampling = [&] {
-        std::vector<Flowgraph::View::MetricEntry> metrics;
-        REQUIRE(graph->view().metrics("source", metrics) == Result::SUCCESS);
-        return std::ranges::any_of(metrics, [](const auto& metric) {
-            return metric.name.starts_with("runtime:");
-        });
+        return graph->view().timing().session != 0;
     };
     SECTION("An interrupted sample stops collecting without another compositor poll") {
         std::atomic<bool> cancelled = false;

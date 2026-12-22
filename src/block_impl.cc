@@ -122,7 +122,7 @@ Result Block::Impl::moduleCreate(const std::string name,
 
     // Add module to scheduler.
 
-    const auto addResult = scheduler()->add(module);
+    const auto addResult = scheduler()->add(module, _name, name);
     if (addResult != Result::SUCCESS && addResult != Result::RELOAD) {
         retainDiagnostic();
         const auto destroyResult = module->destroy();
@@ -497,21 +497,6 @@ Result Block::Impl::defineInterfaceAction(const std::string& key,
     }
     _interface->impl->actions.push_back({key, {label, format, help}});
     _interface->impl->handlers.emplace(key, std::move(action));
-    return Result::SUCCESS;
-}
-
-Result Block::Impl::defineModuleTiming() {
-    for (const auto& name : _moduleOrder) {
-        const auto& module = _modules.at(name).module;
-        JST_CHECK(defineInterfaceMetric("runtime:" + name,
-                                        name,
-                                        "Runtime timing collected by the scheduler.",
-                                        {{"type", "timing"}, {"visibility", "internal"}},
-                                        [module]() -> std::any {
-            return module->timing();
-        }));
-    }
-
     return Result::SUCCESS;
 }
 

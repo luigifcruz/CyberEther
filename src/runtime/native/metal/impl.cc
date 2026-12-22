@@ -6,6 +6,8 @@
 #include <jetstream/runtime_context_native_metal.hh>
 #include <jetstream/scheduler_context.hh>
 
+#include <chrono>
+
 namespace Jetstream {
 
 namespace {
@@ -184,12 +186,15 @@ Result NativeMetalRuntime::compute(const std::vector<std::string>& modules,
         Execution execution;
     };
     std::vector<CommittedEntry> committedEntries;
-    Sequence sequence{modulesMap, targetNames, skippedModules, stalledModules};
+    Sequence sequence{modulesMap, targetNames, skippedModules, stalledModules, timingSession};
 
     Result moduleResult = Result::SUCCESS;
 
     // Submit modules.
 
+    using Clock = std::chrono::steady_clock;
+    const auto t0 = timingSession ? Clock::now() : Clock::time_point{};
+    U64 completed = 0;
     for (U64 index = 0; index < targetNames.size(); ++index) {
         const auto& name = targetNames[index];
         if (!modulesMap.contains(name)) {
@@ -226,9 +231,10 @@ Result NativeMetalRuntime::compute(const std::vector<std::string>& modules,
             break;
         }
         auto execution = sequence.next(index);
-        const auto result = execution.submit(context, commandBuffer);
+        const auto result = execution.submit(context, commandBuffer, timingSession);
 
         if (result == Result::YIELD || result == Result::TIMEOUT) {
+            recordRetry(name, timingSession, result);
             commandBuffer->commit();
             committedEntries.push_back({name, commandBuffer, false, std::move(execution)});
             stalledModules.insert(name);
@@ -243,6 +249,7 @@ Result NativeMetalRuntime::compute(const std::vector<std::string>& modules,
 
         commandBuffer->commit();
         committedEntries.push_back({name, commandBuffer, true, std::move(execution)});
+        ++completed;
 
         if (result == Result::SKIP) {
             skippedModules.insert(name);
@@ -251,8 +258,10 @@ Result NativeMetalRuntime::compute(const std::vector<std::string>& modules,
 
     // Wait for completion once at the end of the cycle and check every committed buffer.
 
+    const auto waitStart = timingSession ? Clock::now() : Clock::time_point{};
     if (!committedEntries.empty()) {
         committedEntries.back().commandBuffer->waitUntilCompleted();
+        const auto waitEnd = timingSession ? Clock::now() : Clock::time_point{};
         for (const auto& entry : committedEntries) {
             if (entry.commandBuffer->status() == MTL::CommandBufferStatusError) {
                 const NS::Error* error = entry.commandBuffer->error();
@@ -263,6 +272,9 @@ Result NativeMetalRuntime::compute(const std::vector<std::string>& modules,
                 moduleResult = Result::DEVICE_ERROR;
             }
         }
+        if (timingSession && moduleResult != Result::DEVICE_ERROR) {
+            recordWait(timingSession, "Command buffer", std::chrono::duration<F64, std::milli>(waitEnd - waitStart).count());
+        }
     }
 
     if (moduleResult == Result::DEVICE_ERROR) {
@@ -271,6 +283,9 @@ Result NativeMetalRuntime::compute(const std::vector<std::string>& modules,
 
     // Commit completed plans and register timings.
 
+    const F32 fallbackMs = timingSession && completed
+                               ? std::chrono::duration<F32, std::milli>(Clock::now() - t0).count() / static_cast<F32>(completed)
+                               : 0.0f;
     for (const auto& entry : committedEntries) {
         if (!entry.completed) {
             continue;
@@ -281,11 +296,9 @@ Result NativeMetalRuntime::compute(const std::vector<std::string>& modules,
         }
         const F64 startTime = entry.commandBuffer->GPUStartTime();
         const F64 endTime = entry.commandBuffer->GPUEndTime();
-        F32 elapsedMs = 0.0f;
-        if (endTime >= startTime && startTime > 0.0) {
-            elapsedMs = static_cast<F32>((endTime - startTime) * kMillisecondsPerSecond);
-        }
-        entry.execution.record(timingSession, elapsedMs, skippedModules.contains(entry.name));
+        const bool measured = endTime >= startTime && startTime > 0.0;
+        const F32 elapsedMs = measured ? static_cast<F32>((endTime - startTime) * kMillisecondsPerSecond) : fallbackMs;
+        record(entry.execution, timingSession, elapsedMs, skippedModules.contains(entry.name), !measured);
     }
 
     return moduleResult;

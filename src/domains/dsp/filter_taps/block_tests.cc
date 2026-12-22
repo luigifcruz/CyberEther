@@ -33,12 +33,15 @@ TEST_CASE_METHOD(FlowgraphFixture, "Filter taps uses heads over center length", 
 
     std::vector<Flowgraph::View::MetricEntry> metrics;
     REQUIRE(flowgraph->view().metrics("taps", metrics) == Result::SUCCESS);
-    REQUIRE(metrics.size() == 1);
-    REQUIRE(metrics.front().name == "runtime:filter_taps");
-    const auto* timing = std::any_cast<Module::Timing>(&metrics.front().value);
-    REQUIRE(timing != nullptr);
-    REQUIRE(timing->cycles == 1);
-    REQUIRE(timing->computeTime == 0.0f);
+    CHECK(metrics.empty());
+    const auto timing = flowgraph->view().timing();
+    REQUIRE(timing.entries.size() == 1);
+    CHECK(timing.entries.front().stages.front().module == "filter_taps");
+    CHECK(timing.entries.front().stages.front().block == "taps");
+    CHECK(timing.calls == 1);
+    CHECK(timing.skipped == 0);
+    CHECK(timing.settled == 1);
+    CHECK(timing.totalMs == timing.entries.front().lastMs);
 }
 
 TEST_CASE_METHOD(FlowgraphFixture,

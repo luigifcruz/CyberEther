@@ -355,7 +355,7 @@ Result NativeVulkanRuntime::compute(const std::vector<std::string>& modules,
 
     const auto& targetNames = modules.empty() ? moduleNames : modules;
     std::vector<std::pair<const std::string&, Execution>> executedModules;
-    Sequence sequence{modulesMap, targetNames, skippedModules, stalledModules};
+    Sequence sequence{modulesMap, targetNames, skippedModules, stalledModules, timingSession};
     std::vector<U32> executedQueries;
     U32 nextQuery = 0;
 
@@ -399,7 +399,7 @@ Result NativeVulkanRuntime::compute(const std::vector<std::string>& modules,
             vkCmdWriteTimestamp(commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, queryPool, startQuery);
         }
 
-        const auto result = execution.submit(context, commandBuffer);
+        const auto result = execution.submit(context, commandBuffer, timingSession);
 
         if (timed) {
             vkCmdWriteTimestamp(commandBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queryPool, startQuery + 1);
@@ -407,6 +407,7 @@ Result NativeVulkanRuntime::compute(const std::vector<std::string>& modules,
         }
 
         if (result == Result::YIELD || result == Result::TIMEOUT) {
+            recordRetry(name, timingSession, result);
             stalledModules.insert(name);
             continue;
         }
@@ -473,12 +474,16 @@ Result NativeVulkanRuntime::compute(const std::vector<std::string>& modules,
     }
     submissionPending = true;
 
+    const auto waitStart = timingSession ? Clock::now() : Clock::time_point{};
     if (waitForFenceHybrid(device, fence) != VK_SUCCESS) {
         JST_ERROR("[RUNTIME_IMPL_NATIVE_VULKAN] Failed while waiting for compute fence.");
         return Result::ERROR;
     }
     submissionPending = false;
 
+    if (timingSession) {
+        recordWait(timingSession, "Fence", std::chrono::duration<F64, std::milli>(Clock::now() - waitStart).count());
+    }
     resetPendingTouchedContexts();
 
     // Commit completed plans.
@@ -513,11 +518,12 @@ Result NativeVulkanRuntime::compute(const std::vector<std::string>& modules,
         const auto& [name, execution] = executedModules[i];
         const U32 startQuery = executedQueries[i];
         F32 elapsedMs = fallbackMs;
-        if (startQuery != kUntimed && startQuery + 1 < timestamps.size()) {
+        const bool measured = startQuery != kUntimed && startQuery + 1 < timestamps.size();
+        if (measured) {
             const U64 ticks = (timestamps[startQuery + 1] - timestamps[startQuery]) & timestampMask;
             elapsedMs = static_cast<F32>(static_cast<F64>(ticks) * timestampPeriod / kNanosecondsPerMillisecond);
         }
-        execution.record(timingSession, elapsedMs, skippedModules.contains(name));
+        record(execution, timingSession, elapsedMs, skippedModules.contains(name), !measured);
     }
 
     return moduleResult;

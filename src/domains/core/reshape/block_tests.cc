@@ -1,7 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
 
-#include <vector>
-
 #include "jetstream/config.hh"
 #include "jetstream/domains/core/reshape/block.hh"
 #include "jetstream/domains/dsp/window/block.hh"
@@ -178,20 +176,17 @@ TEST_CASE_METHOD(FlowgraphFixture, "Reshape settles when its input is static",
         REQUIRE(flowgraph->compute() == Result::SUCCESS);
     }
 
-    std::vector<Flowgraph::View::MetricEntry> sourceMetrics;
-    REQUIRE(flowgraph->view().metrics("reshape_static_src", sourceMetrics) == Result::SUCCESS);
-    REQUIRE(sourceMetrics.size() == 1);
-    const auto* sourceTiming = std::any_cast<Module::Timing>(&sourceMetrics.front().value);
-    REQUIRE(sourceTiming != nullptr);
-    REQUIRE(sourceTiming->cycles == 1);
-    REQUIRE(sourceTiming->computeTime == 0.0f);
-
-    std::vector<Flowgraph::View::MetricEntry> reshapeMetrics;
-    REQUIRE(flowgraph->view().metrics("reshape_static", reshapeMetrics) == Result::SUCCESS);
-    REQUIRE(reshapeMetrics.size() == 1);
-    REQUIRE(reshapeMetrics.front().name == "runtime:reshape");
-    const auto* reshapeTiming = std::any_cast<Module::Timing>(&reshapeMetrics.front().value);
-    REQUIRE(reshapeTiming != nullptr);
-    REQUIRE(reshapeTiming->cycles == 1);
-    REQUIRE(reshapeTiming->computeTime == 0.0f);
+    const auto graph = flowgraph->view().timing();
+    CHECK(graph.settled == 2);
+    CHECK(graph.calls == 2);
+    CHECK(graph.skipped == 0);
+    const auto sourceTiming = flowgraph->view().timing("reshape_static_src");
+    CHECK(sourceTiming.settled == 1);
+    CHECK(sourceTiming.calls == 1);
+    const auto reshapeTiming = flowgraph->view().timing("reshape_static");
+    CHECK(reshapeTiming.settled == 1);
+    CHECK(reshapeTiming.calls == 1);
+    REQUIRE(reshapeTiming.entries.size() == 1);
+    CHECK(reshapeTiming.entries.front().stages.front().module == "reshape");
+    CHECK(graph.totalMs == sourceTiming.totalMs + reshapeTiming.totalMs);
 }

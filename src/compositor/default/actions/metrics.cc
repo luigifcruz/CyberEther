@@ -21,7 +21,7 @@ void MetricActions::refresh(Clock::time_point now) {
                 auto& entry = it->second;
                 if (entry.metric.label != metric.label || entry.metric.help != metric.help ||
                     entry.metric.format != metric.format || entry.metric.value.type() != metric.value.type() ||
-                    entry.metric.timingSession != metric.timingSession || now - entry.sampled >= RefreshInterval) {
+                    now - entry.sampled >= RefreshInterval) {
                     entry = {metric, now};
                 } else {
                     metric.value = entry.metric.value;

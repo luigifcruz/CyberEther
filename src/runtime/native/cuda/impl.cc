@@ -241,7 +241,7 @@ Result NativeCudaRuntime::compute(const std::vector<std::string>& modules,
     const bool useEvents = timingSession && eventMap.size() == moduleNames.size();
     const auto& targetNames = modules.empty() ? moduleNames : modules;
     std::vector<std::pair<const std::string&, Execution>> executedModules;
-    Sequence sequence{modulesMap, targetNames, skippedModules, stalledModules};
+    Sequence sequence{modulesMap, targetNames, skippedModules, stalledModules, timingSession};
 
     using Clock = std::chrono::steady_clock;
     const auto t0 = timingSession && !useEvents ? Clock::now() : Clock::time_point{};
@@ -276,9 +276,10 @@ Result NativeCudaRuntime::compute(const std::vector<std::string>& modules,
             });
         }
 
-        const auto result = execution.submit(getRuntimeContext(module), stream);
+        const auto result = execution.submit(getRuntimeContext(module), stream, timingSession);
 
         if (result == Result::YIELD || result == Result::TIMEOUT) {
+            recordRetry(name, timingSession, result);
             stalledModules.insert(name);
             continue;
         }
@@ -310,12 +311,15 @@ Result NativeCudaRuntime::compute(const std::vector<std::string>& modules,
 
     // Wait for all blocks to finish.
 
+    const auto waitStart = timingSession ? Clock::now() : Clock::time_point{};
     JST_CUDA_CHECK(cudaStreamSynchronize(stream), [&]{
         for (const auto& entry : executedModules) {
             entry.second.fail(failedModules);
         }
         JST_ERROR("[RUNTIME_IMPL_NATIVE_CUDA] Can't synchronize stream: {}", err);
     });
+
+    const auto waitEnd = timingSession ? Clock::now() : Clock::time_point{};
 
     // Check for any errors.
 
@@ -338,7 +342,11 @@ Result NativeCudaRuntime::compute(const std::vector<std::string>& modules,
 
     // Register timings.
 
-    if (!timingSession || executedModules.empty()) {
+    if (!timingSession) {
+        return moduleResult;
+    }
+    recordWait(timingSession, "Stream sync", std::chrono::duration<F64, std::milli>(waitEnd - waitStart).count());
+    if (executedModules.empty()) {
         return moduleResult;
     }
 
@@ -346,7 +354,7 @@ Result NativeCudaRuntime::compute(const std::vector<std::string>& modules,
         const F32 wallMs = std::chrono::duration<F32, std::milli>(Clock::now() - t0).count();
         const F32 elapsedMs = wallMs / static_cast<F32>(executedModules.size());
         for (const auto& [name, execution] : executedModules) {
-            execution.record(timingSession, elapsedMs, skippedModules.contains(name));
+            record(execution, timingSession, elapsedMs, skippedModules.contains(name), true);
         }
         return moduleResult;
     }
@@ -360,7 +368,7 @@ Result NativeCudaRuntime::compute(const std::vector<std::string>& modules,
             JST_ERROR("[RUNTIME_IMPL_NATIVE_CUDA] Can't get elapsed time for '{}': {}", name, err);
         });
 
-        execution.record(timingSession, elapsedMs, skippedModules.contains(name));
+        record(execution, timingSession, elapsedMs, skippedModules.contains(name));
     }
 
     return moduleResult;

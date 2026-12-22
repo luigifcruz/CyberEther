@@ -3,7 +3,6 @@
 #include <jetstream/logger.hh>
 #include <jetstream/module.hh>
 #include <jetstream/detail/module_impl.hh>
-#include "runtime/timing.hh"
 
 #ifdef JST_OS_BROWSER
 #include <utility>
@@ -11,30 +10,7 @@
 #include <emscripten/threading.h>
 #endif
 
-#include <algorithm>
-
 namespace Jetstream {
-
-namespace {
-
-void AppendNames(std::string& list, const std::string& names) {
-    if (list == names) {
-        return;
-    }
-    auto present = Parser::SplitString(list, ", ");
-    for (const auto& name : Parser::SplitString(names, ", ")) {
-        if (name.empty() || std::ranges::find(present, name) != present.end()) {
-            continue;
-        }
-        if (!list.empty()) {
-            list += ", ";
-        }
-        list += name;
-        present.push_back(name);
-    }
-}
-
-}  // namespace
 
 Module::Module(const DeviceType& device,
                const RuntimeType& runtime,
@@ -352,82 +328,12 @@ const Module::Taint& Module::taint() const {
     return impl->_taint;
 }
 
-void Module::Impl::TimingSnapshot::selectSession(U64 current) {
-    if (current != session) {
-        value = Timing{std::move(value.runtime), std::move(value.device), std::move(value.backend)};
-        session = current;
-    }
-}
-
-Module::Timing Module::timing() const {
-    auto snapshot = impl->_timing.get();
-    if (snapshot.control) {
-        snapshot.selectSession(snapshot.control->session.load(std::memory_order_acquire));
-    }
-    if (impl->_settled.load(std::memory_order_acquire)) {
-        snapshot.value.settled = true;
-        snapshot.value.computeTime = 0.0;
-    }
-    return std::move(snapshot.value);
-}
-
-void Module::timing(const Timing& timing, const std::shared_ptr<Runtime::TimingControl>& control) {
-    impl->_timing.publish({timing, control});
-    setSettled(false);
+bool Module::settled() const {
+    return impl->_settled.load(std::memory_order_acquire);
 }
 
 void Module::setSettled(const bool& settled) {
     impl->_settled.store(settled, std::memory_order_release);
-}
-
-void Module::recordCycle(const F32& elapsedMs,
-                         const bool& skipped,
-                         const bool& fused,
-                         const std::string& partner,
-                         const bool& included,
-                         const U64& session) {
-    constexpr F64 RateWindowSeconds = 1.0;
-
-    auto snapshot = impl->_timing.get();
-    snapshot.selectSession(session);
-    auto& timing = snapshot.value;
-
-    if (skipped) {
-        timing.skippedCycles += 1;
-        impl->_timing.publish(std::move(snapshot));
-        return;
-    }
-
-    const auto now = std::chrono::steady_clock::now();
-
-    if (timing.cycles == 0) {
-        timing.rateWindowStart = now;
-    } else {
-        timing.rateWindowCycles += 1;
-    }
-
-    timing.cycles += 1;
-    if (fused) {
-        AppendNames(included ? timing.fusionLauncher : timing.fusionPartner, partner);
-        ++timing.fusedCycles;
-        timing.includedCycles += included;
-        timing.partnerCycles += !included && !partner.empty();
-    }
-    timing.computeTime += elapsedMs;
-    timing.lastComputeTime = elapsedMs;
-    timing.lastCycle = now;
-
-    const F64 window = std::chrono::duration<F64>(now - timing.rateWindowStart).count();
-    const bool windowClosed = window >= RateWindowSeconds;
-    if (window > 0.0 && timing.rateWindowCycles > 0 && (windowClosed || timing.cyclesPerSecond == 0.0)) {
-        timing.cyclesPerSecond = static_cast<F64>(timing.rateWindowCycles) / window;
-    }
-    if (windowClosed) {
-        timing.rateWindowStart = now;
-        timing.rateWindowCycles = 0;
-    }
-
-    impl->_timing.publish(std::move(snapshot));
 }
 
 const TensorMap& Module::inputs() const {
