@@ -46,7 +46,6 @@ struct FlowgraphEditor {
         std::vector<std::string> selection;
         bool canUndo = false;
         bool canRedo = false;
-        bool debugTimingEnabled = false;
         bool measure = false;
         bool paused = false;
         Sakura::Callback<std::vector<FlowgraphBlockPicker::BlockOption>()> onBuildBlockOptions;

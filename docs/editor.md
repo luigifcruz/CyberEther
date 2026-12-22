@@ -72,7 +72,7 @@ Open **Settings** from the titlebar (or press **Cmd/Ctrl + Comma**) to configure
 - **About:** Build version and application details.
 - **Legal:** License terms and third-party acknowledgments.
 
-**Show Timing** collects and displays module timings for the active flowgraph. It is off by default. Switching tabs or turning it off stops collection unless another tool is sampling the same graph. Each new session starts with fresh statistics. Modules with static output stay idle until they need to run again.
+**Show Timing** collects module timings for the active flowgraph, which the [Assistant and MCP tools](/docs/intelligence) can read. It is off by default. Switching tabs or turning it off stops collection unless another tool is sampling the same graph. Each new session starts with fresh statistics. Modules with static output stay idle until they need to run again.
 
 ## Live Markdown in Note Blocks
 

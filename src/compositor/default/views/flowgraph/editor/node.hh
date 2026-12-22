@@ -127,24 +127,6 @@ struct FlowgraphNode {
         bool operator==(const Layout&) const = default;
     };
 
-    struct TimingNote {
-        std::string action;
-        std::string target;
-        bool launched = false;
-
-        bool operator==(const TimingNote&) const = default;
-    };
-
-    struct TimingRow {
-        std::string module;
-        std::string device;
-        std::string average;
-        std::string share;
-        std::string skips;
-        bool muted = false;
-        std::vector<TimingNote> notes;
-    };
-
     struct BlockData {
         std::string name;
         std::string module;
@@ -158,7 +140,6 @@ struct FlowgraphNode {
         std::vector<Input> inputs;
         std::vector<Output> outputs;
         std::vector<FlowgraphMetricConfig> metrics;
-        std::vector<TimingRow> timing;
         std::vector<FlowgraphConfigFieldConfig> configFields;
         std::vector<Surface> surfaces;
         std::vector<DeviceOption> deviceOptions;
@@ -172,7 +153,6 @@ struct FlowgraphNode {
         std::string inspectorId;
         BlockData block;
         U64 targets = 1;
-        bool timingEnabled = false;
         Sakura::Callback<void()> onCopy;
         Sakura::Callback<void()> onCut;
         Sakura::Callback<void(Extent2D<F32>)> onPaste;
@@ -212,7 +192,6 @@ struct FlowgraphNode {
     static bool Busy(const Block::State state);
     void reportBounds() const;
     void updateContent(const BlockData& block, bool isBusy, bool configHidden);
-    void updateTiming(const BlockData& block);
 
     Config config;
     Extent2D<F32> dimensions = {0.0f, 0.0f};
@@ -223,8 +202,6 @@ struct FlowgraphNode {
     FlowgraphConfigFieldStack fieldStack;
     std::vector<std::unique_ptr<FlowgraphMetricInstance>> metrics;
     std::vector<std::unique_ptr<Sakura::NodeSurface>> surfaces;
-    Sakura::Tree timingTree;
-    Sakura::NodeContentStack timingAppendix;
     std::vector<std::unique_ptr<FlowgraphPinTooltip>> pinTooltips;
     FlowgraphDiagnosticTooltip diagnosticTooltip;
     std::vector<FlowgraphNodeMenu::DeviceOption> deviceOptions;

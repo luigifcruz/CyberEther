@@ -10,7 +10,6 @@ FlowgraphEditor::Config FlowgraphEditorPresenter::build(const std::string& flowg
     const auto enqueue = context.callbacks.enqueueMail;
     FlowgraphEditor::Config config{
         .id = flowgraphId,
-        .debugTimingEnabled = context.state.debug.timingEnabled,
         .onBuildBlockOptions = [catalog = catalog]() {
             return catalog.buildBlockCatalog();
         },
@@ -194,14 +193,8 @@ FlowgraphEditor::Config FlowgraphEditorPresenter::build(const std::string& flowg
         return config;
     }
 
-    FlowgraphTimingSummary timing;
-    if (context.state.debug.timingEnabled) {
-        for (const auto& [blockName, blockData] : blocks->second) {
-            FlowgraphNodePresenter::AddTimingSummary(timing, blockName, blockData);
-        }
-    }
     for (const auto& [blockName, blockData] : blocks->second) {
-        config.graph.push_back(node.build(flowgraphId, flowgraph, blockName, blockData, timing));
+        config.graph.push_back(node.build(flowgraphId, flowgraph, blockName, blockData));
     }
 
     return config;

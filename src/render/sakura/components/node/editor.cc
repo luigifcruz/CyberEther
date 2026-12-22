@@ -57,8 +57,6 @@ constexpr F32 kSubtitlePull = 14.0f;
 constexpr F32 kTitleGap = 8.0f;
 constexpr F32 kHeaderIconInset = 3.0f;
 constexpr F32 kLoadingMinHeight = 96.0f;
-constexpr F32 kAppendixGap = 6.0f;
-constexpr F32 kAppendixBorder = 2.0f;
 constexpr F32 kAutoPanSpeed = 1000.0f;
 constexpr F32 kButtonDragTolerance = 3.0f;
 constexpr F32 Pi = std::numbers::pi_v<F32>;
@@ -242,9 +240,6 @@ struct NodeFrame : public Component {
 
     NodeEditor::Node spec;
     NodeContentStack* content = nullptr;
-    NodeContentStack* appendix = nullptr;
-    F32 appendixHeight = 0.0f;
-    Box appendixCard;
 
     Extent2D<F32> origin = {0.0f, 0.0f};
     Extent2D<F32> contentSize = {0.0f, 0.0f};
@@ -311,10 +306,6 @@ struct NodeFrame : public Component {
         if (content) {
             order.push_back(content);
         }
-        order.push_back(&appendixCard);
-        if (appendix) {
-            order.push_back(appendix);
-        }
         order.insert(order.end(), {&grip, &header, &texts, &icons, &actions, &loadingBorder, &chase, &badge, &badgeText});
         setChildren(order);
         showLoading(loadingShown);
@@ -331,10 +322,8 @@ struct NodeFrame : public Component {
         const Extent2D<F32> previousOrigin = origin;
         const Extent2D<F32> previousSize = contentSize;
         const bool changed = next != spec;
-        if (next.content != content || (content && !hasChild(*content)) ||
-            next.appendix != appendix || (appendix && !hasChild(*appendix))) {
+        if (next.content != content || (content && !hasChild(*content))) {
             content = next.content;
-            appendix = next.appendix;
             rebuildChildren();
         }
         const bool loading = next.state == NodeState::Loading;
@@ -503,9 +492,6 @@ struct NodeFrame : public Component {
         }
 
         rect = {origin.x, origin.y, widest + 2.0f * kPadding, height + 2.0f * kPadding};
-        appendixHeight = appendix && !appendix->empty()
-            ? appendix->metrics(ctx, std::max(0.0f, rect.width - 2.0f * kPadding) * r).natural / r
-            : 0.0f;
 
         for (U64 i = 0; i < pins.size(); ++i) {
             const auto& pin = spec.pins[i];
@@ -569,19 +555,7 @@ struct NodeFrame : public Component {
     Rect reach(const Rect& nodePx, F32 r) const {
         const F32 margin = kBorderThickness * r;
         const F32 side = kPinRadius * r + margin;
-        const F32 below = appendixHeight > 0.0f ? (kAppendixGap + appendixHeight + 2.0f * kPadding) * r : 0.0f;
-        return {nodePx.x - side, nodePx.y - margin, nodePx.width + 2.0f * side, nodePx.height + 2.0f * margin + below};
-    }
-
-    bool covers(Extent2D<F32> point) const {
-        return rect.contains(point) || appendixRect().contains(point);
-    }
-
-    Rect appendixRect() const {
-        if (appendixHeight <= 0.0f) {
-            return {};
-        }
-        return {rect.x, rect.bottom() + kAppendixGap, rect.width, appendixHeight + 2.0f * kPadding};
+        return {nodePx.x - side, nodePx.y - margin, nodePx.width + 2.0f * side, nodePx.height + 2.0f * margin};
     }
 
     Rect gripHandle() const {
@@ -793,29 +767,6 @@ struct NodeFrame : public Component {
         } else if (content) {
             layoutChild(ctx, *content, Rect{});
         }
-        std::vector<Box::Instance> cardInstances;
-        cardRect = {};
-        const F32 cardHalf = kAppendixBorder * 0.5f * r - 0.5f * r / f.scaling;
-        if (appendixHeight > 0.0f) {
-            const Rect card = toPx(f, appendixRect());
-            cardRect = card;
-            cardInstances.push_back({
-                .rect = Inflate(card, cardHalf),
-                .backgroundColor = ctx.color("node_background"),
-            });
-            layoutChild(ctx, *appendix, toPx(f, Inset(appendixRect(), kPadding)), clipRect);
-        } else if (appendix) {
-            layoutChild(ctx, *appendix, Rect{});
-        }
-        appendixCard.update({
-            .instances = std::move(cardInstances),
-            .clip = clipRect,
-            .cornerRadius = kCornerRounding * r + kAppendixBorder * 0.5f * r,
-            .borderWidth = kAppendixBorder * r,
-            .borderColor = BlendOver(ctx.color("node_background"), ctx.color("table_outline")),
-        });
-        layoutChild(ctx, appendixCard, f.viewport);
-
     }
 
     I64 tooltipIndexAt(Extent2D<F32> gridPoint) const {
@@ -949,7 +900,6 @@ struct NodeFrame : public Component {
 
     Frame current;
     Rect bodyRect;
-    Rect cardRect;
 
     void place(const Frame& next) {
         if (next != current) {
@@ -963,7 +913,7 @@ struct NodeFrame : public Component {
     }
 
     std::optional<SurfaceCursor> cursorAt(const Extent2D<F32>& point) const override {
-        if (bodyRect.contains(point.x, point.y) || cardRect.contains(point)) {
+        if (bodyRect.contains(point.x, point.y)) {
             return SurfaceCursor::Default;
         }
         return std::nullopt;
@@ -1222,7 +1172,7 @@ struct GraphRoot : public Component {
     std::string topmostNodeAt(Extent2D<F32> gridPoint) const {
         for (auto it = depth.rbegin(); it != depth.rend(); ++it) {
             const auto found = frames.find(*it);
-            if (found != frames.end() && found->second->covers(gridPoint)) {
+            if (found != frames.end() && found->second->rect.contains(gridPoint)) {
                 return *it;
             }
         }
@@ -1240,7 +1190,7 @@ struct GraphRoot : public Component {
                 continue;
             }
             const auto found = frames.find(id);
-            if (found != frames.end() && found->second->covers(point)) {
+            if (found != frames.end() && found->second->rect.contains(point)) {
                 return true;
             }
         }

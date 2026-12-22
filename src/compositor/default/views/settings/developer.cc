@@ -40,7 +40,7 @@ void DeveloperSettingsView::update(Config config) {
         .rows = {
             {
                 .label = "Show Timing",
-                .description = "Collect and display module timings for the active flowgraph.",
+                .description = "Collect module timings for the active flowgraph.",
                 .control = &timingToggle,
             },
             {

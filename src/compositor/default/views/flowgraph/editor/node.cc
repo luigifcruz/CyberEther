@@ -361,7 +361,6 @@ void FlowgraphNode::update(Config config) {
         }) : Sakura::Callback<void()>(),
         .pins = std::move(pins),
         .content = &content,
-        .appendix = timingAppendix.empty() ? nullptr : &timingAppendix,
         .resize = resizeAxes,
         .dimensions = nodeDimensions,
         .gridPosition = gridPosition,
@@ -585,39 +584,6 @@ void FlowgraphNode::updateContent(const BlockData& block, bool isBusy, bool conf
     content.update({
         .id = config.id + ":content",
         .items = std::move(items),
-    });
-    updateTiming(block);
-}
-
-void FlowgraphNode::updateTiming(const BlockData& block) {
-    if (!config.timingEnabled || block.timing.empty()) {
-        timingAppendix.update({.id = config.id + ":timing"});
-        return;
-    }
-    Sakura::Tree::Config tree{
-        .columns = {"Module", "Device", "Avg", "Thread %", "Skips"},
-        .priority = {1, 0, 2, 3},
-    };
-    for (const auto& row : block.timing) {
-        Sakura::Tree::Node node{
-            .label = row.module,
-            .values = {row.device, row.average, row.share, row.skips},
-            .secondary = row.muted,
-        };
-        for (const auto& note : row.notes) {
-            node.children.push_back({
-                .tag = note.action,
-                .tagColorKey = note.launched ? "info_blue" : "status_warning_border",
-                .label = note.target,
-                .secondary = true,
-            });
-        }
-        tree.nodes.push_back(std::move(node));
-    }
-    timingTree.update(std::move(tree));
-    timingAppendix.update({
-        .id = config.id + ":timing",
-        .items = {{.child = &timingTree}},
     });
 }
 

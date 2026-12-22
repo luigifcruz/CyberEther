@@ -139,7 +139,7 @@ Fusion works inside a plan and across adjacent plans in the same runtime segment
 
 Samurai can also run a pointwise map at a kernel's actual read or write index, even when one thread handles several elements. For these variants the compiler evaluates the integer address expressions and verifies that every element is visited exactly once. This optimization is limited to 32,768 elements per submission because larger batches can slow down. For a two-pass transform with a `plan.barrier()` between passes, a preceding map can fuse into the first pass and a following map into the second. The passes always launch separately.
 
-The timing overlay assigns the shared time to the first module. Modules fully covered by that launch show **included in** followed by the first module's name. A module with remaining dispatches owns the time for those launches. Each module counts the cycle once.
+Module timing assigns the shared time to the first module. A module with remaining dispatches owns the time for those launches. Each module counts the cycle once.
 
 Use `Samurai::GetFusionStats()` to read process-wide totals for launches, independent pairs (`horizontal`), and forwarded dependencies (`vertical`). Each fusion counted saves one launch. Fusion is enabled by default. Set `JETSTREAM_SAMURAI_FUSION=0` before creating the runtime contexts to disable it and compare with the original kernels.
 

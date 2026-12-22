@@ -115,7 +115,6 @@ void FlowgraphEditor::update(Config config) {
             .inspectorId = jst::fmt::format("{}:{}:inspector", this->config.id, blockName),
             .block = std::move(block),
             .targets = targets(blockName).size(),
-            .timingEnabled = this->config.debugTimingEnabled,
             .onCopy = [this, blockName]() {
                 emit(this->config.onCopyBlocks, targets(blockName));
             },
