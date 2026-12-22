@@ -46,6 +46,10 @@ struct Div::Impl {
     ColorRGBA<F32> fill = {0.0f, 0.0f, 0.0f, 0.0f};
     ColorRGBA<F32> stroke = {0.0f, 0.0f, 0.0f, 0.0f};
     std::optional<F64> blendStart;
+    F32 widthFrom = 0.0f;
+    F32 widthTo = 0.0f;
+    F32 width = 0.0f;
+    std::optional<F64> glideStart;
 
     void blend(const Context& ctx, const std::string& nextFill, const std::string& nextStroke) {
         const auto targetFill = ctx.color(nextFill);
@@ -74,6 +78,26 @@ struct Div::Impl {
         if (t >= 1.0f) {
             blendStart.reset();
         }
+    }
+
+    F32 glide(const Context& ctx, F32 target) {
+        const F32 unit = Px(ctx, 1.0f);
+        const F32 next = target / unit;
+        if (width > 0.0f && std::abs(next - widthTo) >= 1.0f) {
+            widthFrom = width;
+            glideStart = ctx.time;
+        }
+        widthTo = next;
+        width = next;
+        if (glideStart.has_value()) {
+            const F32 t = static_cast<F32>(std::clamp((ctx.time - *glideStart) / config.widthTransition, 0.0, 1.0));
+            if (t < 1.0f) {
+                width = std::lerp(widthFrom, next, Smoothstep(t));
+                return std::round(width * unit);
+            }
+            glideStart.reset();
+        }
+        return target;
     }
 
     static U64 waveCapacity(const Context& ctx) {
@@ -144,14 +168,22 @@ Extent2D<F32> Div::measure(const Context& ctx, Extent2D<F32> available) {
     const F32 infinite = std::numeric_limits<F32>::infinity();
     const bool natural = config.size.x == 0.0f || (config.size.x < 0.0f && !std::isfinite(available.x));
     F32 width = natural ? infinite : ResolveLength(ctx, config.size.x, 0.0f, available.x);
+    F32 target = config.size.x > 0.0f ? Px(ctx, config.size.x) : width;
     Extent2D<F32> content = {0.0f, 0.0f};
     if (config.content) {
         const F32 inner = std::isfinite(width) ? std::max(0.0f, width - 2.0f * padding) : infinite;
         content = measureChild(*config.content, ctx, {inner, infinite});
     }
     if (!std::isfinite(width)) {
-        width = FitLength(content.x + 2.0f * padding, available.x);
-        if (config.content && width < content.x + 2.0f * padding) {
+        target = content.x + 2.0f * padding;
+        width = FitLength(target, available.x);
+        if (config.content && width < target) {
+            content = measureChild(*config.content, ctx, {std::max(0.0f, width - 2.0f * padding), infinite});
+        }
+    }
+    if (config.widthTransition > 0.0) {
+        width = FitLength(impl->glide(ctx, target), available.x);
+        if (config.content) {
             content = measureChild(*config.content, ctx, {std::max(0.0f, width - 2.0f * padding), infinite});
         }
     }
@@ -180,7 +212,7 @@ void Div::layout(const Context& ctx) {
     });
     layoutChild(ctx, impl->shadow, bounds);
     impl->blend(ctx, key, config.borderColorKey);
-    if (impl->blendStart.has_value()) {
+    if (impl->blendStart.has_value() || impl->glideStart.has_value()) {
         requestFrame();
     }
     impl->frame.setVisible(!config.chrome);
