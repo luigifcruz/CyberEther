@@ -26,6 +26,7 @@ struct PopupRequest {
     Extent2D<F32> size = {0.0f, 0.0f};
     bool interactive = true;
     bool delayed = false;
+    U64 subject = 0;
     Callback<void()> onDismiss;
     std::optional<Rect> passthrough;
 
@@ -68,6 +69,11 @@ struct PopupLayer : public Layer {
         Rect rect;
     };
 
+    struct Wait {
+        U64 subject = 0;
+        F64 since = 0.0;
+    };
+
     struct Claim {
         const Entry* entry = nullptr;
         const PopupRequest* request = nullptr;
@@ -91,7 +97,7 @@ struct PopupLayer : public Layer {
     std::weak_ptr<bool> capturedAlive;
     std::array<bool, 3> capturedButtons{};
     std::vector<Placed> placed;
-    std::unordered_map<const Component*, F64> requestedSince;
+    std::unordered_map<const Component*, Wait> waits;
     std::unordered_map<const Component*, std::unique_ptr<Box>> frames;
     std::unordered_map<const Component*, std::weak_ptr<bool>> frameContents;
 };

@@ -11,7 +11,7 @@ namespace Jetstream::Sakura {
 
 constexpr F32 TooltipWidth = 960.0f;
 
-inline PopupRequest TooltipRequest(const Context& ctx, const Rect& anchor, Component* content) {
+inline PopupRequest TooltipRequest(const Context& ctx, const Rect& anchor, Component* content, U64 subject = 0) {
     return {
         .content = content,
         .anchor = ctx.mouse.has_value() ? Rect{ctx.mouse->x, ctx.mouse->y, 1.0f, 1.0f} : anchor,
@@ -20,6 +20,7 @@ inline PopupRequest TooltipRequest(const Context& ctx, const Rect& anchor, Compo
         .maxWidth = TooltipWidth,
         .interactive = false,
         .delayed = true,
+        .subject = subject,
     };
 }
 
@@ -51,12 +52,12 @@ struct Pointer {
         return changed;
     }
 
-    bool tooltip(const Context& ctx, const Rect& anchor, Component* content) {
+    bool tooltip(const Context& ctx, const Rect& anchor, Component* content, U64 subject = 0) {
         following = true;
         if (!content) {
             return false;
         }
-        RequestPopup(ctx, TooltipRequest(ctx, anchor, content));
+        RequestPopup(ctx, TooltipRequest(ctx, anchor, content, subject));
         return true;
     }
 

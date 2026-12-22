@@ -108,6 +108,7 @@
 #include <jetstream/render/sakura/components/node/stream_scope.hh>
 #include <jetstream/render/sakura/components/node/surface.hh>
 #include <jetstream/render/sakura/components/node/text_input.hh>
+#include <jetstream/render/sakura/components/node/tree.hh>
 #include <jetstream/render/sakura/components/node/tuner.hh>
 #include <jetstream/render/sakura/components/node/uint_input.hh>
 

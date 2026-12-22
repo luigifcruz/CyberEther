@@ -23,6 +23,7 @@ src_lst += files([
     'stream_scope.cc',
     'surface.cc',
     'text_input.cc',
+    'tree.cc',
     'tuner.cc',
     'uint_input.cc',
 ])

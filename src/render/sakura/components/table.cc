@@ -33,7 +33,6 @@ constexpr F32 kOverflowTolerance = 0.5f;
 constexpr F32 kThumbWidth = 3.0f;
 constexpr F32 kThumbGap = 3.0f;
 constexpr F32 kThumbMinimum = 16.0f;
-constexpr U64 kCellCharacters = 256;
 
 I32 AlignmentX(Table::Align align) {
     switch (align) {

@@ -89,6 +89,7 @@ core_test_domains = {
         'sakura/pill_tabs.cc',
         'sakura/shell.cc',
         'sakura/table.cc',
+        'sakura/tree.cc',
         'sakura/terminal.cc',
         'sakura/views.cc',
         'sakura/view_components.cc',

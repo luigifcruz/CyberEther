@@ -382,15 +382,18 @@ void PopupLayer::arrange(const Context& ctx) {
                 continue;
             }
             claimed.push_back(request.content);
-            const F64 since = requestedSince.try_emplace(request.content, ctx.time).first->second;
-            if (request.delayed && ctx.time - since < ctx.hoverDelay) {
-                requestFrame(since + ctx.hoverDelay);
+            auto& wait = waits.try_emplace(request.content, Wait{request.subject, ctx.time}).first->second;
+            if (wait.subject != request.subject) {
+                wait = {request.subject, ctx.time};
+            }
+            if (request.delayed && ctx.time - wait.since < ctx.hoverDelay) {
+                requestFrame(wait.since + ctx.hoverDelay);
                 continue;
             }
             shown.push_back(request);
         }
     }
-    std::erase_if(requestedSince, [&](const auto& entry) {
+    std::erase_if(waits, [&](const auto& entry) {
         return std::none_of(entries.begin(), entries.end(), [&](const Entry& owner) {
             return std::any_of(owner.requests.begin(), owner.requests.end(), [&](const PopupRequest& request) {
                 return request.content == entry.first;
