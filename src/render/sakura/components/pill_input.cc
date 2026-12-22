@@ -59,6 +59,7 @@ void PillInput::update(Config config) {
         .value = current.value,
         .hint = current.hint,
         .submit = current.submit,
+        .clearOnCancel = current.clearOnCancel,
         .password = current.password,
         .disabled = current.disabled,
         .onChange = [this](const std::string& value) {
