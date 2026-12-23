@@ -13,6 +13,8 @@
 #include <jetstream/platform.hh>
 #include <jetstream/tools/snapshot.hh>
 
+#include "tools/throughput.hh"
+
 namespace Jetstream::Modules {
 
 struct WebsocketTransmitterImpl : public Module::Impl, public DynamicConfig<WebsocketTransmitter> {
@@ -27,9 +29,7 @@ struct WebsocketTransmitterImpl : public Module::Impl, public DynamicConfig<Webs
     void updateThroughput(const U64 deltaBytes);
 
     std::unique_ptr<Platform::WebSocket::Server> server;
-    U64 bytesSinceLastMeasurement = 0;
-    std::chrono::steady_clock::time_point lastMeasurementTime{};
-    Tools::Snapshot<F32> throughputMBs{0.0f};
+    Tools::ThroughputMeter throughput;
 
     std::string validatedUrl;
 

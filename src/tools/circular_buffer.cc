@@ -11,6 +11,13 @@
 
 namespace Jetstream::Tools {
 
+namespace {
+
+constexpr F64 kThroughputWindowSeconds = 0.5;
+constexpr auto kThroughputIdleTimeout = std::chrono::seconds(1);
+
+}  // namespace
+
 template<class T>
 struct CircularBuffer<T>::Impl {
     [[nodiscard]] U64 physicalIndex(U64 offset) const {
@@ -137,14 +144,20 @@ struct CircularBuffer<T>::Impl {
         stats = {};
         transfers = 0;
         measuredThroughput = 0.0;
+        hasPopped = false;
         lastTransfer = std::chrono::steady_clock::now();
     }
 
     void updateThroughput(U64 size) {
-        transfers += size;
+        if (size == 0) {
+            return;
+        }
         const auto now = std::chrono::steady_clock::now();
+        hasPopped = true;
+        lastPop = now;
+        transfers += size;
         const std::chrono::duration<F64> elapsed = now - lastTransfer;
-        if (elapsed.count() > 0.5) {
+        if (elapsed.count() > kThroughputWindowSeconds) {
             measuredThroughput = static_cast<F64>(transfers) / elapsed.count();
             transfers = 0;
             lastTransfer = now;
@@ -163,6 +176,8 @@ struct CircularBuffer<T>::Impl {
     Statistics stats;
     U64 transfers = 0;
     F64 measuredThroughput = 0.0;
+    bool hasPopped = false;
+    std::chrono::steady_clock::time_point lastPop{};
     std::chrono::steady_clock::time_point lastTransfer =
         std::chrono::steady_clock::now();
 };
@@ -281,6 +296,15 @@ Result CircularBuffer<T>::clear() {
 }
 
 template<class T>
+void CircularBuffer<T>::resetThroughput() {
+    std::lock_guard lock(pimpl->mutex);
+    pimpl->transfers = 0;
+    pimpl->measuredThroughput = 0.0;
+    pimpl->hasPopped = false;
+    pimpl->lastTransfer = std::chrono::steady_clock::now();
+}
+
+template<class T>
 Result CircularBuffer<T>::resize(const U64 capacity) {
     if (capacity > static_cast<U64>(std::numeric_limits<std::size_t>::max())) {
         return Result::ERROR;
@@ -348,6 +372,12 @@ U64 CircularBuffer<T>::size() const {
 template<class T>
 F64 CircularBuffer<T>::throughput() const {
     std::lock_guard lock(pimpl->mutex);
+    if (!pimpl->hasPopped) {
+        return 0.0;
+    }
+    if (std::chrono::steady_clock::now() - pimpl->lastPop >= kThroughputIdleTimeout) {
+        return 0.0;
+    }
     return pimpl->measuredThroughput;
 }
 

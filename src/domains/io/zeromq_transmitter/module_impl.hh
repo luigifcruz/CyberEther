@@ -11,6 +11,7 @@
 #include <jetstream/tools/snapshot.hh>
 
 #include "domains/io/zeromq_receiver/library/link.hh"
+#include "tools/throughput.hh"
 
 namespace Jetstream::Modules {
 
@@ -32,9 +33,7 @@ struct ZeromqTransmitterImpl : public Module::Impl, public DynamicConfig<ZeromqT
     bool warnedDrop = false;
     std::atomic<U64> droppedBuffers{0};
 
-    U64 bytesSinceLastMeasurement = 0;
-    std::chrono::steady_clock::time_point lastMeasurementTime{};
-    Tools::Snapshot<F32> throughputMBs{0.0f};
+    Tools::ThroughputMeter throughput;
 
     std::atomic<bool> monitoring{false};
     Platform::WorkerThread monitorThread;

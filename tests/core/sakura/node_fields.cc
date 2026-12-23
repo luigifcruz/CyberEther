@@ -3289,6 +3289,43 @@ TEST_CASE("Node stream scopes stack readouts that do not fit one row and drop re
     CHECK((*texts)->config().instances[1].str == "0.0%");
 }
 
+TEST_CASE("Compact stream scopes align network rates and queue readings at both pixel ratios", kTags) {
+    Scene scene;
+    for (const F32 scale : {1.0f, 2.0f}) {
+        CAPTURE(scale);
+        auto ctx = NodeContext(&scene.window);
+        ctx.pixelRatio = scale;
+        Sakura::NodeStreamScope scope;
+        Host host(scope);
+        auto config = StreamScopeConfig();
+        config.compact = true;
+        config.rate = {.label = "BW", .text = "16.0 MB/s"};
+        config.loss.text = "0.00%";
+        const Rect bounds{0.0f, 0.0f, 330.0f * scale, 60.0f * scale};
+        scope.update(config);
+        REQUIRE(host.measureOf(ctx, {bounds.width, kInfinite}).y == bounds.height);
+        host.place(ctx, bounds);
+        REQUIRE(Texts(scope, "Buffer").size() == 1);
+        const auto gutter = Texts(scope, "Buffer").front().rect;
+        REQUIRE(Texts(scope, "BW").size() == 1);
+        const auto footer = Texts(scope, "BW").front().rect;
+
+        config.caption = "MB/s";
+        config.fill = {.text = "16.0"};
+        config.threshold.reset();
+        config.rate = {.label = "Clients", .text = "1"};
+        config.loss = {};
+        scope.update(config);
+        REQUIRE(host.measureOf(ctx, {bounds.width, kInfinite}).y == bounds.height);
+        host.place(ctx, bounds);
+        REQUIRE(Texts(scope, "MB/s").size() == 1);
+        CHECK(Texts(scope, "MB/s").front().rect == gutter);
+        REQUIRE(Texts(scope, "Clients").size() == 1);
+        CHECK(Texts(scope, "Clients").front().rect == footer);
+        CHECK(Texts(scope, "50%").empty());
+    }
+}
+
 TEST_CASE("Node stream scopes fall back to the compact rate before stacking readouts", kTags) {
     const Scene scene;
     auto config = StreamScopeConfig();
@@ -3715,6 +3752,8 @@ TEST_CASE("Node stream scopes settle and repaint only when their readings change
     config.fill = {.text = "60%", .colorKey = "progress_warning"};
     CheckRepaintOnly(bench.frames, update);
     config.loss = {.label = "Loss", .text = "0.2%", .colorKey = "progress_warning"};
+    CheckRepaintOnly(bench.frames, update);
+    config.compact = true;
     CheckRepaintOnly(bench.frames, update);
     CHECK(bench.unchanged());
 }

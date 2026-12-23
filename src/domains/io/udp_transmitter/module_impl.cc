@@ -33,7 +33,7 @@ Result UdpTransmitterImpl::validate() {
 Result UdpTransmitterImpl::define() {
     JST_CHECK(defineInterfaceInput("buffer"));
 
-    JST_CHECK(defineReadout("throughput", [this]() -> std::any { return throughputMBs.get(); }));
+    JST_CHECK(defineReadout("throughput", [this]() -> std::any { return throughput.get(); }));
     JST_CHECK(defineReadout("droppedPackets", [this]() -> std::any { return droppedPackets.get(); }));
 
     return Result::SUCCESS;
@@ -45,11 +45,9 @@ Result UdpTransmitterImpl::create() {
         return Result::INCOMPLETE;
     }
 
-    throughputMBs.publish(0.0f);
+    throughput.reset();
     droppedPackets.publish(0);
     warnedDrop = false;
-    bytesSinceLastMeasurement = 0;
-    lastMeasurementTime = std::chrono::steady_clock::now();
 
     const auto& input = inputs().at("buffer").tensor;
     const U64 elementSize = input.elementSize();
@@ -82,33 +80,13 @@ Result UdpTransmitterImpl::create() {
 Result UdpTransmitterImpl::destroy() {
     socket.close();
 
-    throughputMBs.publish(0.0f);
-    bytesSinceLastMeasurement = 0;
+    throughput.reset();
 
     return Result::SUCCESS;
 }
 
 void UdpTransmitterImpl::updateThroughput(const U64 deltaBytes) {
-    constexpr double kMeasurementPeriodSeconds = 0.10;
-    constexpr double kEmaAlpha = 0.3;
-
-    bytesSinceLastMeasurement += deltaBytes;
-
-    const auto now = std::chrono::steady_clock::now();
-    const double elapsedSeconds = std::chrono::duration<double>(now - lastMeasurementTime).count();
-    if (elapsedSeconds < kMeasurementPeriodSeconds) {
-        return;
-    }
-
-    const double instantThroughput = static_cast<double>(bytesSinceLastMeasurement) /
-                                     1e6 /
-                                     elapsedSeconds;
-    const double smoothedThroughput = kEmaAlpha * instantThroughput +
-                                      (1.0 - kEmaAlpha) * throughputMBs.get();
-    throughputMBs.publish(static_cast<F32>(smoothedThroughput));
-
-    bytesSinceLastMeasurement = 0;
-    lastMeasurementTime = now;
+    throughput.update(deltaBytes);
 }
 
 }  // namespace Jetstream::Modules

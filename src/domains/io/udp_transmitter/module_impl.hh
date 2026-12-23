@@ -8,6 +8,8 @@
 #include <jetstream/platform.hh>
 #include <jetstream/tools/snapshot.hh>
 
+#include "tools/throughput.hh"
+
 namespace Jetstream::Modules {
 
 struct UdpTransmitterImpl : public Module::Impl, public DynamicConfig<UdpTransmitter> {
@@ -23,9 +25,7 @@ struct UdpTransmitterImpl : public Module::Impl, public DynamicConfig<UdpTransmi
     Platform::UdpSocket socket;
     U64 payloadBytes = 0;
     bool warnedDrop = false;
-    U64 bytesSinceLastMeasurement = 0;
-    std::chrono::steady_clock::time_point lastMeasurementTime{};
-    Tools::Snapshot<F32> throughputMBs{0.0f};
+    Tools::ThroughputMeter throughput;
     Tools::Snapshot<U64> droppedPackets{0};
 };
 

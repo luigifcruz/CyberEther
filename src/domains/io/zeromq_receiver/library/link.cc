@@ -245,6 +245,8 @@ void Link::close() {
     connections.clear();
     peerCount = 0;
     handshakeFailed = false;
+    connected = false;
+    disconnected = false;
 }
 
 void* Link::socket() const {
@@ -289,6 +291,9 @@ void Link::readEvents() {
         }
 
         if (event == ZMQ_EVENT_CONNECTED || event == ZMQ_EVENT_ACCEPTED) {
+            if (connections.empty()) {
+                connected = true;
+            }
             connections[value] = handshakes;
         } else if (event == ZMQ_EVENT_HANDSHAKE_SUCCEEDED) {
             handshakes += 1;
@@ -299,6 +304,9 @@ void Link::readEvents() {
                     handshakeFailed = true;
                 }
                 connections.erase(connection);
+                if (connections.empty()) {
+                    disconnected = true;
+                }
             }
         } else if (event == ZMQ_EVENT_HANDSHAKE_FAILED_PROTOCOL) {
             handshakeFailed = true;
@@ -313,6 +321,14 @@ U64 Link::peers() const {
 
 bool Link::takeHandshakeFailure() {
     return handshakeFailed.exchange(false);
+}
+
+bool Link::takeConnected() {
+    return connected.exchange(false);
+}
+
+bool Link::takeDisconnected() {
+    return disconnected.exchange(false);
 }
 
 std::string Header::Encode(const Tensor& tensor, const std::string& stream, const U64 sequence) {

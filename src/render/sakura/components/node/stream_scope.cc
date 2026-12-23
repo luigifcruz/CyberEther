@@ -18,11 +18,13 @@ namespace Jetstream::Sakura {
 namespace {
 
 constexpr F32 kScopeHeight = 46.0f;
+constexpr F32 kCompactScopeHeight = 38.0f;
 constexpr F32 kScopeInset = 4.0f;
 constexpr F32 kGutterPadX = 12.0f;
 constexpr F32 kCaptionGap = 2.0f;
 constexpr F32 kBarPitch = 4.0f;
 constexpr F32 kReadoutHeight = 28.0f;
+constexpr F32 kCompactReadoutHeight = 22.0f;
 constexpr F32 kReadoutPadX = 8.0f;
 constexpr F32 kTextScale = 0.86f;
 constexpr F32 kLabelScale = 0.93f;
@@ -41,6 +43,7 @@ constexpr F32 kToneFillAlpha = 0.12f;
 constexpr U64 kTextCharacters = 64;
 constexpr U64 kThresholdCharacters = 8;
 constexpr const char* kWidestFill = "100%";
+constexpr const char* kWidestCompactFill = "100.0%";
 constexpr const char* kWidestLoss = "100.0%";
 constexpr F32 kLabelColumnShare = 0.25f;
 constexpr F32 kLossValuePadX = 16.0f;
@@ -49,6 +52,8 @@ constexpr F32 kLossValuePadX = 16.0f;
 
 struct NodeStreamScope::Impl {
     struct Plan {
+        F32 scopeHeight = 0.0f;
+        F32 readoutHeight = 0.0f;
         F32 gutterWidth = 0.0f;
         F32 labelWidth = 0.0f;
         F32 lossWidth = 0.0f;
@@ -92,10 +97,14 @@ struct NodeStreamScope::Impl {
         const F32 labelSize = std::round(fontSize * kLabelScale);
         const F32 hairline = Hairline(ctx);
         const F32 readoutPad = std::round(Px(ctx, kReadoutPadX));
-        const F32 gutterText = std::max(metrics.measure(Typography::MonoFont, kWidestFill, fontSize),
-                                        metrics.measure(Typography::DisplayFont, config.caption, labelSize));
+        const auto* widest = config.compact ? kWidestCompactFill : kWidestFill;
+        const F32 gutterText = std::max({metrics.measure(Typography::MonoFont, widest, fontSize),
+                                         metrics.measure(Typography::MonoFont, config.fill.text, fontSize),
+                                         metrics.measure(Typography::DisplayFont, config.caption, labelSize)});
 
         Plan plan;
+        plan.scopeHeight = std::round(Px(ctx, config.compact ? kCompactScopeHeight : kScopeHeight));
+        plan.readoutHeight = std::round(Px(ctx, config.compact ? kCompactReadoutHeight : kReadoutHeight));
         plan.gutterWidth = std::min(width, std::round(gutterText + 2.0f * std::round(Px(ctx, kGutterPadX))));
         const auto fits = [&](const Readout& readout, const std::string& text, const F32 cellWidth) {
             if (readout.label.empty()) {
@@ -168,8 +177,8 @@ void NodeStreamScope::update(Config config) {
 }
 
 Extent2D<F32> NodeStreamScope::measure(const Context& ctx, Extent2D<F32> available) {
-    const U64 rows = impl->plan(ctx, available.x).rows();
-    const F32 height = std::round(Px(ctx, kScopeHeight)) + static_cast<F32>(rows) * std::round(Px(ctx, kReadoutHeight));
+    const auto plan = impl->plan(ctx, available.x);
+    const F32 height = plan.scopeHeight + static_cast<F32>(plan.rows()) * plan.readoutHeight;
     return {FillLength(available.x), FitLength(height, available.y)};
 }
 
@@ -192,7 +201,7 @@ void NodeStreamScope::layout(const Context& ctx) {
     };
 
     const Rect card = Snap(bounds);
-    const Rect well = Snap({bounds.x, bounds.y, bounds.width, std::min(bounds.height, std::round(Px(ctx, kScopeHeight)))});
+    const Rect well = Snap({bounds.x, bounds.y, bounds.width, std::min(bounds.height, plan.scopeHeight)});
     const bool wellVisible = visible && !well.empty();
     impl->scopeRect = Intersect(well, Intersect(bounds, clip()));
     impl->panel.update({
@@ -352,7 +361,7 @@ void NodeStreamScope::layout(const Context& ctx) {
     }
     impl->rateRect = Intersect(rateRect, Intersect(bounds, clip()));
     impl->lossRect = Intersect(lossRect, Intersect(bounds, clip()));
-    const bool extendGutter = plan.rows() > 0 && labelWidth >= plan.gutterWidth;
+    const bool extendGutter = plan.rows() > 0 && labelWidth == plan.gutterWidth;
     if (extendGutter) {
         dividers.front().rect = Snap({gutterRight, card.y, hairline, card.height});
     }

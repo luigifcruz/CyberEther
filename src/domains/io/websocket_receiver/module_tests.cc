@@ -2,18 +2,32 @@
 
 #include <any>
 #include <array>
+#include <chrono>
 #include <limits>
+#include <memory>
+#include <random>
 #include <string>
+#include <thread>
 
+#include "jetstream/config.hh"
 #include "jetstream/domains/io/websocket_receiver/module.hh"
+#include "jetstream/domains/io/websocket_transmitter/module.hh"
 #include "jetstream/module_interface.hh"
 #include "jetstream/registry.hh"
+#include "jetstream/runtime.hh"
+#include "module_guard.hh"
 #include "module_impl.hh"
 #include "test_server.hh"
 
 using namespace Jetstream;
 
 namespace {
+
+#ifdef JETSTREAM_LOADER_CPPHTTPLIB_AVAILABLE
+constexpr bool kNativeServerAvailable = true;
+#else
+constexpr bool kNativeServerAvailable = false;
+#endif
 
 void RequireReceiverValidationResult(const Registry::ModuleRegistration& impl,
                                        const Modules::WebsocketReceiver& config,
@@ -234,3 +248,128 @@ TEST_CASE("WebSocket Receiver module rolls back native URL validation rejection"
     }
 }
 #endif
+
+TEST_CASE("WebSocket Receiver resets throughput to zero when the server disconnects",
+          "[modules][websocket_receiver][throughput]") {
+    if (!kNativeServerAvailable) {
+        SUCCEED("Native WebSocket server is unavailable in this build.");
+        return;
+    }
+
+    const auto implementations = Registry::ListAvailableModules("websocket_receiver");
+    if (implementations.empty()) {
+        SUCCEED("WebSocket Receiver module is unavailable in this build.");
+        return;
+    }
+
+    const auto transmitterImplementations = Registry::ListAvailableModules("websocket_transmitter");
+    if (transmitterImplementations.empty()) {
+        SUCCEED("WebSocket Transmitter module is unavailable in this build.");
+        return;
+    }
+
+    constexpr U64 kSamples = 4096;
+    constexpr U64 kBufferMultiplier = 4;
+    constexpr U16 kMinPort = 30000;
+    constexpr U16 kMaxPort = 60000;
+    constexpr U64 kPortAttempts = 32;
+    constexpr U64 kMaxWaitIterations = 500;
+    constexpr U64 kDisconnectWaitIterations = 40;
+    constexpr auto kPollStep = std::chrono::milliseconds(10);
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            const auto& transmitterImpl = transmitterImplementations.front();
+            Tensor input;
+            REQUIRE(input.create(transmitterImpl.device, DataType::U8, {1, kSamples}) == Result::SUCCESS);
+
+            TensorMap inputs;
+            inputs["buffer"].requested("source", "buffer");
+            inputs["buffer"].tensor = input;
+
+            std::random_device entropy;
+            std::uniform_int_distribution<U16> distribution(kMinPort, kMaxPort);
+            TestSupport::ModuleGuard transmitter;
+            U16 port = 0;
+            for (U64 attempt = 0; attempt < kPortAttempts; ++attempt) {
+                const U16 candidatePort = distribution(entropy);
+                REQUIRE(Registry::BuildModule("websocket_transmitter",
+                                              transmitterImpl.device,
+                                              transmitterImpl.runtime,
+                                              transmitterImpl.provider,
+                                              transmitter.module) == Result::SUCCESS);
+
+                Modules::WebsocketTransmitter transmitterConfig;
+                transmitterConfig.mode = "server";
+                transmitterConfig.address = "127.0.0.1";
+                transmitterConfig.port = candidatePort;
+                if (transmitter.module->create("transmitter", transmitterConfig, inputs) == Result::SUCCESS) {
+                    port = candidatePort;
+                    break;
+                }
+                transmitter.module.reset();
+            }
+            REQUIRE(port != 0);
+
+            transmitter.runtime = std::make_unique<Runtime>("transmitter_runtime",
+                                                            transmitterImpl.device,
+                                                            transmitterImpl.runtime);
+            REQUIRE(transmitter.runtime->create({{"transmitter", transmitter.module}}) == Result::SUCCESS);
+
+            TestSupport::ModuleGuard receiver;
+            REQUIRE(Registry::BuildModule("websocket_receiver",
+                                          impl.device,
+                                          impl.runtime,
+                                          impl.provider,
+                                          receiver.module) == Result::SUCCESS);
+
+            Modules::WebsocketReceiver receiverConfig;
+            receiverConfig.url = "ws://127.0.0.1:" + std::to_string(port);
+            receiverConfig.dataType = "U8";
+            receiverConfig.numberOfBatches = 1;
+            receiverConfig.numberOfTimeSamples = kSamples;
+            receiverConfig.bufferMultiplier = kBufferMultiplier;
+            REQUIRE(receiver.module->create("receiver", receiverConfig, {}) == Result::SUCCESS);
+
+            receiver.runtime = std::make_unique<Runtime>("receiver_runtime", impl.device, impl.runtime);
+            REQUIRE(receiver.runtime->create({{"receiver", receiver.module}}) == Result::SUCCESS);
+
+            U64 clients = 0;
+            for (U64 iteration = 0; iteration < kMaxWaitIterations; ++iteration) {
+                REQUIRE(transmitter.module->readout<U64>("clients", clients) == Result::SUCCESS);
+                if (clients > 0) {
+                    break;
+                }
+                std::this_thread::sleep_for(kPollStep);
+            }
+            REQUIRE(clients > 0);
+
+            F32 throughput = 0.0f;
+            for (U64 iteration = 0; iteration < kMaxWaitIterations; ++iteration) {
+                TestSupport::StepRuntime(*transmitter.runtime, "transmitter");
+                TestSupport::StepRuntime(*receiver.runtime, "receiver");
+                REQUIRE(receiver.module->readout<F32>("throughput", throughput) == Result::SUCCESS);
+                if (throughput > 0.0f) {
+                    break;
+                }
+                std::this_thread::sleep_for(kPollStep);
+            }
+            REQUIRE(throughput > 0.0f);
+
+            REQUIRE(transmitter.destroy() == Result::SUCCESS);
+
+            for (U64 iteration = 0; iteration < kDisconnectWaitIterations; ++iteration) {
+                REQUIRE(receiver.module->readout<F32>("throughput", throughput) == Result::SUCCESS);
+                if (throughput == 0.0f) {
+                    break;
+                }
+                std::this_thread::sleep_for(kPollStep);
+            }
+            REQUIRE(throughput == 0.0f);
+
+            REQUIRE(receiver.destroy() == Result::SUCCESS);
+        }
+    }
+}

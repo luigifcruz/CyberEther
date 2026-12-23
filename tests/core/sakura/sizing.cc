@@ -207,6 +207,13 @@ TEST_CASE("Components measure to finite sizes within the available space", "[cor
         .rate = {.text = "16.0 MB/s"},
         .loss = {.label = "Loss", .text = "0.0%"},
     }));
+    subjects.push_back(Make<Sakura::NodeStreamScope>("compact send rate scope", {
+        .caption = "MB/s",
+        .fill = {.text = "1234.5"},
+        .rate = {.label = "Peers", .text = "2"},
+        .loss = {.label = "Drops", .text = "12 buffers", .compact = "12"},
+        .compact = true,
+    }));
     subjects.push_back(Make<Sakura::NodeDevicePicker>("node device picker", {
         .options = {{.title = "Radio", .tags = {"Driver", "S/N 0001", "1 CH"}}},
         .selected = 0,

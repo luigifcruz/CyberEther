@@ -64,7 +64,7 @@ Result WebsocketTransmitterImpl::validate() {
 Result WebsocketTransmitterImpl::define() {
     JST_CHECK(defineInterfaceInput("buffer"));
 
-    JST_CHECK(defineReadout("throughput", [this]() -> std::any { return throughputMBs.get(); }));
+    JST_CHECK(defineReadout("throughput", [this]() -> std::any { return throughput.get(); }));
     JST_CHECK(defineReadout("clients", [this]() -> std::any { return static_cast<U64>(server ? server->clients() : 0); }));
     JST_CHECK(defineReadout("connected", [this]() -> std::any { return connected.load(); }));
 
@@ -79,9 +79,7 @@ Result WebsocketTransmitterImpl::create() {
         return Result::ERROR;
     }
 
-    throughputMBs.publish(0.0f);
-    bytesSinceLastMeasurement = 0;
-    lastMeasurementTime = std::chrono::steady_clock::now();
+    throughput.reset();
 
     if (mode == "client") {
         connecting = true;
@@ -128,8 +126,7 @@ Result WebsocketTransmitterImpl::destroy() {
     }
     connected = false;
 
-    throughputMBs.publish(0.0f);
-    bytesSinceLastMeasurement = 0;
+    throughput.reset();
 
     return Result::SUCCESS;
 }
@@ -205,26 +202,7 @@ void WebsocketTransmitterImpl::connectLoop(const std::string& url) {
 }
 
 void WebsocketTransmitterImpl::updateThroughput(const U64 deltaBytes) {
-    constexpr double kMeasurementPeriodSeconds = 0.10;
-    constexpr double kEmaAlpha = 0.3;
-
-    bytesSinceLastMeasurement += deltaBytes;
-
-    const auto now = std::chrono::steady_clock::now();
-    const double elapsedSeconds = std::chrono::duration<double>(now - lastMeasurementTime).count();
-    if (elapsedSeconds < kMeasurementPeriodSeconds) {
-        return;
-    }
-
-    const double instantThroughput = static_cast<double>(bytesSinceLastMeasurement) /
-                                     1e6 /
-                                     elapsedSeconds;
-    const double smoothedThroughput = kEmaAlpha * instantThroughput +
-                                      (1.0 - kEmaAlpha) * throughputMBs.get();
-    throughputMBs.publish(static_cast<F32>(smoothedThroughput));
-
-    bytesSinceLastMeasurement = 0;
-    lastMeasurementTime = now;
+    throughput.update(deltaBytes);
 }
 
 }  // namespace Jetstream::Modules

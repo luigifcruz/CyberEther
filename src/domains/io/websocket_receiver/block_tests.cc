@@ -1,6 +1,8 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <any>
 #include <string>
+#include <utility>
 
 #include "flowgraph_fixture.hh"
 #include "jetstream/registry.hh"
@@ -111,6 +113,32 @@ TEST_CASE_METHOD(FlowgraphFixture,
     REQUIRE(block.state == Block::State::Created);
     REQUIRE(block.outputs.at("signal").tensor.dtype() == DataType::U8);
     REQUIRE(block.outputs.at("signal").tensor.shape() == Shape{1, 1});
+
+    using Progress = std::pair<std::string, F32>;
+    REQUIRE(block.metrics.size() == 3);
+    const auto& fill = block.metrics[0];
+    REQUIRE(fill.name == "bufferFill");
+    REQUIRE(fill.format == Parser::Map{
+        {"type", "progressbar"},
+        {"warning_above", 0.5f},
+        {"error_above", 0.75f},
+    });
+    REQUIRE(std::any_cast<Progress>(fill.value) == Progress{"0.0%", 0.0f});
+
+    const auto& loss = block.metrics[1];
+    REQUIRE(loss.name == "bufferLoss");
+    REQUIRE(loss.format == Parser::Map{
+        {"type", "progressbar"},
+        {"warning_above", 0.0f},
+        {"error_above", 0.01f},
+    });
+    REQUIRE(std::any_cast<Progress>(loss.value) == Progress{"0.00%", 0.0f});
+
+    const auto& throughput = block.metrics[2];
+    REQUIRE(throughput.name == "throughput");
+    REQUIRE(throughput.format == Parser::Map{{"type", "label"}});
+    REQUIRE(std::any_cast<std::string>(throughput.value) == "0.0 MB/s");
+
     REQUIRE(flowgraph->blockDestroy("ws_lifecycle", false) == Result::SUCCESS);
 #endif
 }

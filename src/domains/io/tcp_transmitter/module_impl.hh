@@ -12,6 +12,8 @@
 #include <jetstream/platform.hh>
 #include <jetstream/tools/snapshot.hh>
 
+#include "tools/throughput.hh"
+
 namespace Jetstream::Modules {
 
 struct TcpTransmitterImpl : public Module::Impl, public DynamicConfig<TcpTransmitter> {
@@ -25,9 +27,7 @@ struct TcpTransmitterImpl : public Module::Impl, public DynamicConfig<TcpTransmi
     U64 send(const void* data, U64 size);
     void updateThroughput(const U64 deltaBytes);
 
-    U64 bytesSinceLastMeasurement = 0;
-    std::chrono::steady_clock::time_point lastMeasurementTime{};
-    Tools::Snapshot<F32> throughputMBs{0.0f};
+    Tools::ThroughputMeter throughput;
 
     std::atomic<bool> running{false};
     Platform::TcpSocket listener;

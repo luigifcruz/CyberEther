@@ -40,7 +40,6 @@ struct ZeromqReceiverImpl : public Module::Impl, public DynamicConfig<ZeromqRece
 
     Tools::CircularBuffer<I8> circularBuffer;
     Tools::Snapshot<F32> bufferFill{0.0f};
-    Tools::Snapshot<F32> throughputMBs{0.0f};
     std::atomic<U64> lostMessages{0};
 
     DataType validatedDataType = DataType::None;

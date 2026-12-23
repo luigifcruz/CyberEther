@@ -36,7 +36,7 @@ std::vector<FlowgraphDetachedConfig::Config> FlowgraphDetachedConfigPresenter::b
             .title = MakeConfigTileTitle(blockName, blockData.title),
             .metrics = pending
                 ? std::vector<FlowgraphMetricConfig>{}
-                : BuildFlowgraphMetrics(key, blockData),
+                : BuildFlowgraphMetrics(key, blockData, flowgraph->paused()),
             .configFields = pending
                 ? std::vector<FlowgraphConfigFieldConfig>{}
                 : BuildFlowgraphDetachedConfigFields(enqueue,

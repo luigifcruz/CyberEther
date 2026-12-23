@@ -991,6 +991,177 @@ TEST_CASE("Colon-containing metric identities refresh and disappear independentl
     CHECK(actions.entries.empty());
 }
 
+TEST_CASE("Transmitter streams group send rate with the visible transport readouts", "[core][compositor][metrics]") {
+    Flowgraph::View::BlockData block;
+    block.metrics = {Label("throughput", "16.0 MB/s")};
+    SECTION("Servers") {
+        block.type = GENERATE("tcp_transmitter", "websocket_transmitter");
+        block.metrics.push_back(Label("clients", "1"));
+    }
+    SECTION("Clients") {
+        block.type = GENERATE("tcp_transmitter", "websocket_transmitter");
+        block.metrics.push_back(Label("connection", "Connecting"));
+    }
+    SECTION("Datagrams") {
+        block.type = "udp_transmitter";
+        block.metrics.push_back(Label("droppedPackets", "20"));
+    }
+    SECTION("Publish and push") {
+        block.type = "zeromq_transmitter";
+        block.metrics.push_back(Label("peers", "1"));
+        if (GENERATE(false, true)) {
+            block.metrics.push_back(Label("droppedBuffers", "3"));
+        }
+    }
+    SECTION("Custom sender type") {
+        block.type = "custom_sender";
+        block.metrics.push_back(Label("peers", "1"));
+        if (GENERATE(false, true)) {
+            block.metrics.push_back(Label("droppedPackets", "4"));
+        }
+    }
+
+    const auto count = block.metrics.size();
+    block.metrics.push_back(Label("private", "hidden"));
+    block.metrics.back().format["visibility"] = std::string("internal");
+    block.metrics.push_back(Label("extra", "kept"));
+    const auto metrics = BuildFlowgraphMetrics("sender", block);
+    REQUIRE(metrics.size() == 2);
+    CHECK(metrics[1].name == "extra");
+    CHECK(metrics[0].id == "sender:metric:stream");
+    CHECK(metrics[0].name.empty());
+    CHECK(Parser::Get<std::string>(metrics[0].format, "type") == "stream");
+    CHECK(Parser::Get<std::string>(metrics[0].format, "mode") == "sendRate");
+    CHECK(Parser::Get<bool>(metrics[0].format, "compact"));
+    CHECK_FALSE(Parser::Get<bool>(metrics[0].format, "paused"));
+    const auto pausedMetrics = BuildFlowgraphMetrics("sender", block, true);
+    REQUIRE(pausedMetrics.size() == 2);
+    CHECK(Parser::Get<bool>(pausedMetrics[0].format, "paused"));
+    REQUIRE(metrics[0].members.size() == count);
+    for (U64 index = 0; index < count; ++index) {
+        const auto& member = metrics[0].members[index];
+        CHECK(member.name == block.metrics[index].name);
+        CHECK(Parser::Get<std::string>(member.format, "type") == "label");
+        CHECK(std::any_cast<std::string>(member.value) == std::any_cast<std::string>(block.metrics[index].value));
+    }
+}
+
+TEST_CASE("Transmitter streams keep excess transport readouts standalone instead of overwriting slots",
+          "[core][compositor][metrics]") {
+    Flowgraph::View::BlockData block;
+    block.type = "custom_sender";
+    block.metrics = {
+        Label("throughput", "16.0 MB/s"),
+        Label("peers", "2"),
+        Label("clients", "3"),
+        Label("droppedPackets", "4"),
+        Label("droppedBuffers", "5"),
+    };
+    const auto metrics = BuildFlowgraphMetrics("sender", block);
+    REQUIRE(metrics.size() == 3);
+    REQUIRE(metrics[0].members.size() == 3);
+    CHECK(metrics[0].members[0].name == "throughput");
+    CHECK(metrics[0].members[1].name == "peers");
+    CHECK(metrics[0].members[2].name == "droppedPackets");
+    CHECK(metrics[1].name == "clients");
+    CHECK(metrics[2].name == "droppedBuffers");
+}
+
+TEST_CASE("Buffered streams set explicit mode and compact layout from published metrics",
+          "[core][compositor][metrics]") {
+    SECTION("Network receivers use compact buffer fill and keep peer and message counters separate") {
+        Flowgraph::View::BlockData block;
+        block.type = "zeromq_receiver";
+        block.metrics = {
+            Label("peers", "1"),
+            {.name = "bufferFill", .format = {{"type", "progressbar"}}, .value = std::pair<std::string, F32>{"25.0%", 0.25f}},
+            {.name = "bufferLoss", .format = {{"type", "progressbar"}}, .value = std::pair<std::string, F32>{"0.00%", 0.0f}},
+            Label("throughput", "16.0 MB/s"),
+            Label("lostMessages", "0"),
+        };
+        const auto metrics = BuildFlowgraphMetrics("node", block);
+        REQUIRE(metrics.size() == 3);
+        CHECK(metrics[0].name == block.metrics.front().name);
+        CHECK(metrics[2].name == block.metrics.back().name);
+        CHECK(metrics[1].name.empty());
+        CHECK(Parser::Get<std::string>(metrics[1].format, "type") == "stream");
+        CHECK(Parser::Get<std::string>(metrics[1].format, "mode") == "bufferFill");
+        CHECK(Parser::Get<bool>(metrics[1].format, "compact"));
+        REQUIRE(metrics[1].members.size() == 3);
+        CHECK(metrics[1].members[0].name == "bufferFill");
+        CHECK(metrics[1].members[1].name == "bufferLoss");
+        CHECK(metrics[1].members[2].name == "throughput");
+    }
+
+    SECTION("Radio receivers keep the full-height buffer fill layout") {
+        Flowgraph::View::BlockData block;
+        block.type = "sdr";
+        block.metrics = {
+            {.name = "bufferFill", .format = {{"type", "progressbar"}}, .value = std::pair<std::string, F32>{"25%", 0.25f}},
+            {.name = "bufferLoss", .format = {{"type", "progressbar"}}, .value = std::pair<std::string, F32>{"0.0%", 0.0f}},
+            {.name = "throughput", .format = {{"type", "progressbar"}}, .value = std::pair<std::string, F32>{"16.0 / 16.0 MB/s", 1.0f}},
+        };
+        const auto metrics = BuildFlowgraphMetrics("radio", block);
+        REQUIRE(metrics.size() == 1);
+        CHECK(Parser::Get<std::string>(metrics[0].format, "type") == "stream");
+        CHECK(Parser::Get<std::string>(metrics[0].format, "mode") == "bufferFill");
+        CHECK_FALSE(Parser::Get<bool>(metrics[0].format, "compact"));
+    }
+}
+
+TEST_CASE("Hidden rates, non-label rates, and ordinary labels do not create transmitter streams",
+          "[core][compositor][metrics]") {
+    SECTION("Ordinary labels without transport readouts") {
+        Flowgraph::View::BlockData block;
+        block.metrics = {Label("throughput", "16.0 MB/s"), Label("extra", "1")};
+        const auto metrics = BuildFlowgraphMetrics("node", block);
+        REQUIRE(metrics.size() == 2);
+        CHECK(metrics[0].members.empty());
+    }
+
+    SECTION("Hidden throughput") {
+        Flowgraph::View::BlockData block;
+        block.metrics = {Label("throughput", "16.0 MB/s"), Label("peers", "1")};
+        block.metrics[0].format["visibility"] = std::string("internal");
+        const auto metrics = BuildFlowgraphMetrics("node", block);
+        REQUIRE(metrics.size() == 1);
+        CHECK(metrics[0].name == "peers");
+    }
+
+    SECTION("Hidden transport readout") {
+        Flowgraph::View::BlockData block;
+        block.metrics = {Label("throughput", "16.0 MB/s"), Label("peers", "1")};
+        block.metrics[1].format["visibility"] = std::string("internal");
+        const auto metrics = BuildFlowgraphMetrics("node", block);
+        REQUIRE(metrics.size() == 1);
+        CHECK(metrics[0].name == "throughput");
+        CHECK(metrics[0].members.empty());
+    }
+
+    SECTION("Progress bar throughput") {
+        Flowgraph::View::BlockData block;
+        block.metrics = {
+            {.name = "throughput", .format = {{"type", "progressbar"}}, .value = std::pair<std::string, F32>{"16.0 / 16.0 MB/s", 1.0f}},
+            Label("peers", "1"),
+        };
+        const auto metrics = BuildFlowgraphMetrics("node", block);
+        REQUIRE(metrics.size() == 2);
+        CHECK(metrics[0].members.empty());
+    }
+
+    SECTION("Non-label transport readout") {
+        Flowgraph::View::BlockData block;
+        block.metrics = {
+            Label("throughput", "16.0 MB/s"),
+            {.name = "clients", .label = "Clients", .format = {{"type", "table"}}},
+        };
+        const auto metrics = BuildFlowgraphMetrics("node", block);
+        REQUIRE(metrics.size() == 2);
+        CHECK(metrics[0].members.empty());
+        CHECK(Parser::Get<std::string>(metrics[1].format, "type") == "table");
+    }
+}
+
 TEST_CASE("Metric schema changes reach the presenter with a compatible value immediately", "[core][compositor][metrics]") {
     DefaultCompositorState state;
     MetricActions actions(state.flowgraph);

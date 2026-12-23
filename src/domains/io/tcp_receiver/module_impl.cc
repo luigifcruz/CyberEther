@@ -96,7 +96,9 @@ Result TcpReceiverImpl::define() {
             ? static_cast<F64>(stats.overwrittenElements) / static_cast<F64>(stats.pushedElements)
             : 0.0;
     }));
-    JST_CHECK(defineReadout("throughput", [this]() -> std::any { return throughputMBs.get(); }));
+    JST_CHECK(defineReadout("throughput", [this]() -> std::any {
+        return static_cast<F32>(circularBuffer.throughput() / 1e6);
+    }));
 
     return Result::SUCCESS;
 }
@@ -109,7 +111,6 @@ Result TcpReceiverImpl::create() {
 
     errored = false;
     bufferFill.publish(0.0f);
-    throughputMBs.publish(0.0f);
 
     JST_CHECK(buffer.create(device(), validatedDataType,
                             {numberOfBatches, numberOfTimeSamples}));
@@ -160,7 +161,7 @@ Result TcpReceiverImpl::destroy() {
     listener.close();
 
     bufferFill.publish(0.0f);
-    throughputMBs.publish(0.0f);
+    circularBuffer.resetThroughput();
 
     return Result::SUCCESS;
 }
@@ -237,6 +238,7 @@ void TcpReceiverImpl::readConnection(Platform::TcpSocket& connection) {
             continue;
         }
         if (result != Result::SUCCESS) {
+            circularBuffer.resetThroughput();
             return;
         }
 
@@ -269,8 +271,6 @@ void TcpReceiverImpl::receiveBinaryData(const I8* data, const U64 numBytes) {
         const F32 smoothedFill = bufferFill.get() * 0.99f + newFill * 0.01f;
         bufferFill.publish(smoothedFill);
     }
-
-    throughputMBs.publish(static_cast<F32>(circularBuffer.throughput()) / 1e6f);
 }
 
 }  // namespace Jetstream::Modules

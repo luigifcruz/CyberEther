@@ -13,21 +13,49 @@ bool StreamReadout(const std::string& name) {
     return name == "bufferFill" || name == "bufferLoss" || name == "throughput" || name == "sweepSpeed";
 }
 
+bool PrimaryTransportReadout(const std::string& name) {
+    return name == "clients" || name == "connection" || name == "peers";
+}
+
+bool DropTransportReadout(const std::string& name) {
+    return name == "droppedPackets" || name == "droppedBuffers";
+}
+
+bool TransportReadout(const std::string& name) {
+    return PrimaryTransportReadout(name) || DropTransportReadout(name);
+}
+
 }  // namespace
 
 std::vector<FlowgraphMetricConfig> BuildFlowgraphMetrics(
-    const std::string& viewId, const Flowgraph::View::BlockData& block) {
-    const auto publishes = [&](const char* name) {
-        return std::any_of(block.metrics.begin(), block.metrics.end(), [&](const auto& metric) {
-            return metric.name == name && Parser::Get<std::string>(metric.format, "visibility") != "internal";
-        });
+    const std::string& viewId, const Flowgraph::View::BlockData& block, const bool paused) {
+    const auto visible = [](const Flowgraph::View::MetricEntry& metric) {
+        return Parser::Get<std::string>(metric.format, "visibility") != "internal";
     };
-    const bool streaming = publishes("bufferFill") && publishes("bufferLoss");
+    const auto isLabel = [&](const Flowgraph::View::MetricEntry& metric) {
+        return visible(metric) && Parser::Get<std::string>(metric.format, "type") == "label";
+    };
+    const auto findVisible = [&](const char* name) -> const Flowgraph::View::MetricEntry* {
+        const auto it = std::find_if(block.metrics.begin(), block.metrics.end(), [&](const auto& metric) {
+            return metric.name == name && visible(metric);
+        });
+        return it == block.metrics.end() ? nullptr : &*it;
+    };
+    const auto* throughput = findVisible("throughput");
+    const bool labelThroughput = throughput && isLabel(*throughput);
+    const bool buffered = findVisible("bufferFill") && findVisible("bufferLoss");
+    const bool hasTransport = std::any_of(block.metrics.begin(), block.metrics.end(), [&](const auto& metric) {
+        return isLabel(metric) && TransportReadout(metric.name);
+    });
+    const bool sendRate = !buffered && labelThroughput && hasTransport;
+    const bool compact = sendRate || (buffered && labelThroughput);
 
     std::vector<FlowgraphMetricConfig> metrics;
     std::optional<U64> stream;
+    bool groupedPrimary = false;
+    bool groupedDrop = false;
     for (const auto& metric : block.metrics) {
-        if (Parser::Get<std::string>(metric.format, "visibility") == "internal") {
+        if (!visible(metric)) {
             continue;
         }
 
@@ -39,7 +67,19 @@ std::vector<FlowgraphMetricConfig> BuildFlowgraphMetrics(
             .format = metric.format,
             .value = metric.value,
         };
-        if (!streaming || !StreamReadout(metric.name)) {
+        bool group = buffered && StreamReadout(metric.name);
+        if (sendRate) {
+            if (metric.name == "throughput") {
+                group = true;
+            } else if (isLabel(metric) && PrimaryTransportReadout(metric.name) && !groupedPrimary) {
+                groupedPrimary = true;
+                group = true;
+            } else if (isLabel(metric) && DropTransportReadout(metric.name) && !groupedDrop) {
+                groupedDrop = true;
+                group = true;
+            }
+        }
+        if (!group) {
             metrics.push_back(std::move(entry));
             continue;
         }
@@ -47,7 +87,12 @@ std::vector<FlowgraphMetricConfig> BuildFlowgraphMetrics(
             stream = metrics.size();
             metrics.push_back({
                 .id = jst::fmt::format("{}:metric:stream", viewId),
-                .format = {{"type", std::string("stream")}},
+                .format = {
+                    {"type", std::string("stream")},
+                    {"mode", std::string(sendRate ? "sendRate" : "bufferFill")},
+                    {"compact", compact},
+                    {"paused", paused},
+                },
             });
         }
         metrics[*stream].members.push_back(std::move(entry));
