@@ -29,7 +29,6 @@ struct WebsocketReceiverImpl : public Module::Impl, public DynamicConfig<Websock
 
     Tools::CircularBuffer<I8> circularBuffer;
     Tools::Snapshot<F32> bufferFill{0.0f};
-    Tools::Snapshot<F32> throughputMBs{0.0f};
 
     DataType validatedDataType = DataType::None;
     U64 validatedCircularBufferSize = 0;

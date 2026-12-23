@@ -5,6 +5,8 @@
 #include "jetstream/parser.hh"
 
 #include <any>
+#include <chrono>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -18,6 +20,7 @@ struct FlowgraphMetricConfig {
     Parser::Map format;
     std::any value;
     std::vector<FlowgraphMetricConfig> members;
+    std::optional<std::chrono::steady_clock::time_point> now;
 };
 
 }  // namespace Jetstream

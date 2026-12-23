@@ -38,7 +38,7 @@ Result ZeromqTransmitterImpl::validate() {
 Result ZeromqTransmitterImpl::define() {
     JST_CHECK(defineInterfaceInput("buffer"));
 
-    JST_CHECK(defineReadout("throughput", [this]() -> std::any { return throughputMBs.get(); }));
+    JST_CHECK(defineReadout("throughput", [this]() -> std::any { return throughput.get(); }));
     JST_CHECK(defineReadout("peers", [this]() -> std::any { return static_cast<U64>(link.peers()); }));
     JST_CHECK(defineReadout("droppedBuffers", [this]() -> std::any { return droppedBuffers.load(); }));
 
@@ -51,9 +51,7 @@ Result ZeromqTransmitterImpl::create() {
         return Result::INCOMPLETE;
     }
 
-    throughputMBs.publish(0.0f);
-    bytesSinceLastMeasurement = 0;
-    lastMeasurementTime = std::chrono::steady_clock::now();
+    throughput.reset();
     droppedBuffers = 0;
     warnedDrop = false;
     sequence = 0;
@@ -94,8 +92,7 @@ Result ZeromqTransmitterImpl::destroy() {
     }
     link.close();
 
-    throughputMBs.publish(0.0f);
-    bytesSinceLastMeasurement = 0;
+    throughput.reset();
 
     return Result::SUCCESS;
 }
@@ -107,6 +104,7 @@ void ZeromqTransmitterImpl::send(const Tensor& input) {
 
     const auto drop = [&]() {
         droppedBuffers += 1;
+        updateThroughput(0);
         if (!warnedDrop) {
             JST_WARN("[MODULE_ZEROMQ_TRANSMITTER] No receiver is ready at '{}' port {}. "
                      "Dropping buffers.", address, port);
@@ -149,26 +147,7 @@ void ZeromqTransmitterImpl::monitorLoop() {
 }
 
 void ZeromqTransmitterImpl::updateThroughput(const U64 deltaBytes) {
-    constexpr double kMeasurementPeriodSeconds = 0.10;
-    constexpr double kEmaAlpha = 0.3;
-
-    bytesSinceLastMeasurement += deltaBytes;
-
-    const auto now = std::chrono::steady_clock::now();
-    const double elapsedSeconds = std::chrono::duration<double>(now - lastMeasurementTime).count();
-    if (elapsedSeconds < kMeasurementPeriodSeconds) {
-        return;
-    }
-
-    const double instantThroughput = static_cast<double>(bytesSinceLastMeasurement) /
-                                     1e6 /
-                                     elapsedSeconds;
-    const double smoothedThroughput = kEmaAlpha * instantThroughput +
-                                      (1.0 - kEmaAlpha) * throughputMBs.get();
-    throughputMBs.publish(static_cast<F32>(smoothedThroughput));
-
-    bytesSinceLastMeasurement = 0;
-    lastMeasurementTime = now;
+    throughput.update(deltaBytes);
 }
 
 }  // namespace Jetstream::Modules

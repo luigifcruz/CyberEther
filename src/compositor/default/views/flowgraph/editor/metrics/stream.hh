@@ -13,17 +13,24 @@ namespace Jetstream {
 
 struct FlowgraphMetricStream {
     using Config = FlowgraphMetricConfig;
+    using Clock = std::chrono::steady_clock;
 
     void update(Config config);
     Sakura::Component& component();
 
  private:
-    void sample(F32 fill, std::string colorKey, bool flowing);
+    void resetHistory();
+    void sample(F32 value, std::string colorKey, Clock::time_point now);
+    void sendRate(const Config& config, Sakura::NodeStreamScope::Config& next,
+                  Clock::time_point now, bool paused);
+    void bufferFill(const Config& config, Sakura::NodeStreamScope::Config& next,
+                    Clock::time_point now, bool paused);
 
     std::string streamId;
+    std::string streamMode;
     std::deque<Sakura::NodeStreamScope::Sample> history;
     U64 samples = 0;
-    std::optional<std::chrono::steady_clock::time_point> sampledAt;
+    std::optional<Clock::time_point> sampledAt;
     FlowgraphFieldTooltip fillHelp;
     FlowgraphFieldTooltip rateHelp;
     FlowgraphFieldTooltip lossHelp;

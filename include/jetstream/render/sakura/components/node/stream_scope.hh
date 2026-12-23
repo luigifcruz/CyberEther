@@ -43,6 +43,7 @@ struct NodeStreamScope : public Component {
         Readout fill;
         Readout rate;
         Readout loss;
+        bool compact = false;
 
         bool operator==(const Config&) const = default;
     };

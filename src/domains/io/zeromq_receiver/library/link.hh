@@ -43,6 +43,8 @@ class Link {
     void readEvents();
     U64 peers() const;
     bool takeHandshakeFailure();
+    bool takeConnected();
+    bool takeDisconnected();
 
  private:
     void* context = nullptr;
@@ -53,6 +55,8 @@ class Link {
     std::unordered_map<U32, U64> connections;
     std::atomic<U64> peerCount{0};
     std::atomic<bool> handshakeFailed{false};
+    std::atomic<bool> connected{false};
+    std::atomic<bool> disconnected{false};
 };
 
 class Header {

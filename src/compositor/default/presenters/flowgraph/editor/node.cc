@@ -105,7 +105,7 @@ FlowgraphNode::BlockData FlowgraphNodePresenter::build(const std::string& flowgr
     buildOutputs(block, blockData);
 
     if (blockState != Block::State::Creating) {
-        block.metrics = BuildFlowgraphMetrics(nodeViewId, blockData);
+        block.metrics = BuildFlowgraphMetrics(nodeViewId, blockData, flowgraph->paused());
         buildConfigFields(block, flowgraphId, blockName, nodeViewId, blockData);
         surfaces.buildSurfaces(block, flowgraph, flowgraphId, blockName, nodeViewId, blockData);
     }

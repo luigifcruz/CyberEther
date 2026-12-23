@@ -499,3 +499,63 @@ TEST_CASE("Circular buffer readiness accounts for overflow and unsuccessful writ
         REQUIRE(becameReady);
     }
 }
+
+TEST_CASE("Circular buffer throughput reset zeroes rate while preserving data and statistics",
+          "[core][tools][circular_buffer][lifecycle]") {
+    Tools::CircularBuffer<I8> buffer(4);
+    const std::array<I8, 6> input = {1, 2, 3, 4, 5, 6};
+    std::array<I8, 2> output = {};
+
+    REQUIRE(buffer.push(input.data(), input.size()) == Result::SUCCESS);
+    REQUIRE(buffer.pop(output.data(), output.size()) == Result::SUCCESS);
+    REQUIRE(output == std::array<I8, 2>{3, 4});
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(550));
+    REQUIRE(buffer.push(input.data(), 2) == Result::SUCCESS);
+    REQUIRE(buffer.pop(output.data(), output.size()) == Result::SUCCESS);
+    REQUIRE(output == std::array<I8, 2>{5, 6});
+    REQUIRE(buffer.throughput() > 0.0);
+
+    const auto statsBefore = buffer.statistics();
+    const U64 overflowsBefore = buffer.overflows();
+    const U64 sizeBefore = buffer.size();
+
+    buffer.resetThroughput();
+
+    REQUIRE(buffer.throughput() == 0.0);
+    REQUIRE(buffer.size() == sizeBefore);
+    REQUIRE(buffer.overflows() == overflowsBefore);
+    REQUIRE(buffer.statistics().pushedElements == statsBefore.pushedElements);
+    REQUIRE(buffer.statistics().overwrittenElements == statsBefore.overwrittenElements);
+
+    REQUIRE(buffer.pop(output.data(), output.size()) == Result::SUCCESS);
+    REQUIRE(output == std::array<I8, 2>{1, 2});
+}
+
+TEST_CASE("Circular buffer throughput expires without pops and recovers on recurring bursts",
+          "[core][tools][circular_buffer][lifecycle]") {
+    Tools::CircularBuffer<I8> buffer(4);
+    const std::array<I8, 4> input = {1, 2, 3, 4};
+    std::array<I8, 2> output = {};
+
+    REQUIRE(buffer.push(input.data(), 2) == Result::SUCCESS);
+    REQUIRE(buffer.pop(output.data(), output.size()) == Result::SUCCESS);
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(550));
+    REQUIRE(buffer.push(input.data(), 2) == Result::SUCCESS);
+    REQUIRE(buffer.pop(output.data(), output.size()) == Result::SUCCESS);
+    REQUIRE(buffer.throughput() > 0.0);
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(1050));
+    REQUIRE(buffer.push(input.data(), input.size()) == Result::SUCCESS);
+    REQUIRE(buffer.throughput() == 0.0);
+
+    REQUIRE(buffer.pop(output.data(), output.size()) == Result::SUCCESS);
+    REQUIRE(buffer.throughput() > 0.0);
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(1050));
+    REQUIRE(buffer.throughput() == 0.0);
+
+    REQUIRE(buffer.pop(output.data(), output.size()) == Result::SUCCESS);
+    REQUIRE(buffer.throughput() > 0.0);
+}

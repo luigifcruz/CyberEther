@@ -62,6 +62,7 @@ core_test_domains = {
         'sakura/flowgraph_node_view.cc',
         'sakura/flowgraph_pane.cc',
         'sakura/metric_progress_bar.cc',
+        'sakura/metric_stream.cc',
         'sakura/node_metadata.cc',
         'sakura/outline.cc',
         'sakura/component.cc',
@@ -122,6 +123,7 @@ core_test_domains = {
     'tools': [
         'tools/annotations.cc',
         'tools/circular_buffer.cc',
+        'tools/throughput.cc',
     ],
 }
 

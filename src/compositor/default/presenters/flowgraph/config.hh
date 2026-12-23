@@ -16,7 +16,7 @@
 namespace Jetstream {
 
 std::vector<FlowgraphMetricConfig> BuildFlowgraphMetrics(
-    const std::string& viewId, const Flowgraph::View::BlockData& block);
+    const std::string& viewId, const Flowgraph::View::BlockData& block, bool paused = false);
 
 std::vector<FlowgraphConfigFieldConfig> BuildFlowgraphConfigFields(
     const std::string& viewId, const Flowgraph::View::BlockData& block);

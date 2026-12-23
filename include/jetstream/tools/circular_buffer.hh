@@ -41,6 +41,7 @@ class JETSTREAM_API CircularBuffer {
     Result peek(U64 offset, T* data, U64 size) const;
     Result discard(U64 size);
     Result clear();
+    void resetThroughput();
     Result resize(U64 capacity);
     Result waitForSize(U64 size,
                        std::chrono::milliseconds timeout =

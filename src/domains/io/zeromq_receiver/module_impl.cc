@@ -109,7 +109,9 @@ Result ZeromqReceiverImpl::define() {
             ? static_cast<F64>(stats.overwrittenElements) / static_cast<F64>(stats.pushedElements)
             : 0.0;
     }));
-    JST_CHECK(defineReadout("throughput", [this]() -> std::any { return throughputMBs.get(); }));
+    JST_CHECK(defineReadout("throughput", [this]() -> std::any {
+        return static_cast<F32>(circularBuffer.throughput() / 1e6);
+    }));
     JST_CHECK(defineReadout("peers", [this]() -> std::any { return static_cast<U64>(link.peers()); }));
     JST_CHECK(defineReadout("lostMessages", [this]() -> std::any { return lostMessages.load(); }));
 
@@ -125,7 +127,6 @@ Result ZeromqReceiverImpl::create() {
     errored = false;
     lostMessages = 0;
     bufferFill.publish(0.0f);
-    throughputMBs.publish(0.0f);
 
     JST_CHECK(buffer.create(device(), validatedDataType,
                             {numberOfBatches, numberOfTimeSamples}));
@@ -183,7 +184,7 @@ Result ZeromqReceiverImpl::destroy() {
     link.close();
 
     bufferFill.publish(0.0f);
-    throughputMBs.publish(0.0f);
+    circularBuffer.resetThroughput();
 
     return Result::SUCCESS;
 }
@@ -206,6 +207,11 @@ void ZeromqReceiverImpl::receiveLoop() {
                 JST_WARN("[MODULE_ZEROMQ_RECEIVER] A peer at '{}' port {} disconnected during "
                          "the handshake. Check that Pattern matches on both ends.", address, port);
                 warned = true;
+            }
+            const bool disconnected = link.takeDisconnected();
+            const bool connected = link.takeConnected();
+            if (disconnected || connected) {
+                circularBuffer.resetThroughput();
             }
         }
 
@@ -334,8 +340,6 @@ void ZeromqReceiverImpl::receivePayload(const void* data,
                               static_cast<F32>(capacity);
         bufferFill.publish(bufferFill.get() * 0.99f + newFill * 0.01f);
     }
-
-    throughputMBs.publish(static_cast<F32>(circularBuffer.throughput()) / 1e6f);
 }
 
 Result ZeromqReceiverImpl::popBuffer() {

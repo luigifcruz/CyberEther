@@ -9,4 +9,6 @@ if not jst_is_browser and cfg_lst.get('JETSTREAM_LOADER_ZEROMQ_AVAILABLE', false
     ])
 
     sum_lst += {'ZeroMQ Transmitter': ['CPU']}
+
+    module_test_lst += files(['module_tests.cc'])
 endif
