@@ -4,6 +4,7 @@
 #include <any>
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <unordered_map>
 
@@ -188,6 +189,7 @@ struct JETSTREAM_API Block::Impl {
     std::shared_ptr<std::atomic<bool>> _configChangesPending;
     std::shared_ptr<std::atomic<bool>> _notificationsPending;
     Parser::Map _notices;
+    std::unordered_map<std::string, std::unique_ptr<std::any>> _moduleNotificationStates;
 
     friend class Block;
     friend class Flowgraph;

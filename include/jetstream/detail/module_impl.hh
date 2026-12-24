@@ -4,6 +4,7 @@
 #include <any>
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -85,7 +86,8 @@ struct JETSTREAM_API Module::Impl {
     Result defineInterfaceInput(const std::string& key);
     Result defineInterfaceOutput(const std::string& key);
     Result defineReadout(const std::string& key, std::function<std::any()> source);
-    Result notifyBlock(const std::string& key, const std::any& value);
+    Result notifyBlock(const std::string& key, const std::any& value, std::any state = {});
+    std::any takeNotificationState();
 
     // Components
 
@@ -147,6 +149,8 @@ struct JETSTREAM_API Module::Impl {
 
     mutable std::mutex _notificationMutex;
     Parser::Map _notifications;
+    std::unique_ptr<std::any> _pendingNotificationState;
+    std::any _incomingNotificationState;
     std::shared_ptr<std::atomic<bool>> _notificationsPending;
 
     friend class Module;
