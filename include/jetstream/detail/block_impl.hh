@@ -37,7 +37,11 @@ class DynamicConfig : public ConfigType {
 
 struct JETSTREAM_API Block::Impl {
  public:
+    Impl() = default;
     virtual ~Impl() = default;
+
+    Impl(const Impl&) = delete;
+    Impl& operator=(const Impl&) = delete;
 
  protected:
     // Lifecycle
