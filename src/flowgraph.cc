@@ -146,7 +146,8 @@ Result ReconstructBlocks(Flowgraph& flowgraph,
                          const std::shared_ptr<Flowgraph::Impl>& impl,
                          const std::vector<BlockState>& previousStates,
                          const std::vector<BlockState>& nextStates,
-                         const bool restorePreviousJournal = false) {
+                         const bool restorePreviousJournal = false,
+                         Flowgraph::Impl::ModuleNotificationStates* pendingStates = nullptr) {
     std::vector<std::string> previousOrder;
     std::unordered_map<std::string, std::vector<std::string>> previousEdges;
     {
@@ -158,15 +159,22 @@ Result ReconstructBlocks(Flowgraph& flowgraph,
     std::unordered_set<std::string> destroyedPrevious;
     std::vector<std::string> createdNext;
 
-    const auto create = [&](const BlockState& state) {
+    const auto create = [&](const BlockState& state, bool transferState = false) {
         {
+            auto states = pendingStates ? pendingStates->extract(state.name)
+                                        : Flowgraph::Impl::ModuleNotificationStates::node_type{};
             std::lock_guard<std::recursive_mutex> lock(impl->blockMutex);
             impl->blockNotices[state.name] = state.notices;
+            if (transferState && states) {
+                impl->moduleNotificationStates.insert(std::move(states));
+            }
         }
         const auto result = flowgraph.blockCreate(state.name, state.type, state.config, state.inputs,
                                                   state.device, state.runtime, state.provider, state.frozen);
+        Flowgraph::Impl::ModuleNotificationStates::node_type unclaimed;
         std::lock_guard<std::recursive_mutex> lock(impl->blockMutex);
         impl->blockNotices.erase(state.name);
+        unclaimed = impl->moduleNotificationStates.extract(state.name);
         return result;
     };
 
@@ -254,7 +262,7 @@ Result ReconstructBlocks(Flowgraph& flowgraph,
     }
 
     for (const auto& state : nextStates) {
-        const auto result = create(state);
+        const auto result = create(state, state.name == nextStates.front().name);
         if (!ReconstructionStepSucceeded(result, true) || !blockState(state.name).has_value()) {
             if (ReconstructionStepSucceeded(result, true)) {
                 JST_ERROR("[FLOWGRAPH] Reconstructed block '{}' was not published.", state.name);
@@ -845,6 +853,9 @@ Result Flowgraph::blockCreate(const std::string name,
         }
 
         JST_CHECK_ALLOW(impl->resolveInputs(inputs, resolvedInputs), Result::INCOMPLETE);
+        if (auto states = impl->moduleNotificationStates.extract(name)) {
+            block->impl->_moduleNotificationStates = std::move(states.mapped());
+        }
 
         Flowgraph::View::BlockData pending;
         pending.name = name;
@@ -879,6 +890,7 @@ Result Flowgraph::blockCreate(const std::string name,
                                       config,
                                       resolvedInputs,
                                       context);
+    block->impl->_moduleNotificationStates.clear();
 
     if (result != Result::SUCCESS && result != Result::INCOMPLETE && result != Result::ERROR) {
         std::lock_guard<std::recursive_mutex> lock(impl->blockMutex);
@@ -2236,6 +2248,7 @@ Result Flowgraph::processModuleNotifications() {
         Parser::Map notifications;
     };
     std::vector<Notice> notices;
+    Impl::ModuleNotificationStates pendingStates;
     {
         std::lock_guard<std::recursive_mutex> lock(impl->blockMutex);
         for (const auto& name : impl->blockOrder) {
@@ -2250,6 +2263,9 @@ Result Flowgraph::processModuleNotifications() {
                 std::lock_guard queueLock(source._notificationMutex);
                 for (const auto& [key, value] : source._notifications) {
                     notice.notifications[key] = value;
+                }
+                if (source._pendingNotificationState) {
+                    pendingStates[name][moduleName] = std::move(source._pendingNotificationState);
                 }
                 source._notifications.clear();
             }
@@ -2282,13 +2298,20 @@ Result Flowgraph::processModuleNotifications() {
             }
         }
         if (!changed) {
+            pendingStates.erase(notice.name);
             continue;
         }
 
         JST_INFO("[FLOWGRAPH] Block '{}' requested recreation from a module notification.", notice.name);
         auto nextStates = previousStates;
         nextStates.front().notices = std::move(merged);
-        bool recreated = ReconstructionStepSucceeded(ReconstructBlocks(*this, impl, previousStates, nextStates));
+        const auto result = ReconstructBlocks(*this,
+                                              impl,
+                                              previousStates,
+                                              nextStates,
+                                              false,
+                                              &pendingStates);
+        bool recreated = ReconstructionStepSucceeded(result);
         if (recreated) {
             std::lock_guard<std::recursive_mutex> lock(impl->blockMutex);
             const auto found = impl->blocks.find(notice.name);

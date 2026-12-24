@@ -1,6 +1,7 @@
 #ifndef JETSTREAM_DETAIL_FLOWGRAPH_IMPL_HH
 #define JETSTREAM_DETAIL_FLOWGRAPH_IMPL_HH
 
+#include <any>
 #include <atomic>
 #include <mutex>
 #include <memory>
@@ -17,6 +18,9 @@
 namespace Jetstream {
 
 struct Flowgraph::Impl {
+    using ModuleNotificationStates =
+        std::unordered_map<std::string, std::unordered_map<std::string, std::unique_ptr<std::any>>>;
+
     struct EnvironmentEntry {
         U64 start;
         U64 end;
@@ -32,6 +36,7 @@ struct Flowgraph::Impl {
         std::make_shared<std::atomic<bool>>(false);
     std::atomic<U64> notifyRecreates = 0;
     std::unordered_map<std::string, Parser::Map> blockNotices;
+    ModuleNotificationStates moduleNotificationStates;
 
     std::unique_ptr<Metadata> metadata;
     std::shared_ptr<Environment> environment;

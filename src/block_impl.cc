@@ -102,7 +102,11 @@ Result Block::Impl::moduleCreate(const std::string name,
             _failedModuleDiagnostics.emplace(name, std::move(diagnostic));
         }
     };
+    if (auto state = _moduleNotificationStates.extract(name)) {
+        module->impl->_incomingNotificationState = std::move(*state.mapped());
+    }
     const auto createResult = module->create(blockModuleName, *config, clonedInputs, render());
+    module->impl->_incomingNotificationState.reset();
     if (createResult != Result::SUCCESS && createResult != Result::RELOAD) {
         if (createResult == Result::INCOMPLETE) {
             _modules[name] = {module, config, false};

@@ -4,6 +4,7 @@
 #include <any>
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <unordered_map>
 
@@ -36,7 +37,11 @@ class DynamicConfig : public ConfigType {
 
 struct JETSTREAM_API Block::Impl {
  public:
+    Impl() = default;
     virtual ~Impl() = default;
+
+    Impl(const Impl&) = delete;
+    Impl& operator=(const Impl&) = delete;
 
  protected:
     // Lifecycle
@@ -188,6 +193,7 @@ struct JETSTREAM_API Block::Impl {
     std::shared_ptr<std::atomic<bool>> _configChangesPending;
     std::shared_ptr<std::atomic<bool>> _notificationsPending;
     Parser::Map _notices;
+    std::unordered_map<std::string, std::unique_ptr<std::any>> _moduleNotificationStates;
 
     friend class Block;
     friend class Flowgraph;

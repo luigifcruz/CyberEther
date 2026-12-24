@@ -5,9 +5,9 @@
 #include <jetstream/scheduler_context.hh>
 
 #include <mutex>
+#include <utility>
 
 #ifdef JST_OS_BROWSER
-#include <utility>
 #include <emscripten/proxying.h>
 #include <emscripten/threading.h>
 #endif
@@ -123,6 +123,7 @@ Result Module::Impl::configChangeResult() const {
 }
 
 void Module::Impl::invalidateConfigChanges() {
+    std::unique_ptr<std::any> discardedState;
     std::lock_guard lock(_configChangeMutex);
     _configChangeBindings.clear();
     _pendingConfigChanges.clear();
@@ -133,24 +134,33 @@ void Module::Impl::invalidateConfigChanges() {
 
     std::lock_guard notificationLock(_notificationMutex);
     _notifications.clear();
+    discardedState.swap(_pendingNotificationState);
     _notificationsPending.reset();
 }
 
-Result Module::Impl::notifyBlock(const std::string& key, const std::any& value) {
+Result Module::Impl::notifyBlock(const std::string& key, const std::any& value, std::any state) {
     if (!Parser::Equal(value, value)) {
         JST_ERROR("[MODULE] Notification '{}' from '{}' has a type that cannot be compared.", key, _name);
         return Result::ERROR;
     }
 
+    auto pendingState = state.has_value() ? std::make_unique<std::any>(std::move(state)) : nullptr;
     std::lock_guard lock(_notificationMutex);
     if (!_notificationsPending) {
-        return Result::SUCCESS;
+        return pendingState ? Result::SKIP : Result::SUCCESS;
     }
     _notifications[key] = value;
+    if (pendingState) {
+        _pendingNotificationState.swap(pendingState);
+    }
     _notificationsPending->store(true);
     Scheduler::Context::NotifyPendingCompute();
 
     return Result::SUCCESS;
+}
+
+std::any Module::Impl::takeNotificationState() {
+    return std::exchange(_incomingNotificationState, {});
 }
 
 Result Module::Impl::defineTaint(const Taint& taint) {

@@ -73,8 +73,10 @@ Result Module::create(const std::string& name,
         impl->_configChangeResult = Result::SUCCESS;
     }
     {
+        std::unique_ptr<std::any> discardedState;
         std::lock_guard lock(impl->_notificationMutex);
         impl->_notifications.clear();
+        discardedState.swap(impl->_pendingNotificationState);
     }
 
     JST_DEBUG("[MODULE] Creating module '{}'.", impl->_name);
