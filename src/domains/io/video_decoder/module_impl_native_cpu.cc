@@ -137,6 +137,7 @@ void VideoDecoderImplNativeCpu::publish() {
                        [](const U8 value) { return static_cast<F32>(value) * kPixelScale; });
         pendingPicture.reset();
         ++shownFrames;
+        state->frameSequence.store(shownFrames, std::memory_order_relaxed);
     }
 
     state->sampleCount.store(pendingSamples, std::memory_order_relaxed);
