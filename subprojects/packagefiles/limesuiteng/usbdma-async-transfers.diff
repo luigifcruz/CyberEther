@@ -1,0 +1,200 @@
+diff --git a/src/comms/IDMA.h b/src/comms/IDMA.h
+--- a/src/comms/IDMA.h
++++ b/src/comms/IDMA.h
+@@ -53,6 +53,12 @@
+     virtual OpStatus SubmitRequest(uint64_t index, uint32_t bytesCount, DataTransferDirection dir, bool irq) = 0;
+ 
+     /**
++     * @brief Returns whether the last completed transfer has filled the whole requested size of the buffer.
++     * @param index which DMA buffer to check.
++     */
++    virtual bool IsTransferComplete([[maybe_unused]] uint16_t index) const { return true; }
++
++    /**
+      * @brief Blocks until data is available.
+      * @return OpStatus::Success if data has been transferred.
+      */
+diff --git a/src/comms/USB/USBDMAEmulation.cpp b/src/comms/USB/USBDMAEmulation.cpp
+--- a/src/comms/USB/USBDMAEmulation.cpp
++++ b/src/comms/USB/USBDMAEmulation.cpp
+@@ -4,22 +4,28 @@
+ 
+ #include "CommonFunctions.h"
+ 
++#include <chrono>
++#include <thread>
++
+ namespace lime {
+ 
+ // Too many async requests adds overhead and makes transfers timing consistency worse
+-static constexpr int maxAsyncTransfers = 16;
++static constexpr int maxAsyncTransfers = 64;
+ 
+ USBDMAEmulation::USBDMAEmulation(std::shared_ptr<IUSB> port, uint8_t endpoint, DataTransferDirection dir)
+     : port(port)
+     , counters{}
+     , lastRequestIndex(0)
++    , incompleteTransfers(0)
+     , endpoint(endpoint)
+     , dir(dir)
+     , continuous(false)
+     , isEnabled(false)
++    , isHalted(false)
+ {
+     name = strFormat("USB ep:%02X", endpoint);
+     mappings.resize(maxAsyncTransfers);
++    transferComplete.resize(maxAsyncTransfers, false);
+     for (auto& memoryBlock : mappings)
+     {
+         memoryBlock.size = 65536;
+@@ -103,6 +109,8 @@
+ 
+     counters.transfersCompleted = 0;
+     lastRequestIndex = 0;
++    incompleteTransfers = 0;
++    isHalted = false;
+ 
+     // for USB nothing is needed to be done to just enable DMA
+     isEnabled = true;
+@@ -128,11 +136,12 @@
+     {
+         AsyncXfer* async = transfers.front();
+         async->requestedSize = maxTransferSize;
+-        transfers.pop();
++        async->bufferIndex = lastRequestIndex;
+         status = port->BeginDataXfer(async->xfer, mappings[lastRequestIndex].buffer, async->requestedSize, endpoint);
+-        lastRequestIndex = (lastRequestIndex + 1) % mappings.size();
+         if (status != OpStatus::Success)
+             return status;
++        lastRequestIndex = (lastRequestIndex + 1) % mappings.size();
++        transfers.pop();
+         pendingXfers.push(async);
+     }
+     return status;
+@@ -148,7 +157,12 @@
+         OpStatus status = port->WaitForXfer(async->xfer, timeout_ms);
+         if (status != OpStatus::Success)
+             break;
+-        port->FinishDataXfer(async->xfer);
++        const bool complete = port->FinishDataXfer(async->xfer) == async->requestedSize;
++        transferComplete[async->bufferIndex] = complete;
++        incompleteTransfers = complete ? 0 : incompleteTransfers + 1;
++        // stop requesting data if the endpoint keeps failing
++        if (dir == DataTransferDirection::DeviceToHost && incompleteTransfers >= maxAsyncTransfers)
++            isHalted = true;
+         pendingXfers.pop();
+         transfers.push(async);
+         ++counters.transfersCompleted;
+@@ -166,7 +180,7 @@
+ 
+ OpStatus USBDMAEmulation::SubmitRequest(uint64_t index, uint32_t bytesCount, DataTransferDirection dir, bool irq)
+ {
+-    if (!isEnabled)
++    if (!isEnabled || isHalted)
+         return OpStatus::Error;
+ 
+     assert(bytesCount > 0);
+@@ -179,10 +193,15 @@
+     {
+         AsyncXfer* async = transfers.front();
+         async->requestedSize = bytesCount;
++        async->bufferIndex = index;
+         OpStatus status = port->BeginDataXfer(async->xfer, mappings[index].buffer, async->requestedSize, endpoint);
+         lastRequestIndex = index; //(lastRequestIndex + 1) % mappings.size();
+         if (status != OpStatus::Success)
++        {
++            // skipping a buffer would break the receive order
++            isHalted = this->dir == DataTransferDirection::DeviceToHost;
+             return OpStatus::Error;
++        }
+         transfers.pop();
+         pendingXfers.push(async);
+         --count;
+@@ -191,11 +210,22 @@
+     return OpStatus::Error;
+ }
+ 
++bool USBDMAEmulation::IsTransferComplete(uint16_t index) const
++{
++    return transferComplete.at(index);
++}
++
+ OpStatus USBDMAEmulation::Wait()
+ {
+     std::unique_lock lck{ queuesMutex };
+     if (pendingXfers.empty())
+-        return OpStatus::Success;
++    {
++        if (!isHalted)
++            return OpStatus::Success;
++        lck.unlock();
++        std::this_thread::sleep_for(std::chrono::milliseconds(10));
++        return OpStatus::Error;
++    }
+ 
+     AsyncXfer* async = pendingXfers.front();
+     return port->WaitForXfer(async->xfer, 1000);
+diff --git a/src/comms/USB/USBDMAEmulation.h b/src/comms/USB/USBDMAEmulation.h
+--- a/src/comms/USB/USBDMAEmulation.h
++++ b/src/comms/USB/USBDMAEmulation.h
+@@ -31,6 +31,8 @@
+     State GetCounters() override;
+     OpStatus SubmitRequest(uint64_t index, uint32_t bytesCount, DataTransferDirection dir, bool irq) override;
+ 
++    bool IsTransferComplete(uint16_t index) const override;
++
+     OpStatus Wait() override;
+     void BufferOwnership(uint16_t index, DataTransferDirection dir) override;
+ 
+@@ -43,12 +45,14 @@
+         std::vector<uint8_t> buffer;
+         uint32_t requestedSize;
+         uint32_t size;
++        uint16_t bufferIndex;
+         uint8_t id;
+     };
+ 
+     std::queue<AsyncXfer*> transfers;
+     std::queue<AsyncXfer*> pendingXfers;
+     std::vector<Buffer> mappings;
++    std::vector<bool> transferComplete;
+     std::mutex queuesMutex;
+ 
+     void AbortAllTransfers();
+@@ -58,10 +62,12 @@
+     std::shared_ptr<IUSB> port;
+     State counters;
+     uint16_t lastRequestIndex;
++    uint16_t incompleteTransfers;
+     uint8_t endpoint;
+     DataTransferDirection dir;
+     bool continuous;
+     bool isEnabled;
++    bool isHalted;
+ };
+ 
+ } // namespace lime
+diff --git a/src/comms/USB/UnixUsb.cpp b/src/comms/USB/UnixUsb.cpp
+--- a/src/comms/USB/UnixUsb.cpp
++++ b/src/comms/USB/UnixUsb.cpp
+@@ -98,16 +98,19 @@
+         break;
+     case LIBUSB_TRANSFER_OVERFLOW:
+         lime::error("USB transfer overflow ep:%02X", int(trans->endpoint));
++        context->bytesXfered = trans->actual_length;
++        context->done.store(true);
+         break;
+     case LIBUSB_TRANSFER_STALL:
+         lime::error("USB transfer stalled ep:%02X", int(trans->endpoint));
++        context->bytesXfered = trans->actual_length;
++        context->done.store(true);
+         break;
+     case LIBUSB_TRANSFER_NO_DEVICE:
+         lime::error("USB transfer no device"s);
+         context->done.store(true);
+         break;
+     }
+-    lck.unlock();
+     context->cv.notify_one();
+ }
+ 
