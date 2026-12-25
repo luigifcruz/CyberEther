@@ -16,16 +16,17 @@ struct LdpcDecoderImpl : public Module::Impl, public DynamicConfig<LdpcDecoder> 
 
  protected:
     static constexpr U64 kSignalingGroupBits = 360;
-    static constexpr U64 kSignalingInfoBits = 3240;
-    static constexpr U64 kSignalingParityBits = 12960;
     static constexpr U64 kSignalingCheckBits = 168;
-    static constexpr U64 kSignalingInfoGroups = 9;
+    static constexpr U64 kMaxSignalingInfoGroups = 18;
     static constexpr U64 kSignalingCodewordGroups = 45;
     static constexpr F32 kPaddingLlr = 1e4f;
 
     struct SignalingCode {
         bool enabled = false;
         bool variableLength = false;
+        U64 infoBits = 0;
+        U64 parityBits = 0;
+        U64 infoGroups = 0;
         U64 modulationBits = 0;
         U64 fixedSignalingBits = 0;
         U64 minimumSignalingBits = 0;
@@ -36,7 +37,7 @@ struct LdpcDecoderImpl : public Module::Impl, public DynamicConfig<LdpcDecoder> 
         U64 puncturingNumerator = 0;
         U64 puncturingDenominator = 1;
         U64 puncturingOffset = 0;
-        std::array<U32, kSignalingInfoGroups> shorteningRank = {};
+        std::array<U32, kMaxSignalingInfoGroups> shorteningRank = {};
         std::array<U32, kSignalingCodewordGroups> parityRank = {};
     };
 
@@ -56,6 +57,7 @@ struct LdpcDecoderImpl : public Module::Impl, public DynamicConfig<LdpcDecoder> 
 
     Tensor llrs;
     Tensor bits;
+    Tensor codeword;
     Tensor failedChecks;
 
     Tensor checkOffsetsCpu;
@@ -71,6 +73,7 @@ struct LdpcDecoderImpl : public Module::Impl, public DynamicConfig<LdpcDecoder> 
     U64 codewordBits = 0;
     U64 infoBits = 0;
     U64 checkCount = 0;
+    U64 firstParityChecks = 0;
     U64 edgeCount = 0;
     U64 batchCount = 1;
     U64 inputBits = 0;

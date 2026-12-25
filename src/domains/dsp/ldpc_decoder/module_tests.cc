@@ -34,11 +34,18 @@ constexpr U64 kParityBits = kFirstParityBits + kSecondParityBits;
 constexpr U64 kFirstParityStep = 3;
 constexpr U64 kSecondParityStep = 33;
 constexpr U64 kInfoGroups = 9;
+constexpr U64 kMediumInfoBits = 6480;
+constexpr U64 kMediumParityBits = 9720;
+constexpr U64 kMediumParityStep = 27;
 constexpr U64 kBchCheckBits = 168;
 constexpr U64 kBasicSignalingBits = 200;
 constexpr U64 kBasicOuterBytes = 46;
 constexpr F32 kSignalingAmplitude = 2.0f;
 constexpr U64 kSignalingFlipSpacing = 100;
+constexpr F32 kMediumSignalingAmplitude = 8.0f;
+constexpr F32 kMediumSignalingFlipScale = -0.1f;
+constexpr U64 kMediumSignalingFlipSpacing = 250;
+constexpr F32 kMediumSignalingScaleFactor = 0.95f;
 constexpr U64 kSignalingIterations = 400;
 
 const std::vector<std::vector<U32>> kShortCodeAddresses = {
@@ -56,12 +63,35 @@ const std::vector<std::vector<U32>> kShortCodeAddresses = {
     {2211, 2288, 3937, 4310, 5952, 6597, 9692, 10445, 11064, 11272},
 };
 
+const std::vector<std::vector<U32>> kMediumCodeAddresses = {
+    {27, 430, 519, 828, 1897, 1943, 2513, 2600, 2640, 3310, 3415, 4266, 5044, 5100, 5328, 5483, 5928, 6204, 6392, 6416, 6602, 7019, 7415, 7623, 8112, 8485, 8724, 8994, 9445, 9667},
+    {27, 174, 188, 631, 1172, 1427, 1779, 2217, 2270, 2601, 2813, 3196, 3582, 3895, 3908, 3948, 4463, 4955, 5120, 5809, 5988, 6478, 6604, 7096, 7673, 7735, 7795, 8925, 9613, 9670},
+    {27, 370, 617, 852, 910, 1030, 1326, 1521, 1606, 2118, 2248, 2909, 3214, 3413, 3623, 3742, 3752, 4317, 4694, 5300, 5687, 6039, 6100, 6232, 6491, 6621, 6860, 7304, 8542, 8634},
+    {990, 1753, 7635, 8540},
+    {933, 1415, 5666, 8745},
+    {27, 6567, 8707, 9216},
+    {2341, 8692, 9580, 9615},
+    {260, 1092, 5839, 6080},
+    {352, 3750, 4847, 7726},
+    {4610, 6580, 9506, 9597},
+    {2512, 2974, 4814, 9348},
+    {1461, 4021, 5060, 7009},
+    {1796, 2883, 5553, 8306},
+    {1249, 5422, 7057},
+    {3965, 6968, 9422},
+    {1498, 2931, 5092},
+    {27, 1090, 6215},
+    {26, 4232, 6354},
+};
+
 struct SignalingMode {
     std::string profile;
     U64 mode;
+    bool mediumRate;
     U64 modulationBits;
-    std::array<U32, 9> shorteningOrder;
-    std::array<U32, 36> parityOrder;
+    U64 maximumSignalingBits;
+    std::vector<U32> shorteningOrder;
+    std::vector<U32> parityOrder;
     U64 repetitionNumerator;
     U64 repetitionDenominator;
     I64 repetitionOffset;
@@ -70,8 +100,8 @@ struct SignalingMode {
     U64 puncturingOffset;
 };
 
-constexpr std::array<U32, 9> kBasicShortening = {4, 1, 5, 2, 8, 6, 0, 7, 3};
-constexpr std::array<U32, 36> kBasicParity = {
+const std::vector<U32> kBasicShortening = {4, 1, 5, 2, 8, 6, 0, 7, 3};
+const std::vector<U32> kBasicParity = {
     20, 23, 25, 32, 38, 41, 18, 9, 10, 11, 31, 24, 14, 15, 26, 40, 33, 19,
     28, 34, 16, 39, 27, 30, 21, 44, 43, 35, 42, 36, 12, 13, 29, 22, 37, 17,
 };
@@ -84,8 +114,9 @@ std::vector<SignalingMode> BasicModes() {
     std::vector<SignalingMode> modes;
     for (U64 index = 0; index < modulationAndPuncturing.size(); ++index) {
         const I64 repetition = (index == 0) ? 3672 : 0;
-        modes.push_back({"atsc3_l1_basic", index + 1, modulationAndPuncturing[index].first, kBasicShortening,
-                         kBasicParity, 0, 1, repetition, 0, 1, modulationAndPuncturing[index].second});
+        modes.push_back({"atsc3_l1_basic", index + 1, false, modulationAndPuncturing[index].first,
+                         kBasicSignalingBits, kBasicShortening, kBasicParity, 0, 1, repetition, 0, 1,
+                         modulationAndPuncturing[index].second});
     }
 
     return modes;
@@ -93,15 +124,67 @@ std::vector<SignalingMode> BasicModes() {
 
 std::vector<SignalingMode> DetailModes() {
     return {
-        {"atsc3_l1_detail", 1, 2, {7, 8, 5, 4, 1, 2, 6, 3, 0},
+        {"atsc3_l1_detail", 1, false, 2, 2352, {7, 8, 5, 4, 1, 2, 6, 3, 0},
          {16, 22, 27, 30, 37, 44, 20, 23, 25, 32, 38, 41, 9, 10, 17, 18, 21, 33,
           35, 14, 28, 12, 15, 19, 11, 24, 29, 34, 36, 13, 40, 43, 31, 26, 39, 42},
          61, 16, -508, 7, 2, 0},
-        {"atsc3_l1_detail", 2, 2, {6, 1, 7, 8, 0, 2, 4, 3, 5},
+        {"atsc3_l1_detail", 2, false, 2, 3072, {6, 1, 7, 8, 0, 2, 4, 3, 5},
          {9, 31, 23, 10, 11, 25, 43, 29, 36, 16, 27, 34, 26, 18, 37, 15, 13, 17,
           35, 21, 20, 24, 44, 12, 22, 40, 19, 32, 38, 41, 30, 33, 14, 28, 39, 42},
          0, 1, 0, 2, 1, 6036},
+        {"atsc3_l1_detail", 3, true, 2, 6312,
+         {0, 12, 15, 13, 2, 5, 7, 9, 8, 6, 16, 10, 14, 1, 17, 11, 4, 3},
+         {19, 37, 30, 42, 23, 44, 27, 40, 21, 34, 25, 32, 29, 24,
+          26, 35, 39, 20, 18, 43, 31, 36, 38, 22, 33, 28, 41},
+         0, 1, 0, 11, 16, 4653},
+        {"atsc3_l1_detail", 4, true, 4, 6312,
+         {0, 15, 5, 16, 17, 1, 6, 13, 11, 4, 7, 12, 8, 14, 2, 3, 9, 10},
+         {20, 35, 42, 39, 26, 23, 30, 18, 28, 37, 32, 27, 44, 43,
+          41, 40, 38, 36, 34, 33, 31, 29, 25, 24, 22, 21, 19},
+         0, 1, 0, 29, 32, 3200},
+        {"atsc3_l1_detail", 5, true, 6, 6312,
+         {2, 4, 5, 17, 9, 7, 1, 6, 15, 8, 10, 14, 16, 0, 11, 13, 12, 3},
+         {19, 37, 33, 26, 40, 43, 22, 29, 24, 35, 44, 31, 27, 20,
+          21, 39, 25, 42, 34, 18, 32, 38, 23, 30, 28, 36, 41},
+         0, 1, 0, 3, 4, 4284},
+        {"atsc3_l1_detail", 6, true, 8, 6312,
+         {0, 15, 5, 16, 17, 1, 6, 13, 11, 4, 7, 12, 8, 14, 2, 3, 9, 10},
+         {20, 35, 42, 39, 26, 23, 30, 18, 28, 37, 32, 27, 44, 43,
+          41, 40, 38, 36, 34, 33, 31, 29, 25, 24, 22, 21, 19},
+         0, 1, 0, 11, 16, 4900},
+        {"atsc3_l1_detail", 7, true, 8, 6312,
+         {15, 7, 8, 11, 5, 10, 16, 4, 12, 3, 0, 6, 9, 1, 14, 17, 2, 13},
+         {44, 23, 29, 33, 24, 28, 21, 27, 42, 18, 22, 31, 32, 37,
+          43, 30, 25, 35, 20, 34, 39, 36, 19, 41, 40, 26, 38},
+         0, 1, 0, 49, 256, 8246},
     };
+}
+
+std::vector<U8> EncodeMediumCode(const std::vector<U8>& info) {
+    std::vector<U8> parity(kMediumParityBits, 0);
+    for (U64 index = 0; index < kMediumInfoBits; ++index) {
+        if (info[index] == 0) {
+            continue;
+        }
+        const U64 row = index / kGroupBits;
+        const U64 offset = index % kGroupBits;
+        for (const U64 address : kMediumCodeAddresses[row]) {
+            parity[(address + offset * kMediumParityStep) % kMediumParityBits] ^= 1;
+        }
+    }
+    for (U64 index = 1; index < kMediumParityBits; ++index) {
+        parity[index] ^= parity[index - 1];
+    }
+
+    std::vector<U8> codeword(info);
+    codeword.resize(kMediumInfoBits + kMediumParityBits, 0);
+    for (U64 group = 0; group < kGroupBits; ++group) {
+        for (U64 step = 0; step < kMediumParityStep; ++step) {
+            codeword[kMediumInfoBits + kGroupBits * step + group] = parity[kMediumParityStep * group + step];
+        }
+    }
+
+    return codeword;
 }
 
 std::vector<U8> EncodeShortCode(const std::vector<U8>& info) {
@@ -146,24 +229,28 @@ std::vector<U8> EncodeShortCode(const std::vector<U8>& info) {
 }
 
 std::vector<F32> TransmitSignaling(const SignalingMode& mode, const std::vector<U8>& outer, const U32 seed) {
+    const U64 infoBits = mode.mediumRate ? kMediumInfoBits : kInfoBits;
+    const U64 parityBits = mode.mediumRate ? kMediumParityBits : kParityBits;
     const U64 outerBits = outer.size();
-    const U64 shortened = kInfoBits - outerBits;
+    const U64 shortened = infoBits - outerBits;
     const U64 paddedGroups = shortened / kGroupBits;
 
-    std::vector<bool> padded(kInfoBits, false);
+    std::vector<bool> padded(infoBits, false);
     for (U64 index = 0; index < paddedGroups; ++index) {
         std::fill_n(padded.begin() + mode.shorteningOrder[index] * kGroupBits, kGroupBits, true);
     }
-    std::fill_n(padded.begin() + mode.shorteningOrder[paddedGroups] * kGroupBits, shortened % kGroupBits, true);
+    if (shortened % kGroupBits != 0) {
+        std::fill_n(padded.begin() + mode.shorteningOrder[paddedGroups] * kGroupBits, shortened % kGroupBits, true);
+    }
 
-    std::vector<U8> info(kInfoBits, 0);
+    std::vector<U8> info(infoBits, 0);
     U64 cursor = 0;
-    for (U64 index = 0; index < kInfoBits; ++index) {
+    for (U64 index = 0; index < infoBits; ++index) {
         if (!padded[index]) {
             info[index] = outer[cursor++];
         }
     }
-    const std::vector<U8> codeword = EncodeShortCode(info);
+    const std::vector<U8> codeword = mode.mediumRate ? EncodeMediumCode(info) : EncodeShortCode(info);
 
     std::vector<U8> permutedParity;
     for (const U32 group : mode.parityOrder) {
@@ -175,31 +262,34 @@ std::vector<F32> TransmitSignaling(const SignalingMode& mode, const std::vector<
                                                                mode.repetitionDenominator) + mode.repetitionOffset);
     const U64 puncturedTemporary = (mode.puncturingNumerator * shortened) / mode.puncturingDenominator +
                                    mode.puncturingOffset;
-    const U64 encodedTemporary = outerBits + kParityBits - puncturedTemporary;
+    const U64 encodedTemporary = outerBits + parityBits - puncturedTemporary;
     const U64 encoded = (encodedTemporary + mode.modulationBits - 1) / mode.modulationBits * mode.modulationBits;
     const U64 punctured = puncturedTemporary - (encoded - encodedTemporary);
 
     std::vector<U8> stream(outer);
     for (U64 index = 0; index < repeated; ++index) {
-        stream.push_back(permutedParity[index % kParityBits]);
+        stream.push_back(permutedParity[index % parityBits]);
     }
     stream.insert(stream.end(), permutedParity.begin(),
-                  permutedParity.begin() + static_cast<std::ptrdiff_t>(kParityBits - punctured));
+                  permutedParity.begin() + static_cast<std::ptrdiff_t>(parityBits - punctured));
 
+    const F32 amplitude = mode.mediumRate ? kMediumSignalingAmplitude : kSignalingAmplitude;
     const U64 rows = stream.size() / mode.modulationBits;
     std::vector<F32> llrs(stream.size());
     for (U64 row = 0; row < rows; ++row) {
         for (U64 lane = 0; lane < mode.modulationBits; ++lane) {
             const U64 column = (mode.modulationBits == 2) ? lane : (row + lane) % mode.modulationBits;
             llrs[row * mode.modulationBits + lane] =
-                stream[column * rows + row] ? -kSignalingAmplitude : kSignalingAmplitude;
+                stream[column * rows + row] ? -amplitude : amplitude;
         }
     }
 
+    const U64 flipSpacing = mode.mediumRate ? kMediumSignalingFlipSpacing : kSignalingFlipSpacing;
+    const F32 flipScale = mode.mediumRate ? kMediumSignalingFlipScale : -0.5f;
     std::mt19937 generator(seed);
     std::uniform_int_distribution<U64> position(0, llrs.size() - 1);
-    for (U64 flip = 0; flip < llrs.size() / kSignalingFlipSpacing; ++flip) {
-        llrs[position(generator)] *= -0.5f;
+    for (U64 flip = 0; flip < llrs.size() / flipSpacing; ++flip) {
+        llrs[position(generator)] *= flipScale;
     }
 
     return llrs;
@@ -597,10 +687,15 @@ TEST_CASE("LdpcDecoder - Validation rejects invalid settings and shapes",
             basicModeEight.signalingMode = 8;
             RequireLdpcValidationError(impl, basicModeEight, basicLlrs);
 
-            Modules::LdpcDecoder detailModeThree;
-            detailModeThree.profile = "atsc3_l1_detail";
-            detailModeThree.signalingMode = 3;
-            RequireLdpcValidationError(impl, detailModeThree, llrs);
+            Modules::LdpcDecoder detailModeZero;
+            detailModeZero.profile = "atsc3_l1_detail";
+            detailModeZero.signalingMode = 0;
+            RequireLdpcValidationError(impl, detailModeZero, llrs);
+
+            Modules::LdpcDecoder detailModeEight;
+            detailModeEight.profile = "atsc3_l1_detail";
+            detailModeEight.signalingMode = 8;
+            RequireLdpcValidationError(impl, detailModeEight, llrs);
         }
     }
 }
@@ -647,9 +742,12 @@ TEST_CASE("LdpcDecoder - L1-Detail modes follow the signaling size attribute",
     auto implementations = Registry::ListAvailableModules("ldpc_decoder");
     REQUIRE(!implementations.empty());
 
-    constexpr std::array<U64, 3> kDetailSizes = {200, 1192, 2352};
+    constexpr std::array<U64, 5> kDetailSizes = {200, 600, 1192, 2352, 4096};
     for (const auto& mode : DetailModes()) {
         for (const U64 signalingBits : kDetailSizes) {
+            if (signalingBits > mode.maximumSignalingBits || (mode.mode == 7 && signalingBits < 600)) {
+                continue;
+            }
             const std::vector<U8> outer = RandomBits(signalingBits + kBchCheckBits, 300 + signalingBits);
             const std::vector<F32> stream = TransmitSignaling(mode, outer, 400 + signalingBits);
             const U64 capacity = stream.size() + 64;
@@ -672,18 +770,52 @@ TEST_CASE("LdpcDecoder - L1-Detail modes follow the signaling size attribute",
                     config.profile = mode.profile;
                     config.signalingMode = mode.mode;
                     config.maxIterations = kSignalingIterations;
+                    if (mode.mediumRate) {
+                        config.scaleFactor = kMediumSignalingScaleFactor;
+                    }
                     ctx.setConfig(config);
                     ctx.setInput("llrs", llrs);
 
                     REQUIRE(ctx.run() == Result::SUCCESS);
 
-                    const U64 maximumBits = (mode.mode == 1) ? 2352 : 3072;
                     const Tensor& bits = ctx.output("bits");
-                    REQUIRE(bits.shape() == Shape{(maximumBits + kBchCheckBits) / 8});
+                    REQUIRE(bits.shape() == Shape{(mode.maximumSignalingBits + kBchCheckBits) / 8});
                     REQUIRE(ctx.output("failedChecks").at<U32>(0) == 0);
                     RequirePackedBits(bits, outer);
                 }
             }
+        }
+    }
+}
+
+TEST_CASE("LdpcDecoder - Short L1-Detail mode 7 messages keep their bits while the parity tail is open",
+          "[modules][ldpc_decoder][signaling]") {
+    constexpr U64 kShortSignalingBits = 200;
+    const auto modes = DetailModes();
+    const auto& mode = modes.back();
+    REQUIRE(mode.mode == 7);
+    const std::vector<U8> outer = RandomBits(kShortSignalingBits + kBchCheckBits, 500);
+    const std::vector<F32> stream = TransmitSignaling(mode, outer, 600);
+
+    Tensor llrs;
+    REQUIRE(llrs.create(DeviceType::CPU, DataType::F32, {stream.size()}) == Result::SUCCESS);
+    std::copy(stream.begin(), stream.end(), llrs.data<F32>());
+    REQUIRE(llrs.setAttribute("signalingBits", kShortSignalingBits) == Result::SUCCESS);
+
+    for (const auto& impl : Registry::ListAvailableModules("ldpc_decoder")) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            TestContext ctx("ldpc_decoder", impl.device, impl.runtime, impl.provider);
+            Modules::LdpcDecoder config;
+            config.profile = mode.profile;
+            config.signalingMode = mode.mode;
+            config.maxIterations = kSignalingIterations;
+            config.scaleFactor = kMediumSignalingScaleFactor;
+            ctx.setConfig(config);
+            ctx.setInput("llrs", llrs);
+            REQUIRE(ctx.run() == Result::SUCCESS);
+            RequirePackedBits(ctx.output("bits"), outer);
         }
     }
 }
@@ -811,6 +943,59 @@ TEST_CASE("LdpcDecoder - 64K 7/15 checks above 32 edges keep the previous messag
 
             REQUIRE(ctx.run() == Result::SUCCESS);
             REQUIRE(ctx.output("failedChecks").at<U32>(0) == 0);
+        }
+    }
+}
+
+TEST_CASE("LdpcDecoder - Codeword output recovers systematic and parity bits",
+          "[modules][ldpc_decoder][codeword]") {
+    auto implementations = Registry::ListAvailableModules("ldpc_decoder");
+    REQUIRE(!implementations.empty());
+
+    const std::vector<U8> info = RandomBits(kInfoBits, 55);
+    const std::vector<U8> encoded = EncodeShortCode(info);
+    REQUIRE(encoded.size() == kShortCodewordBits);
+
+    Tensor llrs;
+    REQUIRE(llrs.create(DeviceType::CPU, DataType::F32, {kBatches, kShortCodewordBits}) == Result::SUCCESS);
+    for (U64 row = 0; row < kBatches; ++row) {
+        for (U64 bit = 0; bit < kShortCodewordBits; ++bit) {
+            llrs.at<F32>(row, bit) = encoded[bit] ? -kZeroBitLlr : kZeroBitLlr;
+        }
+        llrs.at<F32>(row, 17 + row) *= -0.5f;
+        llrs.at<F32>(row, kInfoBits + 23 + row) *= -0.5f;
+    }
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            TestContext ctx("ldpc_decoder", impl.device, impl.runtime, impl.provider);
+            Modules::LdpcDecoder config;
+            config.profile = "atsc3_16k_3_15";
+            config.maxIterations = 15;
+            config.outputCodeword = true;
+            ctx.setConfig(config);
+            ctx.setInput("llrs", llrs);
+
+            REQUIRE(ctx.run() == Result::SUCCESS);
+
+            const Tensor& codeword = ctx.output("codeword");
+            REQUIRE(codeword.shape() == Shape{kBatches, kShortCodewordBits});
+            REQUIRE(codeword.dtype() == DataType::U8);
+            for (U64 row = 0; row < kBatches; ++row) {
+                REQUIRE(ctx.output("failedChecks").at<U32>(row) == 0);
+                for (U64 bit = 0; bit < kShortCodewordBits; ++bit) {
+                    REQUIRE(codeword.at<U8>(row, bit) == encoded[bit]);
+                }
+            }
+
+            Tensor basicLlrs;
+            REQUIRE(basicLlrs.create(DeviceType::CPU, DataType::F32, {7640}) == Result::SUCCESS);
+            Modules::LdpcDecoder basicWithCodeword;
+            basicWithCodeword.profile = "atsc3_l1_basic";
+            basicWithCodeword.outputCodeword = true;
+            RequireLdpcValidationError(impl, basicWithCodeword, basicLlrs);
         }
     }
 }

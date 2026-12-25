@@ -12,9 +12,10 @@ struct LdpcDecoder : public Module::Config {
     U64 maxIterations = 20;
     F32 scaleFactor = 0.8f;
     U64 signalingMode = 1;
+    bool outputCodeword = false;
 
     JST_MODULE_TYPE(ldpc_decoder);
-    JST_MODULE_PARAMS(profile, maxIterations, scaleFactor, signalingMode);
+    JST_MODULE_PARAMS(profile, maxIterations, scaleFactor, signalingMode, outputCodeword);
 };
 
 }  // namespace Jetstream::Modules
