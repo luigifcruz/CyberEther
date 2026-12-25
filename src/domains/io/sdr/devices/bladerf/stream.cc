@@ -1,4 +1,5 @@
 #include "base.hh"
+#include "tools/sync_layout.hh"
 
 #include "../stream.hh"
 #include "../../tools/samples.hh"
@@ -43,11 +44,6 @@ constexpr std::array<F64, 16> Bladerf1FilterWidths = {
     1.5e6, 1.75e6, 2.5e6, 2.75e6, 3.0e6, 3.84e6, 5.0e6, 5.5e6,
     6.0e6, 7.0e6, 8.75e6, 10.0e6, 12.0e6, 14.0e6, 20.0e6, 28.0e6,
 };
-constexpr unsigned SyncBuffers = 16;
-constexpr unsigned HighRateSyncBuffers = 64;
-constexpr F64 HighRateSyncThreshold = 30.72e6;
-constexpr unsigned SyncBufferSize = 8192;
-constexpr unsigned SyncTransfers = 8;
 constexpr unsigned SyncTimeout = 3500;
 constexpr U64 DrainSamples = 65536;
 constexpr U64 MessageSamples = 508;
@@ -318,13 +314,15 @@ Result BladeRfStream::open() {
         return Result::ERROR;
     }
     const auto layout = requestedSettings.receiveChannels == 2 ? BLADERF_RX_X2 : BLADERF_RX_X1;
-    const unsigned syncBuffers =
-        requestedSettings.sampleRate * static_cast<F64>(requestedSettings.receiveChannels) >
-            HighRateSyncThreshold
-            ? HighRateSyncBuffers
-            : SyncBuffers;
-    if (bladerf_sync_config(handle, layout, BLADERF_FORMAT_SC16_Q11_META, syncBuffers,
-                            SyncBufferSize, SyncTransfers, SyncTimeout) != 0) {
+    const auto sync = BladeRfSyncLayout::Stream(appliedSettings.sampleRate,
+                                                requestedSettings.receiveChannels);
+    if (bladerf_sync_config(handle,
+                            layout,
+                            BLADERF_FORMAT_SC16_Q11_META,
+                            static_cast<unsigned>(sync.buffers),
+                            static_cast<unsigned>(sync.bufferSamples),
+                            static_cast<unsigned>(sync.transfers),
+                            SyncTimeout) != 0) {
         JST_ERROR("[SDR_BLADERF] Failed to configure reception.");
         return Result::ERROR;
     }
