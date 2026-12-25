@@ -222,6 +222,10 @@ TEST_CASE_METHOD(FlowgraphFixture,
             }
             REQUIRE(flowgraph->notifyRecreates() == 2);
             REQUIRE(reportsMode);
+
+            REQUIRE(flowgraph->blockDestroy("receiver", false) == Result::SUCCESS);
+            REQUIRE(flowgraph->blockDestroy("tag", false) == Result::SUCCESS);
+            REQUIRE(flowgraph->blockDestroy("reader", false) == Result::SUCCESS);
         }
     }
 
@@ -272,6 +276,10 @@ TEST_CASE_METHOD(FlowgraphFixture,
             REQUIRE(flowgraph->view().metrics("receiver", metrics) == Result::SUCCESS);
             REQUIRE(std::any_cast<std::string>(MetricValue(metrics, "locked")) ==
                     "Unsupported: reserved bootstrap structure");
+
+            REQUIRE(flowgraph->blockDestroy("receiver", false) == Result::SUCCESS);
+            REQUIRE(flowgraph->blockDestroy("tag", false) == Result::SUCCESS);
+            REQUIRE(flowgraph->blockDestroy("reader", false) == Result::SUCCESS);
         }
     }
 
