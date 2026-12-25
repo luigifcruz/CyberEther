@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "jetstream/testing.hh"
+#include "jetstream/memory/axis.hh"
 #include "jetstream/registry.hh"
 #include "jetstream/runtime.hh"
 #include "jetstream/domains/dsp/atsc1_demod/module.hh"
@@ -404,4 +405,58 @@ TEST_CASE("Atsc1Demod - Validation rejects invalid settings and shapes", "[modul
     Tensor realSignal;
     REQUIRE(realSignal.create(DeviceType::CPU, DataType::F32, {16384}) == Result::SUCCESS);
     RequireAtsc1ValidationError(Modules::Atsc1Demod{}, realSignal);
+
+    Tensor channelSignal;
+    REQUIRE(channelSignal.create(DeviceType::CPU, DataType::CF32, {2, 16384}) == Result::SUCCESS);
+    REQUIRE(SetSignalAxes(channelSignal, {.sample = Index{1}, .channel = Index{0}}) == Result::SUCCESS);
+    RequireAtsc1ValidationError(Modules::Atsc1Demod{}, channelSignal);
+}
+
+TEST_CASE("Atsc1Demod - Batched signals match the one-dimensional stream", "[modules][atsc1_demod][axes]") {
+    constexpr U64 kBatches = 16;
+    constexpr U64 kSamplesPerBatch = kSamplesPerTick / kBatches;
+
+    auto implementations = Registry::ListAvailableModules("atsc1_demod");
+    REQUIRE(!implementations.empty());
+
+    const VsbStream stream = MakeVsbStream(kSamplesPerTick * kTicks / kSamplesPerSymbol + kSegmentSymbols);
+    const std::vector<CF32> samples = ShapeSignal(stream.symbols);
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            Tensor linearSignal;
+            REQUIRE(linearSignal.create(DeviceType::CPU, DataType::CF32, {kSamplesPerTick}) == Result::SUCCESS);
+
+            Tensor batchFirstSignal;
+            REQUIRE(batchFirstSignal.create(DeviceType::CPU, DataType::CF32, {kBatches, kSamplesPerBatch}) ==
+                    Result::SUCCESS);
+            REQUIRE(SetSignalAxes(batchFirstSignal, {.sample = Index{1}, .batch = Index{0}}) == Result::SUCCESS);
+
+            Tensor sampleFirstSignal;
+            REQUIRE(sampleFirstSignal.create(DeviceType::CPU, DataType::CF32, {kSamplesPerBatch, kBatches}) ==
+                    Result::SUCCESS);
+            REQUIRE(SetSignalAxes(sampleFirstSignal, {.sample = Index{0}, .batch = Index{1}}) == Result::SUCCESS);
+
+            const auto linearSegments = DemodulateTicks(impl, linearSignal, [&](const U64 firstSample) {
+                FillSignal(linearSignal, samples, firstSample);
+            });
+            const auto batchFirstSegments = DemodulateTicks(impl, batchFirstSignal, [&](const U64 firstSample) {
+                FillSignal(batchFirstSignal, samples, firstSample);
+            });
+            const auto sampleFirstSegments = DemodulateTicks(impl, sampleFirstSignal, [&](const U64 firstSample) {
+                for (U64 batch = 0; batch < kBatches; ++batch) {
+                    for (U64 sample = 0; sample < kSamplesPerBatch; ++sample) {
+                        sampleFirstSignal.at<CF32>(sample, batch) =
+                            samples[firstSample + batch * kSamplesPerBatch + sample];
+                    }
+                }
+            });
+
+            REQUIRE(!linearSegments.empty());
+            REQUIRE(batchFirstSegments == linearSegments);
+            REQUIRE(sampleFirstSegments == linearSegments);
+        }
+    }
 }

@@ -213,6 +213,7 @@ struct Atsc1DemodImplNativeCpu : public Atsc1DemodImpl,
     std::vector<F32> historyReal;
     std::vector<F32> historyImag;
     std::vector<U32> historyPhases;
+    std::vector<CF32> linearSamples;
     std::vector<F32> symbols;
     std::vector<CF32> pilotBlock;
     std::vector<CF32> acquisitionSamples;
@@ -278,6 +279,7 @@ Result Atsc1DemodImplNativeCpu::create() {
     historyReal.assign(historyLength, 0.0f);
     historyImag.assign(historyLength, 0.0f);
     historyPhases.assign(historyLength, 0u);
+    linearSamples.resize(batchAxis && *batchAxis > sampleAxis ? signal.size() : 0);
     pilotBlock.resize(kPilotFftSize);
     acquisitionSamples.clear();
     acquisitionSamples.reserve(kPilotBlocks * kPilotFftSize);
@@ -912,6 +914,18 @@ void Atsc1DemodImplNativeCpu::processSegments() {
 Result Atsc1DemodImplNativeCpu::computeSubmit() {
     const CF32* samples = signal.data<CF32>();
     const U64 sampleCount = signal.size();
+    if (!linearSamples.empty()) {
+        const U64 batchCount = signal.shape(*batchAxis);
+        const U64 batchStride = signal.stride(*batchAxis);
+        const U64 samplesPerBatch = signal.shape(sampleAxis);
+        const U64 sampleStride = signal.stride(sampleAxis);
+        for (U64 batch = 0; batch < batchCount; ++batch) {
+            for (U64 sample = 0; sample < samplesPerBatch; ++sample) {
+                linearSamples[batch * samplesPerBatch + sample] = samples[batch * batchStride + sample * sampleStride];
+            }
+        }
+        samples = linearSamples.data();
+    }
 
     if (!pilotAcquired) {
         acquirePilot(samples, sampleCount);
