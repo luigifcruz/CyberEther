@@ -314,6 +314,20 @@ void BuildAtsc3BitPermutation(const Atsc3BitProfile& profile, U32* permutation) 
     }
 }
 
+U64 Dvbs2Columns(const std::string& mode) {
+    if (mode == "dvbs2_8psk" || mode == "dvbs2_8psk_3_5") {
+        return 3;
+    }
+    if (mode == "dvbs2_16apsk") {
+        return 4;
+    }
+    if (mode == "dvbs2_32apsk") {
+        return 5;
+    }
+
+    return 0;
+}
+
 void BuildPermutation(const std::string& mode, U32* permutation, const U64 rowLength) {
     if (mode == "passthrough") {
         for (U64 index = 0; index < rowLength; ++index) {
@@ -324,6 +338,18 @@ void BuildPermutation(const std::string& mode, U32* permutation, const U64 rowLe
 
     if (mode == "atsc3_frequency_32k") {
         BuildAtsc3FrequencyPermutation(permutation, rowLength);
+        return;
+    }
+
+    if (const U64 columns = Dvbs2Columns(mode); columns != 0) {
+        const U64 rows = rowLength / columns;
+        const bool reverse = mode == "dvbs2_8psk_3_5";
+        for (U64 column = 0; column < columns; ++column) {
+            const U64 bit = reverse ? columns - 1 - column : column;
+            for (U64 row = 0; row < rows; ++row) {
+                permutation[column * rows + row] = static_cast<U32>(row * columns + bit);
+            }
+        }
         return;
     }
 
@@ -354,9 +380,10 @@ Result DeinterleaverImpl::validate() {
     const auto& config = *candidate();
 
     const Atsc3BitProfile* bitProfile = FindAtsc3BitProfile(config.mode);
+    const U64 dvbs2Columns = Dvbs2Columns(config.mode);
     if (config.mode != "dab_mode1_freq" && config.mode != "atsc3_frequency_32k" && config.mode != "atsc1_byte" &&
         config.mode != "atsc3_time" && bitProfile == nullptr && config.mode != "dab_time" &&
-        config.mode != "passthrough") {
+        config.mode != "passthrough" && dvbs2Columns == 0) {
         JST_ERROR("[MODULE_DEINTERLEAVER] Unsupported mode '{}'.", config.mode);
         return Result::ERROR;
     }
@@ -405,6 +432,12 @@ Result DeinterleaverImpl::validate() {
     if (bitProfile != nullptr && RowLengthOf(inputTensor) != kAtsc3BitCodewordBits) {
         JST_ERROR("[MODULE_DEINTERLEAVER] Mode '{}' needs rows of {} soft bits ({}).",
                   config.mode, kAtsc3BitCodewordBits, RowLengthOf(inputTensor));
+        return Result::ERROR;
+    }
+
+    if (dvbs2Columns != 0 && RowLengthOf(inputTensor) != 64800 && RowLengthOf(inputTensor) != 16200) {
+        JST_ERROR("[MODULE_DEINTERLEAVER] Mode '{}' needs complete 64800- or 16200-bit rows ({}).",
+                  config.mode, RowLengthOf(inputTensor));
         return Result::ERROR;
     }
 

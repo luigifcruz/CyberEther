@@ -57,6 +57,7 @@ struct JETSTREAM_API SdrImpl : public Module::Impl, public DynamicConfig<Sdr> {
     Radio::StreamBuffer stream;
     Radio::StreamAccess access;
     Radio::StreamBuffer::Metadata publishedMetadata;
+    std::shared_ptr<std::atomic<bool>> discontinuity;
     std::optional<U64> publishedClippedSamples;
     std::optional<U64> publishedReceivedSamples;
     std::optional<U64> publishedRadioLostSamples;

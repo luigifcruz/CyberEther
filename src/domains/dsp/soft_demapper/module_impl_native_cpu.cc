@@ -1,3 +1,4 @@
+#include <jetstream/memory/attributes.hh>
 #include <jetstream/module_context.hh>
 #include <jetstream/registry.hh>
 #include <jetstream/runtime_context_native_cpu.hh>
@@ -7,6 +8,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <vector>
 
 #include "module_impl.hh"
@@ -189,7 +191,12 @@ Result SoftDemapperImplNativeCpu::computeSubmit() {
     const F32* allReliability = hasReliability ? reliability.data<F32>() : nullptr;
     F32* allLlrs = llrs.data<F32>();
 
-    for (U64 block = 0; block < batchCount; ++block) {
+    std::optional<U64> packetCount;
+    if (cells.rank() == 2) {
+        JST_CHECK(ReadAttribute(cells, "packetCount", packetCount));
+    }
+    const U64 activeCount = std::min(packetCount.value_or(batchCount), batchCount);
+    for (U64 block = 0; block < activeCount; ++block) {
         const CF32* blockCells = allCells + block * cellsPerBlock;
         const F32* blockReliability = allReliability ? allReliability + block * cellsPerBlock : nullptr;
         F32* blockLlrs = allLlrs + block * cellsPerBlock * bitsPerSymbol;

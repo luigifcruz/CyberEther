@@ -51,7 +51,7 @@ struct LdpcDecoder : public Block::Config {
         "| Setting | Default | Range | Effect |\n"
         "|---|---|---|---|\n"
         "| **Profile** | ATSC 3 64K 10/15 | ATSC 3 16K 3/15, 64K 2/15 to 11/15, "
-        "L1-Basic and L1-Detail | Selects the code and how the input is framed. |\n"
+        "L1-Basic, L1-Detail, DVB-S2 normal and short rates | Selects the code and how the input is framed. |\n"
         "| **Max Iterations** | 20 | 1 to 500 | Upper bound on message-passing "
         "iterations. |\n"
         "| **Scale Factor** | 0.8 | Above 0 to 1 | Normalization weight applied to "

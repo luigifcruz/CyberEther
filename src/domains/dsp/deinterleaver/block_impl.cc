@@ -51,6 +51,10 @@ Result DeinterleaverImpl::define() {
                                         Parser::Map{{"label", "ATSC 3 Time"}, {"value", "atsc3_time"}},
                                         Parser::Map{{"label", "DAB Mode I Freq"}, {"value", "dab_mode1_freq"}},
                                         Parser::Map{{"label", "DAB Time"}, {"value", "dab_time"}},
+                                        Parser::Map{{"label", "DVB-S2 8PSK"}, {"value", "dvbs2_8psk"}},
+                                        Parser::Map{{"label", "DVB-S2 8PSK 3/5"}, {"value", "dvbs2_8psk_3_5"}},
+                                        Parser::Map{{"label", "DVB-S2 16APSK"}, {"value", "dvbs2_16apsk"}},
+                                        Parser::Map{{"label", "DVB-S2 32APSK"}, {"value", "dvbs2_32apsk"}},
                                         Parser::Map{{"label", "Passthrough"}, {"value", "passthrough"}},
                                     }}}));
 

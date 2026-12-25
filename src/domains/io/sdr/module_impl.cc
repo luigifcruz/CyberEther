@@ -245,6 +245,10 @@ Result SdrImpl::create() {
     JST_CHECK(buffer.setAttribute(std::string(RadioLostSamplesAttribute), U64{0}));
     JST_CHECK(buffer.setAttribute(std::string(RadioGapsAttribute), U64{0}));
     JST_CHECK(buffer.setAttribute(std::string(BufferLostSamplesAttribute), U64{0}));
+    discontinuity = std::make_shared<std::atomic<bool>>(false);
+    JST_CHECK(buffer.setDerivedAttribute("discontinuity", [state = discontinuity]() -> std::any {
+        return state->load(std::memory_order_relaxed);
+    }));
     publishedRadioLostSamples = 0;
     publishedRadioGaps = 0;
     publishedBufferLostSamples = 0;
@@ -362,9 +366,15 @@ Result SdrImpl::publishMetadata(const Radio::StreamBuffer::Metadata& metadata) {
     if (metadata == publishedMetadata) {
         return Result::SUCCESS;
     }
-    JST_CHECK(buffer.setAttribute("frequency", static_cast<F32>(metadata.frequency)));
-    JST_CHECK(buffer.setAttribute("sampleRate", static_cast<F32>(metadata.sampleRate)));
+    if (metadata.frequency != publishedMetadata.frequency ||
+        metadata.sampleRate != publishedMetadata.sampleRate ||
+        metadata.generation != publishedMetadata.generation) {
+        JST_CHECK(buffer.setAttribute("frequency", static_cast<F32>(metadata.frequency)));
+        JST_CHECK(buffer.setAttribute("sampleRate", static_cast<F32>(metadata.sampleRate)));
+    }
+    discontinuity->store(metadata.discontinuity, std::memory_order_relaxed);
     publishedMetadata = metadata;
+
     return Result::SUCCESS;
 }
 

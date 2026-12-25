@@ -20,6 +20,7 @@ class JETSTREAM_API StreamBuffer {
         F64 frequency = 0.0;
         F64 sampleRate = 0.0;
         U64 generation = 0;
+        bool discontinuity = false;
 
         bool operator==(const Metadata&) const = default;
     };
@@ -59,6 +60,8 @@ class JETSTREAM_API StreamBuffer {
     Metadata current;
     Statistics accumulated;
     U64 written = 0;
+    std::optional<U64> emittedEnd;
+    bool crossedBreak = false;
     std::deque<U64> breaks;
     std::optional<U64> expected;
     U64 expectedEpoch = 0;

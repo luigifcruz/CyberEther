@@ -28,6 +28,8 @@ Result StreamBuffer::resize(const U64 capacity, const U64 channels, const U64 by
     sampleBytes = bytes;
     accumulated = {};
     written = 0;
+    emittedEnd.reset();
+    crossedBreak = false;
     breaks.clear();
     expected.reset();
     timed = false;
@@ -44,6 +46,8 @@ void StreamBuffer::reset(const Metadata& metadata) {
     }
     current = metadata;
     written = 0;
+    crossedBreak = crossedBreak || emittedEnd.has_value();
+    emittedEnd.reset();
     breaks.clear();
     expected.reset();
     timed = false;
@@ -120,15 +124,20 @@ Result StreamBuffer::pop(std::span<void* const> data, const U64 count,
             JST_CHECK(channel.discard(fragment * sampleBytes));
         }
         accumulated.discardedSamples += fragment;
-        breaks.pop_front();
+        prune();
     }
     if (stored() < count) {
         return Result::INCOMPLETE;
     }
+    const U64 head = written - stored();
     for (U64 i = 0; i < samples.size(); ++i) {
         JST_CHECK(samples[i].pop(static_cast<U8*>(data[i]), count * sampleBytes));
     }
     metadata = current;
+    metadata.discontinuity = crossedBreak || (emittedEnd && *emittedEnd != head);
+    emittedEnd = head + count;
+    crossedBreak = false;
+
     return Result::SUCCESS;
 }
 
@@ -170,7 +179,7 @@ U64 StreamBuffer::stored() const {
 }
 
 void StreamBuffer::mark() {
-    if (stored() > 0 && (breaks.empty() || breaks.back() != written)) {
+    if ((stored() > 0 || emittedEnd) && (breaks.empty() || breaks.back() != written)) {
         breaks.push_back(written);
     }
 }
@@ -178,6 +187,7 @@ void StreamBuffer::mark() {
 void StreamBuffer::prune() {
     const U64 head = written - stored();
     while (!breaks.empty() && breaks.front() <= head) {
+        crossedBreak = true;
         breaks.pop_front();
     }
 }

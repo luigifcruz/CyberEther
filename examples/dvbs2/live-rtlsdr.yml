@@ -1,0 +1,115 @@
+---
+version: 2
+title: DVB-S2 live RTL-SDR
+graph:
+  - name: iq
+    module: sdr
+    device: cpu
+    runtime: native
+    provider: generic
+    config:
+      deviceString: ''
+      frequency: 1291000000
+      sampleRate: 1000000
+      sampleFormat: CF32
+      automaticGain: false
+      manualGain: 30
+      biasTee: false
+      numberOfBatches: 2
+      numberOfTimeSamples: 8192
+      bufferMultiplier: 8
+    meta:
+      node: {x: 0, y: 0, width: 260, height: 0}
+  - name: rf_window
+    module: slice
+    device: cpu
+    runtime: native
+    provider: generic
+    config:
+      slice: '[0, :1024]'
+      contiguous: false
+    input:
+      buffer: '${graph.iq.output.signal}'
+    meta:
+      node: {x: 312, y: 0, width: 165, height: 0}
+  - name: receiver
+    module: dvbs2_receiver
+    device: cpu
+    runtime: native
+    provider: generic
+    config:
+      sampleRate: 1000000
+      symbolRate: 500000
+      modcod: 'QPSK 1/2'
+      frameSize: Normal
+      pilots: true
+      rolloff: '0.25'
+      goldCode: 0
+      maxIterations: 20
+    input:
+      signal: '${graph.iq.output.signal}'
+    meta:
+      node: {x: 312, y: 180, width: 320, height: 0}
+  - name: rf_spectrum
+    module: spectrum_analyzer
+    device: cpu
+    runtime: native
+    provider: generic
+    config:
+      mode: lineplot_waterfall
+      lineplotAveraging: 8
+      waterfallAveraging: 8
+      rangeMin: -115
+      rangeMax: -25
+      xLabel: Frequency (MHz)
+      amplitudeLabel: Amplitude (dBFS)
+      waterfallLabel: Time
+    input:
+      buffer: '${graph.rf_window.output.buffer}'
+    meta:
+      node: {x: 700, y: 0, width: 450, height: 451}
+      surface_default:
+        attachedHeight: 321
+        detached: false
+        configCollapsed: true
+  - name: constellation
+    module: constellation
+    device: cpu
+    runtime: native
+    provider: generic
+    input:
+      signal: '${graph.receiver.output.constellation}'
+    meta:
+      node: {x: 900, y: 475, width: 250, height: 316}
+  - name: video
+    module: video_decoder
+    device: cpu
+    runtime: native
+    provider: generic
+    config:
+      inputFormat: mpegts
+    input:
+      stream: '${graph.receiver.output.stream}'
+    meta:
+      node: {x: 1190, y: 0, width: 225, height: 0}
+  - name: picture
+    module: frame
+    device: cpu
+    runtime: native
+    provider: generic
+    config:
+      fit: contain
+      autoRange: false
+      overlay: false
+    input:
+      frame: '${graph.video.output.frame}'
+    meta:
+      node: {x: 1190, y: 385, width: 460, height: 340}
+      surface_default:
+        attachedHeight: 260
+        detached: false
+        configCollapsed: true
+meta:
+  layout:
+    pane: flowgraph
+  editor: {x: 22, y: 14, zoom: 0.67}

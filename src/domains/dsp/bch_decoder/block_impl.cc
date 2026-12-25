@@ -33,11 +33,15 @@ Result BchDecoderImpl::define() {
                                     {{"type", "dropdown"}, {"options", Parser::Sequence{
                                         Parser::Map{{"label", "ATSC 3.0 16K"}, {"value", "atsc3_16k"}},
                                         Parser::Map{{"label", "ATSC 3.0 64K"}, {"value", "atsc3_64k"}},
+                                        Parser::Map{{"label", "DVB-S2 Short"}, {"value", "dvbs2_short"}},
+                                        Parser::Map{{"label", "DVB-S2 Normal t=8"}, {"value", "dvbs2_normal_t8"}},
+                                        Parser::Map{{"label", "DVB-S2 Normal t=10"}, {"value", "dvbs2_normal_t10"}},
+                                        Parser::Map{{"label", "DVB-S2 Normal t=12"}, {"value", "dvbs2_normal_t12"}},
                                     }}}));
 
     JST_CHECK(defineInterfaceConfig("descramble",
                                     "Descramble",
-                                    "Remove the ATSC 3.0 baseband scrambling from the payload.",
+                                    "Remove baseband scrambling for the selected profile.",
                                     {{"type", "bool"}}));
 
     return Result::SUCCESS;

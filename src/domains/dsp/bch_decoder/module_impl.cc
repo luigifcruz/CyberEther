@@ -21,6 +21,7 @@ constexpr U64 kLongCheckBits = 192;
 constexpr U64 kShortCheckBits = 168;
 constexpr U32 kScramblerSeed = 0x018F;
 constexpr U32 kScramblerFeedback = 0xD31C;
+constexpr U32 kDvbs2ScramblerSeed = 0x4A80;
 
 constexpr std::array<U32, 12> kLongMinimalPolynomials = {
     0x1002D, 0x10173, 0x10FBD, 0x15A55, 0x11F2F, 0x1F7B5,
@@ -32,9 +33,10 @@ constexpr std::array<U32, 12> kShortMinimalPolynomials = {
     0x06CE5, 0x04F21, 0x0460F, 0x05A49, 0x05811, 0x065EF,
 };
 
-std::vector<U8> MultiplyMinimalPolynomials(const std::array<U32, 12>& polynomials) {
+std::vector<U8> MultiplyMinimalPolynomials(const std::array<U32, 12>& polynomials, const U64 count) {
     std::vector<U8> product = {1};
-    for (const U32 polynomial : polynomials) {
+    for (U64 index = 0; index < count; ++index) {
+        const U32 polynomial = polynomials[index];
         const U64 degree = static_cast<U64>(std::bit_width(polynomial)) - 1;
         std::vector<U8> next(product.size() + degree, 0);
         for (U64 power = 0; power < product.size(); ++power) {
@@ -51,9 +53,9 @@ std::vector<U8> MultiplyMinimalPolynomials(const std::array<U32, 12>& polynomial
     return product;
 }
 
-void FillCheckTable(const std::array<U32, 12>& polynomials, U32* table) {
+void FillCheckTable(const std::array<U32, 12>& polynomials, const U64 count, U32* table) {
     std::array<U32, 6> generator = {};
-    const std::vector<U8> product = MultiplyMinimalPolynomials(polynomials);
+    const std::vector<U8> product = MultiplyMinimalPolynomials(polynomials, count);
     const U64 degree = product.size() - 1;
     for (U64 power = 0; power < degree; ++power) {
         if (product[power] != 0) {
@@ -96,6 +98,19 @@ void FillRandomizer(U8* randomizer, const U64 count) {
     }
 }
 
+void FillDvbs2Randomizer(U8* randomizer, const U64 count) {
+    U32 state = kDvbs2ScramblerSeed;
+    for (U64 index = 0; index < count; ++index) {
+        U8 byte = 0;
+        for (U64 bit = 0; bit < kBitsPerByte; ++bit) {
+            const U32 next = (state ^ (state >> 1)) & 1u;
+            byte = static_cast<U8>((byte << 1) | next);
+            state = (state >> 1) | (next << 14);
+        }
+        randomizer[index] = byte;
+    }
+}
+
 }  // namespace
 
 Result BchDecoderImpl::validate() {
@@ -105,14 +120,20 @@ Result BchDecoderImpl::validate() {
 
     const auto& config = *candidate();
 
-    if (config.profile == "atsc3_64k") {
+    if (config.profile == "atsc3_64k" || config.profile == "dvbs2_normal_t12") {
         validatedFieldBits = kLongFieldBits;
         validatedCheckBits = kLongCheckBits;
-    } else if (config.profile == "atsc3_16k") {
+    } else if (config.profile == "atsc3_16k" || config.profile == "dvbs2_short") {
         validatedFieldBits = kShortFieldBits;
         validatedCheckBits = kShortCheckBits;
+    } else if (config.profile == "dvbs2_normal_t10") {
+        validatedFieldBits = kLongFieldBits;
+        validatedCheckBits = 10 * kLongFieldBits;
+    } else if (config.profile == "dvbs2_normal_t8") {
+        validatedFieldBits = kLongFieldBits;
+        validatedCheckBits = 8 * kLongFieldBits;
     } else {
-        JST_ERROR("[MODULE_BCH_DECODER] Invalid profile '{}'. Expected 'atsc3_64k' or 'atsc3_16k'.", config.profile);
+        JST_ERROR("[MODULE_BCH_DECODER] Invalid profile '{}'.", config.profile);
         return Result::ERROR;
     }
 
@@ -172,13 +193,17 @@ Result BchDecoderImpl::create() {
     const auto& polynomials = (fieldBits == kLongFieldBits) ? kLongMinimalPolynomials : kShortMinimalPolynomials;
 
     JST_CHECK(checkTableCpu.create(DeviceType::CPU, DataType::U32, {kBytePatterns, kRegisterWords}));
-    FillCheckTable(polynomials, checkTableCpu.data<U32>());
+    FillCheckTable(polynomials, checkBits / fieldBits, checkTableCpu.data<U32>());
 
     JST_CHECK(randomizerCpu.create(DeviceType::CPU, DataType::U8, {payloadBytes}));
     U8* randomizer = randomizerCpu.data<U8>();
     std::fill(randomizer, randomizer + payloadBytes, U8{0});
     if (descramble) {
-        FillRandomizer(randomizer, payloadBytes);
+        if (profile.starts_with("dvbs2_")) {
+            FillDvbs2Randomizer(randomizer, payloadBytes);
+        } else {
+            FillRandomizer(randomizer, payloadBytes);
+        }
     }
 
     JST_CHECK(exponentCpu.create(DeviceType::CPU, DataType::U32, {2 * fieldOrder}));

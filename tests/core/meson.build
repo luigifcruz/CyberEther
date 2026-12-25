@@ -5,6 +5,14 @@ core_test_main = '../support/catch_main.cc'
 core_test_domains = {
     'application': ['application/instance_backend.cc'],
     'compositor': ['compositor/compositor.cc'],
+    'dvbs2': [
+        'dvbs2/backend.cc',
+        'dvbs2/carrier.cc',
+        'dvbs2/physical.cc',
+        'dvbs2/profile.cc',
+        'dvbs2/timing.cc',
+        'dvbs2/transport.cc',
+    ],
     'extensions': [
         'extensions/plugins.cc',
         'extensions/benchmark.cc',

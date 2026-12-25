@@ -26,6 +26,10 @@ struct ConstellationImplAccess : Modules::ConstellationImpl {
     static auto renderSurfaceMember() {
         return &ConstellationImplAccess::renderSurface;
     }
+
+    static auto shapesMember() {
+        return &ConstellationImplAccess::shapes;
+    }
 };
 
 void RequireConstellationValidationError(const Registry::ModuleRegistration& impl,
@@ -209,7 +213,10 @@ TEST_CASE("Constellation module stays stable across repeated computes",
 #ifdef JETSTREAM_RENDER_VULKAN_AVAILABLE
 TEST_CASE("Constellation redraws its retained surface only on input and new data",
           "[modules][constellation][present][retained]") {
-    Tensor input(DeviceType::CPU, DataType::CF32, {16});
+    Tensor input(DeviceType::CPU, DataType::CF32, {2, 8});
+    U64 packetCount = 1;
+    REQUIRE(input.setDerivedAttribute("packetCount", [&]() -> std::any { return packetCount; }) ==
+            Result::SUCCESS);
     TensorMap inputs;
     inputs["signal"].tensor = input;
     auto window = std::make_shared<SurfaceTestWindow>();
@@ -226,6 +233,9 @@ TEST_CASE("Constellation redraws its retained surface only on input and new data
     auto* constellation = module->getImpl<Modules::ConstellationImpl>();
     REQUIRE(constellation);
     auto& surface = *(constellation->*ConstellationImplAccess::renderSurfaceMember());
+    auto& shapes = *(constellation->*ConstellationImplAccess::shapesMember());
+    std::span<Extent2D<F32>> positions;
+    REQUIRE(shapes.getPositions("constellation_points", positions) == Result::SUCCESS);
 
     std::unordered_set<std::string> skipped, stalled, failed;
     F32 level = 0.1f;
@@ -239,9 +249,21 @@ TEST_CASE("Constellation redraws its retained surface only on input and new data
     REQUIRE(PresentFrame(*presenter) == Result::SUCCESS);
     SurfaceProbe::consumeInvalidation(surface);
     REQUIRE_FALSE(PresentRedraws(*presenter, surface));
+    REQUIRE(positions[0].x > 0.0f);
+    REQUIRE(positions[8].x > 1.0f);
 
+    const F32 previousPoint = positions[0].x;
+    packetCount = 0;
+    compute();
+    REQUIRE_FALSE(PresentRedraws(*presenter, surface));
+    REQUIRE(positions[0].x == previousPoint);
+    REQUIRE(positions[8].x > 1.0f);
+
+    packetCount = 2;
     compute();
     REQUIRE(PresentRedraws(*presenter, surface));
+    REQUIRE(positions[0].x > previousPoint);
+    REQUIRE(positions[8].x == positions[0].x);
     REQUIRE_FALSE(PresentRedraws(*presenter, surface));
 
     module->surface()->pushSurfaceEvent({.type = SurfaceEventType::Resize, .size = {640, 480}});

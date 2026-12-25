@@ -94,12 +94,13 @@ U64 BchDecoderImplNativeCpu::findErrorLocator(const Register& remainder, Polynom
     const U32* exponent = exponentCpu.data<U32>();
 
     std::array<U32, kSyndromeCount> syndromes = {};
+    const U64 syndromeCount = 2 * (checkBits / fieldBits);
     for (U64 bit = 0; bit < checkBits; ++bit) {
         if (((remainder[bit / kWordBits] >> (kWordBits - 1 - bit % kWordBits)) & 1u) == 0) {
             continue;
         }
         const U64 power = checkBits - 1 - bit;
-        for (U64 index = 0; index < kSyndromeCount; ++index) {
+        for (U64 index = 0; index < syndromeCount; ++index) {
             const U64 root = index + 1;
             syndromes[index] ^= exponent[(root * (power + fieldOrder - checkBits % fieldOrder)) % fieldOrder];
         }
@@ -113,7 +114,7 @@ U64 BchDecoderImplNativeCpu::findErrorLocator(const Register& remainder, Polynom
     U64 degree = 0;
     U64 shift = 1;
     U32 previousDiscrepancy = 1;
-    for (U64 step = 0; step < kSyndromeCount; ++step) {
+    for (U64 step = 0; step < syndromeCount; ++step) {
         U32 discrepancy = syndromes[step];
         for (U64 index = 1; index <= degree; ++index) {
             discrepancy ^= multiply(locator[index], syndromes[step - index]);
@@ -149,7 +150,7 @@ bool BchDecoderImplNativeCpu::correct(const Register& remainder,
                                       U8* rowPayload) const {
     Polynomial locator = {};
     const U64 degree = findErrorLocator(remainder, locator);
-    if (degree == 0 || degree > kCorrectableErrors) {
+    if (degree == 0 || degree > checkBits / fieldBits) {
         return false;
     }
 
