@@ -22,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+#include "tools/text.hh"
 #include "module_impl.hh"
 
 namespace Jetstream::Modules {
@@ -51,6 +52,7 @@ constexpr U64 kMaximumObjects = 64;
 constexpr U64 kCompletedObjects = 256;
 constexpr U64 kQueueBytes = 33554432;
 constexpr U64 kMaximumXmlBytes = 1048576;
+constexpr U64 kMaximumMimeDepth = 4;
 constexpr U64 kBoxNameOffset = 4;
 constexpr U64 kBoxHeaderBytes = 8;
 constexpr U64 kInflateChunkBytes = 4096;
@@ -64,7 +66,10 @@ constexpr U64 kMaximumTsi = 0xFFFFFFFF;
 constexpr int kXmlOptions = XML_PARSE_NONET | XML_PARSE_NOERROR | XML_PARSE_NOWARNING | XML_PARSE_NOBLANKS;
 constexpr std::string_view kHeaderEnd = "\r\n\r\n";
 constexpr std::string_view kLineEnd = "\r\n";
-constexpr std::string_view kBoundaryKey = "boundary=";
+constexpr std::string_view kFoldStart = " \t";
+constexpr std::string_view kContentTypeField = "content-type:";
+constexpr std::string_view kMultipartType = "multipart/";
+constexpr std::string_view kBoundaryName = "boundary";
 constexpr std::string_view kDelimiterPrefix = "--";
 
 U64 ReadBig(const U8* data, const U64 bytes) {
@@ -163,40 +168,136 @@ const xmlNode* XmlChild(const xmlNode* node, const std::string_view name) {
     return children.empty() ? nullptr : children.front();
 }
 
-std::vector<std::string_view> MimeBodies(const std::string_view text) {
+bool StartsWithIgnoringCase(const std::string_view text, const std::string_view prefix) {
+    return Text::ToLower(std::string(text.substr(0, prefix.size()))) == prefix;
+}
+
+std::string HeaderField(const std::string_view headers, const std::string_view name) {
+    U64 lineStart = 0;
+    while (lineStart < headers.size()) {
+        std::string field;
+        bool folded = true;
+        while (folded) {
+            const U64 lineEnd = std::min<U64>(headers.find(kLineEnd, lineStart), headers.size());
+            field += headers.substr(lineStart, lineEnd - lineStart);
+            lineStart = std::min<U64>(lineEnd + kLineEnd.size(), headers.size());
+            folded = lineStart < headers.size() && kFoldStart.find(headers[lineStart]) != std::string_view::npos;
+        }
+        if (StartsWithIgnoringCase(field, name)) {
+            return Text::TrimBlank(field.substr(name.size()));
+        }
+    }
+
+    return {};
+}
+
+std::string MultipartBoundary(const std::string_view headers) {
+    const std::string contentType = HeaderField(headers, kContentTypeField);
+    if (!StartsWithIgnoringCase(contentType, kMultipartType)) {
+        return {};
+    }
+
+    U64 position = std::min<U64>(contentType.find(';'), contentType.size());
+    while (position < contentType.size()) {
+        const U64 nameStart = position + 1;
+        const U64 nameEnd = std::min<U64>(contentType.find_first_of("=;", nameStart), contentType.size());
+        const std::string name = Text::TrimBlank(contentType.substr(nameStart, nameEnd - nameStart));
+        position = nameEnd;
+        if (nameEnd == contentType.size() || contentType[nameEnd] == ';') {
+            continue;
+        }
+
+        std::string value;
+        position = std::min<U64>(contentType.find_first_not_of(Text::kBlankCharacters, nameEnd + 1),
+                                 contentType.size());
+        if (position < contentType.size() && contentType[position] == '"') {
+            for (++position; position < contentType.size() && contentType[position] != '"'; ++position) {
+                if (contentType[position] == '\\' && position + 1 < contentType.size()) {
+                    ++position;
+                }
+                value += contentType[position];
+            }
+            if (position == contentType.size()) {
+                return {};
+            }
+        } else {
+            const U64 valueEnd = std::min<U64>(contentType.find_first_of("; \t\r\n", position), contentType.size());
+            value = contentType.substr(position, valueEnd - position);
+            position = valueEnd;
+        }
+        if (Text::ToLower(name) == kBoundaryName) {
+            return value;
+        }
+        position = std::min<U64>(contentType.find(';', position), contentType.size());
+    }
+
+    return {};
+}
+
+struct MimeDelimiter {
+    U64 start = 0;
+    U64 end = 0;
+    bool closing = false;
+};
+
+std::optional<MimeDelimiter> FindDelimiter(const std::string_view text, const std::string& delimiter, const U64 from) {
+    for (U64 start = text.find(delimiter, from); start != std::string_view::npos;
+         start = text.find(delimiter, start + 1)) {
+        U64 end = start + delimiter.size();
+        const bool closing = text.substr(end, kDelimiterPrefix.size()) == kDelimiterPrefix;
+        if (closing) {
+            end += kDelimiterPrefix.size();
+        }
+        end = std::min<U64>(text.find_first_not_of(kFoldStart, end), text.size());
+
+        const bool startsLine = start == 0 || text.substr(0, start).ends_with(kLineEnd);
+        const bool endsLine = end == text.size() || text.substr(end).starts_with(kLineEnd);
+        if (startsLine && endsLine) {
+            return MimeDelimiter{start, std::min<U64>(end + kLineEnd.size(), text.size()), closing};
+        }
+    }
+
+    return std::nullopt;
+}
+
+void CollectMimeBodies(const std::string_view text, const U64 depth, std::vector<std::string_view>& bodies) {
     const auto headerEnd = text.find(kHeaderEnd);
-    const auto boundaryStart = text.substr(0, headerEnd).find(kBoundaryKey);
-    if (headerEnd == std::string_view::npos || boundaryStart == std::string_view::npos) {
-        return {text};
+    const std::string boundary = (headerEnd == std::string_view::npos || depth >= kMaximumMimeDepth)
+                                     ? std::string()
+                                     : MultipartBoundary(text.substr(0, headerEnd));
+    if (boundary.empty()) {
+        bodies.push_back(text);
+        return;
     }
+    const std::string delimiter = std::string(kDelimiterPrefix) + boundary;
 
-    std::string_view boundary = text.substr(boundaryStart + kBoundaryKey.size());
-    if (boundary.starts_with('"')) {
-        boundary = boundary.substr(1, boundary.find('"', 1) - 1);
-    } else {
-        boundary = boundary.substr(0, boundary.find_first_of("; \r\n"));
+    auto current = FindDelimiter(text, delimiter, headerEnd);
+    while (current && !current->closing) {
+        const auto next = FindDelimiter(text, delimiter, current->end);
+        if (!next) {
+            break;
+        }
+
+        std::string_view part = text.substr(current->end, next->start - current->end);
+        current = next;
+        if (part.ends_with(kLineEnd)) {
+            part.remove_suffix(kLineEnd.size());
+        }
+        const auto partHeaderEnd = part.find(kHeaderEnd);
+        if (partHeaderEnd == std::string_view::npos) {
+            continue;
+        }
+        if (!MultipartBoundary(part.substr(0, partHeaderEnd)).empty()) {
+            CollectMimeBodies(part, depth + 1, bodies);
+        } else {
+            bodies.push_back(part.substr(partHeaderEnd + kHeaderEnd.size()));
+        }
     }
-    const std::string delimiter = std::string(kDelimiterPrefix) + std::string(boundary);
+}
 
+std::vector<std::string_view> MimeBodies(const std::string_view text) {
     std::vector<std::string_view> bodies;
-    auto position = text.find(delimiter, headerEnd);
-    while (position != std::string_view::npos) {
-        const auto partStart = position + delimiter.size();
-        if (text.substr(partStart, kDelimiterPrefix.size()) == kDelimiterPrefix) {
-            break;
-        }
-        const auto bodyStart = text.find(kHeaderEnd, partStart);
-        const auto next = text.find(delimiter, partStart);
-        if (bodyStart == std::string_view::npos || next == std::string_view::npos || bodyStart > next) {
-            break;
-        }
-        std::string_view body = text.substr(bodyStart + kHeaderEnd.size(), next - bodyStart - kHeaderEnd.size());
-        if (body.ends_with(kLineEnd)) {
-            body.remove_suffix(kLineEnd.size());
-        }
-        bodies.push_back(body);
-        position = next;
-    }
+    CollectMimeBodies(text, 0, bodies);
 
     return bodies;
 }

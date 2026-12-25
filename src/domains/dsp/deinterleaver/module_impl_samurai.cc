@@ -3,6 +3,8 @@
 #include <jetstream/runtime_context_samurai.hh>
 #include <jetstream/scheduler_context.hh>
 
+#include <algorithm>
+
 #include "module_impl.hh"
 
 namespace Jetstream::Modules {
@@ -19,8 +21,9 @@ constexpr const char* kDeinterleaverKernelSource = R"samurai(
     (in          (Buf T))
     (permutation (Buf U32))
     (out         (MutBuf T))
-    (offsetIn    U64))
-  (let ((idx gid.x))
+    (offsetIn    U64)
+    (firstIndex  U64))
+  (let ((idx (+ firstIndex gid.x)))
     (when (< idx N)
       (let ((row (/ idx ROW_LENGTH))
             (column (% idx ROW_LENGTH))
@@ -71,6 +74,11 @@ constexpr const char* kTimeGatherKernelSource = R"samurai(
       (let ((slot (% (+ baseBlock (/ idx ROW_LENGTH)) RING_BLOCKS)))
         (store out idx (load ring (+ (* slot ROW_LENGTH) (% idx ROW_LENGTH))))))))
 )samurai";
+
+struct DeinterleaverPermuteScalars {
+    U64 offsetIn;
+    U64 firstIndex;
+};
 
 struct DeinterleaverScatterScalars {
     U64 offsetIn;
@@ -132,7 +140,19 @@ Result DeinterleaverImplSamurai<D>::validate() {
         return Result::SUCCESS;
     }
 
-    if (inputTensor.dtype() != DataType::CF32 && inputTensor.dtype() != DataType::F32) {
+    if (inputTensor.dtype() == DataType::U8 && !DeinterleaverImpl::AcceptsBytes(candidate()->mode)) {
+        JST_ERROR("[MODULE_DEINTERLEAVER_SAMURAI] Mode '{}' does not accept U8 input.", candidate()->mode);
+        return Result::ERROR;
+    }
+
+    if (candidate()->mode == "atsc3_time") {
+        if (inputTensor.dtype() != DataType::CF32 && inputTensor.dtype() != DataType::F32) {
+            JST_ERROR("[MODULE_DEINTERLEAVER_SAMURAI] Mode 'atsc3_time' needs CF32 or F32 input ({}).",
+                      inputTensor.dtype());
+            return Result::ERROR;
+        }
+    } else if (inputTensor.dtype() != DataType::CF32 && inputTensor.dtype() != DataType::F32 &&
+               inputTensor.dtype() != DataType::U8) {
         JST_ERROR("[MODULE_DEINTERLEAVER_SAMURAI] Unsupported input data type: {}.",
                   inputTensor.dtype());
         return Result::ERROR;
@@ -140,7 +160,7 @@ Result DeinterleaverImplSamurai<D>::validate() {
 
     const U64 blockCount = inputTensor.size() / kThreadsPerBlock +
                            (inputTensor.size() % kThreadsPerBlock != 0);
-    if (blockCount > this->maxGridSize().x) {
+    if (candidate()->mode == "atsc3_time" && blockCount > this->maxGridSize().x) {
         JST_ERROR("[MODULE_DEINTERLEAVER_SAMURAI] Input size exceeds device grid limit.");
         return Result::ERROR;
     }
@@ -198,10 +218,16 @@ void DeinterleaverImplSamurai<D>::computePlan(Samurai::Plan& plan) const {
         return;
     }
 
-    plan.dispatch(kDeinterleaverKernelName,
-                  {GroupsFor(output.size()), 1, 1},
-                  {&input, &permutationTensor, &output},
-                  input.offset());
+    const U64 dispatchElements = this->maxGridSize().x * kThreadsPerBlock;
+    for (U64 firstIndex = 0; firstIndex < output.size(); firstIndex += dispatchElements) {
+        const DeinterleaverPermuteScalars scalars{input.offset(), firstIndex};
+        const Extent3D<U64> grid = {
+            GroupsFor(std::min(dispatchElements, output.size() - firstIndex)),
+            1,
+            1,
+        };
+        plan.dispatch(kDeinterleaverKernelName, grid, {&input, &permutationTensor, &output}, scalars);
+    }
 }
 
 template<DeviceType D>

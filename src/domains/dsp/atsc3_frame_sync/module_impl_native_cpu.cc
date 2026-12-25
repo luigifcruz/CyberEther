@@ -5,10 +5,12 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <numbers>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <pocketfft_hdronly.h>
@@ -33,11 +35,16 @@ constexpr U64 kBootstrapRateSteps = 8;
 constexpr U64 kSearchWindow = 500000;
 constexpr U64 kMaximumCandidates = 4;
 constexpr F64 kMinimumBootstrapMetric = 0.5;
+constexpr F64 kCoarseBootstrapMetric = 0.4;
+constexpr U64 kCoarseSearchStep = 8;
+constexpr U64 kCorrelationReseedInterval = 65536;
+constexpr U64 kPhasorRenormalizeInterval = 256;
 constexpr I64 kMaximumIntegerOffset = 80;
+constexpr U64 kIntegerOffsetCandidates = 8;
 constexpr I64 kMaximumShiftError = 3;
 constexpr F64 kMaximumTerminationError = 0.30;
 constexpr U64 kRateCodeMask = 0x7F;
-constexpr F64 kRateCodeUnit = 384000.0;
+constexpr U64 kRateCodeUnit = 384000;
 constexpr I64 kRateCodeBase = 16;
 constexpr I64 kTimingMargin = 256;
 constexpr I64 kMinimumTimingShift = 128;
@@ -47,6 +54,7 @@ constexpr F64 kMinimumCyclicPrefixMetric = 0.5;
 constexpr F64 kTinyPower = 1e-30;
 constexpr U64 kBasicModes = 5;
 constexpr U64 kStableFrames = 3;
+constexpr F64 kMaximumFrameSeconds = 5.0;
 
 struct PreambleStructure {
     U64 fftSize;
@@ -75,6 +83,20 @@ void Transform(std::vector<CF64>& data, const bool forward) {
     pocketfft::c2c(shape, stride, stride, {0}, forward, data.data(), data.data(), 1.0);
 }
 
+inline CF64 MultiplyComplex(const CF64 left, const CF64 right) {
+    return {
+        left.real() * right.real() - left.imag() * right.imag(),
+        left.real() * right.imag() + left.imag() * right.real(),
+    };
+}
+
+inline CF64 MultiplyConjugate(const CF64 left, const CF64 right) {
+    return {
+        left.real() * right.real() + left.imag() * right.imag(),
+        left.real() * right.imag() - left.imag() * right.real(),
+    };
+}
+
 }  // namespace
 
 struct Atsc3FrameSyncImplNativeCpu : public Atsc3FrameSyncImpl,
@@ -84,13 +106,18 @@ struct Atsc3FrameSyncImplNativeCpu : public Atsc3FrameSyncImpl,
     Result validate() final;
     Result create() final;
 
+    bool bufferAcceptsInput() override;
+    Result hasPendingCompute() override;
     Result computeSubmit() override;
 
  private:
+    Result cutFrame();
+    U64 requiredEnd() const;
+    U64 retainedStart() const;
     U64 scaled(U64 samples) const;
     CF64 sampleAt(U64 position) const;
     void buildReferences();
-    void appendSamples(const CF32* data, U64 count);
+    void appendSignal();
     bool searchBootstrap(U64 position);
     bool decodeBootstrap(U64 start, F64 fractionalOffset, F64& totalOffset);
     bool readSignaling(U64 start, F64 offset);
@@ -99,7 +126,6 @@ struct Atsc3FrameSyncImplNativeCpu : public Atsc3FrameSyncImpl,
     void loadBody(U64 start, F64 offset, std::vector<CF64>& body) const;
     bool refineTiming(F64 postStart, I64& timingShift, F64& residualOffset);
 
-    U64 rateSteps = 0;
     I64 expectedRateCode = 0;
     U64 bootstrapFft = 0;
     U64 bootstrapCyclicPrefix = 0;
@@ -108,14 +134,15 @@ struct Atsc3FrameSyncImplNativeCpu : public Atsc3FrameSyncImpl,
     std::vector<CF32> samples;
     U64 bufferStart = 0;
     U64 bufferSize = 0;
+    std::atomic<bool> workPending{false};
 
-    std::vector<CF64> cumulativeProduct;
-    std::vector<F64> cumulativeEarly;
-    std::vector<F64> cumulativeLate;
-    std::vector<F64> metrics;
+    std::vector<F32> metrics;
+    std::vector<CF32> sanitized;
     std::array<std::vector<CF64>, kBootstrapSymbols> references;
+    std::vector<CF64> differentialReferenceSpectrum;
     std::array<std::vector<CF64>, kBootstrapSymbols> channels;
     std::vector<CF64> body;
+    std::vector<CF64> differentialBody;
     std::vector<CF64> product;
     std::vector<CF64> shiftGrid;
     std::vector<CF64> refinement;
@@ -126,6 +153,10 @@ struct Atsc3FrameSyncImplNativeCpu : public Atsc3FrameSyncImpl,
     Parser::Map layoutNotified;
 
     bool isLocked = false;
+    bool startPredicted = false;
+    bool lengthVerified = false;
+    std::optional<F64> expectedStart;
+    U64 reservedUntil = 0;
     F64 frameStart = 0.0;
     F64 bootstrapOffset = 0.0;
     U64 searchPosition = 0;
@@ -182,6 +213,16 @@ void Atsc3FrameSyncImplNativeCpu::buildReferences() {
         }
     }
 
+    differentialReferenceSpectrum.assign(bootstrapFft, CF64{0.0, 0.0});
+    for (U64 bin = 0; bin < bootstrapFft; ++bin) {
+        const U64 nextBin = (bin + 1 < bootstrapFft) ? (bin + 1) : 0;
+        differentialReferenceSpectrum[bin] = references[0][bin] * std::conj(references[0][nextBin]);
+    }
+    Transform(differentialReferenceSpectrum, true);
+    for (CF64& value : differentialReferenceSpectrum) {
+        value = std::conj(value);
+    }
+
     for (U64 value = 0; value < kCodebookValues; ++value) {
         std::array<U64, kCodebookBits> bits = {};
         bits[2] = 1;
@@ -201,8 +242,7 @@ void Atsc3FrameSyncImplNativeCpu::buildReferences() {
 Result Atsc3FrameSyncImplNativeCpu::create() {
     JST_CHECK(Atsc3FrameSyncImpl::create());
 
-    rateSteps = static_cast<U64>(sampleRate) / kRateStep;
-    expectedRateCode = static_cast<I64>(sampleRate / kRateCodeUnit) - kRateCodeBase;
+    expectedRateCode = static_cast<I64>(rateSteps * (kRateStep / kRateCodeUnit)) - kRateCodeBase;
     bootstrapFft = scaled(kBootstrapFftSize);
     bootstrapCyclicPrefix = scaled(kBootstrapCyclicPrefix);
     bootstrapSamples = scaled(kBootstrapSymbols * kBootstrapSymbolSamples);
@@ -213,11 +253,9 @@ Result Atsc3FrameSyncImplNativeCpu::create() {
     bufferStart = 0;
     bufferSize = 0;
 
-    cumulativeProduct.resize(kSearchWindow + 1);
-    cumulativeEarly.resize(kSearchWindow + 1);
-    cumulativeLate.resize(kSearchWindow + 1);
     metrics.resize(kSearchWindow);
     body.resize(bootstrapFft);
+    differentialBody.resize(bootstrapFft);
     product.resize(bootstrapFft);
     shiftGrid.resize(kBootstrapFftSize);
     refinement.resize(refinementSamples);
@@ -227,16 +265,21 @@ Result Atsc3FrameSyncImplNativeCpu::create() {
     buildReferences();
 
     isLocked = false;
+    startPredicted = false;
+    lengthVerified = false;
+    expectedStart.reset();
+    reservedUntil = 0;
     frameStart = 0.0;
     bootstrapOffset = 0.0;
     searchPosition = 0;
+    workPending.store(false, std::memory_order_relaxed);
 
     return Result::SUCCESS;
 }
 
-void Atsc3FrameSyncImplNativeCpu::appendSamples(const CF32* data, const U64 count) {
-    const U64 keepFrom = isLocked ? static_cast<U64>(std::max<F64>(std::floor(frameStart) - kTimingMargin, 0.0))
-                                  : searchPosition;
+void Atsc3FrameSyncImplNativeCpu::appendSignal() {
+    const U64 count = signal.size();
+    const U64 keepFrom = isLocked ? retainedStart() : searchPosition;
     if (keepFrom > bufferStart) {
         const U64 dropped = std::min(keepFrom - bufferStart, bufferSize);
         std::copy(samples.begin() + static_cast<std::ptrdiff_t>(dropped),
@@ -253,14 +296,34 @@ void Atsc3FrameSyncImplNativeCpu::appendSamples(const CF32* data, const U64 coun
         searchPosition = bufferStart;
     }
 
-    std::copy(data, data + count, samples.begin() + static_cast<std::ptrdiff_t>(bufferSize));
+    const CF32* data = signal.data<CF32>();
+    if (!batchAxis || (*batchAxis == 0 && sampleAxis == 1)) {
+        std::copy(data, data + count, samples.begin() + static_cast<std::ptrdiff_t>(bufferSize));
+    } else {
+        const U64 batchCount = signal.shape(*batchAxis);
+        const U64 batchStride = signal.stride(*batchAxis);
+        const U64 sampleCount = signal.shape(sampleAxis);
+        const U64 sampleStride = signal.stride(sampleAxis);
+        CF32* destination = samples.data() + bufferSize;
+        for (U64 batch = 0; batch < batchCount; ++batch) {
+            for (U64 sample = 0; sample < sampleCount; ++sample) {
+                *destination++ = data[batch * batchStride + sample * sampleStride];
+            }
+        }
+    }
     bufferSize += count;
 }
 
 void Atsc3FrameSyncImplNativeCpu::loadBody(const U64 start, const F64 offset, std::vector<CF64>& destination) const {
+    const F64 phaseStep = -2.0 * kPi * offset / sampleRate;
+    const CF64 step = std::polar(1.0, phaseStep);
+    CF64 phasor = std::polar(1.0, phaseStep * static_cast<F64>(start));
     for (U64 index = 0; index < bootstrapFft; ++index) {
-        const F64 phase = -2.0 * kPi * offset * static_cast<F64>(start + index) / sampleRate;
-        destination[index] = sampleAt(start + index) * std::polar(1.0, phase);
+        if (index > 0 && (index & (kPhasorRenormalizeInterval - 1)) == 0) {
+            phasor = std::polar(1.0, phaseStep * static_cast<F64>(start + index));
+        }
+        destination[index] = MultiplyComplex(sampleAt(start + index), phasor);
+        phasor = MultiplyComplex(phasor, step);
     }
     Transform(destination, true);
 }
@@ -268,24 +331,52 @@ void Atsc3FrameSyncImplNativeCpu::loadBody(const U64 start, const F64 offset, st
 bool Atsc3FrameSyncImplNativeCpu::decodeBootstrap(const U64 start, const F64 fractionalOffset, F64& totalOffset) {
     loadBody(start + scaled(kBodyOffsets[0]), fractionalOffset, body);
 
+    for (U64 bin = 0; bin < bootstrapFft; ++bin) {
+        const U64 nextBin = (bin + 1 < bootstrapFft) ? (bin + 1) : 0;
+        differentialBody[bin] = MultiplyConjugate(body[nextBin], body[bin]);
+    }
+    Transform(differentialBody, true);
+    for (U64 bin = 0; bin < bootstrapFft; ++bin) {
+        differentialBody[bin] = MultiplyComplex(differentialBody[bin], differentialReferenceSpectrum[bin]);
+    }
+    Transform(differentialBody, false);
+
+    constexpr U64 kOffsetCount = static_cast<U64>(2 * kMaximumIntegerOffset + 1);
+    std::array<std::pair<F64, I64>, kOffsetCount> ranked = {};
+    for (U64 index = 0; index < kOffsetCount; ++index) {
+        const I64 candidate = -kMaximumIntegerOffset + static_cast<I64>(index);
+        ranked[index] = {std::norm(differentialBody[WrapIndex(candidate, bootstrapFft)]), candidate};
+    }
+    const U64 evaluateCount = std::min(kIntegerOffsetCandidates, kOffsetCount);
+    std::partial_sort(ranked.begin(),
+                      ranked.begin() + static_cast<std::ptrdiff_t>(evaluateCount),
+                      ranked.end(),
+                      [](const auto& left, const auto& right) { return left.first > right.first; });
+
     F64 bestScore = -1.0;
     I64 integerOffset = 0;
-    for (I64 candidate = -kMaximumIntegerOffset; candidate <= kMaximumIntegerOffset; ++candidate) {
+    for (U64 pick = 0; pick < evaluateCount; ++pick) {
+        const I64 candidate = ranked[pick].second;
         F64 activePower = 0.0;
-        for (U64 bin = 0; bin < bootstrapFft; ++bin) {
-            const CF64 value = body[WrapIndex(static_cast<I64>(bin) + candidate, bootstrapFft)];
-            product[bin] = value * std::conj(references[0][bin]);
-            if (std::abs(references[0][bin]) > 0.0) {
-                activePower += std::norm(value);
-            }
+        std::fill(product.begin(), product.end(), CF64{0.0, 0.0});
+        for (U64 carrier = 0; carrier < kHalfCarriers; ++carrier) {
+            const U64 upperBin = 1 + carrier;
+            const CF64 upperValue = body[WrapIndex(static_cast<I64>(upperBin) + candidate, bootstrapFft)];
+            product[upperBin] = MultiplyConjugate(references[0][upperBin], upperValue);
+            activePower += std::norm(upperValue);
+
+            const U64 lowerBin = bootstrapFft - kHalfCarriers + carrier;
+            const CF64 lowerValue = body[WrapIndex(static_cast<I64>(lowerBin) + candidate, bootstrapFft)];
+            product[lowerBin] = MultiplyConjugate(references[0][lowerBin], lowerValue);
+            activePower += std::norm(lowerValue);
         }
         Transform(product, false);
 
-        F64 peak = 0.0;
+        F64 peakNorm = 0.0;
         for (const CF64& value : product) {
-            peak = std::max(peak, std::abs(value));
+            peakNorm = std::max(peakNorm, std::norm(value));
         }
-        const F64 score = peak / (std::sqrt(activePower / (2.0 * kHalfCarriers)) + kTinyPower);
+        const F64 score = std::sqrt(peakNorm) / (std::sqrt(activePower / (2.0 * kHalfCarriers)) + kTinyPower);
         if (score > bestScore) {
             bestScore = score;
             integerOffset = candidate;
@@ -301,7 +392,7 @@ bool Atsc3FrameSyncImplNativeCpu::readSignaling(const U64 start, const F64 offse
     for (U64 symbol = 0; symbol < kBootstrapSymbols; ++symbol) {
         loadBody(start + scaled(kBodyOffsets[symbol]), offset, channels[symbol]);
         for (U64 bin = 0; bin < bootstrapFft; ++bin) {
-            channels[symbol][bin] *= std::conj(references[symbol][bin]);
+            channels[symbol][bin] = MultiplyConjugate(references[symbol][bin], channels[symbol][bin]);
         }
     }
 
@@ -313,12 +404,12 @@ bool Atsc3FrameSyncImplNativeCpu::readSignaling(const U64 start, const F64 offse
         for (I64 carrier = -static_cast<I64>(kHalfCarriers); carrier <= static_cast<I64>(kHalfCarriers); ++carrier) {
             const U64 bin = WrapIndex(carrier, bootstrapFft);
             shiftGrid[WrapIndex(carrier, kBootstrapFftSize)] =
-                channels[symbol][bin] * std::conj(channels[symbol - 1][bin]);
+                MultiplyConjugate(channels[symbol - 1][bin], channels[symbol][bin]);
         }
         Transform(shiftGrid, false);
 
         const auto peak = std::max_element(shiftGrid.begin(), shiftGrid.end(),
-                                           [](const CF64& a, const CF64& b) { return std::abs(a) < std::abs(b); });
+                                           [](const CF64& a, const CF64& b) { return std::norm(a) < std::norm(b); });
         const U64 peakIndex = static_cast<U64>(peak - shiftGrid.begin());
         const I64 rawShift = static_cast<I64>((kBootstrapFftSize - peakIndex) % kBootstrapFftSize);
 
@@ -353,6 +444,9 @@ std::optional<Parser::Map> Atsc3FrameSyncImplNativeCpu::publishPreamble() {
         preambleGuardInterval.publish(0);
         preamblePilotSpacing.publish(0);
         l1BasicMode.publish(0);
+        reservedPreamble.publish(true);
+        reservedUntil = static_cast<U64>(std::floor(frameStart)) + bootstrapSamples +
+                        static_cast<U64>(kMaximumFrameSeconds * sampleRate);
         return std::nullopt;
     }
 
@@ -362,6 +456,7 @@ std::optional<Parser::Map> Atsc3FrameSyncImplNativeCpu::publishPreamble() {
     preambleGuardInterval.publish(preamble.guardInterval);
     preamblePilotSpacing.publish(preamble.pilotSpacing);
     l1BasicMode.publish(mode);
+    reservedPreamble.publish(false);
 
     return Parser::Map{
         {"preambleFftSize", preamble.fftSize},
@@ -373,34 +468,92 @@ std::optional<Parser::Map> Atsc3FrameSyncImplNativeCpu::publishPreamble() {
 
 bool Atsc3FrameSyncImplNativeCpu::searchBootstrap(const U64 position) {
     const U64 pairs = kSearchWindow - bootstrapFft;
-    cumulativeProduct[0] = {0.0, 0.0};
-    cumulativeEarly[0] = 0.0;
-    cumulativeLate[0] = 0.0;
-    const auto finiteSample = [this](const U64 index) {
-        const CF64 value = sampleAt(index);
-        return (std::isfinite(value.real()) && std::isfinite(value.imag())) ? value : CF64{0.0, 0.0};
-    };
-    for (U64 index = 0; index < pairs; ++index) {
-        const CF64 early = finiteSample(position + index);
-        const CF64 late = finiteSample(position + index + bootstrapFft);
-        cumulativeProduct[index + 1] = cumulativeProduct[index] + std::conj(early) * late;
-        cumulativeEarly[index + 1] = cumulativeEarly[index] + std::norm(early);
-        cumulativeLate[index + 1] = cumulativeLate[index] + std::norm(late);
+    const U64 metricCount = pairs - bootstrapCyclicPrefix + 1;
+    const CF32* rawBase = samples.data() + (position - bufferStart);
+    F64 finiteCheck = 0.0;
+    for (U64 index = 0; index < kSearchWindow; ++index) {
+        finiteCheck += static_cast<F64>(rawBase[index].real()) + static_cast<F64>(rawBase[index].imag());
     }
 
-    const U64 metricCount = pairs - bootstrapCyclicPrefix + 1;
+    const CF32* base = rawBase;
+    if (!std::isfinite(finiteCheck)) {
+        sanitized.resize(kSearchWindow);
+        for (U64 index = 0; index < kSearchWindow; ++index) {
+            const CF32 value = rawBase[index];
+            sanitized[index] = (std::isfinite(value.real()) && std::isfinite(value.imag())) ? value : CF32{0.0f, 0.0f};
+        }
+        base = sanitized.data();
+    }
+
+    const auto accumulateWindow = [base, fft = bootstrapFft, cyclicPrefix = bootstrapCyclicPrefix](
+                                      const U64 start, F64& correlationReal, F64& correlationImag,
+                                      F64& earlySum, F64& lateSum) {
+        correlationReal = 0.0;
+        correlationImag = 0.0;
+        earlySum = 0.0;
+        lateSum = 0.0;
+        const CF32* earlyPointer = base + start;
+        const CF32* latePointer = earlyPointer + fft;
+        for (U64 offset = 0; offset < cyclicPrefix; ++offset) {
+            const F64 earlyReal = static_cast<F64>(earlyPointer[offset].real());
+            const F64 earlyImag = static_cast<F64>(earlyPointer[offset].imag());
+            const F64 lateReal = static_cast<F64>(latePointer[offset].real());
+            const F64 lateImag = static_cast<F64>(latePointer[offset].imag());
+            correlationReal += earlyReal * lateReal + earlyImag * lateImag;
+            correlationImag += earlyReal * lateImag - earlyImag * lateReal;
+            earlySum += earlyReal * earlyReal + earlyImag * earlyImag;
+            lateSum += lateReal * lateReal + lateImag * lateImag;
+        }
+    };
+
+    F64 correlationReal = 0.0;
+    F64 correlationImag = 0.0;
+    F64 earlyEnergy = 0.0;
+    F64 lateEnergy = 0.0;
+    accumulateWindow(0, correlationReal, correlationImag, earlyEnergy, lateEnergy);
+
+    const CF32* leavingEarlyBase = base;
+    const CF32* leavingLateBase = base + bootstrapFft;
+    const CF32* enteringEarlyBase = base + bootstrapCyclicPrefix;
+    const CF32* enteringLateBase = base + bootstrapCyclicPrefix + bootstrapFft;
+    F32* metricData = metrics.data();
+
     for (U64 index = 0; index < metricCount; ++index) {
-        const U64 end = index + bootstrapCyclicPrefix;
-        const CF64 correlation = cumulativeProduct[end] - cumulativeProduct[index];
-        const F64 energy = (cumulativeEarly[end] - cumulativeEarly[index]) * (cumulativeLate[end] - cumulativeLate[index]);
-        metrics[index] = std::norm(correlation) / (energy + kTinyPower);
+        const F64 energy = std::max(earlyEnergy, 0.0) * std::max(lateEnergy, 0.0);
+        const F64 magnitudeSquared = correlationReal * correlationReal + correlationImag * correlationImag;
+        metricData[index] = static_cast<F32>(magnitudeSquared / (energy + kTinyPower));
+        if (index + 1 == metricCount) {
+            break;
+        }
+        if (((index + 1) & (kCorrelationReseedInterval - 1)) == 0) {
+            accumulateWindow(index + 1, correlationReal, correlationImag, earlyEnergy, lateEnergy);
+            continue;
+        }
+
+        const F64 leavingEarlyReal = static_cast<F64>(leavingEarlyBase[index].real());
+        const F64 leavingEarlyImag = static_cast<F64>(leavingEarlyBase[index].imag());
+        const F64 leavingLateReal = static_cast<F64>(leavingLateBase[index].real());
+        const F64 leavingLateImag = static_cast<F64>(leavingLateBase[index].imag());
+        const F64 enteringEarlyReal = static_cast<F64>(enteringEarlyBase[index].real());
+        const F64 enteringEarlyImag = static_cast<F64>(enteringEarlyBase[index].imag());
+        const F64 enteringLateReal = static_cast<F64>(enteringLateBase[index].real());
+        const F64 enteringLateImag = static_cast<F64>(enteringLateBase[index].imag());
+
+        correlationReal += (enteringEarlyReal * enteringLateReal + enteringEarlyImag * enteringLateImag) -
+                           (leavingEarlyReal * leavingLateReal + leavingEarlyImag * leavingLateImag);
+        correlationImag += (enteringEarlyReal * enteringLateImag - enteringEarlyImag * enteringLateReal) -
+                           (leavingEarlyReal * leavingLateImag - leavingEarlyImag * leavingLateReal);
+        earlyEnergy += (enteringEarlyReal * enteringEarlyReal + enteringEarlyImag * enteringEarlyImag) -
+                       (leavingEarlyReal * leavingEarlyReal + leavingEarlyImag * leavingEarlyImag);
+        lateEnergy += (enteringLateReal * enteringLateReal + enteringLateImag * enteringLateImag) -
+                      (leavingLateReal * leavingLateReal + leavingLateImag * leavingLateImag);
     }
 
     const U64 lastOffset = scaled(kCyclicPrefixOffsets.back());
     const auto score = [&](const U64 index) {
         F64 sum = 0.0;
         for (const U64 offset : kCyclicPrefixOffsets) {
-            sum += metrics[index + scaled(offset)];
+            sum += static_cast<F64>(metrics[index + scaled(offset)]);
         }
         return sum / static_cast<F64>(kCyclicPrefixOffsets.size());
     };
@@ -408,10 +561,19 @@ bool Atsc3FrameSyncImplNativeCpu::searchBootstrap(const U64 position) {
     U64 searchFrom = 0;
     for (U64 attempt = 0; attempt < kMaximumCandidates; ++attempt) {
         U64 firstCrossing = metricCount;
-        for (U64 index = searchFrom; index + lastOffset < metricCount; ++index) {
-            if (score(index) >= kMinimumBootstrapMetric) {
+        for (U64 index = searchFrom; index + lastOffset < metricCount; ) {
+            const F64 value = score(index);
+            if (value >= kMinimumBootstrapMetric) {
                 firstCrossing = index;
                 break;
+            }
+            if (value < kCoarseBootstrapMetric && index + kCoarseSearchStep + lastOffset < metricCount) {
+                index += kCoarseSearchStep;
+                if (score(index) >= kCoarseBootstrapMetric) {
+                    index -= kCoarseSearchStep - 1;
+                }
+            } else {
+                ++index;
             }
         }
         if (firstCrossing == metricCount) {
@@ -436,8 +598,13 @@ bool Atsc3FrameSyncImplNativeCpu::searchBootstrap(const U64 position) {
         CF64 sum = {0.0, 0.0};
         for (const U64 offset : kCyclicPrefixOffsets) {
             const U64 first = bestStart + scaled(offset);
-            const CF64 correlation = cumulativeProduct[first + bootstrapCyclicPrefix] - cumulativeProduct[first];
-            sum += correlation / std::max(std::abs(correlation), kTinyPower);
+            F64 symbolReal = 0.0;
+            F64 symbolImag = 0.0;
+            F64 unusedEarly = 0.0;
+            F64 unusedLate = 0.0;
+            accumulateWindow(first, symbolReal, symbolImag, unusedEarly, unusedLate);
+            const CF64 symbolCorrelation{symbolReal, symbolImag};
+            sum += symbolCorrelation / std::max(std::abs(symbolCorrelation), kTinyPower);
         }
         const F64 fractionalOffset = std::arg(sum) * sampleRate / (2.0 * kPi * static_cast<F64>(bootstrapFft));
 
@@ -476,18 +643,24 @@ Result Atsc3FrameSyncImplNativeCpu::notifyLayout(const std::optional<Parser::Map
 
 bool Atsc3FrameSyncImplNativeCpu::refineTiming(const F64 postStart, I64& timingShift, F64& residualOffset) {
     const U64 first = static_cast<U64>(std::floor(postStart)) - kTimingMargin;
+    const F64 phaseStep = -2.0 * kPi * bootstrapOffset / sampleRate;
+    const CF64 step = std::polar(1.0, phaseStep);
+    CF64 phasor = std::polar(1.0, phaseStep * static_cast<F64>(first));
     for (U64 index = 0; index < refinement.size(); ++index) {
-        const F64 phase = -2.0 * kPi * bootstrapOffset * static_cast<F64>(first + index) / sampleRate;
+        if (index > 0 && (index & (kPhasorRenormalizeInterval - 1)) == 0) {
+            phasor = std::polar(1.0, phaseStep * static_cast<F64>(first + index));
+        }
         const CF64 value = sampleAt(first + index);
         const bool finite = std::isfinite(value.real()) && std::isfinite(value.imag());
-        refinement[index] = (finite ? value : CF64{0.0, 0.0}) * std::polar(1.0, phase);
+        refinement[index] = finite ? MultiplyComplex(value, phasor) : CF64{0.0, 0.0};
+        phasor = MultiplyComplex(phasor, step);
     }
 
     CF64 correlation = {0.0, 0.0};
     F64 earlyEnergy = 0.0;
     F64 lateEnergy = 0.0;
     for (U64 index = kMinimumTimingShift; index < kMinimumTimingShift + guardInterval; ++index) {
-        correlation += std::conj(refinement[index]) * refinement[index + fftSize];
+        correlation += MultiplyConjugate(refinement[index], refinement[index + fftSize]);
         earlyEnergy += std::norm(refinement[index]);
         lateEnergy += std::norm(refinement[index + fftSize]);
     }
@@ -508,8 +681,8 @@ bool Atsc3FrameSyncImplNativeCpu::refineTiming(const F64 postStart, I64& timingS
 
         const U64 leaving = static_cast<U64>(shift);
         const U64 entering = leaving + guardInterval;
-        correlation += std::conj(refinement[entering]) * refinement[entering + fftSize] -
-                       std::conj(refinement[leaving]) * refinement[leaving + fftSize];
+        correlation += MultiplyConjugate(refinement[entering], refinement[entering + fftSize]) -
+                       MultiplyConjugate(refinement[leaving], refinement[leaving + fftSize]);
         earlyEnergy += std::norm(refinement[entering]) - std::norm(refinement[leaving]);
         lateEnergy += std::norm(refinement[entering + fftSize]) - std::norm(refinement[leaving + fftSize]);
     }
@@ -524,13 +697,52 @@ bool Atsc3FrameSyncImplNativeCpu::refineTiming(const F64 postStart, I64& timingS
     return true;
 }
 
+bool Atsc3FrameSyncImplNativeCpu::bufferAcceptsInput() {
+    return !workPending.load(std::memory_order_relaxed);
+}
+
+Result Atsc3FrameSyncImplNativeCpu::hasPendingCompute() {
+    return workPending.load(std::memory_order_relaxed) ? Result::SUCCESS : Result::TIMEOUT;
+}
+
+U64 Atsc3FrameSyncImplNativeCpu::retainedStart() const {
+    return static_cast<U64>(std::max<F64>(std::floor(frameStart) - kTimingMargin, 0.0));
+}
+
+U64 Atsc3FrameSyncImplNativeCpu::requiredEnd() const {
+    if (!isLocked) {
+        return searchPosition + kSearchWindow;
+    }
+
+    const U64 postStart = static_cast<U64>(std::floor(frameStart + static_cast<F64>(bootstrapSamples)));
+    return std::max(postStart - kTimingMargin + refinement.size(), postStart + kMaximumTimingShift + frameSamples);
+}
+
 Result Atsc3FrameSyncImplNativeCpu::computeSubmit() {
-    appendSamples(signal.data<CF32>(), signal.size());
+    if (bufferHasInput()) {
+        appendSignal();
+    }
+
+    const Result result = cutFrame();
+    const U64 bufferEnd = bufferStart + bufferSize;
+    const bool pending = bufferEnd >= requiredEnd();
+    const U64 processedEnd = !pending ? bufferEnd : (isLocked ? retainedStart() : searchPosition);
+    if (reservedPreamble.get() && processedEnd >= reservedUntil) {
+        reservedPreamble.publish(false);
+    }
+    workPending.store(pending, std::memory_order_relaxed);
+
+    return result;
+}
+
+Result Atsc3FrameSyncImplNativeCpu::cutFrame() {
     const U64 bufferEnd = bufferStart + bufferSize;
 
     while (!isLocked && bufferEnd >= searchPosition + kSearchWindow) {
         if (searchBootstrap(searchPosition)) {
             isLocked = true;
+            startPredicted = false;
+            (void)publishPreamble();
             break;
         }
         searchPosition += kSearchWindow - bootstrapSamples;
@@ -541,18 +753,22 @@ Result Atsc3FrameSyncImplNativeCpu::computeSubmit() {
         return Result::SKIP;
     }
 
-    const F64 postStart = frameStart + static_cast<F64>(bootstrapSamples);
-    const U64 refinementEnd = static_cast<U64>(std::floor(postStart)) - kTimingMargin + refinement.size();
-    const U64 frameEnd = static_cast<U64>(std::floor(postStart)) + kMaximumTimingShift + frameSamples;
-    if (bufferEnd < std::max(refinementEnd, frameEnd)) {
+    if (bufferEnd < requiredEnd()) {
         return Result::SKIP;
     }
+    const F64 postStart = frameStart + static_cast<F64>(bootstrapSamples);
 
-    std::optional<Parser::Map> layout;
-    if (readSignaling(static_cast<U64>(std::floor(frameStart)), bootstrapOffset)) {
-        layout = publishPreamble();
+    const bool decoded = readSignaling(static_cast<U64>(std::floor(frameStart)), bootstrapOffset);
+    if (decoded) {
+        JST_CHECK(notifyLayout(publishPreamble()));
     }
-    JST_CHECK(notifyLayout(layout));
+    if (startPredicted && !decoded && !lengthVerified) {
+        isLocked = false;
+        searchPosition = std::max(retainedStart(), bufferStart);
+        locked.publish(false);
+        return Result::SKIP;
+    }
+    lengthVerified = startPredicted && decoded;
 
     I64 timingShift = 0;
     F64 residualOffset = 0.0;
@@ -575,7 +791,12 @@ Result Atsc3FrameSyncImplNativeCpu::computeSubmit() {
     locked.publish(true);
     carrierOffset.publish(static_cast<F32>(totalOffset));
 
+    if (expectedStart && std::abs(correctedStart - *expectedStart) > static_cast<F64>(kMaximumTimingShift)) {
+        frameState->restartCount.fetch_add(1, std::memory_order_relaxed);
+    }
     frameStart = correctedStart + static_cast<F64>(bootstrapSamples + frameSamples);
+    expectedStart = frameStart;
+    startPredicted = true;
 
     return Result::SUCCESS;
 }

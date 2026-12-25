@@ -2,10 +2,8 @@
 #include <jetstream/registry.hh>
 #include <jetstream/runtime_context_samurai.hh>
 #include <jetstream/scheduler_context.hh>
-#include <jetstream/memory/attributes.hh>
 
 #include <array>
-#include <optional>
 #include <string>
 #include <utility>
 
@@ -131,42 +129,30 @@ Result Atsc3DeframerImplSamurai<D>::computeInitialize() {
 
 template<DeviceType D>
 Result Atsc3DeframerImplSamurai<D>::computeSubmit(const Handle& handle) {
-    std::optional<U64> signalingCells;
-    std::optional<U64> plpStart;
-    std::optional<U64> plpSize;
-    JST_CHECK(ReadAttribute(detail, "signalingCells", signalingCells));
-    JST_CHECK(ReadAttribute(detail, "plpStart", plpStart));
-    JST_CHECK(ReadAttribute(detail, "plpSize", plpSize));
+    Atsc3DeframerPlan plan;
+    JST_CHECK(planGather(plan));
 
-    const U64 preambleStart = signalingCells.value_or(0);
-    const U64 start = plpStart.value_or(0);
-    U64 count = plpSize.value_or(0);
-    const bool fits = preambleStart > 0 && preambleStart <= preambleCells.size() &&
-                      start + count <= preambleCells.size() - preambleStart + payloadCells.size();
-    if (!fits) {
-        count = 0;
-    }
-
-    const U64 preambleCount = fits ? preambleCells.size() - preambleStart : 0;
+    const U64 preambleCount = (plan.count > 0) ? preambleCells.size() - plan.preambleStart : 0;
     const Extent3D<U64> grid = {(cells.size() + kThreadsPerBlock - 1) / kThreadsPerBlock, 1, 1};
 
     const GatherScalars cellScalars{
-        preambleCells.offset(), payloadCells.offset(), preambleStart, preambleCount, start, count,
+        preambleCells.offset(), payloadCells.offset(), plan.preambleStart, preambleCount, plan.start, plan.count,
     };
     JST_CHECK(this->scheduleKernel(kCellsKernelName, handle, grid, {&preambleCells, &payloadCells, &cells},
                                    &cellScalars, sizeof(cellScalars)));
 
     if (hasReliability) {
         const GatherScalars reliabilityScalars{
-            preambleReliability.offset(), payloadReliability.offset(), preambleStart, preambleCount, start, count,
+            preambleReliability.offset(), payloadReliability.offset(), plan.preambleStart, preambleCount,
+            plan.start, plan.count,
         };
         JST_CHECK(this->scheduleKernel(kReliabilityKernelName, handle, grid,
                                        {&preambleReliability, &payloadReliability, &reliability},
                                        &reliabilityScalars, sizeof(reliabilityScalars)));
     }
 
-    state->cellCount.store(count, std::memory_order_relaxed);
-    plpCells.publish(count);
+    state->cellCount.store(plan.count, std::memory_order_relaxed);
+    plpCells.publish(plan.count);
 
     return Result::SUCCESS;
 }

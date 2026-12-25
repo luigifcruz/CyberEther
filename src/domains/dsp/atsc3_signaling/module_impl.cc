@@ -128,6 +128,12 @@ Result Atsc3SignalingImpl::define() {
         JST_CHECK(defineReadout("plpCodeRate", [this]() -> std::any { return plpCodeRate.get(); }));
         JST_CHECK(defineReadout("plpFecType", [this]() -> std::any { return plpFecType.get(); }));
         JST_CHECK(defineReadout("plpInterleaving", [this]() -> std::any { return plpInterleaving.get(); }));
+        JST_CHECK(defineReadout("plpLayer", [this]() -> std::any { return plpLayer.get(); }));
+        JST_CHECK(defineReadout("plpLdmInjectionLevel", [this]() -> std::any { return plpLdmInjectionLevel.get(); }));
+        JST_CHECK(defineReadout("corePlpModulation", [this]() -> std::any { return corePlpModulation.get(); }));
+        JST_CHECK(defineReadout("corePlpCodeRate", [this]() -> std::any { return corePlpCodeRate.get(); }));
+        JST_CHECK(defineReadout("corePlpFecType", [this]() -> std::any { return corePlpFecType.get(); }));
+        JST_CHECK(defineReadout("fillsCorePlp", [this]() -> std::any { return fillsCorePlp.get(); }));
     }
 
     return Result::SUCCESS;
@@ -168,8 +174,18 @@ Result Atsc3SignalingImpl::create() {
         JST_CHECK(attribute(detail, "plpCodeRate", &Atsc3SignalingState::plpCodeRate));
         JST_CHECK(attribute(detail, "plpTimeInterleaving", &Atsc3SignalingState::plpTimeInterleaving));
         JST_CHECK(attribute(detail, "plpFecBlockStart", &Atsc3SignalingState::plpFecBlockStart));
+        JST_CHECK(attribute(detail, "plpId", &Atsc3SignalingState::plpId));
+        JST_CHECK(attribute(detail, "corePlpId", &Atsc3SignalingState::corePlpId));
         JST_CHECK(attribute(detail, "plpInterleaverDepth", &Atsc3SignalingState::plpInterleaverDepth));
         JST_CHECK(attribute(detail, "plpInterleaverStartRow", &Atsc3SignalingState::plpInterleaverStartRow));
+        JST_CHECK(attribute(detail, "plpLayer", &Atsc3SignalingState::plpLayer));
+        JST_CHECK(attribute(detail, "plpLdmInjectionLevel", &Atsc3SignalingState::plpLdmInjectionLevel));
+        JST_CHECK(attribute(detail, "corePlpStart", &Atsc3SignalingState::corePlpStart));
+        JST_CHECK(attribute(detail, "corePlpSize", &Atsc3SignalingState::corePlpSize));
+        JST_CHECK(attribute(detail, "corePlpFecType", &Atsc3SignalingState::corePlpFecType));
+        JST_CHECK(attribute(detail, "corePlpModulation", &Atsc3SignalingState::corePlpModulation));
+        JST_CHECK(attribute(detail, "corePlpCodeRate", &Atsc3SignalingState::corePlpCodeRate));
+        JST_CHECK(attribute(detail, "corePlpFecBlockStart", &Atsc3SignalingState::corePlpFecBlockStart));
         outputs()["detail"].produced(name(), "detail", detail);
     }
 
@@ -183,6 +199,12 @@ Result Atsc3SignalingImpl::create() {
     plpCodeRate.publish(std::string());
     plpFecType.publish(std::string());
     plpInterleaving.publish(std::string());
+    plpLayer.publish(0);
+    plpLdmInjectionLevel.publish(0);
+    corePlpModulation.publish(std::string());
+    corePlpCodeRate.publish(std::string());
+    corePlpFecType.publish(std::string());
+    fillsCorePlp.publish(false);
 
     return Result::SUCCESS;
 }

@@ -37,6 +37,17 @@ const std::string kServiceSignaling =
     "<MediaInfo contentType=\"video\" repId=\"v\"></MediaInfo></ContentInfo></SrcFlow></LS></RS>"
     "</S-TSID>\r\n--b--\r\n";
 
+const std::string kSignedServiceSignaling =
+    "MIME-Version: 1.0\r\n"
+    "Content-Type: multipart/signed; protocol=\"application/pkcs7-signature\";\r\n"
+    " micalg=sha-256; boundary=\"outer\"\r\n\r\n"
+    "--outer\r\n" +
+    kServiceSignaling +
+    "\r\n--outer\r\n"
+    "Content-Type: application/pkcs7-signature\r\n\r\n"
+    "c2lnbmF0dXJl\r\n"
+    "--outer--\r\n";
+
 std::vector<U8> Bytes(const std::string& text) {
     return std::vector<U8>(text.begin(), text.end());
 }
@@ -295,6 +306,74 @@ TEST_CASE("Atsc3Transport - Segments wait for the init segment and keep their or
             REQUIRE(run.run({}) == std::vector<U8>(expected.begin() + 100, expected.end()));
             REQUIRE(run.readout<U64>("segments") == 1);
             REQUIRE(run.readout<U64>("droppedSegments") == 0);
+        }
+    }
+}
+
+TEST_CASE("Atsc3Transport - Signed multipart signaling resolves the video session",
+          "[modules][atsc3_transport][route]") {
+    for (const auto& impl : Registry::ListAvailableModules("atsc3_transport")) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            TransportRun run(impl.device, impl.runtime, impl.provider, Modules::Atsc3Transport{});
+
+            const auto init = MakeBox("ftyp", 0x11, 40);
+            const auto segment = MakeBox("styp", 0x22, 160);
+            const auto output = run.run({
+                MakeObject(kClearAddress, 0, 9, Bytes(kSignedServiceSignaling)),
+                MakeObject(kClearAddress, kVideoTsi, 1, init),
+                MakeObject(kClearAddress, kVideoTsi, 2, segment),
+            });
+
+            REQUIRE(output == Join(init, segment));
+            REQUIRE(run.readout<U64>("segments") == 1);
+        }
+    }
+}
+
+TEST_CASE("Atsc3Transport - Multipart headers and delimiters follow the MIME grammar",
+          "[modules][atsc3_transport][route]") {
+    const auto replace = [](std::string text, const std::string& from, const std::string& to) {
+        const auto position = text.find(from);
+        REQUIRE(position != std::string::npos);
+        return text.replace(position, from.size(), to);
+    };
+    const std::string leafType = "Content-Type: application/route-s-tsid+xml";
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"boundary in another field", replace(kServiceSignaling, leafType,
+                                              "Content-Location: stsid.xml?boundary=clip\r\n" + leafType)},
+        {"boundary text in the body", replace(kSignedServiceSignaling, "repId=\"v\"", "repId=\"v--outer\"")},
+        {"spaces around the separator", replace(kSignedServiceSignaling, "boundary=\"outer\"",
+                                                "boundary = \"outer\"")},
+        {"folded value", replace(kSignedServiceSignaling, "boundary=\"outer\"", "BOUNDARY=\r\n \"outer\"")},
+        {"escaped value", replace(kSignedServiceSignaling, "boundary=\"outer\"", "boundary=\"ou\\ter\"")},
+        {"token value", replace(kSignedServiceSignaling, "boundary=\"outer\"", "boundary=outer")},
+        {"folded quoted value", replace(replace(replace(replace(kSignedServiceSignaling,
+                                                                "boundary=\"outer\"", "boundary=\"ou\r\n ter\""),
+                                                        "--outer\r\n", "--ou ter\r\n"),
+                                                "--outer\r\n", "--ou ter\r\n"),
+                                        "--outer--", "--ou ter--")},
+        {"padded delimiter", replace(kSignedServiceSignaling, "--outer\r\n", "--outer \t\r\n")},
+    };
+
+    for (const auto& impl : Registry::ListAvailableModules("atsc3_transport")) {
+        for (const auto& [label, signaling] : cases) {
+            DYNAMIC_SECTION(label << " Device: " << impl.device
+                            << " Runtime: " << impl.runtime
+                            << " Provider: " << impl.provider) {
+                TransportRun run(impl.device, impl.runtime, impl.provider, Modules::Atsc3Transport{});
+
+                const auto init = MakeBox("ftyp", 0x11, 40);
+                const auto segment = MakeBox("styp", 0x22, 160);
+                const auto output = run.run({
+                    MakeObject(kClearAddress, 0, 9, Bytes(signaling)),
+                    MakeObject(kClearAddress, kVideoTsi, 1, init),
+                    MakeObject(kClearAddress, kVideoTsi, 2, segment),
+                });
+
+                REQUIRE(output == Join(init, segment));
+            }
         }
     }
 }

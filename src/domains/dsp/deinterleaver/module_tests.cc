@@ -1,7 +1,9 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <any>
 #include <array>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <random>
@@ -342,6 +344,13 @@ TEST_CASE("Deinterleaver - Validation rejects invalid modes, ranks and lengths",
             Tensor wrongType;
             REQUIRE(wrongType.create(DeviceType::CPU, DataType::U8, {kDabCarriers}) == Result::SUCCESS);
             RequireDeinterleaverValidationError(impl, dabConfig, wrongType);
+
+            Modules::Deinterleaver invalidInverse;
+            invalidInverse.mode = "atsc3_time";
+            invalidInverse.inverse = true;
+            Tensor timeInput;
+            REQUIRE(timeInput.create(DeviceType::CPU, DataType::F32, {kTimeFrameCells}) == Result::SUCCESS);
+            RequireDeinterleaverValidationError(impl, invalidInverse, timeInput);
         }
     }
 }
@@ -456,6 +465,16 @@ TEST_CASE("Deinterleaver - ATSC 1 byte mode validates rows and devices",
             REQUIRE(wideRow.create(DeviceType::CPU, DataType::CF32, {32769}) == Result::SUCCESS);
             RequireDeinterleaverValidationError(impl, frequencyConfig, wideRow);
 
+            frequencyConfig.mode = "atsc3_frequency_16k";
+            Tensor wideRow16k;
+            REQUIRE(wideRow16k.create(DeviceType::CPU, DataType::CF32, {16385}) == Result::SUCCESS);
+            RequireDeinterleaverValidationError(impl, frequencyConfig, wideRow16k);
+
+            frequencyConfig.mode = "atsc3_frequency_8k";
+            Tensor wideRow8k;
+            REQUIRE(wideRow8k.create(DeviceType::CPU, DataType::CF32, {8193}) == Result::SUCCESS);
+            RequireDeinterleaverValidationError(impl, frequencyConfig, wideRow8k);
+
             Tensor floats;
             REQUIRE(floats.create(DeviceType::CPU, DataType::F32, {4, kAtsc1CodewordBytes}) == Result::SUCCESS);
             RequireDeinterleaverValidationError(impl, config, floats);
@@ -513,6 +532,174 @@ TEST_CASE("Deinterleaver - ATSC 3 32K frequency table matches the reference addr
     }
 }
 
+TEST_CASE("Deinterleaver - ATSC 3 8K and 16K frequency tables match the reference addresses",
+          "[modules][deinterleaver][atsc3]") {
+    auto implementations = Registry::ListAvailableModules("deinterleaver");
+    REQUIRE(!implementations.empty());
+
+    struct FrequencyCase {
+        const char* mode;
+        U64 cells;
+        std::array<U32, 8> firstAddresses;
+        U32 lastAddress;
+        U64 checksum;
+    };
+    constexpr std::array<FrequencyCase, 2> kCases = {{
+        {"atsc3_frequency_8k", 6097, {1455, 1176, 1453, 5786, 3593, 4774, 1451, 449}, 5142, 12342089},
+        {"atsc3_frequency_16k", 12193, {9812, 1301, 10959, 11457, 7406, 3754, 10950, 9680}, 1794, 589646857},
+    }};
+
+    for (const auto& entry : kCases) {
+        Tensor input;
+        REQUIRE(input.create(DeviceType::CPU, DataType::F32, {entry.cells}) == Result::SUCCESS);
+        for (U64 index = 0; index < entry.cells; ++index) {
+            input.at<F32>(index) = static_cast<F32>(index);
+        }
+
+        for (const auto& impl : implementations) {
+            DYNAMIC_SECTION(entry.mode << " Device: " << impl.device
+                            << " Runtime: " << impl.runtime
+                            << " Provider: " << impl.provider) {
+                TestContext ctx("deinterleaver", impl.device, impl.runtime, impl.provider);
+
+                Modules::Deinterleaver config;
+                config.mode = entry.mode;
+                ctx.setConfig(config);
+                ctx.setInput("buffer", input);
+
+                REQUIRE(ctx.run() == Result::SUCCESS);
+
+                const Tensor& output = ctx.output("buffer");
+                REQUIRE(output.shape() == Shape{entry.cells});
+                for (U64 index = 0; index < entry.firstAddresses.size(); ++index) {
+                    REQUIRE(output.at<F32>(index) == static_cast<F32>(entry.firstAddresses[index]));
+                }
+                REQUIRE(output.at<F32>(entry.cells - 1) == static_cast<F32>(entry.lastAddress));
+
+                std::vector<bool> seen(entry.cells, false);
+                U64 checksum = 0;
+                for (U64 index = 0; index < entry.cells; ++index) {
+                    const U64 address = static_cast<U64>(output.at<F32>(index));
+                    REQUIRE(address < entry.cells);
+                    REQUIRE(!seen[address]);
+                    seen[address] = true;
+                    checksum = (checksum * kChecksumBase + address) % kChecksumModulus;
+                }
+                REQUIRE(checksum == entry.checksum);
+            }
+        }
+    }
+}
+
+TEST_CASE("Deinterleaver - ATSC 3 frequency modes follow the symbol layout",
+          "[modules][deinterleaver][atsc3][symbols]") {
+    struct SymbolCase {
+        const char* mode;
+        U64 boundaryCells;
+        U64 symbolCells;
+        U64 nullCells;
+        U32 first;
+        U32 second;
+        U32 last;
+        U64 checksum;
+        U64 firstSymbol;
+    };
+    constexpr U64 kDistantPeriods = U64{1} << 40;
+    constexpr std::array<SymbolCase, 4> kCases = {{
+        {"atsc3_frequency_8k", 5000, 6000, 64, 4743, 1084, 23700, 188681732, 1},
+        {"atsc3_frequency_16k", 10000, 12000, 129, 3056, 9431, 46077, 9422043, 1},
+        {"atsc3_frequency_32k", 20000, 26000, 1106, 14923, 1844, 102674, 132451447, 1},
+        {"atsc3_frequency_8k", 5000, 6000, 64, 4743, 1084, 23700, 188681732, 1 + 2 * 8191 * kDistantPeriods},
+    }};
+
+    for (const auto& entry : kCases) {
+        const U64 inputCells = 2 * entry.boundaryCells + 3 * entry.symbolCells;
+        Tensor input;
+        REQUIRE(input.create(DeviceType::CPU, DataType::F32, {inputCells}) == Result::SUCCESS);
+        for (U64 index = 0; index < inputCells; ++index) {
+            input.at<F32>(index) = static_cast<F32>(index);
+        }
+
+        for (const auto& impl : Registry::ListAvailableModules("deinterleaver")) {
+            DYNAMIC_SECTION(entry.mode << " Symbol: " << entry.firstSymbol
+                            << " Device: " << impl.device
+                            << " Runtime: " << impl.runtime
+                            << " Provider: " << impl.provider) {
+                TestContext ctx("deinterleaver", impl.device, impl.runtime, impl.provider);
+
+                Modules::Deinterleaver config;
+                config.mode = entry.mode;
+                config.firstSymbol = entry.firstSymbol;
+                config.symbolCells = {entry.boundaryCells, entry.symbolCells, entry.symbolCells, entry.symbolCells,
+                                      entry.boundaryCells};
+                config.symbolNullCells = {entry.nullCells, 0, 0, 0, entry.nullCells};
+                ctx.setConfig(config);
+                ctx.setInput("buffer", input);
+                REQUIRE(ctx.run() == Result::SUCCESS);
+
+                const Tensor& output = ctx.output("buffer");
+                REQUIRE(output.shape() == Shape{inputCells - 2 * entry.nullCells});
+                REQUIRE(output.at<F32>(0) == static_cast<F32>(entry.first));
+                REQUIRE(output.at<F32>(1) == static_cast<F32>(entry.second));
+                REQUIRE(output.at<F32>(output.size() - 1) == static_cast<F32>(entry.last));
+                U64 checksum = 0;
+                for (U64 index = 0; index < output.size(); ++index) {
+                    checksum = (checksum * kChecksumBase + static_cast<U64>(output.at<F32>(index))) % kChecksumModulus;
+                }
+                REQUIRE(checksum == entry.checksum);
+            }
+        }
+    }
+}
+
+TEST_CASE("Deinterleaver - Symbol layouts are validated", "[modules][deinterleaver][atsc3][symbols][validation]") {
+    Tensor input;
+    REQUIRE(input.create(DeviceType::CPU, DataType::F32, {200}) == Result::SUCCESS);
+
+    for (const auto& impl : Registry::ListAvailableModules("deinterleaver")) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            Modules::Deinterleaver valid;
+            valid.mode = "atsc3_frequency_8k";
+            valid.symbolCells = {100, 100};
+
+            Modules::Deinterleaver wrongMode = valid;
+            wrongMode.mode = "dab_mode1_freq";
+            RequireDeinterleaverValidationError(impl, wrongMode, input);
+
+            Modules::Deinterleaver inverted = valid;
+            inverted.inverse = true;
+            RequireDeinterleaverValidationError(impl, inverted, input);
+
+            Modules::Deinterleaver wideSymbol = valid;
+            wideSymbol.symbolCells = {8193};
+            RequireDeinterleaverValidationError(impl, wideSymbol, input);
+
+            Modules::Deinterleaver shortFrame = valid;
+            shortFrame.symbolCells = {100, 99};
+            RequireDeinterleaverValidationError(impl, shortFrame, input);
+
+            Modules::Deinterleaver allNull = valid;
+            allNull.symbolNullCells = {100, 0};
+            RequireDeinterleaverValidationError(impl, allNull, input);
+
+            Modules::Deinterleaver missingNull = valid;
+            missingNull.symbolNullCells = {1};
+            RequireDeinterleaverValidationError(impl, missingNull, input);
+
+            Modules::Deinterleaver distantSymbol = valid;
+            distantSymbol.firstSymbol = std::numeric_limits<U64>::max();
+            RequireDeinterleaverValidationError(impl, distantSymbol, input);
+
+            Modules::Deinterleaver nullOnly = valid;
+            nullOnly.symbolCells.clear();
+            nullOnly.symbolNullCells = {1};
+            RequireDeinterleaverValidationError(impl, nullOnly, input);
+        }
+    }
+}
+
 TEST_CASE("Deinterleaver - ATSC 3 time mode restores whole FEC blocks across frames",
           "[modules][deinterleaver][atsc3][time]") {
     const auto frames = InterleaveTime(kTimeRows, kTimeFrames);
@@ -537,6 +724,127 @@ TEST_CASE("Deinterleaver - ATSC 3 time mode restores whole FEC blocks across fra
 
             const U64 delayedCells = kTimeRows * (kTimeRows - 1);
             REQUIRE(emitted + 2 >= (kTimeFrames * kTimeFrameCells - delayedCells) / kTimeBlockLength);
+        }
+    }
+}
+
+TEST_CASE("Deinterleaver - ATSC 3 time mode reports the enhanced layer block start",
+          "[modules][deinterleaver][atsc3][time]") {
+    const auto frames = InterleaveTime(kTimeRows, kTimeFrames);
+    const auto enhancedStart = [](const TimeRun& run) {
+        return std::any_cast<I64>(run.context->output("buffer").attribute("enhancedBlockStart"));
+    };
+
+    for (const auto& impl : Registry::ListAvailableModules("deinterleaver")) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            TimeRun run = CreateTimeDeinterleaver(impl);
+            FeedTimeFrame(run, frames[0], 1);
+            REQUIRE(enhancedStart(run) == -1);
+
+            TimeRun layered = CreateTimeDeinterleaver(impl);
+            REQUIRE(layered.input.setAttribute("plpLayer", U64{1}) == Result::SUCCESS);
+            for (U64 frame = 0; frame < 2; ++frame) {
+                const U64 origin = frame * kTimeFrameCells;
+                const U64 firstRowCell = (kTimeRows - frames[frame].startRow) % kTimeRows;
+                TimeFrame enhanced = frames[frame];
+                enhanced.blockStart = firstRowCell + kTimeRows;
+                REQUIRE(layered.input.setAttribute("corePlpFecBlockStart", frames[frame].blockStart) ==
+                        Result::SUCCESS);
+                FeedTimeFrame(layered, enhanced, 1);
+                REQUIRE(enhancedStart(layered) == static_cast<I64>(origin + firstRowCell + kTimeRows));
+            }
+
+            TimeFrame unsignaled = frames[2];
+            unsignaled.blockStart = kTimeRows - 1 - unsignaled.startRow;
+            REQUIRE(layered.input.setAttribute("corePlpFecBlockStart", frames[2].blockStart) == Result::SUCCESS);
+            FeedTimeFrame(layered, unsignaled, 1);
+            REQUIRE(enhancedStart(layered) == -1);
+        }
+    }
+}
+
+TEST_CASE("Deinterleaver - ATSC 3 time mode starts over when the injection level changes",
+          "[modules][deinterleaver][atsc3][time]") {
+    constexpr U64 kSteadyFrames = 8;
+    const auto frames = InterleaveTime(kTimeRows, kTimeFrames);
+    for (const auto& impl : Registry::ListAvailableModules("deinterleaver")) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            TimeRun run = CreateTimeDeinterleaver(impl);
+            REQUIRE(run.input.setAttribute("plpLayer", U64{1}) == Result::SUCCESS);
+            REQUIRE(run.input.setAttribute("plpLdmInjectionLevel", U64{21}) == Result::SUCCESS);
+            const auto feed = [&](const U64 frame) {
+                REQUIRE(run.input.setAttribute("corePlpFecBlockStart", frames[frame].blockStart) == Result::SUCCESS);
+                return FeedTimeFrame(run, frames[frame], 1);
+            };
+
+            U64 steadyBlocks = 0;
+            for (U64 frame = 0; frame < kSteadyFrames; ++frame) {
+                steadyBlocks = feed(frame);
+            }
+            REQUIRE(steadyBlocks > 0);
+            const auto restartCount = [&run]() {
+                return std::any_cast<U64>(run.context->output("buffer").attribute("restartCount"));
+            };
+            const U64 steadyRestarts = restartCount();
+
+            REQUIRE(run.input.setAttribute("plpLdmInjectionLevel", U64{11}) == Result::SUCCESS);
+            REQUIRE(feed(kSteadyFrames) == 0);
+            REQUIRE(restartCount() > steadyRestarts);
+        }
+    }
+}
+
+TEST_CASE("Deinterleaver - ATSC 3 time mode starts over when its source is interrupted",
+          "[modules][deinterleaver][atsc3][time]") {
+    constexpr U64 kSteadyFrames = 8;
+    const auto frames = InterleaveTime(kTimeRows, kTimeFrames);
+    for (const auto& impl : Registry::ListAvailableModules("deinterleaver")) {
+        for (const std::string attribute : {"plpId", "restartCount", "cellCount"}) {
+            DYNAMIC_SECTION("Device: " << impl.device
+                            << " Runtime: " << impl.runtime
+                            << " Provider: " << impl.provider
+                            << " Attribute: " << attribute) {
+                TimeRun run = CreateTimeDeinterleaver(impl);
+                REQUIRE(run.input.setAttribute("plpId", U64{1}) == Result::SUCCESS);
+                REQUIRE(run.input.setAttribute("restartCount", U64{0}) == Result::SUCCESS);
+                U64 steadyBlocks = 0;
+                for (U64 frame = 0; frame < kSteadyFrames; ++frame) {
+                    steadyBlocks = FeedTimeFrame(run, frames[frame], 1);
+                }
+                REQUIRE(steadyBlocks > 0);
+
+                if (attribute == "cellCount") {
+                    REQUIRE(run.input.setAttribute("cellCount", U64{0}) == Result::SUCCESS);
+                    REQUIRE(run.context->compute() == Result::SUCCESS);
+                } else {
+                    REQUIRE(run.input.setAttribute(attribute, U64{7}) == Result::SUCCESS);
+                }
+                REQUIRE(FeedTimeFrame(run, frames[kSteadyFrames], 1) == 0);
+            }
+        }
+    }
+}
+
+TEST_CASE("Deinterleaver - ATSC 3 time mode ignores block starts outside the signaled range",
+          "[modules][deinterleaver][atsc3][time]") {
+    for (const auto& impl : Registry::ListAvailableModules("deinterleaver")) {
+        for (const U64 interleaving : {U64{0}, U64{1}}) {
+            DYNAMIC_SECTION("Device: " << impl.device
+                            << " Runtime: " << impl.runtime
+                            << " Provider: " << impl.provider
+                            << " Interleaving: " << interleaving) {
+                TimeRun run = CreateTimeDeinterleaver(impl);
+                TimeFrame frame;
+                frame.cells.assign(kTimeFrameCells, 9.0f);
+                frame.startRow = 0;
+                frame.blockStart = std::numeric_limits<U64>::max();
+                REQUIRE(FeedTimeFrame(run, frame, interleaving) == 0);
+                REQUIRE(std::any_cast<U64>(run.context->output("buffer").attribute("blockOrigin")) == 0);
+            }
         }
     }
 }
@@ -755,7 +1063,9 @@ TEST_CASE("Deinterleaver - ATSC 3 64K bit modes match the reference permutations
         U64 last;
         U64 checksum;
     };
-    constexpr std::array<BitModeExpectation, 12> kModes = {{
+    constexpr std::array<BitModeExpectation, 14> kModes = {{
+        {"atsc3_bit_64k_4_15_qpsk", 17280, 44640, 42481, 56878, 349878266},
+        {"atsc3_bit_64k_6_15_64qam", 25920, 36723, 10802, 15119, 881815530},
         {"atsc3_bit_64k_10_15_qpsk", 43200, 0, 43200, 64799, 706379981},
         {"atsc3_bit_64k_10_15_16qam", 43200, 38881, 40322, 57598, 503942805},
         {"atsc3_bit_64k_10_15_64qam", 43200, 62644, 38883, 58319, 403628739},
@@ -807,6 +1117,88 @@ TEST_CASE("Deinterleaver - ATSC 3 64K bit modes match the reference permutations
                     checksum = (checksum * kChecksumBase + address) % kChecksumModulus;
                 }
                 REQUIRE(checksum == expected.checksum);
+            }
+        }
+    }
+}
+
+TEST_CASE("Deinterleaver - Bit modes cover inputs above one Vulkan dispatch",
+          "[modules][deinterleaver][atsc3][bits]") {
+    constexpr U64 kRowCount = 260;
+    Tensor input;
+    REQUIRE(input.create(DeviceType::CPU, DataType::U8, {kRowCount, kBitCodewordBits}) == Result::SUCCESS);
+    for (U64 index = 0; index < input.size(); ++index) {
+        input.data<U8>()[index] = static_cast<U8>((index * 31 + index / kBitCodewordBits) & 0xFF);
+    }
+
+    Modules::Deinterleaver config;
+    config.mode = "atsc3_bit_64k_10_15_256qam";
+    TestContext referenceCtx("deinterleaver", DeviceType::CPU, RuntimeType::NATIVE, "generic");
+    referenceCtx.setConfig(config);
+    referenceCtx.setInput("buffer", input);
+    REQUIRE(referenceCtx.run() == Result::SUCCESS);
+    const Tensor reference = referenceCtx.output("buffer").clone();
+
+    for (const auto& impl : Registry::ListAvailableModules("deinterleaver")) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            TestContext ctx("deinterleaver", impl.device, impl.runtime, impl.provider);
+            ctx.setConfig(config);
+            ctx.setInput("buffer", input);
+            REQUIRE(ctx.run() == Result::SUCCESS);
+            const U8* values = ctx.output("buffer").data<U8>();
+            REQUIRE(std::equal(values, values + reference.size(), reference.data<U8>()));
+        }
+    }
+}
+
+TEST_CASE("Deinterleaver - Inverse bit mode and U8 inputs round-trip ATSC 3 bit permutations",
+          "[modules][deinterleaver][atsc3][bits][inverse]") {
+    auto implementations = Registry::ListAvailableModules("deinterleaver");
+    REQUIRE(!implementations.empty());
+
+    Tensor input;
+    REQUIRE(input.create(DeviceType::CPU, DataType::U8, {2, kBitCodewordBits}) == Result::SUCCESS);
+    for (U64 row = 0; row < 2; ++row) {
+        for (U64 index = 0; index < kBitCodewordBits; ++index) {
+            input.at<U8>(row, index) = static_cast<U8>((index * 13 + row * 7) & 1u);
+        }
+    }
+
+    for (const auto* mode : {"atsc3_bit_64k_4_15_qpsk", "atsc3_bit_64k_6_15_64qam"}) {
+        for (const auto& impl : implementations) {
+            DYNAMIC_SECTION("Mode: " << mode
+                            << " Device: " << impl.device
+                            << " Runtime: " << impl.runtime
+                            << " Provider: " << impl.provider) {
+                TestContext forward("deinterleaver", impl.device, impl.runtime, impl.provider);
+                Modules::Deinterleaver forwardConfig;
+                forwardConfig.mode = mode;
+                forwardConfig.inverse = true;
+                forward.setConfig(forwardConfig);
+                forward.setInput("buffer", input);
+                REQUIRE(forward.run() == Result::SUCCESS);
+
+                Tensor interleaved = forward.output("buffer").clone();
+                REQUIRE(interleaved.shape() == Shape{2, kBitCodewordBits});
+                REQUIRE(interleaved.dtype() == DataType::U8);
+
+                TestContext backward("deinterleaver", impl.device, impl.runtime, impl.provider);
+                Modules::Deinterleaver backwardConfig;
+                backwardConfig.mode = mode;
+                backward.setConfig(backwardConfig);
+                backward.setInput("buffer", interleaved);
+                REQUIRE(backward.run() == Result::SUCCESS);
+
+                const Tensor& restored = backward.output("buffer");
+                REQUIRE(restored.shape() == Shape{2, kBitCodewordBits});
+                REQUIRE(restored.dtype() == DataType::U8);
+                for (U64 row = 0; row < 2; ++row) {
+                    for (U64 index = 0; index < kBitCodewordBits; ++index) {
+                        REQUIRE(restored.at<U8>(row, index) == input.at<U8>(row, index));
+                    }
+                }
             }
         }
     }

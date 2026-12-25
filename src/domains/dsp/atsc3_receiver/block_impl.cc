@@ -17,6 +17,7 @@
 #include <jetstream/domains/dsp/soft_demapper/module.hh>
 #include <jetstream/memory/attributes.hh>
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <map>
@@ -29,16 +30,22 @@ namespace Jetstream::Blocks {
 
 namespace {
 
-constexpr U64 kFftSize = 32768;
-constexpr U64 kGuardInterval = 1024;
+constexpr U64 kDefaultFftSize = 32768;
+constexpr U64 kDefaultGuardInterval = 1024;
 constexpr U64 kPreambleSymbols = 1;
-constexpr U64 kPayloadSymbols = 49;
-constexpr U64 kActiveCarriers = 27649;
-constexpr U64 kActiveStart = (kFftSize - kActiveCarriers + 1) / 2;
-constexpr const char* kPilotPattern = "SP12_2";
-constexpr const char* kBasicCells = "[0:3820]";
+constexpr U64 kDefaultPayloadSymbols = 49;
+constexpr const char* kDefaultPilotPattern = "SP12_2";
+constexpr U64 kMaximumFrameSamples = 4194304;
+constexpr U64 kDefaultSignalingMode = 1;
+constexpr U64 kMaximumSupportedSignalingMode = 3;
+constexpr U64 kMaximumPilotBoost = 4;
+constexpr U64 kMaximumReducedCarriers = 4;
+constexpr std::array<U64, kMaximumSupportedSignalingMode> kBasicCellsByMode = {3820, 934, 484};
+constexpr std::array<U64, kMaximumSupportedSignalingMode> kDetailBitsByMode = {2352, 3072, 6312};
+constexpr std::array<const char*, 8> kSupportedPilotPatterns = {
+    "SP3_2", "SP4_2", "SP6_2", "SP8_2", "SP12_2", "SP16_2", "SP24_2", "SP32_2",
+};
 constexpr const char* kConstellationCells = "[0:4096]";
-constexpr U64 kSignalingMode = 1;
 constexpr U64 kSignalingIterations = 80;
 constexpr U64 kPayloadIterations = 50;
 constexpr U64 kFecCodewordBits = 64800;
@@ -47,6 +54,54 @@ constexpr const char* kDefaultModulation = "256-QAM";
 constexpr const char* kDefaultCodeRate = "10/15";
 constexpr const char* kFecType = "BCH 64K";
 constexpr const char* kInterleaving = "CTI";
+
+struct FftMode {
+    U64 fftSize;
+    U64 activeCarriers;
+    const char* frequencyMode;
+    U64 defaultPreamblePilotSpacing;
+    std::array<U64, 7> preamblePilotSpacings;
+};
+
+constexpr std::array<FftMode, 3> kFftModes = {{
+    {8192, 6913, "atsc3_frequency_8k", 8, {3, 4, 6, 8, 16}},
+    {16384, 13825, "atsc3_frequency_16k", 12, {3, 4, 6, 8, 12, 16, 32}},
+    {32768, 27649, "atsc3_frequency_32k", 12, {3, 6, 8, 12, 16, 24, 32}},
+}};
+
+const FftMode* FindFftMode(const U64 fftSize) {
+    for (const auto& entry : kFftModes) {
+        if (fftSize == entry.fftSize) {
+            return &entry;
+        }
+    }
+
+    return nullptr;
+}
+
+bool IsSupportedPreambleSpacing(const FftMode& mode, const U64 spacing) {
+    for (const U64 entry : mode.preamblePilotSpacings) {
+        if (spacing > 0 && spacing == entry) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool IsSupportedPilotPattern(const std::string& pattern) {
+    for (const char* entry : kSupportedPilotPatterns) {
+        if (pattern == entry) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+U64 FrameSamples(const U64 payloadSymbols, const U64 fftSize, const U64 guardInterval) {
+    return (kPreambleSymbols + payloadSymbols) * (fftSize + guardInterval);
+}
 
 struct PayloadMode {
     const char* modulation;
@@ -57,9 +112,11 @@ struct PayloadMode {
     U64 bitsPerCell;
 };
 
-constexpr std::array<PayloadMode, 13> kPayloadModes = {{
+constexpr std::array<PayloadMode, 15> kPayloadModes = {{
+    {"QPSK", "4/15", "atsc3_qpsk", "atsc3_64k_4_15", "atsc3_bit_64k_4_15_qpsk", 2},
     {"QPSK", "10/15", "atsc3_qpsk", "atsc3_64k_10_15", "atsc3_bit_64k_10_15_qpsk", 2},
     {"16-QAM", "10/15", "16nuc_10_15", "atsc3_64k_10_15", "atsc3_bit_64k_10_15_16qam", 4},
+    {"64-QAM", "6/15", "64nuc_6_15", "atsc3_64k_6_15", "atsc3_bit_64k_6_15_64qam", 6},
     {"64-QAM", "10/15", "64nuc_10_15", "atsc3_64k_10_15", "atsc3_bit_64k_10_15_64qam", 6},
     {"256-QAM", "2/15", "256nuc_2_15", "atsc3_64k_2_15", "atsc3_bit_64k_2_15_256qam", 8},
     {"256-QAM", "3/15", "256nuc_3_15", "atsc3_64k_3_15", "atsc3_bit_64k_3_15_256qam", 8},
@@ -94,12 +151,16 @@ struct Atsc3ReceiverImpl : public Block::Impl, public DynamicConfig<Blocks::Atsc
  protected:
     std::optional<F32> inputRate() const;
     std::string unsupportedMode();
+    Result configurePayloadSymbols(const Tensor& cellMap);
     Parser::Sequence plpOptions(const std::string& selected);
 
     std::mutex optionsMutex;
     std::optional<std::string> cachedSelected;
     Parser::Map cachedTable;
     Parser::Sequence cachedOptions;
+
+    bool payloadReordered = false;
+    U64 boundaryCells = 0;
 
     std::shared_ptr<Modules::Atsc3FrameSync> atsc3FrameSyncConfig = std::make_shared<Modules::Atsc3FrameSync>();
     std::shared_ptr<Modules::OfdmSync> ofdmSyncConfig = std::make_shared<Modules::OfdmSync>();
@@ -118,6 +179,7 @@ struct Atsc3ReceiverImpl : public Block::Impl, public DynamicConfig<Blocks::Atsc
     std::shared_ptr<Modules::BchDecoder> detailBchConfig = std::make_shared<Modules::BchDecoder>();
     std::shared_ptr<Modules::Atsc3Signaling> detailConfig = std::make_shared<Modules::Atsc3Signaling>();
     std::shared_ptr<Modules::PilotEqualizer> payloadEqualizerConfig = std::make_shared<Modules::PilotEqualizer>();
+    std::shared_ptr<Modules::Deinterleaver> payloadFrequencyConfig = std::make_shared<Modules::Deinterleaver>();
     std::shared_ptr<Modules::Atsc3Deframer> atsc3DeframerConfig = std::make_shared<Modules::Atsc3Deframer>();
     std::shared_ptr<Modules::Deinterleaver> timeConfig = std::make_shared<Modules::Deinterleaver>();
     std::shared_ptr<Modules::SoftDemapper> payloadDemapperConfig = std::make_shared<Modules::SoftDemapper>();
@@ -140,46 +202,104 @@ std::optional<F32> Atsc3ReceiverImpl::inputRate() const {
 }
 
 Result Atsc3ReceiverImpl::configure() {
+    const FftMode* fftMode = FindFftMode(notice<U64>("preambleFftSize", kDefaultFftSize));
+    if (fftMode == nullptr) {
+        fftMode = FindFftMode(kDefaultFftSize);
+    }
+    const U64 fftSize = fftMode->fftSize;
+
+    const U64 detectedGuard = notice<U64>("preambleGuardInterval", kDefaultGuardInterval);
+    const U64 guardInterval = (detectedGuard > 0 && detectedGuard < fftSize) ? detectedGuard : kDefaultGuardInterval;
+
+    const U64 defaultSpacing = fftMode->defaultPreamblePilotSpacing;
+    const U64 detectedSpacing = notice<U64>("preamblePilotSpacing", defaultSpacing);
+    const U64 preamblePilotSpacing = IsSupportedPreambleSpacing(*fftMode, detectedSpacing)
+        ? detectedSpacing
+        : defaultSpacing;
+
+    const U64 detectedPayloadSymbols = notice<U64>("payloadSymbols", kDefaultPayloadSymbols);
+    const bool usablePayload = detectedPayloadSymbols > 0 &&
+                               FrameSamples(detectedPayloadSymbols, fftSize, guardInterval) <= kMaximumFrameSamples;
+    const U64 payloadSymbols = usablePayload ? detectedPayloadSymbols : kDefaultPayloadSymbols;
+
+    const std::string detectedPattern = notice<std::string>("pilotPattern", kDefaultPilotPattern);
+    const std::string pilotPattern = IsSupportedPilotPattern(detectedPattern)
+        ? detectedPattern
+        : std::string(kDefaultPilotPattern);
+
+    const U64 detectedPilotBoost = notice<U64>("pilotBoost", 0);
+    const U64 pilotBoost = (detectedPilotBoost <= kMaximumPilotBoost) ? detectedPilotBoost : 0;
+
+    const U64 detectedReducedCarriers = notice<U64>("reducedCarriers", 0);
+    const U64 reducedCarriers = (detectedReducedCarriers <= kMaximumReducedCarriers) ? detectedReducedCarriers : 0;
+
+    const U64 detectedPreambleReduced = notice<U64>("preambleReducedCarriers", 0);
+    const U64 preambleReducedCarriers = (detectedPreambleReduced <= kMaximumReducedCarriers)
+        ? detectedPreambleReduced
+        : 0;
+
+    const bool boundaryFirst = notice<bool>("boundaryFirst", true);
+    const bool boundaryLast = notice<bool>("boundaryLast", true);
+
+    const U64 detectedBasicMode = notice<U64>("l1BasicMode", kDefaultSignalingMode);
+    const U64 basicMode = (detectedBasicMode >= 1 && detectedBasicMode <= kMaximumSupportedSignalingMode)
+        ? detectedBasicMode
+        : kDefaultSignalingMode;
+
+    const U64 detectedDetailMode = notice<U64>("detailMode", kDefaultSignalingMode);
+    const U64 detailMode = (detectedDetailMode >= 1 && detectedDetailMode <= kMaximumSupportedSignalingMode)
+        ? detectedDetailMode
+        : kDefaultSignalingMode;
+
     atsc3FrameSyncConfig->sampleRate = inputRate().value_or(sampleRate);
-    atsc3FrameSyncConfig->fftSize = kFftSize;
-    atsc3FrameSyncConfig->guardInterval = kGuardInterval;
+    atsc3FrameSyncConfig->fftSize = fftSize;
+    atsc3FrameSyncConfig->guardInterval = guardInterval;
     atsc3FrameSyncConfig->preambleSymbols = kPreambleSymbols;
-    atsc3FrameSyncConfig->payloadSymbols = kPayloadSymbols;
+    atsc3FrameSyncConfig->payloadSymbols = payloadSymbols;
 
-    ofdmSyncConfig->fftSize = kFftSize;
-    ofdmSyncConfig->guardInterval = kGuardInterval;
-    ofdmSyncConfig->symbolCount = kPreambleSymbols + kPayloadSymbols;
+    ofdmSyncConfig->fftSize = fftSize;
+    ofdmSyncConfig->guardInterval = guardInterval;
+    ofdmSyncConfig->symbolCount = kPreambleSymbols + payloadSymbols;
 
-    atsc3ChannelEstimatorConfig->fftSize = kFftSize;
-    atsc3ChannelEstimatorConfig->guardInterval = kGuardInterval;
+    atsc3ChannelEstimatorConfig->fftSize = fftSize;
+    atsc3ChannelEstimatorConfig->guardInterval = guardInterval;
     atsc3ChannelEstimatorConfig->preambleSymbols = kPreambleSymbols;
-    atsc3ChannelEstimatorConfig->payloadSymbols = kPayloadSymbols;
-    atsc3ChannelEstimatorConfig->pilotPattern = kPilotPattern;
+    atsc3ChannelEstimatorConfig->preamblePilotSpacing = preamblePilotSpacing;
+    atsc3ChannelEstimatorConfig->preambleReducedCarriers = preambleReducedCarriers;
+    atsc3ChannelEstimatorConfig->payloadSymbols = payloadSymbols;
+    atsc3ChannelEstimatorConfig->pilotPattern = pilotPattern;
+    atsc3ChannelEstimatorConfig->pilotBoost = pilotBoost;
+    atsc3ChannelEstimatorConfig->reducedCarriers = reducedCarriers;
+    atsc3ChannelEstimatorConfig->boundaryFirst = boundaryFirst;
+    atsc3ChannelEstimatorConfig->boundaryLast = boundaryLast;
 
-    preambleEqualizerConfig->activeStart = kActiveStart;
-    payloadEqualizerConfig->activeStart = kActiveStart;
+    const U64 activeStart = (fftSize - fftMode->activeCarriers + 1) / 2;
+    preambleEqualizerConfig->activeStart = activeStart;
+    payloadEqualizerConfig->activeStart = activeStart;
 
-    frequencyConfig->mode = "atsc3_frequency_32k";
+    frequencyConfig->mode = fftMode->frequencyMode;
 
-    basicSliceConfig->slice = kBasicCells;
+    payloadFrequencyConfig->mode = notice<bool>("frequencyInterleaver", false) ? fftMode->frequencyMode : "passthrough";
+    payloadFrequencyConfig->firstSymbol = kPreambleSymbols;
+
+    basicSliceConfig->slice = jst::fmt::format("[0:{}]", kBasicCellsByMode[basicMode - 1]);
 
     basicDemapperConfig->constellation = kSignalingConstellation;
     detailDemapperConfig->constellation = kSignalingConstellation;
 
     basicLdpcConfig->profile = "atsc3_l1_basic";
     basicLdpcConfig->maxIterations = kSignalingIterations;
-    basicLdpcConfig->signalingMode = kSignalingMode;
+    basicLdpcConfig->signalingMode = basicMode;
 
     detailLdpcConfig->profile = "atsc3_l1_detail";
     detailLdpcConfig->maxIterations = kSignalingIterations;
-    detailLdpcConfig->signalingMode = kSignalingMode;
+    detailLdpcConfig->signalingMode = detailMode;
 
     basicBchConfig->profile = "atsc3_16k";
     detailBchConfig->profile = "atsc3_16k";
 
-
     basicConfig->mode = "basic";
-    basicConfig->signalingMode = kSignalingMode;
+    basicConfig->signalingMode = basicMode;
 
     detailConfig->mode = "detail";
     detailConfig->plp = plp;
@@ -197,9 +317,11 @@ Result Atsc3ReceiverImpl::configure() {
     payloadDemapperConfig->constellation = payloadMode->constellation;
 
     bitConfig->mode = payloadMode->bitInterleaver;
+    bitConfig->inverse = false;
 
     payloadLdpcConfig->profile = payloadMode->ldpcProfile;
     payloadLdpcConfig->maxIterations = kPayloadIterations;
+    payloadLdpcConfig->outputCodeword = false;
 
     payloadBchConfig->profile = "atsc3_64k";
 
@@ -222,10 +344,25 @@ std::string Atsc3ReceiverImpl::unsupportedMode() {
         }
     };
 
-    const auto fftSize = moduleReadout<U64>("atsc3_signaling_basic", "fftSize").value_or(kFftSize);
-    const auto guardInterval = moduleReadout<U64>("atsc3_signaling_basic", "guardInterval").value_or(kGuardInterval);
-    const auto pilotPattern = moduleReadout<std::string>("atsc3_signaling_basic", "pilotPattern").value_or(kPilotPattern);
-    const auto payloadSymbols = moduleReadout<U64>("atsc3_signaling_basic", "payloadSymbols").value_or(kPayloadSymbols);
+    const auto preambleFftSize = moduleReadout<U64>("atsc3_frame_sync", "preambleFftSize").value_or(kDefaultFftSize);
+    const auto preambleGuardInterval =
+        moduleReadout<U64>("atsc3_frame_sync", "preambleGuardInterval").value_or(kDefaultGuardInterval);
+    const auto l1BasicMode = moduleReadout<U64>("atsc3_frame_sync", "l1BasicMode").value_or(kDefaultSignalingMode);
+    check(preambleFftSize == 0 || FindFftMode(preambleFftSize) != nullptr,
+          jst::fmt::format("{}K preamble FFT", preambleFftSize / 1024));
+    check(preambleFftSize == 0 || (l1BasicMode >= 1 && l1BasicMode <= kMaximumSupportedSignalingMode),
+          jst::fmt::format("L1-Basic mode {}", l1BasicMode));
+    if (!moduleReadout<bool>("atsc3_signaling_basic", "valid").value_or(false)) {
+        return jst::fmt::format("{}", jst::fmt::join(issues, ", "));
+    }
+
+    const auto fftSize = moduleReadout<U64>("atsc3_signaling_basic", "fftSize").value_or(preambleFftSize);
+    const auto guardInterval =
+        moduleReadout<U64>("atsc3_signaling_basic", "guardInterval").value_or(preambleGuardInterval);
+    const auto pilotPattern =
+        moduleReadout<std::string>("atsc3_signaling_basic", "pilotPattern").value_or(kDefaultPilotPattern);
+    const auto payloadSymbols =
+        moduleReadout<U64>("atsc3_signaling_basic", "payloadSymbols").value_or(kDefaultPayloadSymbols);
     const auto preambleSymbols =
         moduleReadout<U64>("atsc3_signaling_basic", "preambleSymbols").value_or(kPreambleSymbols);
     const auto subframes = moduleReadout<U64>("atsc3_signaling_basic", "subframes").value_or(1);
@@ -235,32 +372,44 @@ std::string Atsc3ReceiverImpl::unsupportedMode() {
     const auto reducedCarriers = moduleReadout<U64>("atsc3_signaling_basic", "reducedCarriers").value_or(0);
     const auto preambleReducedCarriers =
         moduleReadout<U64>("atsc3_signaling_basic", "preambleReducedCarriers").value_or(0);
-    const auto detailMode = moduleReadout<U64>("atsc3_signaling_basic", "detailMode").value_or(kSignalingMode);
-    check(fftSize == kFftSize, jst::fmt::format("{}K FFT", fftSize / 1024));
-    check(guardInterval == kGuardInterval, jst::fmt::format("GI {}", guardInterval));
-    check(pilotPattern == kPilotPattern, pilotPattern);
-    check(payloadSymbols == kPayloadSymbols, jst::fmt::format("{} symbols", payloadSymbols));
+    const auto detailMode = moduleReadout<U64>("atsc3_signaling_basic", "detailMode").value_or(kDefaultSignalingMode);
+    check(FindFftMode(fftSize) != nullptr && (preambleFftSize == 0 || fftSize == preambleFftSize),
+          jst::fmt::format("{}K FFT", fftSize / 1024));
+    check(guardInterval > 0 && guardInterval < fftSize &&
+              (preambleGuardInterval == 0 || guardInterval == preambleGuardInterval),
+          jst::fmt::format("GI {}", guardInterval));
+    check(IsSupportedPilotPattern(pilotPattern), pilotPattern);
+    check(payloadSymbols > 0, jst::fmt::format("{} symbols", payloadSymbols));
+    const U64 frameSamples = FrameSamples(payloadSymbols, fftSize, guardInterval);
+    check(frameSamples <= kMaximumFrameSamples, jst::fmt::format("frames of {} samples", frameSamples));
     check(preambleSymbols == kPreambleSymbols, jst::fmt::format("{} preamble symbols", preambleSymbols));
     check(subframes == 1, jst::fmt::format("{} subframes", subframes));
     check(!mimo, "MIMO");
-    check(pilotBoost == 0, jst::fmt::format("pilot boost {}", pilotBoost));
+    check(pilotBoost <= kMaximumPilotBoost, jst::fmt::format("pilot boost {}", pilotBoost));
     check(peakReduction == 0, jst::fmt::format("peak reduction {}", peakReduction));
-    check(reducedCarriers == 0, jst::fmt::format("carrier reduction {}", reducedCarriers));
-    check(preambleReducedCarriers == 0, jst::fmt::format("preamble carrier reduction {}", preambleReducedCarriers));
-    check(detailMode == kSignalingMode, jst::fmt::format("L1-Detail mode {}", detailMode));
+    check(reducedCarriers <= kMaximumReducedCarriers, jst::fmt::format("carrier reduction {}", reducedCarriers));
+    check(preambleReducedCarriers <= kMaximumReducedCarriers,
+          jst::fmt::format("preamble carrier reduction {}", preambleReducedCarriers));
+    check(detailMode >= 1 && detailMode <= kMaximumSupportedSignalingMode,
+          jst::fmt::format("L1-Detail mode {}", detailMode));
+    const auto detailBytes = moduleReadout<U64>("atsc3_signaling_basic", "detailBytes").value_or(0);
+    check(detailMode < 1 || detailMode > kMaximumSupportedSignalingMode ||
+              detailBytes * 8 <= kDetailBitsByMode[detailMode - 1],
+          jst::fmt::format("segmented L1-Detail of {} bytes", detailBytes));
 
-    const auto interleaved = moduleReadout<bool>("atsc3_signaling_detail", "frequencyInterleaver").value_or(false);
     const auto modulation = moduleReadout<std::string>("atsc3_signaling_detail", "plpModulation").value_or("");
     const auto codeRate = moduleReadout<std::string>("atsc3_signaling_detail", "plpCodeRate").value_or("");
     const auto fecType = moduleReadout<std::string>("atsc3_signaling_detail", "plpFecType").value_or("");
     const auto interleaving = moduleReadout<std::string>("atsc3_signaling_detail", "plpInterleaving").value_or("");
+    const auto layer = moduleReadout<U64>("atsc3_signaling_detail", "plpLayer").value_or(0);
     const auto detailValid = moduleReadout<bool>("atsc3_signaling_detail", "valid").value_or(false);
     const auto boundaryNullCells = moduleReadout<U64>("atsc3_signaling_detail", "boundaryNullCells").value_or(0);
-    check(!interleaved, "frequency interleaving");
-    check(boundaryNullCells == 0, jst::fmt::format("{} boundary null cells", boundaryNullCells));
+    check(!detailValid || boundaryNullCells < boundaryCells,
+          jst::fmt::format("{} boundary null cells", boundaryNullCells));
     const auto selectedPlp = moduleReadout<U64>("atsc3_signaling_detail", "plp").value_or(0);
     check(!detailValid || !fecType.empty(), jst::fmt::format("no PLP {}", selectedPlp));
     if (!fecType.empty()) {
+        check(layer == 0, jst::fmt::format("LDM layer {}", layer));
         check(FindPayloadMode(modulation, codeRate) != nullptr, jst::fmt::format("{} {}", modulation, codeRate));
         check(fecType == kFecType, fecType);
         check(interleaving == kInterleaving, jst::fmt::format("{} interleaving", interleaving));
@@ -330,13 +479,16 @@ Result Atsc3ReceiverImpl::define() {
                                     "the receiver cannot decode.",
                                     {{"type", "label"}},
         [this]() -> std::any {
+            if (moduleReadout<bool>("atsc3_frame_sync", "reservedPreamble").value_or(false)) {
+                return std::string("Unsupported: reserved bootstrap structure");
+            }
+
             const auto locked = moduleReadout<bool>("atsc3_frame_sync", "locked");
             if (!locked || !*locked) {
                 return std::string("Searching");
             }
 
-            const auto valid = moduleReadout<bool>("atsc3_signaling_basic", "valid");
-            const std::string issues = (valid && *valid) ? unsupportedMode() : std::string();
+            const std::string issues = unsupportedMode();
             return issues.empty() ? std::string("Locked") : jst::fmt::format("Unsupported: {}", issues);
         }));
 
@@ -355,6 +507,31 @@ Result Atsc3ReceiverImpl::define() {
         [this]() -> std::any {
             return moduleReadout<Parser::Map>("atsc3_alp", "serviceTable").value_or(Parser::Map{});
         }));
+
+    return Result::SUCCESS;
+}
+
+Result Atsc3ReceiverImpl::configurePayloadSymbols(const Tensor& cellMap) {
+    std::optional<std::vector<U64>> symbolCells;
+    JST_CHECK(ReadAttribute(cellMap, "symbolCells", symbolCells));
+    if (!symbolCells || symbolCells->empty()) {
+        JST_ERROR("[BLOCK_ATSC3_RECEIVER] Channel estimator reports no payload symbols.");
+        return Result::ERROR;
+    }
+
+    boundaryCells = std::min(symbolCells->front(), symbolCells->back());
+    const U64 detectedNullCells = notice<U64>("boundaryNullCells", 0);
+    const U64 boundaryNullCells = (detectedNullCells < boundaryCells) ? detectedNullCells : 0;
+
+    payloadFrequencyConfig->symbolCells = *symbolCells;
+    payloadFrequencyConfig->symbolNullCells.assign(symbolCells->size(), 0);
+    if (atsc3ChannelEstimatorConfig->boundaryFirst) {
+        payloadFrequencyConfig->symbolNullCells.front() = boundaryNullCells;
+    }
+    if (atsc3ChannelEstimatorConfig->boundaryLast) {
+        payloadFrequencyConfig->symbolNullCells.back() = boundaryNullCells;
+    }
+    payloadReordered = payloadFrequencyConfig->mode != "passthrough" || boundaryNullCells > 0;
 
     return Result::SUCCESS;
 }
@@ -388,6 +565,10 @@ Result Atsc3ReceiverImpl::create() {
 
     JST_CHECK(moduleCreate("deinterleaver_frequency", frequencyConfig, {
         {"buffer", moduleGetOutput({"pilot_equalizer_preamble", "cells"})},
+    }));
+
+    JST_CHECK(moduleCreate("deinterleaver_frequency_reliability", frequencyConfig, {
+        {"buffer", moduleGetOutput({"pilot_equalizer_preamble", "reliability"})},
     }));
 
     JST_CHECK(moduleCreate("duplicate_preamble", toHostConfig, {
@@ -440,13 +621,32 @@ Result Atsc3ReceiverImpl::create() {
         {"symbolCorrection", moduleGetOutput({"atsc3_channel_estimator", "symbolCorrection"})},
     }));
 
+    JST_CHECK(configurePayloadSymbols(moduleGetOutput({"atsc3_channel_estimator", "payloadCellMap"}).tensor));
+
+    TensorLink frameCells = moduleGetOutput({"pilot_equalizer_payload", "cells"});
+    TensorLink frameReliability = moduleGetOutput({"pilot_equalizer_payload", "reliability"});
+    if (payloadReordered) {
+        JST_CHECK(moduleCreate("deinterleaver_frequency_payload", payloadFrequencyConfig, {
+            {"buffer", frameCells},
+        }));
+
+        JST_CHECK(moduleCreate("deinterleaver_frequency_payload_reliability", payloadFrequencyConfig, {
+            {"buffer", frameReliability},
+        }));
+
+        frameCells = moduleGetOutput({"deinterleaver_frequency_payload", "buffer"});
+        frameReliability = moduleGetOutput({"deinterleaver_frequency_payload_reliability", "buffer"});
+    }
+
     JST_CHECK(moduleCreate("duplicate_detail", toDeviceConfig, {
         {"buffer", moduleGetOutput({"atsc3_signaling_detail", "detail"})},
     }, DeviceType::CPU, RuntimeType::NATIVE, "generic"));
 
     JST_CHECK(moduleCreate("atsc3_deframer", atsc3DeframerConfig, {
         {"preambleCells", moduleGetOutput({"deinterleaver_frequency", "buffer"})},
-        {"payloadCells", moduleGetOutput({"pilot_equalizer_payload", "cells"})},
+        {"payloadCells", frameCells},
+        {"preambleReliability", moduleGetOutput({"deinterleaver_frequency_reliability", "buffer"})},
+        {"payloadReliability", frameReliability},
         {"detail", moduleGetOutput({"duplicate_detail", "buffer"})},
     }));
 
@@ -454,8 +654,13 @@ Result Atsc3ReceiverImpl::create() {
         {"buffer", moduleGetOutput({"atsc3_deframer", "cells"})},
     }));
 
+    JST_CHECK(moduleCreate("deinterleaver_time_reliability", timeConfig, {
+        {"buffer", moduleGetOutput({"atsc3_deframer", "reliability"})},
+    }));
+
     JST_CHECK(moduleCreate("soft_demapper_payload", payloadDemapperConfig, {
         {"cells", moduleGetOutput({"deinterleaver_time", "buffer"})},
+        {"reliability", moduleGetOutput({"deinterleaver_time_reliability", "buffer"})},
     }));
 
     JST_CHECK(moduleCreate("deinterleaver_bit", bitConfig, {

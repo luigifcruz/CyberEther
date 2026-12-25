@@ -6,8 +6,10 @@
 namespace Jetstream::Modules {
 
 struct Atsc3Deframer : public Module::Config {
+    bool layered = false;
+
     JST_MODULE_TYPE(atsc3_deframer);
-    JST_MODULE_PARAMS();
+    JST_MODULE_PARAMS(layered);
 };
 
 }  // namespace Jetstream::Modules

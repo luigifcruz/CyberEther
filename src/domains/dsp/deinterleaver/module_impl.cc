@@ -4,11 +4,13 @@
 #include <any>
 #include <array>
 #include <bit>
+#include <limits>
 #include <optional>
 #include <vector>
 
 #include <jetstream/memory/attributes.hh>
 #include <jetstream/memory/axis.hh>
+#include <jetstream/tools/numeric.hh>
 
 namespace Jetstream::Modules {
 
@@ -21,21 +23,60 @@ constexpr U32 kDabModeOneHighestCarrier = 1792;
 constexpr U32 kDabModeOneCenter = 1024;
 constexpr U32 kDabModeOneMultiplier = 13;
 constexpr U32 kDabModeOneIncrement = 511;
-constexpr U32 kAtsc3FrequencyFftSize = 32768;
-constexpr U32 kAtsc3FrequencyDegree = 14;
-constexpr U32 kAtsc3FrequencyMask = (1u << kAtsc3FrequencyDegree) - 1;
-constexpr U32 kAtsc3FrequencyToggleMask = (kAtsc3FrequencyMask << 1) | 1u;
-constexpr std::array<U32, kAtsc3FrequencyDegree> kAtsc3FrequencyBitOrder = {7, 13, 3, 4, 9, 2, 12, 11, 1, 8, 10, 0, 5, 6};
+constexpr U64 kAtsc3FrequencyMaximumDegree = 14;
+constexpr U64 kAtsc3FrequencyMaximumTaps = 6;
+
+struct Atsc3FrequencyProfile {
+    const char* mode;
+    U32 fftSize;
+    U32 degree;
+    std::array<U32, kAtsc3FrequencyMaximumDegree> evenBitOrder;
+    std::array<U32, kAtsc3FrequencyMaximumDegree> oddBitOrder;
+    U32 tapCount;
+    std::array<U32, kAtsc3FrequencyMaximumTaps> taps;
+    U32 offsetTapCount;
+    std::array<U32, kAtsc3FrequencyMaximumTaps> offsetTaps;
+    bool evenGathers;
+};
+
+constexpr std::array<Atsc3FrequencyProfile, 3> kAtsc3FrequencyProfiles = {{
+    {"atsc3_frequency_8k", 8192, 12,
+     {7, 1, 4, 2, 9, 6, 8, 10, 0, 3, 11, 5},
+     {11, 4, 9, 3, 1, 2, 5, 0, 6, 7, 10, 8},
+     4, {0, 1, 4, 6}, 6, {0, 1, 4, 5, 9, 11}, false},
+    {"atsc3_frequency_16k", 16384, 13,
+     {9, 7, 6, 10, 12, 5, 1, 11, 0, 2, 3, 4, 8},
+     {6, 8, 10, 12, 2, 0, 4, 1, 11, 3, 5, 9, 7},
+     6, {0, 1, 4, 5, 9, 11}, 4, {0, 1, 2, 12}, false},
+    {"atsc3_frequency_32k", 32768, 14,
+     {7, 13, 3, 4, 9, 2, 12, 11, 1, 8, 10, 0, 5, 6},
+     {7, 13, 3, 4, 9, 2, 12, 11, 1, 8, 10, 0, 5, 6},
+     4, {0, 1, 2, 12}, 2, {0, 1}, true},
+}};
 
 constexpr std::array<U64, 4> kTimeInterleaverRows = {512, 724, 887, 1024};
 constexpr U64 kMaximumTimeInterleaverRows = 1024;
 constexpr U64 kNoTimeInterleaving = 0;
 constexpr U64 kConvolutionalTimeInterleaving = 1;
 constexpr U64 kNoBlockStart = 0x7FFF;
+constexpr U64 kMaximumConvolutionalBlockStart = 0x3FFFFF;
 
+constexpr U64 kMaximumPermutationLength = std::numeric_limits<U32>::max();
 constexpr U64 kAtsc3BitCodewordBits = 64800;
 constexpr U64 kAtsc3BitGroupBits = 360;
 constexpr U64 kAtsc3BitGroupCount = kAtsc3BitCodewordBits / kAtsc3BitGroupBits;
+
+constexpr std::array<U32, kAtsc3BitGroupCount> kAtsc3Bit64k4Of15QpskGroups = {
+    141, 86, 22, 20, 176, 21, 37, 82, 6, 122, 130, 40, 62, 44, 24, 117, 8, 145, 36, 79,
+    172, 149, 127, 163, 9, 160, 73, 100, 16, 153, 124, 110, 49, 154, 152, 4, 168, 54, 177, 158,
+    113, 57, 2, 102, 161, 147, 18, 103, 1, 41, 104, 144, 39, 105, 131, 77, 69, 108, 159, 61,
+    45, 156, 0, 83, 157, 119, 112, 118, 92, 109, 75, 67, 142, 96, 51, 139, 31, 166, 179, 89,
+    167, 23, 34, 60, 93, 165, 128, 90, 19, 33, 70, 173, 174, 129, 55, 98, 88, 97, 146, 123,
+    84, 111, 132, 71, 140, 136, 10, 115, 63, 46, 42, 50, 138, 81, 59, 53, 15, 52, 72, 164,
+    150, 29, 17, 91, 101, 14, 38, 35, 66, 64, 7, 125, 151, 56, 126, 171, 68, 121, 28, 65,
+    106, 78, 47, 143, 12, 169, 120, 27, 74, 48, 133, 43, 116, 137, 94, 3, 25, 134, 13, 107,
+    162, 32, 99, 85, 175, 80, 170, 5, 135, 178, 11, 26, 76, 95, 87, 155, 58, 30, 148, 114,
+};
 
 constexpr std::array<U32, kAtsc3BitGroupCount> kAtsc3Bit64k10Of15QpskGroups = {
     0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38,
@@ -59,6 +100,18 @@ constexpr std::array<U32, kAtsc3BitGroupCount> kAtsc3Bit64k10Of1516QamGroups = {
     52, 99, 146, 144, 78, 155, 128, 165, 141, 179, 150, 157, 171, 143, 108, 170, 22, 49, 11, 27,
     160, 178, 133, 142, 121, 168, 173, 123, 13, 15, 154, 127, 139, 151, 163, 172, 138, 176, 145, 129,
     162, 152, 177, 137, 149, 167, 1, 14, 169, 124, 148, 164, 130, 17, 156, 122, 23, 166, 135, 24,
+};
+
+constexpr std::array<U32, kAtsc3BitGroupCount> kAtsc3Bit64k6Of1564QamGroups = {
+    29, 17, 38, 37, 27, 43, 31, 35, 16, 46, 44, 9, 23, 1, 34, 45, 14, 18, 156, 19,
+    22, 40, 50, 24, 56, 49, 26, 42, 69, 47, 59, 61, 66, 52, 64, 65, 67, 54, 170, 68,
+    132, 51, 70, 41, 21, 5, 160, 7, 13, 55, 62, 53, 63, 58, 3, 167, 71, 57, 151, 60,
+    36, 25, 74, 39, 32, 72, 85, 86, 107, 113, 48, 88, 2, 129, 137, 20, 73, 166, 75, 77,
+    142, 174, 15, 149, 28, 145, 92, 169, 30, 133, 163, 119, 82, 176, 152, 134, 139, 148, 164, 99,
+    173, 104, 83, 106, 112, 135, 153, 0, 128, 144, 98, 171, 94, 97, 143, 110, 118, 127, 84, 79,
+    108, 126, 131, 93, 111, 91, 4, 125, 162, 157, 158, 109, 140, 123, 154, 150, 80, 11, 12, 146,
+    96, 81, 165, 8, 89, 138, 105, 141, 103, 6, 100, 161, 172, 78, 101, 115, 179, 147, 116, 136,
+    122, 87, 33, 130, 124, 175, 120, 90, 102, 10, 114, 159, 76, 177, 178, 121, 168, 95, 117, 155,
 };
 
 constexpr std::array<U32, kAtsc3BitGroupCount> kAtsc3Bit64k10Of1564QamGroups = {
@@ -202,7 +255,9 @@ struct Atsc3BitProfile {
     bool blockTypeB;
 };
 
-constexpr std::array<Atsc3BitProfile, 13> kAtsc3BitProfiles = {{
+constexpr std::array<Atsc3BitProfile, 15> kAtsc3BitProfiles = {{
+    {"atsc3_bit_64k_4_15_qpsk", &kAtsc3Bit64k4Of15QpskGroups, 17280, 2, false, false},
+    {"atsc3_bit_64k_6_15_64qam", &kAtsc3Bit64k6Of1564QamGroups, 25920, 6, true, false},
     {"atsc3_bit_64k_10_15_qpsk", &kAtsc3Bit64k10Of15QpskGroups, 43200, 2, true, false},
     {"atsc3_bit_64k_10_15_16qam", &kAtsc3Bit64k10Of1516QamGroups, 43200, 4, true, false},
     {"atsc3_bit_64k_10_15_64qam", &kAtsc3Bit64k10Of1564QamGroups, 43200, 6, true, true},
@@ -222,25 +277,68 @@ U64 RowLengthOf(const Tensor& tensor) {
     return tensor.shape(tensor.rank() - 1);
 }
 
-void BuildAtsc3FrequencyPermutation(U32* permutation, const U64 rowLength) {
+const Atsc3FrequencyProfile* FindAtsc3FrequencyProfile(const std::string& mode) {
+    for (const auto& entry : kAtsc3FrequencyProfiles) {
+        if (mode == entry.mode) {
+            return &entry;
+        }
+    }
+
+    return nullptr;
+}
+
+U32 ShiftRegister(const U32 state,
+                  const U32 width,
+                  const std::array<U32, kAtsc3FrequencyMaximumTaps>& taps,
+                  const U32 tapCount) {
+    U32 feedback = 0;
+    for (U32 tap = 0; tap < tapCount; ++tap) {
+        feedback ^= (state >> taps[tap]) & 1u;
+    }
+
+    return (state >> 1) | (feedback << (width - 1));
+}
+
+U32 Atsc3SymbolOffset(const Atsc3FrequencyProfile& profile, const U64 symbol) {
+    U32 offset = profile.fftSize - 1;
+    const U64 period = profile.fftSize - 1;
+    for (U64 pair = 0; pair < (symbol / 2) % period; ++pair) {
+        offset = ShiftRegister(offset, profile.degree + 1, profile.offsetTaps, profile.offsetTapCount);
+    }
+
+    return offset;
+}
+
+void BuildAtsc3FrequencyPermutation(const Atsc3FrequencyProfile& profile,
+                                    const U64 symbol,
+                                    U32* permutation,
+                                    const U64 rowLength) {
+    const bool even = (symbol % 2) == 0;
+    const auto& bitOrder = even ? profile.evenBitOrder : profile.oddBitOrder;
+    const U32 symbolOffset = Atsc3SymbolOffset(profile, symbol);
+
     U32 state = 0;
     U64 cell = 0;
-    for (U32 index = 0; index < kAtsc3FrequencyFftSize && cell < rowLength; ++index) {
+    for (U32 index = 0; index < profile.fftSize && cell < rowLength; ++index) {
         if (index == 2) {
             state = 1;
         } else if (index > 2) {
-            const U32 feedback = (state ^ (state >> 1) ^ (state >> 2) ^ (state >> 12)) & 1u;
-            state = ((state >> 1) | (feedback << (kAtsc3FrequencyDegree - 1))) & kAtsc3FrequencyMask;
+            state = ShiftRegister(state, profile.degree, profile.taps, profile.tapCount);
         }
 
         U32 address = 0;
-        for (U32 bit = 0; bit < kAtsc3FrequencyDegree; ++bit) {
-            address |= ((state >> bit) & 1u) << kAtsc3FrequencyBitOrder[bit];
+        for (U32 bit = 0; bit < profile.degree; ++bit) {
+            address |= ((state >> bit) & 1u) << bitOrder[bit];
         }
-        address += (index & 1u) * (kAtsc3FrequencyFftSize / 2);
-        address ^= kAtsc3FrequencyToggleMask;
+        address += (index & 1u) << profile.degree;
+        address ^= symbolOffset;
         if (address < rowLength) {
-            permutation[cell++] = address;
+            if (even && profile.evenGathers) {
+                permutation[cell] = address;
+            } else {
+                permutation[address] = static_cast<U32>(cell);
+            }
+            ++cell;
         }
     }
 }
@@ -314,6 +412,23 @@ void BuildAtsc3BitPermutation(const Atsc3BitProfile& profile, U32* permutation) 
     }
 }
 
+std::optional<I64> BlockStartCell(const U64 rows, const U64 startRow, const U64 signaledStart) {
+    if (rows == 1) {
+        return (signaledStart >= kNoBlockStart) ? std::nullopt
+                                                : std::optional<I64>(static_cast<I64>(signaledStart));
+    }
+    if (signaledStart > kMaximumConvolutionalBlockStart) {
+        return std::nullopt;
+    }
+
+    const U64 anchorRow = (startRow + signaledStart) % rows;
+    if (signaledStart < rows * anchorRow) {
+        return std::nullopt;
+    }
+
+    return static_cast<I64>(signaledStart - rows * anchorRow);
+}
+
 void BuildPermutation(const std::string& mode, U32* permutation, const U64 rowLength) {
     if (mode == "passthrough") {
         for (U64 index = 0; index < rowLength; ++index) {
@@ -322,8 +437,8 @@ void BuildPermutation(const std::string& mode, U32* permutation, const U64 rowLe
         return;
     }
 
-    if (mode == "atsc3_frequency_32k") {
-        BuildAtsc3FrequencyPermutation(permutation, rowLength);
+    if (const Atsc3FrequencyProfile* frequencyProfile = FindAtsc3FrequencyProfile(mode)) {
+        BuildAtsc3FrequencyPermutation(*frequencyProfile, 0, permutation, rowLength);
         return;
     }
 
@@ -350,11 +465,69 @@ void BuildPermutation(const std::string& mode, U32* permutation, const U64 rowLe
 
 }  // namespace
 
+bool DeinterleaverImpl::AcceptsBytes(const std::string& mode) {
+    return mode == "atsc1_byte" || mode == "passthrough" || FindAtsc3BitProfile(mode) != nullptr;
+}
+
+Result DeinterleaverImpl::validateSymbols() {
+    const auto& config = *candidate();
+
+    const Atsc3FrequencyProfile* frequencyProfile = FindAtsc3FrequencyProfile(config.mode);
+    if (frequencyProfile == nullptr && config.mode != "passthrough") {
+        JST_ERROR("[MODULE_DEINTERLEAVER] Mode '{}' does not take symbol cells.", config.mode);
+        return Result::ERROR;
+    }
+
+    if (config.inverse) {
+        JST_ERROR("[MODULE_DEINTERLEAVER] Inverse permutation is not supported with symbol cells.");
+        return Result::ERROR;
+    }
+
+    if (!config.symbolNullCells.empty() && config.symbolNullCells.size() != config.symbolCells.size()) {
+        JST_ERROR("[MODULE_DEINTERLEAVER] Symbol null cells ({}) must match the symbol count ({}).",
+                  config.symbolNullCells.size(), config.symbolCells.size());
+        return Result::ERROR;
+    }
+
+    U64 lastSymbol = 0;
+    if (!detail::CheckedAdd(config.firstSymbol, config.symbolCells.size(), lastSymbol)) {
+        JST_ERROR("[MODULE_DEINTERLEAVER] First symbol ({}) overflows the symbol index.", config.firstSymbol);
+        return Result::ERROR;
+    }
+
+    for (U64 symbol = 0; symbol < config.symbolCells.size(); ++symbol) {
+        const U64 cellCount = config.symbolCells[symbol];
+        const U64 nullCount = config.symbolNullCells.empty() ? 0 : config.symbolNullCells[symbol];
+        if (frequencyProfile != nullptr && cellCount > frequencyProfile->fftSize) {
+            JST_ERROR("[MODULE_DEINTERLEAVER] Symbol cells ({}) exceed the FFT size ({}).",
+                      cellCount, frequencyProfile->fftSize);
+            return Result::ERROR;
+        }
+        if (nullCount >= cellCount) {
+            JST_ERROR("[MODULE_DEINTERLEAVER] Symbol null cells ({}) must be below the symbol cells ({}).",
+                      nullCount, cellCount);
+            return Result::ERROR;
+        }
+        if (cellCount > kMaximumPermutationLength - validatedSymbolTotal) {
+            JST_ERROR("[MODULE_DEINTERLEAVER] Symbol cells exceed the 32-bit index range.");
+            return Result::ERROR;
+        }
+        validatedSymbolTotal += cellCount;
+        validatedKeptTotal += cellCount - nullCount;
+    }
+
+    return Result::SUCCESS;
+}
+
 Result DeinterleaverImpl::validate() {
+    validatedSymbolTotal = 0;
+    validatedKeptTotal = 0;
+
     const auto& config = *candidate();
 
     const Atsc3BitProfile* bitProfile = FindAtsc3BitProfile(config.mode);
-    if (config.mode != "dab_mode1_freq" && config.mode != "atsc3_frequency_32k" && config.mode != "atsc1_byte" &&
+    const Atsc3FrequencyProfile* frequencyProfile = FindAtsc3FrequencyProfile(config.mode);
+    if (config.mode != "dab_mode1_freq" && frequencyProfile == nullptr && config.mode != "atsc1_byte" &&
         config.mode != "atsc3_time" && bitProfile == nullptr && config.mode != "dab_time" &&
         config.mode != "passthrough") {
         JST_ERROR("[MODULE_DEINTERLEAVER] Unsupported mode '{}'.", config.mode);
@@ -364,6 +537,20 @@ Result DeinterleaverImpl::validate() {
     if (config.mode == "atsc3_time" && config.blockLength == 0) {
         JST_ERROR("[MODULE_DEINTERLEAVER] Block length cannot be zero.");
         return Result::ERROR;
+    }
+
+    if (config.inverse && (config.mode == "atsc1_byte" || config.mode == "atsc3_time" || config.mode == "dab_time")) {
+        JST_ERROR("[MODULE_DEINTERLEAVER] Inverse permutation is not supported for mode '{}'.", config.mode);
+        return Result::ERROR;
+    }
+
+    if (config.symbolCells.empty() && !config.symbolNullCells.empty()) {
+        JST_ERROR("[MODULE_DEINTERLEAVER] Symbol null cells need symbol cells.");
+        return Result::ERROR;
+    }
+
+    if (!config.symbolCells.empty()) {
+        JST_CHECK(validateSymbols());
     }
 
     if (!inputs().contains("buffer")) {
@@ -396,9 +583,24 @@ Result DeinterleaverImpl::validate() {
         return Result::ERROR;
     }
 
-    if (config.mode == "atsc3_frequency_32k" && RowLengthOf(inputTensor) > kAtsc3FrequencyFftSize) {
-        JST_ERROR("[MODULE_DEINTERLEAVER] Mode 'atsc3_frequency_32k' needs rows of at most {} cells ({}).",
-                  kAtsc3FrequencyFftSize, RowLengthOf(inputTensor));
+    if (!config.symbolCells.empty()) {
+        if (inputTensor.rank() != 1 || inputTensor.size() != validatedSymbolTotal) {
+            JST_ERROR("[MODULE_DEINTERLEAVER] Symbol cells add up to {}, but input 'buffer' has shape {}.",
+                      validatedSymbolTotal, inputTensor.shape());
+            return Result::ERROR;
+        }
+        return Result::SUCCESS;
+    }
+
+    if (RowLengthOf(inputTensor) > kMaximumPermutationLength && config.mode != "atsc3_time") {
+        JST_ERROR("[MODULE_DEINTERLEAVER] Input 'buffer' rows ({}) exceed the 32-bit index range.",
+                  RowLengthOf(inputTensor));
+        return Result::ERROR;
+    }
+
+    if (frequencyProfile != nullptr && RowLengthOf(inputTensor) > frequencyProfile->fftSize) {
+        JST_ERROR("[MODULE_DEINTERLEAVER] Mode '{}' needs rows of at most {} cells ({}).",
+                  config.mode, frequencyProfile->fftSize, RowLengthOf(inputTensor));
         return Result::ERROR;
     }
 
@@ -456,6 +658,15 @@ Result DeinterleaverImpl::create() {
         JST_CHECK(output.setDerivedAttribute("packetCount", [state = packetState]() -> std::any {
             return state->packetCount.load(std::memory_order_relaxed);
         }));
+        JST_CHECK(output.setDerivedAttribute("blockOrigin", [state = packetState]() -> std::any {
+            return state->blockOrigin.load(std::memory_order_relaxed);
+        }));
+        JST_CHECK(output.setDerivedAttribute("restartCount", [state = packetState]() -> std::any {
+            return state->restartCount.load(std::memory_order_relaxed);
+        }));
+        JST_CHECK(output.setDerivedAttribute("enhancedBlockStart", [state = packetState]() -> std::any {
+            return state->enhancedBlockStart.load(std::memory_order_relaxed);
+        }));
 
         const U64 span = kMaximumTimeInterleaverRows * (kMaximumTimeInterleaverRows - 1) + 2 * input.size();
         ringBlocks = std::bit_ceil(span / rowLength + 2);
@@ -463,8 +674,13 @@ Result DeinterleaverImpl::create() {
         return Result::SUCCESS;
     }
 
+    if (!symbolCells.empty()) {
+        rowLength = validatedKeptTotal;
+        rowCount = 1;
+    }
+
     output = Tensor();
-    JST_CHECK(output.create(device(), input.dtype(), input.shape()));
+    JST_CHECK(output.create(device(), input.dtype(), symbolCells.empty() ? input.shape() : Shape{rowLength}));
     JST_CHECK(output.propagateAttributes(input));
     outputs()["buffer"].produced(name(), "buffer", output);
 
@@ -488,9 +704,44 @@ Result DeinterleaverImpl::create() {
     }
 
     JST_CHECK(permutationCpu.create(DeviceType::CPU, DataType::U32, {rowLength}));
+    if (!symbolCells.empty()) {
+        fillSymbolPermutation(permutationCpu.data<U32>());
+        return Result::SUCCESS;
+    }
+
     BuildPermutation(mode, permutationCpu.data<U32>(), rowLength);
+    if (inverse) {
+        U32* permutation = permutationCpu.data<U32>();
+        std::vector<U32> inverted(rowLength, 0);
+        for (U64 index = 0; index < rowLength; ++index) {
+            inverted[permutation[index]] = static_cast<U32>(index);
+        }
+        std::copy(inverted.begin(), inverted.end(), permutation);
+    }
 
     return Result::SUCCESS;
+}
+
+void DeinterleaverImpl::fillSymbolPermutation(U32* permutation) const {
+    const Atsc3FrequencyProfile* frequencyProfile = FindAtsc3FrequencyProfile(mode);
+
+    U64 symbolStart = 0;
+    for (U64 symbol = 0; symbol < symbolCells.size(); ++symbol) {
+        const U64 cellCount = symbolCells[symbol];
+        const U64 nullCount = symbolNullCells.empty() ? 0 : symbolNullCells[symbol];
+        const U64 lowNull = nullCount / 2;
+
+        std::vector<U32> order(cellCount);
+        if (frequencyProfile != nullptr) {
+            BuildAtsc3FrequencyPermutation(*frequencyProfile, firstSymbol + symbol, order.data(), cellCount);
+        } else {
+            BuildPermutation(mode, order.data(), cellCount);
+        }
+        for (U64 cell = lowNull; cell < lowNull + cellCount - nullCount; ++cell) {
+            *permutation++ = static_cast<U32>(symbolStart) + order[cell];
+        }
+        symbolStart += cellCount;
+    }
 }
 
 Result DeinterleaverImpl::readPacketAttributes(U64& packetCount, I64& firstFieldPacket) const {
@@ -512,12 +763,14 @@ Result DeinterleaverImpl::readPacketAttributes(U64& packetCount, I64& firstField
 }
 
 void DeinterleaverImpl::resetTime() {
+    packetState->restartCount.fetch_add(1, std::memory_order_relaxed);
     baseBlock = 0;
     anchor = 0;
     anchored = false;
     origin = 0;
     previousCells = 0;
     previousRows = 0;
+    previousSource = {};
     previousStartRow = -1;
 }
 
@@ -526,15 +779,30 @@ Result DeinterleaverImpl::planTime(DeinterleaverTimePlan& plan) {
     std::optional<U64> mode;
     std::optional<U64> depth;
     std::optional<U64> startRowAttribute;
+    std::optional<U64> layer;
     std::optional<U64> blockStart;
+    std::optional<U64> enhancedStart;
+    DeinterleaverSource source;
     JST_CHECK(ReadAttribute(input, "cellCount", cellCount));
     JST_CHECK(ReadAttribute(input, "plpTimeInterleaving", mode));
     JST_CHECK(ReadAttribute(input, "plpInterleaverDepth", depth));
     JST_CHECK(ReadAttribute(input, "plpInterleaverStartRow", startRowAttribute));
-    JST_CHECK(ReadAttribute(input, "plpFecBlockStart", blockStart));
+    JST_CHECK(ReadAttribute(input, "plpLayer", layer));
+    JST_CHECK(ReadAttribute(input, "plpId", source.plpId));
+    JST_CHECK(ReadAttribute(input, "restartCount", source.restartCount));
+    if (layer.value_or(0) == 1) {
+        JST_CHECK(ReadAttribute(input, "corePlpFecBlockStart", blockStart));
+        JST_CHECK(ReadAttribute(input, "plpFecBlockStart", enhancedStart));
+        JST_CHECK(ReadAttribute(input, "plpLdmInjectionLevel", source.injectionLevel));
+        JST_CHECK(ReadAttribute(input, "corePlpId", source.corePlpId));
+    } else {
+        JST_CHECK(ReadAttribute(input, "plpFecBlockStart", blockStart));
+    }
 
     plan = {};
     packetState->packetCount.store(0, std::memory_order_relaxed);
+    packetState->blockOrigin.store(0, std::memory_order_relaxed);
+    packetState->enhancedBlockStart.store(-1, std::memory_order_relaxed);
 
     const U64 cells = std::min(cellCount.value_or(0), input.size());
     const U64 interleaving = mode.value_or(kNoTimeInterleaving);
@@ -546,31 +814,29 @@ Result DeinterleaverImpl::planTime(DeinterleaverTimePlan& plan) {
         return Result::SUCCESS;
     }
     if (cells == 0) {
+        resetTime();
         return Result::SUCCESS;
     }
 
     const U64 rows = (interleaving == kNoTimeInterleaving) ? 1 : kTimeInterleaverRows[*depth];
     const U64 startRow = (rows == 1) ? 0 : startRowAttribute.value_or(0) % rows;
-    const bool continues = previousRows == rows &&
+    const bool continues = previousRows == rows && previousSource == source &&
                            (previousStartRow < 0 ||
                             startRow == (static_cast<U64>(previousStartRow) + previousCells) % rows);
     if (!continues) {
         resetTime();
     }
 
-    const U64 signaledStart = blockStart.value_or(kNoBlockStart);
     std::optional<I64> localAnchor;
-    if (rows == 1 && signaledStart != kNoBlockStart && signaledStart < rowLength) {
-        localAnchor = static_cast<I64>(signaledStart);
-    } else if (rows > 1 && blockStart.has_value()) {
-        const U64 anchorRow = (startRow + signaledStart) % rows;
-        const I64 deinterleaved = static_cast<I64>(signaledStart) - static_cast<I64>(rows * anchorRow);
-        if (deinterleaved >= 0) {
-            localAnchor = deinterleaved % static_cast<I64>(rowLength);
-        }
+    if (blockStart) {
+        localAnchor = BlockStartCell(rows, startRow, *blockStart);
+    }
+    if (localAnchor && rows == 1 && *localAnchor >= static_cast<I64>(rowLength)) {
+        localAnchor.reset();
     }
 
     if (localAnchor) {
+        *localAnchor %= static_cast<I64>(rowLength);
         const I64 absolute = static_cast<I64>(origin) + *localAnchor;
         if (anchored && (absolute - anchor) % static_cast<I64>(rowLength) != 0) {
             resetTime();
@@ -610,8 +876,17 @@ Result DeinterleaverImpl::planTime(DeinterleaverTimePlan& plan) {
     origin += cells;
     previousCells = cells;
     previousRows = rows;
+    previousSource = source;
     previousStartRow = (rows > 1) ? static_cast<I64>(startRow) : -1;
     packetState->packetCount.store(plan.ready, std::memory_order_relaxed);
+    packetState->blockOrigin.store(plan.base, std::memory_order_relaxed);
+    if (enhancedStart) {
+        const std::optional<I64> enhancedCell = BlockStartCell(rows, startRow, *enhancedStart);
+        if (enhancedCell) {
+            packetState->enhancedBlockStart.store(static_cast<I64>(plan.origin) + *enhancedCell,
+                                                  std::memory_order_relaxed);
+        }
+    }
 
     return Result::SUCCESS;
 }

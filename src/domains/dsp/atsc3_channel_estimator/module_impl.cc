@@ -394,11 +394,13 @@ Result Atsc3ChannelEstimatorImpl::create() {
 
     U64 preambleCells = 0;
     U64 payloadCells = 0;
+    std::vector<U64> payloadSymbolCells;
     for (U64 row = 0; row < plans.size(); ++row) {
         if (row < layout.preambleSymbols) {
             preambleCells += plans[row].dataCarriers.size();
         } else {
             payloadCells += plans[row].dataCarriers.size();
+            payloadSymbolCells.push_back(plans[row].dataCarriers.size());
         }
     }
 
@@ -415,6 +417,7 @@ Result Atsc3ChannelEstimatorImpl::create() {
     outputs()["payloadChannel"].produced(name(), "payloadChannel", payloadChannel);
 
     JST_CHECK(payloadCellMap.create(device(), DataType::U32, {payloadCells}, cellMapConfig));
+    JST_CHECK(payloadCellMap.setAttribute("symbolCells", payloadSymbolCells));
     outputs()["payloadCellMap"].produced(name(), "payloadCellMap", payloadCellMap);
 
     JST_CHECK(symbolCorrection.create(device(), DataType::F32,

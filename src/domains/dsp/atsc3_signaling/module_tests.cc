@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <any>
+#include <array>
 #include <optional>
 #include <string>
 #include <unordered_set>
@@ -25,6 +26,7 @@ constexpr U64 kDetailCells = 3078;
 constexpr U64 kDetailCapacity = 400;
 constexpr U64 kCrcBits = 32;
 constexpr U64 kFirstPlpSize = 1234567;
+constexpr U64 kLdmCorePlp = 2;
 constexpr U64 kFirstPlpBlockStart = 4097;
 constexpr U64 kFirstPlpDepth = 3;
 constexpr U64 kFirstPlpStartRow = 511;
@@ -156,6 +158,66 @@ std::vector<U8> MakeDetail(U64& signalingBits,
     writer.write(0, 2);
     writer.write(kSecondPlpBlockStart, 15);
     writer.write(0, 1);
+
+    const U64 messageBytes = (writer.size() + 7) / 8;
+    signalingBits = messageBytes * 8 + kCrcBits;
+
+    std::vector<U8> bytes = writer.bytes(kDetailCapacity);
+    AppendCrc(bytes, messageBytes);
+
+    return bytes;
+}
+
+std::vector<U8> MakeLdmDetail(U64& signalingBits,
+                              const U64 injectionLevel,
+                              const U64 enhancedSize = kFirstPlpSize,
+                              const bool enhancedLls = false,
+                              const bool enhancedInterleaved = true,
+                              const bool coreDispersed = false) {
+    BitWriter writer;
+    writer.write(0, 4);
+    writer.write(0, 3);
+    writer.write(1, 1);
+    writer.write(kNullCells, 13);
+    writer.write(1, 6);
+
+    writer.write(kLdmCorePlp, 6);
+    writer.write(enhancedLls ? 0 : 1, 1);
+    writer.write(0, 2);
+    writer.write(0, 24);
+    writer.write(kFirstPlpSize, 24);
+    writer.write(0, 2);
+    writer.write(1, 4);
+    writer.write(0, 4);
+    writer.write(2, 4);
+    writer.write(1, 2);
+    writer.write(kFirstPlpBlockStart, 22);
+    writer.write(coreDispersed ? 1 : 0, 1);
+    if (coreDispersed) {
+        writer.write(1, 14);
+        writer.write(2 * kFirstPlpSize, 24);
+    }
+    writer.write(0, 1);
+    writer.write(kFirstPlpDepth, 3);
+    writer.write(kFirstPlpStartRow, 11);
+
+    writer.write(1, 6);
+    writer.write(enhancedLls ? 1 : 0, 1);
+    writer.write(1, 2);
+    writer.write(0, 24);
+    writer.write(enhancedSize, 24);
+    writer.write(0, 2);
+    writer.write(1, 4);
+    writer.write(2, 4);
+    writer.write(4, 4);
+    if (enhancedInterleaved) {
+        writer.write(1, 2);
+        writer.write(kSecondPlpBlockStart, 22);
+    } else {
+        writer.write(0, 2);
+        writer.write(0, 15);
+    }
+    writer.write(injectionLevel, 5);
 
     const U64 messageBytes = (writer.size() + 7) / 8;
     signalingBits = messageBytes * 8 + kCrcBits;
@@ -499,4 +561,114 @@ TEST_CASE("Atsc3Signaling - Validation rejects invalid settings and shapes",
     Tensor realCells;
     REQUIRE(realCells.create(DeviceType::CPU, DataType::F32, {kPreambleCells}) == Result::SUCCESS);
     RequireSignalingValidationError(Modules::Atsc3Signaling{}, MakeInputs(signaling, valid, &realCells));
+}
+
+TEST_CASE("Atsc3Signaling - L1-Detail publishes LDM enhancement layer and core PLP attributes",
+          "[modules][atsc3_signaling][detail][ldm]") {
+    constexpr U64 kInjectionLevel = 11;
+    U64 signalingBits = 0;
+    Tensor signaling = MakeBytes(MakeLdmDetail(signalingBits, kInjectionLevel));
+    REQUIRE(signaling.setAttribute("signalingBits", signalingBits) == Result::SUCCESS);
+    REQUIRE(signaling.setAttribute("timeInfo", U64{0}) == Result::SUCCESS);
+    REQUIRE(signaling.setAttribute("subframeCount", U64{1}) == Result::SUCCESS);
+    REQUIRE(signaling.setAttribute("firstSubframeMimo", false) == Result::SUCCESS);
+    REQUIRE(signaling.setAttribute("firstSubframeBoundary", true) == Result::SUCCESS);
+    Tensor valid = MakeBytes({1});
+
+    Modules::Atsc3Signaling config;
+    config.mode = "detail";
+    config.plp = "1";
+    const SignalingRun run = RunSignaling(config, MakeInputs(signaling, valid, nullptr));
+    const Tensor& detail = run.module->outputs().at("detail").tensor;
+
+    REQUIRE(Readout<bool>(run.module, "valid"));
+    REQUIRE(Readout<U64>(run.module, "plp") == 1);
+    REQUIRE(Readout<U64>(run.module, "plpLayer") == 1);
+    REQUIRE(Readout<U64>(run.module, "plpLdmInjectionLevel") == kInjectionLevel);
+    REQUIRE(Readout<std::string>(run.module, "plpModulation") == "64-QAM");
+    REQUIRE(Readout<std::string>(run.module, "plpCodeRate") == "6/15");
+    REQUIRE(Readout<std::string>(run.module, "plpFecType") == "BCH 64K");
+    REQUIRE(Readout<std::string>(run.module, "plpInterleaving") == "CTI");
+    REQUIRE(Readout<std::string>(run.module, "corePlpModulation") == "QPSK");
+    REQUIRE(Readout<std::string>(run.module, "corePlpCodeRate") == "4/15");
+    REQUIRE(Readout<std::string>(run.module, "corePlpFecType") == "BCH 64K");
+    REQUIRE(Readout<bool>(run.module, "fillsCorePlp"));
+
+    REQUIRE(AttributeU64(detail, "plpLayer") == 1);
+    REQUIRE(AttributeU64(detail, "plpLdmInjectionLevel") == kInjectionLevel);
+    REQUIRE(AttributeU64(detail, "plpTimeInterleaving") == 1);
+    REQUIRE(AttributeU64(detail, "plpInterleaverDepth") == kFirstPlpDepth);
+    REQUIRE(AttributeU64(detail, "plpInterleaverStartRow") == kFirstPlpStartRow);
+    REQUIRE(AttributeU64(detail, "plpFecBlockStart") == kSecondPlpBlockStart);
+    REQUIRE(AttributeU64(detail, "plpId") == 1);
+    REQUIRE(AttributeU64(detail, "corePlpId") == kLdmCorePlp);
+    REQUIRE(AttributeU64(detail, "corePlpStart") == 0);
+    REQUIRE(AttributeU64(detail, "corePlpSize") == kFirstPlpSize);
+    REQUIRE(AttributeU64(detail, "corePlpFecType") == 1);
+    REQUIRE(AttributeU64(detail, "corePlpModulation") == 0);
+    REQUIRE(AttributeU64(detail, "corePlpCodeRate") == 2);
+    REQUIRE(AttributeU64(detail, "corePlpFecBlockStart") == kFirstPlpBlockStart);
+}
+
+TEST_CASE("Atsc3Signaling - L1-Detail reports an enhancement layer that does not fill its core",
+          "[modules][atsc3_signaling][detail][ldm]") {
+    for (const U64 enhancedSize : {kFirstPlpSize / 2, kFirstPlpSize + 1}) {
+        INFO("Enhanced size: " << enhancedSize);
+        U64 signalingBits = 0;
+        Tensor signaling = MakeBytes(MakeLdmDetail(signalingBits, 11, enhancedSize));
+        REQUIRE(signaling.setAttribute("signalingBits", signalingBits) == Result::SUCCESS);
+        REQUIRE(signaling.setAttribute("timeInfo", U64{0}) == Result::SUCCESS);
+        REQUIRE(signaling.setAttribute("subframeCount", U64{1}) == Result::SUCCESS);
+        REQUIRE(signaling.setAttribute("firstSubframeMimo", false) == Result::SUCCESS);
+        REQUIRE(signaling.setAttribute("firstSubframeBoundary", true) == Result::SUCCESS);
+        Tensor valid = MakeBytes({1});
+
+        Modules::Atsc3Signaling config;
+        config.mode = "detail";
+        config.plp = "1";
+        const SignalingRun run = RunSignaling(config, MakeInputs(signaling, valid, nullptr));
+
+        REQUIRE(Readout<U64>(run.module, "plpLayer") == 1);
+        REQUIRE(Readout<std::string>(run.module, "plpFecType") == "BCH 64K");
+        REQUIRE_FALSE(Readout<bool>(run.module, "fillsCorePlp"));
+    }
+}
+
+TEST_CASE("Atsc3Signaling - L1-Detail follows a service list on the enhancement layer",
+          "[modules][atsc3_signaling][detail][ldm]") {
+    struct CoreCase {
+        const char* label;
+        bool interleaved;
+        bool dispersed;
+        bool matches;
+    };
+    constexpr std::array<CoreCase, 3> kCases = {{
+        {"matching core", true, false, true},
+        {"other interleaving", false, false, false},
+        {"dispersed core", true, true, false},
+    }};
+
+    for (const auto& entry : kCases) {
+        INFO(entry.label);
+        U64 signalingBits = 0;
+        Tensor signaling = MakeBytes(MakeLdmDetail(signalingBits, 11, kFirstPlpSize, true, entry.interleaved,
+                                                   entry.dispersed));
+        REQUIRE(signaling.setAttribute("signalingBits", signalingBits) == Result::SUCCESS);
+        REQUIRE(signaling.setAttribute("timeInfo", U64{0}) == Result::SUCCESS);
+        REQUIRE(signaling.setAttribute("subframeCount", U64{1}) == Result::SUCCESS);
+        REQUIRE(signaling.setAttribute("firstSubframeMimo", false) == Result::SUCCESS);
+        REQUIRE(signaling.setAttribute("firstSubframeBoundary", true) == Result::SUCCESS);
+        Tensor valid = MakeBytes({1});
+
+        Modules::Atsc3Signaling config;
+        config.mode = "detail";
+        config.plp = "auto";
+        const SignalingRun run = RunSignaling(config, MakeInputs(signaling, valid, nullptr));
+
+        REQUIRE(Readout<bool>(run.module, "valid"));
+        REQUIRE(Readout<U64>(run.module, "plp") == 1);
+        REQUIRE(Readout<U64>(run.module, "plpLayer") == 1);
+        REQUIRE(Readout<bool>(run.module, "fillsCorePlp") == entry.matches);
+        REQUIRE(AttributeU64(run.module->outputs().at("detail").tensor, "plpId") == 1);
+    }
 }

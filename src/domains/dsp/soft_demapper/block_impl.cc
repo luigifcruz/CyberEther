@@ -36,6 +36,7 @@ Result SoftDemapperImpl::define() {
                                     {{"type", "dropdown"}, {"options", Parser::Sequence{
                                         Parser::Map{{"label", "16-NUC 10/15"}, {"value", "16nuc_10_15"}},
                                         Parser::Map{{"label", "16-QAM"}, {"value", "16qam"}},
+                                        Parser::Map{{"label", "64-NUC 6/15"}, {"value", "64nuc_6_15"}},
                                         Parser::Map{{"label", "64-NUC 10/15"}, {"value", "64nuc_10_15"}},
                                         Parser::Map{{"label", "64-QAM"}, {"value", "64qam"}},
                                         Parser::Map{{"label", "256-NUC"}, {"value", "256nuc"}},

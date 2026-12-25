@@ -16,6 +16,13 @@ constexpr CF32 kNuc16Rate10Of15Quadrant[kNuc16QuadrantPoints] = {
     {0.4487f, 1.1657f}, {1.2080f, 0.5377f}, {0.2213f, 0.4416f}, {0.6186f, 0.2544f},
 };
 
+constexpr CF32 kNuc64Rate6Of15Quadrant[kNuc64QuadrantPoints] = {
+    {1.4521f, 0.3005f}, {1.2657f, 0.8178f}, {1.0666f, 0.2744f}, {0.9500f, 0.5641f},
+    {0.3011f, 1.4529f}, {0.8202f, 1.2651f}, {0.2750f, 1.0676f}, {0.5656f, 0.9499f},
+    {0.3553f, 0.1948f}, {0.3569f, 0.2094f}, {0.5596f, 0.2431f}, {0.5410f, 0.3002f},
+    {0.1946f, 0.3566f}, {0.2094f, 0.3579f}, {0.2430f, 0.5607f}, {0.3004f, 0.5417f},
+};
+
 constexpr CF32 kNuc64Rate10Of15Quadrant[kNuc64QuadrantPoints] = {
     {0.1177f, 0.1729f}, {0.1601f, 0.3212f}, {0.1352f, 0.7279f}, {0.3246f, 0.6148f},
     {0.4192f, 0.1179f}, {0.4033f, 0.2421f}, {0.7524f, 0.1581f}, {0.5996f, 0.4330f},
@@ -227,8 +234,9 @@ struct NucTable {
     U64 bitsPerSymbol;
 };
 
-constexpr std::array<NucTable, 12> kNucTables = {{
+constexpr std::array<NucTable, 13> kNucTables = {{
     {"16nuc_10_15", kNuc16Rate10Of15Quadrant, 4},
+    {"64nuc_6_15", kNuc64Rate6Of15Quadrant, 6},
     {"64nuc_10_15", kNuc64Rate10Of15Quadrant, 6},
     {"256nuc_2_15", kNuc256Rate2Of15Quadrant, 8},
     {"256nuc_3_15", kNuc256Rate3Of15Quadrant, 8},

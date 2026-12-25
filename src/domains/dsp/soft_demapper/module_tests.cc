@@ -305,8 +305,9 @@ TEST_CASE("SoftDemapper - ATSC 3 NUCs match the CPU reference and quadrant signs
         U64 bitsPerSymbol;
         CF32 firstPoint;
     };
-    constexpr std::array<NucCase, 11> kNucCases = {{
+    constexpr std::array<NucCase, 12> kNucCases = {{
         {"16nuc_10_15", 4, {0.4487f, 1.1657f}},
+        {"64nuc_6_15", 6, {1.4521f, 0.3005f}},
         {"64nuc_10_15", 6, {0.1177f, 0.1729f}},
         {"256nuc_2_15", 8, {0.5553f, 1.1262f}},
         {"256nuc_3_15", 8, {0.5229f, 1.1810f}},

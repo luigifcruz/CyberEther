@@ -1,7 +1,10 @@
 #include "module_impl.hh"
 
 #include <any>
+#include <optional>
 #include <string>
+
+#include <jetstream/memory/attributes.hh>
 
 namespace Jetstream::Modules {
 
@@ -106,6 +109,48 @@ Result Atsc3DeframerImpl::create() {
     }
 
     plpCells.publish(0);
+
+    return Result::SUCCESS;
+}
+
+Result Atsc3DeframerImpl::planGather(Atsc3DeframerPlan& plan) const {
+    std::optional<U64> signalingCells;
+    std::optional<U64> plpLayer;
+    std::optional<U64> plpStart;
+    std::optional<U64> plpSize;
+    JST_CHECK(ReadAttribute(detail, "signalingCells", signalingCells));
+    JST_CHECK(ReadAttribute(detail, "plpLayer", plpLayer));
+    JST_CHECK(ReadAttribute(detail, "plpStart", plpStart));
+    JST_CHECK(ReadAttribute(detail, "plpSize", plpSize));
+
+    plan = {};
+    if ((plpLayer.value_or(0) != 0) != layered) {
+        return Result::SUCCESS;
+    }
+
+    if (layered) {
+        std::optional<U64> corePlpStart;
+        std::optional<U64> corePlpSize;
+        JST_CHECK(ReadAttribute(detail, "corePlpStart", corePlpStart));
+        JST_CHECK(ReadAttribute(detail, "corePlpSize", corePlpSize));
+        if (corePlpStart != plpStart || corePlpSize != plpSize) {
+            return Result::SUCCESS;
+        }
+    }
+
+    const U64 preambleStart = signalingCells.value_or(0);
+    if (preambleStart == 0 || preambleStart > preambleCells.size()) {
+        return Result::SUCCESS;
+    }
+
+    const U64 capacity = preambleCells.size() - preambleStart + payloadCells.size();
+    const U64 start = plpStart.value_or(0);
+    const U64 count = plpSize.value_or(0);
+    if (start > capacity || count > capacity - start) {
+        return Result::SUCCESS;
+    }
+
+    plan = {preambleStart, start, count};
 
     return Result::SUCCESS;
 }

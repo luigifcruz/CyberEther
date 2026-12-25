@@ -28,10 +28,18 @@ struct Atsc3AlpImpl : public Module::Impl, public DynamicConfig<Atsc3Alp> {
 
     Tensor payload;
     Tensor valid;
+    Tensor corePayload;
+    Tensor coreValid;
     Tensor packets;
 
+    bool validatedHasCore = false;
+    U64 validatedCapacity = 0;
+
+    bool hasCore = false;
     U64 rowCount = 0;
     U64 rowBytes = 0;
+    U64 coreRowCount = 0;
+    U64 coreRowBytes = 0;
 
     std::shared_ptr<Atsc3AlpState> state;
     Tools::Snapshot<U64> alpPackets{0};
