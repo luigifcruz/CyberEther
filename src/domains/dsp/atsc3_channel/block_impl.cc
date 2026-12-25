@@ -3,6 +3,7 @@
 
 #include <jetstream/domains/dsp/atsc3_transport/module.hh>
 #include <jetstream/domains/io/video_decoder/module.hh>
+#include <jetstream/memory/attributes.hh>
 
 #include <algorithm>
 #include <mutex>
@@ -45,8 +46,9 @@ Parser::Sequence Atsc3ChannelImpl::serviceOptions() {
     if (!inputs().contains("packets")) {
         return AutoOption();
     }
-    const std::any value = inputs().at("packets").tensor.attribute("serviceList");
-    if (value.type() != typeid(Parser::Map)) {
+    std::any value;
+    if (ReadAttribute(inputs().at("packets").tensor, "serviceList", value) != Result::SUCCESS ||
+        value.type() != typeid(Parser::Map)) {
         return AutoOption();
     }
     const auto& list = std::any_cast<const Parser::Map&>(value);
