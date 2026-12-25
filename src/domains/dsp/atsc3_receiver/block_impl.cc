@@ -7,6 +7,7 @@
 #include <jetstream/domains/dsp/atsc3_channel_estimator/module.hh>
 #include <jetstream/domains/dsp/atsc3_deframer/module.hh>
 #include <jetstream/domains/dsp/atsc3_frame_sync/module.hh>
+#include <jetstream/domains/dsp/atsc3_ldm/module.hh>
 #include <jetstream/domains/dsp/atsc3_signaling/module.hh>
 #include <jetstream/domains/dsp/bch_decoder/module.hh>
 #include <jetstream/domains/dsp/deinterleaver/module.hh>
@@ -46,6 +47,9 @@ constexpr std::array<const char*, 8> kSupportedPilotPatterns = {
     "SP3_2", "SP4_2", "SP6_2", "SP8_2", "SP12_2", "SP16_2", "SP24_2", "SP32_2",
 };
 constexpr const char* kConstellationCells = "[0:4096]";
+constexpr const char* kLdmConstellationCells = "[0, 0:4096]";
+constexpr U64 kMaximumSupportedLdmLayer = 1;
+constexpr U64 kMaximumLdmInjectionLevel = 30;
 constexpr U64 kSignalingIterations = 80;
 constexpr U64 kPayloadIterations = 50;
 constexpr U64 kFecCodewordBits = 64800;
@@ -140,6 +144,10 @@ const PayloadMode* FindPayloadMode(const std::string& modulation, const std::str
     return nullptr;
 }
 
+bool IsSupportedCoreConstellation(const std::string& constellation) {
+    return constellation == "atsc3_qpsk" || constellation == "16nuc_10_15";
+}
+
 }  // namespace
 
 struct Atsc3ReceiverImpl : public Block::Impl, public DynamicConfig<Blocks::Atsc3Receiver> {
@@ -159,6 +167,7 @@ struct Atsc3ReceiverImpl : public Block::Impl, public DynamicConfig<Blocks::Atsc
     Parser::Map cachedTable;
     Parser::Sequence cachedOptions;
 
+    bool ldmActive = false;
     bool payloadReordered = false;
     U64 boundaryCells = 0;
 
@@ -182,6 +191,12 @@ struct Atsc3ReceiverImpl : public Block::Impl, public DynamicConfig<Blocks::Atsc
     std::shared_ptr<Modules::Deinterleaver> payloadFrequencyConfig = std::make_shared<Modules::Deinterleaver>();
     std::shared_ptr<Modules::Atsc3Deframer> atsc3DeframerConfig = std::make_shared<Modules::Atsc3Deframer>();
     std::shared_ptr<Modules::Deinterleaver> timeConfig = std::make_shared<Modules::Deinterleaver>();
+    std::shared_ptr<Modules::SoftDemapper> coreDemapperConfig = std::make_shared<Modules::SoftDemapper>();
+    std::shared_ptr<Modules::Deinterleaver> coreBitConfig = std::make_shared<Modules::Deinterleaver>();
+    std::shared_ptr<Modules::LdpcDecoder> coreLdpcConfig = std::make_shared<Modules::LdpcDecoder>();
+    std::shared_ptr<Modules::Deinterleaver> coreBitEncodeConfig = std::make_shared<Modules::Deinterleaver>();
+    std::shared_ptr<Modules::BchDecoder> coreBchConfig = std::make_shared<Modules::BchDecoder>();
+    std::shared_ptr<Modules::Atsc3Ldm> atsc3LdmConfig = std::make_shared<Modules::Atsc3Ldm>();
     std::shared_ptr<Modules::SoftDemapper> payloadDemapperConfig = std::make_shared<Modules::SoftDemapper>();
     std::shared_ptr<Modules::Deinterleaver> bitConfig = std::make_shared<Modules::Deinterleaver>();
     std::shared_ptr<Modules::LdpcDecoder> payloadLdpcConfig = std::make_shared<Modules::LdpcDecoder>();
@@ -311,8 +326,37 @@ Result Atsc3ReceiverImpl::configure() {
         payloadMode = FindPayloadMode(kDefaultModulation, kDefaultCodeRate);
     }
 
+    const U64 plpLayer = notice<U64>("plpLayer", 0);
+    const std::string coreModulation = notice<std::string>("corePlpModulation", "");
+    const std::string coreCodeRate = notice<std::string>("corePlpCodeRate", "");
+    const std::string coreFecType = notice<std::string>("corePlpFecType", "");
+    const PayloadMode* coreMode = FindPayloadMode(coreModulation, coreCodeRate);
+    ldmActive = plpLayer == 1 && notice<bool>("fillsCorePlp", false) && coreMode != nullptr && coreFecType == kFecType &&
+                IsSupportedCoreConstellation(coreMode->constellation);
+
+    atsc3DeframerConfig->layered = ldmActive;
+
     timeConfig->mode = "atsc3_time";
-    timeConfig->blockLength = kFecCodewordBits / payloadMode->bitsPerCell;
+    timeConfig->blockLength = kFecCodewordBits / (ldmActive ? coreMode->bitsPerCell : payloadMode->bitsPerCell);
+
+    if (ldmActive) {
+        coreDemapperConfig->constellation = coreMode->constellation;
+
+        coreBitConfig->mode = coreMode->bitInterleaver;
+        coreBitConfig->inverse = false;
+
+        coreLdpcConfig->profile = coreMode->ldpcProfile;
+        coreLdpcConfig->maxIterations = kPayloadIterations;
+        coreLdpcConfig->outputCodeword = true;
+
+        coreBitEncodeConfig->mode = coreMode->bitInterleaver;
+        coreBitEncodeConfig->inverse = true;
+
+        coreBchConfig->profile = "atsc3_64k";
+
+        atsc3LdmConfig->coreConstellation = coreMode->constellation;
+        atsc3LdmConfig->enhancedBlockLength = kFecCodewordBits / payloadMode->bitsPerCell;
+    }
 
     payloadDemapperConfig->constellation = payloadMode->constellation;
 
@@ -325,7 +369,7 @@ Result Atsc3ReceiverImpl::configure() {
 
     payloadBchConfig->profile = "atsc3_64k";
 
-    constellationSliceConfig->slice = kConstellationCells;
+    constellationSliceConfig->slice = ldmActive ? kLdmConstellationCells : kConstellationCells;
 
     toDeviceConfig->residency = "shared";
     toDeviceConfig->outputDevice = GetDeviceName(device());
@@ -402,17 +446,30 @@ std::string Atsc3ReceiverImpl::unsupportedMode() {
     const auto fecType = moduleReadout<std::string>("atsc3_signaling_detail", "plpFecType").value_or("");
     const auto interleaving = moduleReadout<std::string>("atsc3_signaling_detail", "plpInterleaving").value_or("");
     const auto layer = moduleReadout<U64>("atsc3_signaling_detail", "plpLayer").value_or(0);
+    const auto injectionLevel = moduleReadout<U64>("atsc3_signaling_detail", "plpLdmInjectionLevel").value_or(0);
+    const auto coreModulation = moduleReadout<std::string>("atsc3_signaling_detail", "corePlpModulation").value_or("");
+    const auto coreCodeRate = moduleReadout<std::string>("atsc3_signaling_detail", "corePlpCodeRate").value_or("");
+    const auto coreFecType = moduleReadout<std::string>("atsc3_signaling_detail", "corePlpFecType").value_or("");
     const auto detailValid = moduleReadout<bool>("atsc3_signaling_detail", "valid").value_or(false);
     const auto boundaryNullCells = moduleReadout<U64>("atsc3_signaling_detail", "boundaryNullCells").value_or(0);
+    const auto fillsCorePlp = moduleReadout<bool>("atsc3_signaling_detail", "fillsCorePlp").value_or(false);
     check(!detailValid || boundaryNullCells < boundaryCells,
           jst::fmt::format("{} boundary null cells", boundaryNullCells));
     const auto selectedPlp = moduleReadout<U64>("atsc3_signaling_detail", "plp").value_or(0);
     check(!detailValid || !fecType.empty(), jst::fmt::format("no PLP {}", selectedPlp));
     if (!fecType.empty()) {
-        check(layer == 0, jst::fmt::format("LDM layer {}", layer));
+        check(layer <= kMaximumSupportedLdmLayer, jst::fmt::format("LDM layer {}", layer));
         check(FindPayloadMode(modulation, codeRate) != nullptr, jst::fmt::format("{} {}", modulation, codeRate));
         check(fecType == kFecType, fecType);
         check(interleaving == kInterleaving, jst::fmt::format("{} interleaving", interleaving));
+        if (layer == 1) {
+            check(fillsCorePlp, "LDM pipe that does not match one core pipe");
+            check(injectionLevel <= kMaximumLdmInjectionLevel, jst::fmt::format("LDM injection {}", injectionLevel));
+            const PayloadMode* coreMode = FindPayloadMode(coreModulation, coreCodeRate);
+            check(!fillsCorePlp || (coreMode != nullptr && IsSupportedCoreConstellation(coreMode->constellation)),
+                  jst::fmt::format("core {} {}", coreModulation, coreCodeRate));
+            check(!fillsCorePlp || coreFecType == kFecType, jst::fmt::format("core {}", coreFecType));
+        }
     }
 
     return jst::fmt::format("{}", jst::fmt::join(issues, ", "));
@@ -455,7 +512,7 @@ Parser::Sequence Atsc3ReceiverImpl::plpOptions(const std::string& selected) {
 
 Result Atsc3ReceiverImpl::define() {
     JST_CHECK(defineInterfaceInput("signal", "Signal", "Complex baseband of one ATSC 3.0 channel."));
-    JST_CHECK(defineInterfaceOutput("packets", "Packets", "IPv4 datagrams of the selected pipe, each after its length."));
+    JST_CHECK(defineInterfaceOutput("packets", "Packets", "IPv4 datagrams of the selected pipe and its LDM core, each after its length."));
     JST_CHECK(defineInterfaceOutput("constellation", "Constellation", "Equalized cells of the selected pipe."));
 
     const std::string selectedPlp = candidate()->plp;
@@ -658,9 +715,53 @@ Result Atsc3ReceiverImpl::create() {
         {"buffer", moduleGetOutput({"atsc3_deframer", "reliability"})},
     }));
 
+    TensorLink payloadCells = moduleGetOutput({"deinterleaver_time", "buffer"});
+    TensorLink payloadReliability = moduleGetOutput({"deinterleaver_time_reliability", "buffer"});
+    TensorLink constellationSource = moduleGetOutput({"atsc3_deframer", "cells"});
+    if (ldmActive) {
+        JST_CHECK(moduleCreate("soft_demapper_core", coreDemapperConfig, {
+            {"cells", moduleGetOutput({"deinterleaver_time", "buffer"})},
+            {"reliability", moduleGetOutput({"deinterleaver_time_reliability", "buffer"})},
+        }));
+
+        JST_CHECK(moduleCreate("deinterleaver_bit_core", coreBitConfig, {
+            {"buffer", moduleGetOutput({"soft_demapper_core", "llrs"})},
+        }));
+
+        JST_CHECK(moduleCreate("ldpc_decoder_core", coreLdpcConfig, {
+            {"llrs", moduleGetOutput({"deinterleaver_bit_core", "buffer"})},
+        }));
+
+        JST_CHECK(moduleCreate("bch_decoder_core", coreBchConfig, {
+            {"bits", moduleGetOutput({"ldpc_decoder_core", "bits"})},
+        }));
+
+        JST_CHECK(moduleCreate("duplicate_core_payload", toHostConfig, {
+            {"buffer", moduleGetOutput({"bch_decoder_core", "payload"})},
+        }));
+
+        JST_CHECK(moduleCreate("duplicate_core_valid", toHostConfig, {
+            {"buffer", moduleGetOutput({"bch_decoder_core", "valid"})},
+        }));
+
+        JST_CHECK(moduleCreate("deinterleaver_bit_core_encode", coreBitEncodeConfig, {
+            {"buffer", moduleGetOutput({"ldpc_decoder_core", "codeword"})},
+        }));
+
+        JST_CHECK(moduleCreate("atsc3_ldm", atsc3LdmConfig, {
+            {"cells", moduleGetOutput({"deinterleaver_time", "buffer"})},
+            {"coreBits", moduleGetOutput({"deinterleaver_bit_core_encode", "buffer"})},
+            {"reliability", moduleGetOutput({"deinterleaver_time_reliability", "buffer"})},
+        }));
+
+        payloadCells = moduleGetOutput({"atsc3_ldm", "cells"});
+        payloadReliability = moduleGetOutput({"atsc3_ldm", "reliability"});
+        constellationSource = payloadCells;
+    }
+
     JST_CHECK(moduleCreate("soft_demapper_payload", payloadDemapperConfig, {
-        {"cells", moduleGetOutput({"deinterleaver_time", "buffer"})},
-        {"reliability", moduleGetOutput({"deinterleaver_time_reliability", "buffer"})},
+        {"cells", payloadCells},
+        {"reliability", payloadReliability},
     }));
 
     JST_CHECK(moduleCreate("deinterleaver_bit", bitConfig, {
@@ -683,13 +784,18 @@ Result Atsc3ReceiverImpl::create() {
         {"buffer", moduleGetOutput({"bch_decoder_payload", "valid"})},
     }));
 
-    JST_CHECK(moduleCreate("atsc3_alp", atsc3AlpConfig, {
+    TensorMap alpInputs = {
         {"payload", moduleGetOutput({"duplicate_payload", "buffer"})},
         {"valid", moduleGetOutput({"duplicate_valid", "buffer"})},
-    }, DeviceType::CPU, RuntimeType::NATIVE, "generic"));
+    };
+    if (ldmActive) {
+        alpInputs["corePayload"] = moduleGetOutput({"duplicate_core_payload", "buffer"});
+        alpInputs["coreValid"] = moduleGetOutput({"duplicate_core_valid", "buffer"});
+    }
+    JST_CHECK(moduleCreate("atsc3_alp", atsc3AlpConfig, alpInputs, DeviceType::CPU, RuntimeType::NATIVE, "generic"));
 
     JST_CHECK(moduleCreate("slice_constellation", constellationSliceConfig, {
-        {"buffer", moduleGetOutput({"atsc3_deframer", "cells"})},
+        {"buffer", constellationSource},
     }, device(), RuntimeType::NATIVE, "generic"));
 
     JST_CHECK(moduleCreate("duplicate_constellation", toHostConfig, {
@@ -718,6 +824,7 @@ JST_REGISTER_BLOCK(Atsc3ReceiverImpl,
                    {"bch_decoder", false, DeviceType::CPU, RuntimeType::NATIVE, "generic"},
                    {"atsc3_signaling", false, DeviceType::CPU, RuntimeType::NATIVE, "generic"},
                    {"atsc3_deframer"},
+                   {"atsc3_ldm", true},
                    {"soft_demapper"},
                    {"ldpc_decoder"},
                    {"bch_decoder"},
