@@ -5,6 +5,7 @@
 #include <complex>
 #include <array>
 #include <cmath>
+#include <functional>
 #include <numbers>
 #include <random>
 #include <string>
@@ -141,6 +142,49 @@ F32 Slice(const F32 value) {
     return std::clamp(2.0f * std::round((value + 7.0f) / 2.0f) - 7.0f, -7.0f, 7.0f);
 }
 
+std::vector<F32> DemodulateTicks(const Registry::ModuleRegistration& impl,
+                                 const Tensor& signal,
+                                 const std::function<void(U64)>& fillSignal) {
+    TensorMap inputs;
+    inputs["signal"].requested("test", "signal");
+    inputs["signal"].tensor = signal;
+
+    Modules::Atsc1Demod config;
+    config.sampleRate = kSymbolRate * static_cast<F64>(kSamplesPerSymbol);
+
+    std::shared_ptr<Module> module;
+    REQUIRE(Registry::BuildModule("atsc1_demod", impl.device, impl.runtime,
+                                  impl.provider, module) == Result::SUCCESS);
+    REQUIRE(module->create("test", config, inputs) == Result::SUCCESS);
+
+    Runtime runtime("test", impl.device, impl.runtime);
+    REQUIRE(runtime.create({{"test", module}}) == Result::SUCCESS);
+
+    std::vector<F32> symbols;
+    for (U64 tick = 0; tick < kTicks; ++tick) {
+        fillSignal(tick * kSamplesPerTick);
+
+        std::unordered_set<std::string> skippedModules;
+        std::unordered_set<std::string> stalledModules;
+        std::unordered_set<std::string> failedModules;
+        REQUIRE(runtime.compute({}, skippedModules, stalledModules, failedModules) == Result::SUCCESS);
+        REQUIRE(failedModules.empty());
+
+        const Tensor& segments = module->outputs().at("segments").tensor;
+        const U64 segmentCount = std::any_cast<U64>(segments.attribute("segmentCount"));
+        symbols.insert(symbols.end(), segments.data<F32>(), segments.data<F32>() + segmentCount * kSegmentSymbols);
+    }
+
+    bool locked = false;
+    REQUIRE(module->readout("locked", locked) == Result::SUCCESS);
+    REQUIRE(locked);
+
+    REQUIRE(runtime.destroy() == Result::SUCCESS);
+    REQUIRE(module->destroy() == Result::SUCCESS);
+
+    return symbols;
+}
+
 void RequireAtsc1ValidationError(const Modules::Atsc1Demod& config, const Tensor& signal) {
     TensorMap inputs;
     inputs["signal"].requested("test", "signal");
@@ -229,6 +273,55 @@ TEST_CASE("Atsc1Demod - Synthetic 8-VSB fields lock and slice to the sent symbol
 
             REQUIRE(runtime.destroy() == Result::SUCCESS);
             REQUIRE(module->destroy() == Result::SUCCESS);
+        }
+    }
+}
+
+TEST_CASE("Atsc1Demod - Symbols recover after a burst at the pilot frequency", "[modules][atsc1_demod][burst]") {
+    constexpr U64 kBurstStart = 730011;
+    constexpr U64 kBurstSamples = 2048;
+    constexpr F32 kBurstLevel = 18.0f;
+    constexpr F64 kMinimumBurstMatchRate = 0.95;
+    constexpr U64 kRecoveredSymbols = 64 * kSegmentSymbols;
+
+    auto implementations = Registry::ListAvailableModules("atsc1_demod");
+    REQUIRE(!implementations.empty());
+
+    const VsbStream stream = MakeVsbStream(kSamplesPerTick * kTicks / kSamplesPerSymbol + kSegmentSymbols);
+    const std::vector<CF32> samples = ShapeSignal(stream.symbols);
+    const F64 pilotStep = -2.0 * std::numbers::pi / (4.0 * static_cast<F64>(kSamplesPerSymbol));
+    std::vector<CF32> disturbedSamples = samples;
+    for (U64 index = 0; index < kBurstSamples; ++index) {
+        const F32 phase = static_cast<F32>(pilotStep * static_cast<F64>((kBurstStart + index) % 8));
+        disturbedSamples[kBurstStart + index] += kBurstLevel * CF32(std::cos(phase), std::sin(phase));
+    }
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            Tensor signal;
+            REQUIRE(signal.create(DeviceType::CPU, DataType::CF32, {kSamplesPerTick}) == Result::SUCCESS);
+
+            const auto cleanSymbols = DemodulateTicks(impl, signal, [&](const U64 firstSample) {
+                FillSignal(signal, samples, firstSample);
+            });
+            const auto disturbedSymbols = DemodulateTicks(impl, signal, [&](const U64 firstSample) {
+                FillSignal(signal, disturbedSamples, firstSample);
+            });
+
+            REQUIRE(cleanSymbols.size() > kRecoveredSymbols);
+            REQUIRE(disturbedSymbols.size() == cleanSymbols.size());
+
+            U64 matched = 0;
+            U64 recovered = 0;
+            for (U64 index = 0; index < cleanSymbols.size(); ++index) {
+                const bool equal = Slice(disturbedSymbols[index]) == Slice(cleanSymbols[index]);
+                matched += equal ? 1 : 0;
+                recovered += equal && index >= cleanSymbols.size() - kRecoveredSymbols ? 1 : 0;
+            }
+            REQUIRE(static_cast<F64>(matched) / static_cast<F64>(cleanSymbols.size()) >= kMinimumBurstMatchRate);
+            REQUIRE(static_cast<F64>(recovered) / static_cast<F64>(kRecoveredSymbols) >= kMinimumMatchRate);
         }
     }
 }
