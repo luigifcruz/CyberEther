@@ -4,6 +4,7 @@
 #include <jetstream/registry.hh>
 #include <jetstream/runtime_context_native_cpu.hh>
 #include <jetstream/scheduler_context.hh>
+#include <jetstream/tools/circular_buffer.hh>
 
 #include <algorithm>
 #include <any>
@@ -56,6 +57,7 @@ struct MpegtsProgramImplNativeCpu : public MpegtsProgramImpl,
     Result validate() final;
     Result create() final;
 
+    Result hasPendingCompute() override;
     Result computeSubmit() override;
 
  private:
@@ -66,6 +68,8 @@ struct MpegtsProgramImplNativeCpu : public MpegtsProgramImpl,
     std::optional<U64> programListVersion;
     std::vector<ListedProgram> programs;
     std::optional<ListedProgram> program;
+    std::vector<U8> filtered;
+    Tools::CircularBuffer<U8> queue;
 };
 
 Result MpegtsProgramImplNativeCpu::validate() {
@@ -88,6 +92,8 @@ Result MpegtsProgramImplNativeCpu::create() {
     programListVersion.reset();
     programs.clear();
     program.reset();
+    filtered.resize(input.size());
+    queue = Tools::CircularBuffer<U8>(input.size(), Tools::CircularBufferOverflowPolicy::Reject);
 
     return Result::SUCCESS;
 }
@@ -187,27 +193,41 @@ bool MpegtsProgramImplNativeCpu::keeps(const U16 pid) const {
            program->elementaryPids.end();
 }
 
+Result MpegtsProgramImplNativeCpu::hasPendingCompute() {
+    return queue.size() >= kPacketBytes ? Result::SUCCESS : Result::TIMEOUT;
+}
+
 Result MpegtsProgramImplNativeCpu::computeSubmit() {
-    JST_CHECK(readPrograms());
+    if (bufferHasInput()) {
+        JST_CHECK(readPrograms());
 
-    std::optional<U64> byteCount;
-    JST_CHECK(ReadAttribute(input, "byteCount", byteCount));
-    const U64 count = std::min(byteCount.value_or(input.size()), input.size()) / kPacketBytes * kPacketBytes;
+        std::optional<U64> byteCount;
+        JST_CHECK(ReadAttribute(input, "byteCount", byteCount));
+        const U64 count = std::min(byteCount.value_or(input.size()), input.size()) / kPacketBytes * kPacketBytes;
 
-    const U8* source = input.data<U8>();
-    U8* target = stream.data<U8>();
-    for (U64 offset = 0; offset < count; offset += kPacketBytes) {
-        const U16 pid = static_cast<U16>(((source[offset + 1] & kPidHighMask) << 8) | source[offset + 2]);
-        if (source[offset] == kSyncByte && keeps(pid)) {
-            std::copy_n(source + offset, kPacketBytes, target + offset);
-            continue;
+        if (count > 0) {
+            const U8* source = input.data<U8>();
+            U8* target = filtered.data();
+            for (U64 offset = 0; offset < count; offset += kPacketBytes) {
+                const U16 pid = static_cast<U16>(((source[offset + 1] & kPidHighMask) << 8) | source[offset + 2]);
+                if (source[offset] == kSyncByte && keeps(pid)) {
+                    std::copy_n(source + offset, kPacketBytes, target + offset);
+                    continue;
+                }
+                std::copy(kNullPacketHeader.begin(), kNullPacketHeader.end(), target + offset);
+                std::fill(target + offset + kNullPacketHeader.size(), target + offset + kPacketBytes, kStuffingByte);
+            }
+            JST_CHECK(queue.push(filtered.data(), count));
         }
-        std::copy(kNullPacketHeader.begin(), kNullPacketHeader.end(), target + offset);
-        std::fill(target + offset + kNullPacketHeader.size(), target + offset + kPacketBytes, kStuffingByte);
     }
-    state->byteCount.store(count, std::memory_order_relaxed);
 
-    return Result::SUCCESS;
+    const U64 available = std::min(queue.size(), stream.size()) / kPacketBytes * kPacketBytes;
+    if (available > 0) {
+        JST_CHECK(queue.pop(stream.data<U8>(), available));
+    }
+    state->byteCount.store(available, std::memory_order_relaxed);
+
+    return available > 0 ? Result::SUCCESS : Result::SKIP;
 }
 
 JST_REGISTER_MODULE(MpegtsProgramImplNativeCpu, DeviceType::CPU, RuntimeType::NATIVE, "generic");
