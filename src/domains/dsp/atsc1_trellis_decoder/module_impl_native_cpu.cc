@@ -23,6 +23,9 @@ constexpr U64 kHalfStates = kStates / 2;
 constexpr U64 kLookaheadSymbols = 32;
 constexpr U64 kSyncSymbols = 4;
 constexpr U64 kDataSymbols = 828;
+constexpr U32 kStateMask = kStates - 1;
+constexpr U64 kSurvivorPatterns = 1ull << (kStates + kHalfStates);
+constexpr U32 kTracebackValueShift = 3;
 constexpr U64 kEncoderShift = 4;
 constexpr U64 kDibitsPerByte = 4;
 constexpr U64 kBytesPerEncoder = kDataSymbols / kDibitsPerByte;
@@ -77,6 +80,23 @@ SymbolMap BuildSymbolMap(const U64 groupBytes) {
     return map;
 }
 
+using TracebackTable = std::array<std::array<U8, kStates>, kSurvivorPatterns>;
+
+TracebackTable BuildTracebackTable() {
+    TracebackTable table = {};
+    for (U32 bits = 0; bits < kSurvivorPatterns; ++bits) {
+        for (U32 state = 0; state < kStates; ++state) {
+            const U32 winB = (bits >> (kHalfStates + state)) & 1u;
+            const U32 pair = ((state & 2u) >> 1) | (((state & 1u) ^ winB) << 1);
+            const U32 high = (bits >> pair) & 1u;
+            const U32 value = ((high ^ (state >> 2)) << 1) | winB;
+            table[bits][state] = static_cast<U8>(pair | (high << 2) | (value << kTracebackValueShift));
+        }
+    }
+
+    return table;
+}
+
 inline I32 QuantizeSymbol(const F32 sample) {
     const F32 clamped = std::isfinite(sample) ? std::clamp(sample, -kSymbolLimit, kSymbolLimit) : 0.0f;
 
@@ -108,6 +128,7 @@ struct Atsc1TrellisDecoderImplNativeCpu : public Atsc1TrellisDecoderImpl,
     void decodeGroup(U64& emitted, I64& firstFieldPacket);
 
     SymbolMap symbolMap;
+    TracebackTable traceback = {};
     std::array<ViterbiBatchState, kBatches> decoders;
     std::array<std::array<std::array<U16, kDataSymbols>, kEncoders>, 2> survivorBanks = {};
     U64 currentBank = 0;
@@ -140,6 +161,7 @@ Result Atsc1TrellisDecoderImplNativeCpu::create() {
     JST_CHECK(Atsc1TrellisDecoderImpl::create());
 
     symbolMap = BuildSymbolMap(kGroupSegments * kCodewordBytes);
+    traceback = BuildTracebackTable();
     groupSymbols.assign(kGroupSegments * kSegmentSymbols, 0.0f);
     fieldPosition = -1;
     restartGroups();
@@ -345,34 +367,33 @@ void Atsc1TrellisDecoderImplNativeCpu::decodeGroup(U64& emitted, I64& firstField
     }
 
     U8* outputBase = codewords.data<U8>() + emitted * kCodewordBytes;
-    for (U64 encoder = 0; encoder < kEncoders; ++encoder) {
-        U32 state = lookaheadStates[encoder];
-        const U16* lookahead = currentSurvivors[encoder].data();
+    for (U64 batch = 0; batch < kBatches; ++batch) {
+        const U64 baseEncoder = batch * kLanes;
+        U32 states[kLanes];
+        for (U64 lane = 0; lane < kLanes; ++lane) {
+            states[lane] = lookaheadStates[baseEncoder + lane];
+        }
         for (U64 step = kLookaheadSymbols; step-- > 0;) {
-            const U32 bits = lookahead[step];
-            const U32 winB = (bits >> (kHalfStates + state)) & 1u;
-            const U32 pair = ((state & 2u) >> 1) | (((state & 1u) ^ winB) << 1);
-            const U32 high = (bits >> pair) & 1u;
-            state = pair | (high << 2);
+            for (U64 lane = 0; lane < kLanes; ++lane) {
+                const U16 bits = currentSurvivors[baseEncoder + lane][step];
+                states[lane] = traceback[bits][states[lane]] & kStateMask;
+            }
         }
 
-        const U16* survivors = previousSurvivors[encoder].data();
-        const U16* targets = symbolMap.byteTargets[encoder].data();
         for (U64 byteIndex = kBytesPerEncoder; byteIndex-- > 0;) {
-            const U64 baseSlot = byteIndex * kDibitsPerByte;
-            U32 byteValue = 0;
-
+            U32 bytes[kLanes] = {};
             for (U64 dibit = kDibitsPerByte; dibit-- > 0;) {
-                const U32 bits = survivors[baseSlot + dibit];
-                const U32 winB = (bits >> (kHalfStates + state)) & 1u;
-                const U32 pair = ((state & 2u) >> 1) | (((state & 1u) ^ winB) << 1);
-                const U32 high = (bits >> pair) & 1u;
-                const U32 value = ((high ^ (state >> 2)) << 1) | winB;
-                byteValue |= value << ((kDibitsPerByte - 1 - dibit) * 2);
-                state = pair | (high << 2);
+                const U64 slot = byteIndex * kDibitsPerByte + dibit;
+                for (U64 lane = 0; lane < kLanes; ++lane) {
+                    const U16 bits = previousSurvivors[baseEncoder + lane][slot];
+                    const U32 entry = traceback[bits][states[lane]];
+                    bytes[lane] |= (entry >> kTracebackValueShift) << ((kDibitsPerByte - 1 - dibit) * 2);
+                    states[lane] = entry & kStateMask;
+                }
             }
-
-            outputBase[targets[byteIndex]] = static_cast<U8>(byteValue);
+            for (U64 lane = 0; lane < kLanes; ++lane) {
+                outputBase[symbolMap.byteTargets[baseEncoder + lane][byteIndex]] = static_cast<U8>(bytes[lane]);
+            }
         }
     }
 
