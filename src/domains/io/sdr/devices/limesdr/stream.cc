@@ -36,8 +36,11 @@ using Clock = std::chrono::steady_clock;
 constexpr F32 Latency = 0.5f;
 constexpr F64 SettlingTime = 2.0e-3;
 constexpr U64 PacketSamples = 1360;
+constexpr F64 kUsbTransferDuration = 4.0e-3;
+constexpr U32 kMaxUsbBatch = 16;
 constexpr U64 DrainSamples = 65536;
-constexpr U64 UsbTransfers = 16;
+constexpr U64 UsbTransfers = 64;
+constexpr U64 kPcieTransfers = 16;
 constexpr U32 FifoSamples = 1 << 20;
 constexpr F64 SweepSampleRate = 20.0e6;
 constexpr F64 MinCalibrationBandwidth = 2.5e6;
@@ -51,6 +54,13 @@ std::chrono::milliseconds Remaining(const Clock::time_point deadline) {
     const auto left =
         std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
     return std::max(left, std::chrono::milliseconds(1));
+}
+
+U32 UsbPacketsInBatch(const F64 sampleRate, const U64 channels) {
+    const U64 packetSamples = PacketSamples / std::max<U64>(channels, 1);
+    const F64 packets = std::floor(kUsbTransferDuration * sampleRate /
+                                   static_cast<F64>(packetSamples));
+    return static_cast<U32>(std::clamp(packets, 1.0, static_cast<F64>(kMaxUsbBatch)));
 }
 
 class LimeSdrStream final : public Stream {
@@ -90,12 +100,14 @@ class LimeSdrStream final : public Stream {
     std::optional<U8> autoLowAntenna;
     std::optional<U8> autoHighAntenna;
     bool sharedAntenna = false;
+    bool usbDevice = false;
     F64 mixerOffset = std::numeric_limits<F64>::quiet_NaN();
     Device::Range tunableRange;
     std::unique_ptr<lime::RFStream> stream;
     DataType streamFormat = DataType::CF32;
     F64 gainOffset = 0.0;
     U64 streamBatch = 1;
+    U64 retunePackets = 0;
     U64 streamLoss = 0;
     bool streaming = false;
     U64 receiveChannels = 1;
@@ -222,6 +234,7 @@ Result LimeSdrStream::connect(const Device::Info& info) {
         autoHighAntenna.reset();
     }
     sharedAntenna = descriptor.name.find("XTRX") != std::string::npos;
+    usbDevice = match.media != "PCIe";
     mixerOffset = std::numeric_limits<F64>::quiet_NaN();
     caps.automaticGain = false;
     caps.biasTee = false;
@@ -544,6 +557,12 @@ Result LimeSdrStream::open() {
         config.linkFormat = integer ? lime::DataFormat::I12 : lime::DataFormat::I16;
         config.bufferSize = FifoSamples;
         config.hintSampleRate = static_cast<float>(sampleRate);
+        streamBatch = 1;
+        if (usbDevice) {
+            config.linkFormat = lime::DataFormat::I12;
+            config.extraConfig.rx.packetsInBatch = UsbPacketsInBatch(sampleRate, receiveChannels);
+            streamBatch = config.extraConfig.rx.packetsInBatch;
+        }
         try {
             stream = device->StreamCreate(config, 0);
         } catch (const std::exception& e) {
@@ -555,21 +574,24 @@ Result LimeSdrStream::open() {
                       lime::GetLastErrorMessage());
             return Result::ERROR;
         }
-        const F64 limit = (sampleRate / 1.0e6 + 5.0) * Latency;
-        for (U64 batch = 1; static_cast<F64>(batch) < limit; batch *= 2) {
-            streamBatch = batch;
+        if (!usbDevice) {
+            const F64 limit = (sampleRate / 1.0e6 + 5.0) * Latency;
+            for (U64 batch = 1; static_cast<F64>(batch) < limit; batch *= 2) {
+                streamBatch = batch;
+            }
         }
-    }
-    if (stream->Start() != lime::OpStatus::Success) {
-        JST_ERROR("[SDR_LIMESDR] Failed to start the stream: {}", lime::GetLastErrorMessage());
-        return Result::ERROR;
     }
     lime::StreamStats status;
     stream->StreamStatus(&status, nullptr);
     streamLoss = static_cast<U64>(status.loss) + status.overrun;
+    if (stream->Start() != lime::OpStatus::Success) {
+        JST_ERROR("[SDR_LIMESDR] Failed to start the stream: {}", lime::GetLastErrorMessage());
+        return Result::ERROR;
+    }
     queueGeneration = nextGeneration();
     received = Clock::now();
     timestamps.restart(guard(), static_cast<U64>(sampleRate));
+    retunePackets = 0;
     streaming = true;
     return Result::SUCCESS;
 }
@@ -591,12 +613,15 @@ Result LimeSdrStream::tune(const F64 frequency) {
     lime::StreamStats status;
     stream->StreamStatus(&status, nullptr);
     const U64 settle = guard();
-    const U64 margin = PacketSamples * (streamBatch * UsbTransfers + 2);
+    const U64 transfers = usbDevice ? UsbTransfers : kPcieTransfers;
+    const U64 queuedPackets = streamBatch * transfers + 2;
+    const U64 margin = PacketSamples * queuedPackets;
     if (settle > std::numeric_limits<U64>::max() - margin ||
         status.timestamp > std::numeric_limits<U64>::max() - margin - settle) {
         JST_ERROR("[SDR_LIMESDR] Settling guard exceeds the hardware timestamp range.");
         return Result::ERROR;
     }
+    retunePackets = static_cast<U64>(status.packets) + queuedPackets;
     timestamps.retune(status.timestamp + margin + settle);
     return Result::SUCCESS;
 }
@@ -605,14 +630,21 @@ void LimeSdrStream::poll() {
     lime::StreamStats status;
     stream->StreamStatus(&status, nullptr);
     const U64 loss = static_cast<U64>(status.loss) + status.overrun;
+    const U64 packets = static_cast<U64>(status.packets);
+    const U64 queuedPackets = packets < retunePackets ? retunePackets - packets : 0;
+    const U64 settle = retunePackets > 0 ? guard() : 0;
+    if (queuedPackets == 0) {
+        retunePackets = 0;
+    }
     if (loss == streamLoss) {
         return;
     }
     streamLoss = loss;
-    const U64 margin = 2 * PacketSamples;
-    timestamps.lose(status.timestamp > std::numeric_limits<U64>::max() - margin
+    const U64 margin = PacketSamples * std::max(queuedPackets, streamBatch + 1);
+    timestamps.lose(settle > std::numeric_limits<U64>::max() - margin ||
+                            status.timestamp > std::numeric_limits<U64>::max() - margin - settle
         ? std::numeric_limits<U64>::max()
-        : status.timestamp + margin);
+        : status.timestamp + margin + settle);
 }
 
 U64 LimeSdrStream::receive(std::span<std::byte* const> data, const U64 count,

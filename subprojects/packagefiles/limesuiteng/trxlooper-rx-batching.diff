@@ -1,0 +1,109 @@
+diff --git a/src/include/limesuiteng/complex.h b/src/include/limesuiteng/complex.h
+--- a/src/include/limesuiteng/complex.h
++++ b/src/include/limesuiteng/complex.h
+@@ -32,12 +32,9 @@
+     /// @copydoc POD_complex_t::real()
+     CPP14constexpr int16_t real() const
+     {
+-        int16_t value = data[0];
+-        value |= (data[1] << 8);
+-        // shifting to fill sign
+-        value <<= 4;
+-        value >>= 4;
+-        return value;
++        const int value = data[0] | ((data[1] & 0x0F) << 8);
++        // fill sign
++        return static_cast<int16_t>((value ^ 0x0800) - 0x0800);
+     }
+ 
+     /// @copydoc POD_complex_t::real(T)
+diff --git a/src/streaming/TRXLooper.cpp b/src/streaming/TRXLooper.cpp
+--- a/src/streaming/TRXLooper.cpp
++++ b/src/streaming/TRXLooper.cpp
+@@ -348,9 +348,6 @@
+         mRx.samplesInPkt = (packetSize - headerSize) / (sampleSize * chCount);
+     }
+ 
+-    if (mConfig.extraConfig.rx.packetsInBatch != 0)
+-        mRx.packetsToBatch = mConfig.extraConfig.rx.packetsInBatch;
+-
+     // const auto dmaBufferSize{ mRxArgs.port->GetBufferSize() };
+ 
+     const auto dmaChunks{ mRxArgs.dma->GetBuffers() };
+@@ -371,6 +368,9 @@
+     if (mConfig.hintSampleRate > 0)
+         mRx.packetsToBatch = std::floor((0.0001 * mConfig.hintSampleRate) / mRx.samplesInPkt);
+ 
++    if (mConfig.extraConfig.rx.packetsInBatch != 0)
++        mRx.packetsToBatch = std::min<uint32_t>(mConfig.extraConfig.rx.packetsInBatch, dmaBufferSize / packetSize);
++
+     mRx.packetsToBatch = std::clamp<uint8_t>(mRx.packetsToBatch, 1, dmaBufferSize / packetSize);
+ 
+     float bufferTimeDuration;
+@@ -507,7 +507,7 @@
+     const int32_t packetSize = mRxArgs.packetSize;
+     const int32_t samplesInPkt = mRxArgs.samplesInPacket;
+     const std::vector<uint8_t*>& dmaBuffers{ mRxArgs.buffers };
+-    StreamStats& stats = mRx.stats;
++    StreamStats stats = mRx.stats;
+     auto& fifo = mRx.fifo;
+ 
+     const uint8_t outputSampleSize = mConfig.format == DataFormat::F32 ? sizeof(complex32f_t) : sizeof(complex16_t);
+@@ -605,6 +605,15 @@
+         }
+ 
+         const uint64_t currentBufferIndex{ counters.requests % bufferCount };
++        if (!mRxArgs.dma->IsTransferComplete(currentBufferIndex))
++        {
++            // partially filled buffer contains stale packets, the gap is reported by the next valid batch
++            const bool requestIRQ = (counters.requests % irqPeriod) == 0;
++            ++counters.requests;
++            mRxArgs.dma->SubmitRequest(currentBufferIndex, readSize, DataTransferDirection::DeviceToHost, requestIRQ);
++            continue;
++        }
++
+         mRxArgs.dma->BufferOwnership(currentBufferIndex, DataTransferDirection::DeviceToHost);
+         const uint8_t* buffer{ dmaBuffers.at(currentBufferIndex) };
+ 
+@@ -640,6 +649,10 @@
+         }
+         stats.packets += srcPktCount;
+         stats.timestamp = expectedTS;
++        {
++            std::lock_guard lck{ mRx.mutex };
++            mRx.stats = stats;
++        }
+         mRx.lastTimestamp.store(expectedTS, std::memory_order_relaxed);
+ 
+         if (mConfig.extraConfig.negateQ)
+@@ -664,6 +677,10 @@
+         else
+         {
+             ++stats.overrun;
++            {
++                std::lock_guard lck{ mRx.mutex };
++                mRx.stats = stats;
++            }
+             overrun.add(1);
+             outputPkt->Reset();
+             reportProblems = true;
+@@ -677,7 +694,6 @@
+         // one callback for the entire batch
+         if (reportProblems && mConfig.statusCallback)
+             mConfig.statusCallback(false, &stats, mConfig.userData);
+-        std::this_thread::yield();
+     }
+     lime::debug("Rx receive loop end.");
+ }
+@@ -1328,7 +1344,10 @@
+     }
+     if (rxStats)
+     {
+-        *rxStats = mRx.stats;
++        {
++            std::lock_guard lck{ mRx.mutex };
++            *rxStats = mRx.stats;
++        }
+         if (mRx.fifo)
+             rxStats->FIFO = { mRx.fifo->max_size(), mRx.fifo->size() };
+         else
