@@ -395,7 +395,11 @@ Result Transfer::PendingUploadQueue::queueLocked(const U64& start,
         return Result::ERROR;
     }
     try {
-        merged.data.resize(static_cast<size_t>(mergedByteSize));
+        if (first == last) {
+            merged.data.assign(source, source + byteSize);
+        } else {
+            merged.data.resize(static_cast<size_t>(mergedByteSize));
+        }
     } catch (const std::bad_alloc&) {
         return Result::ERROR;
     } catch (const std::length_error&) {
@@ -421,7 +425,9 @@ Result Transfer::PendingUploadQueue::queueLocked(const U64& start,
         offset > mergedByteSize || byteSize > mergedByteSize - offset) {
         return Result::ERROR;
     }
-    std::memcpy(merged.data.data() + offset, source, static_cast<size_t>(byteSize));
+    if (first != last) {
+        std::memcpy(merged.data.data() + offset, source, static_cast<size_t>(byteSize));
+    }
 
     const auto position = uploads.erase(first, last);
     uploads.insert(position, std::move(merged));
