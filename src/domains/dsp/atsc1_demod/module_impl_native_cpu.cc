@@ -8,6 +8,7 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <numbers>
 #include <vector>
 
@@ -97,6 +98,7 @@ constexpr F32 kTrigFracScale = 1.0f / static_cast<F32>(1u << kTrigIndexShift);
 constexpr F32 kSliceOffset = 0.5f * (kMaximumLevel + 1.0f);
 constexpr U32 kSliceIndexShift = 21;
 constexpr U64 kSliceTableSize = 1ull << (32u - kSliceIndexShift);
+constexpr U64 kSliceInfinityIndex = std::bit_cast<U32>(std::numeric_limits<F32>::infinity()) >> kSliceIndexShift;
 constexpr F64 kRadiansToPhaseU32 = 4294967296.0 / kTwoPi;
 constexpr F32 kTrainingFeedforwardStep = 1.5e-4f;
 constexpr F32 kTrainingFeedbackStep = 1e-4f;
@@ -148,16 +150,12 @@ inline CF32 FiniteSample(const CF32 value) {
     return std::isfinite(value.real() + value.imag()) ? value : CF32{0.0f, 0.0f};
 }
 
-constexpr F32 ClampFloat(const F32 value, const F32 low, const F32 high) {
-    const F32 clampedLow = (value > low) ? value : low;
-    return (clampedLow < high) ? clampedLow : high;
-}
-
 constexpr std::array<F32, kSliceTableSize> BuildSliceTable() {
     std::array<F32, kSliceTableSize> table = {};
-    for (U64 index = 0; index < kSliceTableSize; ++index) {
+    table.fill(-kMaximumLevel);
+    for (U64 index = 0; index <= kSliceInfinityIndex; ++index) {
         const F32 position = std::bit_cast<F32>(static_cast<U32>(index) << kSliceIndexShift);
-        const F32 level = ClampFloat(position, 0.0f, kMaximumLevel);
+        const F32 level = std::min(position, kMaximumLevel);
         table[index] = 2.0f * static_cast<F32>(static_cast<I32>(level)) - kMaximumLevel;
     }
 
