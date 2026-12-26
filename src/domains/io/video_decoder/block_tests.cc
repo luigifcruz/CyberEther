@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <any>
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -16,6 +17,7 @@
 #include "jetstream/domains/core/ones_tensor/block.hh"
 #include "jetstream/domains/io/file_reader/block.hh"
 #include "jetstream/domains/io/video_decoder/block.hh"
+#include "jetstream/parser.hh"
 #include "jetstream/platform.hh"
 #include "jetstream/registry.hh"
 #include "test_stream.hh"
@@ -26,6 +28,11 @@ using namespace Jetstream;
 namespace {
 
 constexpr U64 kChunkBytes = 752;
+constexpr U64 kRecordingBytes = 13 * 1000 * 1000;
+constexpr U64 kRecordingChunkBytes = 65536;
+constexpr U64 kPacketBytes = 188;
+constexpr std::array<U8, 4> kNullPacketHeader = {0x47, 0x1F, 0xFF, 0x10};
+constexpr U64 kPaddingPackets = 2 * kRecordingChunkBytes / kPacketBytes + 1;
 constexpr U64 kFrameWidth = 32;
 constexpr U64 kFrameHeight = 16;
 constexpr U64 kMaximumTicks = 4000;
@@ -39,6 +46,15 @@ std::string MetricString(Flowgraph& flowgraph, const std::string& name) {
     REQUIRE(metric != metrics.end());
     REQUIRE(metric->format == Parser::Map{{"type", "label"}});
     return std::any_cast<std::string>(metric->value);
+}
+
+U64 ReaderPosition(Flowgraph& flowgraph) {
+    std::vector<Flowgraph::View::MetricEntry> metrics;
+    REQUIRE(flowgraph.view().metrics("reader", metrics) == Result::SUCCESS);
+    const auto metric = std::find_if(metrics.begin(), metrics.end(),
+                                     [](const auto& entry) { return entry.name == "playbackState"; });
+    REQUIRE(metric != metrics.end());
+    return Parser::Get<U64>(std::any_cast<const Parser::Map&>(metric->value), "currentPosition");
 }
 
 bool FfmpegMissing() {
@@ -143,6 +159,74 @@ TEST_CASE_METHOD(FlowgraphFixture,
             REQUIRE(MetricString(*flowgraph, "status") == "Playing");
             REQUIRE(MetricString(*flowgraph, "video").starts_with("MPEG2VIDEO 32x16 25.00 FPS"));
             REQUIRE(MetricString(*flowgraph, "audio") == "MP2 48000 Hz 2 Ch");
+
+            REQUIRE(flowgraph->blockDestroy("decoder", false) == Result::SUCCESS);
+            REQUIRE(flowgraph->blockDestroy("reader", false) == Result::SUCCESS);
+        }
+    }
+
+    std::filesystem::remove(path);
+}
+
+TEST_CASE_METHOD(FlowgraphFixture,
+                 "Video decoder block plays a small recording once across a size change on every target",
+                 "[modules][io][video_decoder][block][recording]") {
+    if (FfmpegMissing()) {
+        SUCCEED(Modules::FfmpegRuntime::Availability().message);
+        return;
+    }
+
+    const auto path = std::filesystem::temp_directory_path() /
+                      Platform::PathFromUtf8("jst_test_video_decoder_recording.ts");
+    {
+        std::ofstream file(path, std::ios::binary);
+        for (U64 written = 0; written < kRecordingBytes; written += kVideoDecoderStream.size()) {
+            file.write(reinterpret_cast<const char*>(kVideoDecoderStream.data()),
+                       static_cast<std::streamsize>(kVideoDecoderStream.size()));
+        }
+        std::array<U8, kPacketBytes> padding;
+        padding.fill(0xFF);
+        std::copy(kNullPacketHeader.begin(), kNullPacketHeader.end(), padding.begin());
+        for (U64 packet = 0; packet < kPaddingPackets; ++packet) {
+            file.write(reinterpret_cast<const char*>(padding.data()), static_cast<std::streamsize>(padding.size()));
+        }
+    }
+
+    for (const auto& target : Registry::ListAvailableBlockTargets("video_decoder")) {
+        DYNAMIC_SECTION("Device: " << target.device
+                        << " Runtime: " << target.runtime
+                        << " Provider: " << target.provider) {
+            Blocks::FileReader readerConfig;
+            readerConfig.filepath = Platform::PathToUtf8(path);
+            readerConfig.dataType = "U8";
+            readerConfig.batchSize = kRecordingChunkBytes;
+            readerConfig.loop = false;
+            REQUIRE(flowgraph->blockCreate("reader", readerConfig, {}) == Result::SUCCESS);
+
+            Blocks::VideoDecoder decoderConfig;
+            decoderConfig.inputFormat = "mpegts";
+            TensorMap inputs;
+            inputs["stream"].requested("reader", "signal");
+            REQUIRE(flowgraph->blockCreate("decoder", decoderConfig, inputs,
+                                           target.device, target.runtime, target.provider) == Result::SUCCESS);
+
+            const auto native = [this]() {
+                return viewBlock("decoder").outputs.at("frame").tensor.shape() == Shape{kFrameHeight, kFrameWidth, 3};
+            };
+            for (U64 tick = 0; tick < kMaximumTicks && !native(); ++tick) {
+                REQUIRE(flowgraph->compute() == Result::SUCCESS);
+                std::this_thread::sleep_for(kTickPause);
+            }
+            REQUIRE(native());
+            REQUIRE(ReaderPosition(*flowgraph) < std::filesystem::file_size(path));
+
+            for (U64 tick = 0; tick < kMaximumTicks && MetricString(*flowgraph, "frames") == "0"; ++tick) {
+                REQUIRE(flowgraph->compute() == Result::SUCCESS);
+                std::this_thread::sleep_for(kTickPause);
+            }
+            REQUIRE(flowgraph->notifyRecreates() == 1);
+            REQUIRE(MetricString(*flowgraph, "frames") != "0");
+            REQUIRE(MetricString(*flowgraph, "status") == "Playing");
 
             REQUIRE(flowgraph->blockDestroy("decoder", false) == Result::SUCCESS);
             REQUIRE(flowgraph->blockDestroy("reader", false) == Result::SUCCESS);
