@@ -37,6 +37,7 @@ struct VideoDecoderImpl : public Module::Impl, public DynamicConfig<VideoDecoder
     static constexpr U64 kMinimumSampleRate = 8000;
     static constexpr U64 kMaximumSampleRate = 192000;
     static constexpr U64 kMaximumBufferMs = 10000;
+    static constexpr U64 kMaximumByteCapacity = 256 * 1024 * 1024;
     static constexpr U64 kReservedChunks = 32;
     static constexpr std::array<const char*, 6> kInputFormats = {"auto", "mpegts", "mp4", "h264", "hevc", "mpegvideo"};
 

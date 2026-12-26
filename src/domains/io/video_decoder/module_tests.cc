@@ -47,6 +47,13 @@ constexpr U64 kChunkBytes = 752;
 constexpr U64 kFrameWidth = 64;
 constexpr U64 kFrameHeight = 32;
 constexpr U64 kMaximumTicks = 4000;
+constexpr U64 kLargeFrameWidth = 1920;
+constexpr U64 kLargeFrameHeight = 1080;
+constexpr U64 kStreamRepeats = 48;
+constexpr U64 kRecordingBytes = 13 * 1000 * 1000;
+constexpr U64 kDefaultByteCapacity = 8 * 1024 * 1024;
+constexpr U64 kLargeByteCapacity = 32 * 1024 * 1024;
+constexpr U64 kProbeBytes = 5 * 1000 * 1000;
 constexpr auto kTickPause = std::chrono::milliseconds(2);
 
 
@@ -201,8 +208,10 @@ struct DecoderRun {
     std::unordered_set<std::string> stalledModules;
     std::unordered_set<std::string> failedModules;
 
-    DecoderRun(const Registry::ModuleRegistration& impl, const Modules::VideoDecoder& config) {
-        REQUIRE(stream.create(impl.device, DataType::U8, {kChunkBytes}) == Result::SUCCESS);
+    DecoderRun(const Registry::ModuleRegistration& impl,
+               const Modules::VideoDecoder& config,
+               const U64 chunkBytes = kChunkBytes) {
+        REQUIRE(stream.create(impl.device, DataType::U8, {chunkBytes}) == Result::SUCCESS);
         REQUIRE(stream.setAttribute("byteCount", U64{0}) == Result::SUCCESS);
 
         TensorMap inputs;
@@ -226,6 +235,26 @@ struct DecoderRun {
         failedModules.clear();
         REQUIRE(runtime->compute({}, skippedModules, stalledModules, failedModules) == Result::SUCCESS);
         REQUIRE(failedModules.empty());
+    }
+
+    U64 feed(const U64 limit) {
+        const U64 chunkBytes = stream.size();
+        for (U64 offset = 0; offset < chunkBytes; offset += kVideoDecoderStream.size()) {
+            std::copy(kVideoDecoderStream.begin(), kVideoDecoderStream.end(), stream.data<U8>() + offset);
+        }
+
+        U64 acceptedBytes = 0;
+        while (acceptedBytes < limit) {
+            const U64 count = std::min(chunkBytes, limit - acceptedBytes);
+            REQUIRE(stream.setAttribute("byteCount", count) == Result::SUCCESS);
+            tick();
+            if (stalledModules.contains("test")) {
+                break;
+            }
+            acceptedBytes += count;
+        }
+        REQUIRE(stream.setAttribute("byteCount", U64{0}) == Result::SUCCESS);
+        return acceptedBytes;
     }
 
     template<typename T>
@@ -345,6 +374,13 @@ TEST_CASE("VideoDecoder - Rejects invalid settings and inputs", "[modules][video
                 RequireCreateError(impl, config);
             }
 
+            SECTION("byte capacity must be within limits") {
+                config.byteCapacity = 0;
+                RequireCreateError(impl, config);
+                config.byteCapacity = 256 * 1024 * 1024 + 1;
+                RequireCreateError(impl, config);
+            }
+
             SECTION("stream must be U8") {
                 RequireCreateError(impl, config, DataType::F32);
             }
@@ -416,6 +452,78 @@ TEST_CASE("VideoDecoder - Plays a looped MPEG-TS stream", "[modules][video_decod
             REQUIRE(run.readout<U64>("frames") > 0);
             REQUIRE(std::any_cast<U64>(frame.attribute("frameSequence")) == run.readout<U64>("frames"));
             REQUIRE(std::any_cast<std::string>(frame.attribute("frameProducer")) == "test");
+        }
+    }
+}
+
+TEST_CASE("VideoDecoder - Queues input up to the byte capacity", "[modules][video_decoder][capacity][system]") {
+    const TestSupport::ScopedEnvironment environment("CYBERETHER_FFMPEG_DIRECTORY");
+    REQUIRE(environment.set(std::nullopt));
+    FfmpegRuntime::Reset();
+    if (!FfmpegRuntime::Acquire()) {
+        SKIP(FfmpegRuntime::Availability().message);
+    }
+    REQUIRE(Modules::VideoDecoder{}.byteCapacity == kDefaultByteCapacity);
+
+    for (const auto& impl : Registry::ListAvailableModules("video_decoder")) {
+        for (const U64 byteCapacity : {kDefaultByteCapacity, kLargeByteCapacity}) {
+            DYNAMIC_SECTION("Device: " << impl.device
+                            << " Runtime: " << impl.runtime
+                            << " Provider: " << impl.provider
+                            << " Byte capacity: " << byteCapacity) {
+                Modules::VideoDecoder config;
+                config.width = kLargeFrameWidth;
+                config.height = kLargeFrameHeight;
+                config.inputFormat = "mpegts";
+                config.byteCapacity = byteCapacity;
+                DecoderRun run(impl, config, kStreamRepeats * kVideoDecoderStream.size());
+
+                const U64 limit = byteCapacity + 2 * kProbeBytes;
+                const U64 acceptedBytes = run.feed(limit);
+                INFO("Accepted " << acceptedBytes);
+                REQUIRE(acceptedBytes + run.stream.size() > byteCapacity);
+                REQUIRE(acceptedBytes < limit);
+            }
+        }
+    }
+}
+
+TEST_CASE("VideoDecoder - Replacement plays the rest of a small recording", "[modules][video_decoder][capacity][system]") {
+    const TestSupport::ScopedEnvironment environment("CYBERETHER_FFMPEG_DIRECTORY");
+    REQUIRE(environment.set(std::nullopt));
+    FfmpegRuntime::Reset();
+    if (!FfmpegRuntime::Acquire()) {
+        SKIP(FfmpegRuntime::Availability().message);
+    }
+
+    for (const auto& impl : Registry::ListAvailableModules("video_decoder")) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            const U64 chunkBytes = kStreamRepeats * kVideoDecoderStream.size();
+            Modules::VideoDecoder config;
+            config.width = kLargeFrameWidth;
+            config.height = kLargeFrameHeight;
+            config.inputFormat = "mpegts";
+
+            U64 consumedBytes = 0;
+            {
+                DecoderRun run(impl, config, chunkBytes);
+                consumedBytes = run.feed(kRecordingBytes);
+            }
+            INFO("Consumed " << consumedBytes);
+            REQUIRE(consumedBytes < kRecordingBytes);
+
+            config.width = kWidth;
+            config.height = kHeight;
+            DecoderRun run(impl, config, chunkBytes);
+            const U64 remainingBytes = kRecordingBytes - consumedBytes;
+            REQUIRE(run.feed(remainingBytes) == remainingBytes);
+            for (U64 tick = 0; tick < kMaximumTicks && run.readout<U64>("frames") == 0; ++tick) {
+                run.tick();
+                std::this_thread::sleep_for(kTickPause);
+            }
+            REQUIRE(run.readout<U64>("frames") > 0);
         }
     }
 }

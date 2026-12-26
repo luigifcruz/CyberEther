@@ -13,6 +13,7 @@ namespace Jetstream::Blocks {
 namespace {
 
 constexpr U64 kBufferMs = 750;
+constexpr U64 kByteCapacity = 32 * 1024 * 1024;
 constexpr U64 kDefaultWidth = 1280;
 constexpr U64 kDefaultHeight = 720;
 constexpr U64 kRouteProtocol = 1;
@@ -92,6 +93,7 @@ Result Atsc3ChannelImpl::configure() {
     videoDecoderConfig->height = size.y;
     videoDecoderConfig->inputFormat = "mp4";
     videoDecoderConfig->bufferMs = kBufferMs;
+    videoDecoderConfig->byteCapacity = kByteCapacity;
 
     return Result::SUCCESS;
 }

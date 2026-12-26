@@ -13,9 +13,10 @@ struct VideoDecoder : public Module::Config {
     std::string inputFormat = "auto";
     U64 audioSampleRate = 48000;
     U64 bufferMs = 750;
+    U64 byteCapacity = 8 * 1024 * 1024;
 
     JST_MODULE_TYPE(video_decoder);
-    JST_MODULE_PARAMS(width, height, inputFormat, audioSampleRate, bufferMs);
+    JST_MODULE_PARAMS(width, height, inputFormat, audioSampleRate, bufferMs, byteCapacity);
 };
 
 }  // namespace Jetstream::Modules

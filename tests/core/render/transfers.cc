@@ -1905,6 +1905,27 @@ TEST_CASE("Render transfer updates keep wrapped ranges disjoint",
     REQUIRE(uploads[1].start == 14);
 }
 
+TEST_CASE("Render transfer updates keep separate ranges in order",
+          "[core][render][transfer]") {
+    Render::Transfer::PendingUploadQueue queue;
+    std::array<U16, 10> source = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+    const auto* bytes = reinterpret_cast<const U8*>(source.data());
+
+    REQUIRE(queue.queue(8, 2, source.size(), sizeof(U16), bytes) == Result::SUCCESS);
+    REQUIRE(queue.queue(0, 2, source.size(), sizeof(U16), bytes) == Result::SUCCESS);
+    REQUIRE(queue.queue(4, 2, source.size(), sizeof(U16), bytes) == Result::SUCCESS);
+    const std::array<U16, 10> expected = source;
+    source.fill(42);
+
+    const auto uploads = queue.take();
+    REQUIRE(uploads.size() == 3);
+    for (U64 index = 0; index < uploads.size(); ++index) {
+        const auto* range = reinterpret_cast<const U8*>(expected.data() + index * 4);
+        REQUIRE(uploads[index].start == index * 4);
+        REQUIRE(uploads[index].data == std::vector<U8>(range, range + 2 * sizeof(U16)));
+    }
+}
+
 TEST_CASE("Restored transfers preserve newer updates", "[core][render][transfer]") {
     Render::Transfer::PendingUploadQueue queue;
     std::array<U8, 4> source = {1, 1, 1, 1};

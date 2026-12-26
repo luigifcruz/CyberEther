@@ -11,7 +11,6 @@ namespace {
 
 constexpr U64 kPixelBytes = 3;
 constexpr U64 kChannelCount = 2;
-constexpr U64 kMinimumByteCapacity = 8 * 1024 * 1024;
 constexpr U64 kPictureMemory = 256 * 1024 * 1024;
 constexpr U64 kMinimumPictures = 4;
 constexpr U64 kMaximumPictures = 120;
@@ -43,6 +42,12 @@ Result VideoDecoderImpl::validate() {
 
     if (config.bufferMs > kMaximumBufferMs) {
         JST_ERROR("[MODULE_VIDEO_DECODER] Buffer ({} ms) cannot exceed {} ms.", config.bufferMs, kMaximumBufferMs);
+        return Result::ERROR;
+    }
+
+    if (config.byteCapacity == 0 || config.byteCapacity > kMaximumByteCapacity) {
+        JST_ERROR("[MODULE_VIDEO_DECODER] Byte capacity ({}) must be between 1 and {} bytes.",
+                  config.byteCapacity, kMaximumByteCapacity);
         return Result::ERROR;
     }
 
@@ -105,7 +110,7 @@ Result VideoDecoderImpl::create() {
     sessionConfig.width = width;
     sessionConfig.height = height;
     sessionConfig.audioSampleRate = audioSampleRate;
-    sessionConfig.byteCapacity = std::max(kMinimumByteCapacity, (kReservedChunks + 2) * stream.size());
+    sessionConfig.byteCapacity = std::max(byteCapacity, (kReservedChunks + 2) * stream.size());
     sessionConfig.inputChunkBytes = stream.size();
     sessionConfig.bufferMs = bufferMs;
     sessionConfig.pictureCapacity = std::clamp(kPictureMemory / (width * height * kPixelBytes),
