@@ -118,6 +118,7 @@ struct FakeRadio {
     F64 frequencyMinimum = 10.0e6;
     F64 frequencyMaximum = 6000.0e6;
     F64 lastFrequency = 0.0;
+    std::string tuneArguments;
     F64 rateOffset = 0.0;
     F64 sampleRate = 0.0;
     bool bandwidthSupported = true;
@@ -283,8 +284,12 @@ Radio::SoapyApi FakeApi() {
         Fake().bandwidth = value;
         return 0;
     };
-    api.setFrequency = [](Abi::Device*, int, std::size_t, double frequency, const Abi::Kwargs*) {
+    api.setFrequency = [](Abi::Device*, int, std::size_t, double frequency, const Abi::Kwargs* arguments) {
         Fake().lastFrequency = frequency;
+        Fake().tuneArguments.clear();
+        for (std::size_t i = 0; arguments && i < arguments->size; ++i) {
+            Fake().tuneArguments += std::string(arguments->keys[i]) + "=" + arguments->vals[i];
+        }
         return 0;
     };
     api.getFrequency = [](const Abi::Device*, int, std::size_t) { return 0.0; };
@@ -520,6 +525,33 @@ TEST_CASE("SoapySDR stream passes driver arguments and switches Bias-T off on cl
 
     stream.reset();
     CHECK(Fake().biasTee.back() == "false");
+}
+
+TEST_CASE("SoapySDR stream tunes with an LO offset through the OFFSET argument",
+          "[devices][sdr][soapy]") {
+    const FakeRuntime runtime;
+    std::unique_ptr<Radio::Stream> stream;
+    REQUIRE(Radio::Stream::Open("driver=soapy,serial=1234", stream) == Result::SUCCESS);
+    REQUIRE(stream->capabilities().loOffset);
+
+    REQUIRE(stream->start({.frequency = 100.0e6, .sampleRate = 1.0e6}) == Result::SUCCESS);
+    CHECK(Fake().lastFrequency == 100.0e6);
+    CHECK(Fake().tuneArguments.empty());
+
+    REQUIRE(stream->update({.frequency = 100.0e6, .sampleRate = 1.0e6, .loOffset = 0.3e6}) ==
+            Result::SUCCESS);
+    CHECK(Fake().lastFrequency == 100.0e6);
+    CHECK(Fake().tuneArguments == "OFFSET=300000");
+
+    // A retune keeps the offset.
+    REQUIRE(stream->update({.frequency = 101.0e6, .sampleRate = 1.0e6, .loOffset = 0.3e6}) ==
+            Result::SUCCESS);
+    CHECK(Fake().lastFrequency == 101.0e6);
+    CHECK(Fake().tuneArguments == "OFFSET=300000");
+
+    // It must stay inside the band.
+    CHECK(stream->update({.frequency = 101.0e6, .sampleRate = 1.0e6, .loOffset = 0.5e6}) !=
+          Result::SUCCESS);
 }
 
 TEST_CASE("SoapySDR stream tunes exact frequency endpoints and rejects values past them",

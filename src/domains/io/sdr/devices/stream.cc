@@ -107,6 +107,19 @@ Result Stream::validateSettings(const Settings& settings, const F64 guardRate) c
         JST_ERROR("[SDR] Filter bandwidth must be zero or positive.");
         return Result::ERROR;
     }
+    if (!std::isfinite(settings.loOffset)) {
+        JST_ERROR("[SDR] LO offset must be finite.");
+        return Result::ERROR;
+    }
+    if (settings.loOffset != 0.0 && !deviceCapabilities.loOffset) {
+        JST_ERROR("[SDR] An LO offset is not supported by {}.", deviceInfo.label);
+        return Result::ERROR;
+    }
+    if (std::abs(settings.loOffset) >= settings.sampleRate / 2.0) {
+        JST_ERROR("[SDR] LO offset ({:.3f} MHz) must be less than half the sample rate.",
+                  settings.loOffset / 1e6);
+        return Result::ERROR;
+    }
     if (!deviceCapabilities.format(settings.format)) {
         JST_ERROR("[SDR] Sample format {} is not supported by {}.", settings.format,
                   deviceInfo.label);
@@ -186,7 +199,8 @@ Result Stream::update(const Settings& settings) {
         settings.sampleRate != previous.sampleRate || settings.antenna != previous.antenna ||
         settings.driverArguments != previous.driverArguments ||
         settings.channelAntennas != previous.channelAntennas ||
-        settings.bandwidth != previous.bandwidth || settings.format != previous.format ||
+        settings.bandwidth != previous.bandwidth || settings.loOffset != previous.loOffset ||
+        settings.format != previous.format ||
         settings.biasTee != previous.biasTee;
 
     const F64 guardRate = structural ? settings.sampleRate : previousRate;
