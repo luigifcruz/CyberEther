@@ -60,6 +60,8 @@ struct FrameImpl : public Module::Impl, public DynamicConfig<Frame> {
     struct Layer {
         Tensor input;
         U64 channels = 0;
+        std::optional<std::string> producer;
+        std::optional<U64> lastFrameSequence;
         std::vector<F32> pixels;
         std::vector<F32> pendingPixels;
         Uniforms uniforms{};
@@ -84,6 +86,7 @@ struct FrameImpl : public Module::Impl, public DynamicConfig<Frame> {
     Annotations::Contours contours;
     std::unordered_set<std::string> warnedAnnotations;
     bool updateFrameFlag = false;
+    bool annotationsStaged = false;
     bool redrawFlag = false;
 
     SurfaceInteractionState interaction;
@@ -127,6 +130,7 @@ struct FrameImpl : public Module::Impl, public DynamicConfig<Frame> {
     Result applyTheme();
     JETSTREAM_API std::pair<F32, F32> displayRange() const;
 
+    bool hasAnnotations() const;
     void stageAnnotations();
     Result updateAnnotations();
     JETSTREAM_API Extent2D<F32> imageToPlot(const Extent2D<F32>& image) const;

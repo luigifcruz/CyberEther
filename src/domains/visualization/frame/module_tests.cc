@@ -2,12 +2,14 @@
 #include <catch2/catch_approx.hpp>
 
 #include <algorithm>
+#include <any>
 #include <array>
 #include <cmath>
 #include <limits>
 #include <string>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 #include "jetstream/domains/visualization/frame/module.hh"
 #include "jetstream/module_interface.hh"
@@ -197,6 +199,110 @@ TEST_CASE("Frame presents captured pixels with their captured auto range", "[mod
 
     REQUIRE(runtime.destroy() == Result::SUCCESS);
     REQUIRE(module->destroy() == Result::SUCCESS);
+}
+
+TEST_CASE("Frame skips pixel staging when the frame sequence is unchanged", "[modules][frame][sequence]") {
+    const auto implementations = Registry::ListAvailableModules("frame");
+    REQUIRE(!implementations.empty());
+
+    for (const auto& impl : implementations) {
+        for (const bool direct : {true, false}) {
+            DYNAMIC_SECTION("Device: " << impl.device
+                            << " Runtime: " << impl.runtime
+                            << " Provider: " << impl.provider
+                            << " Direct producer: " << direct) {
+                Tensor input;
+                REQUIRE(input.create(impl.device, DataType::F32, {2, 2}) == Result::SUCCESS);
+                U64 sequence = 1;
+                REQUIRE(input.setAttribute("frameProducer", std::string("decoder")) == Result::SUCCESS);
+                REQUIRE(input.setDerivedAttribute("frameSequence", [&sequence]() -> std::any {
+                    return sequence;
+                }) == Result::SUCCESS);
+
+                TensorMap inputs;
+                inputs["frame"].produced(direct ? "decoder" : "filter", "frame", input);
+
+                std::shared_ptr<Module> module;
+                REQUIRE(Registry::BuildModule("frame", impl.device, impl.runtime,
+                                              impl.provider, module) == Result::SUCCESS);
+                REQUIRE(module->create("test", Modules::Frame{}, inputs) == Result::SUCCESS);
+                auto* frame = module->getImpl<Modules::FrameImpl>();
+                auto* presenter = module->getImpl<Scheduler::Context>();
+                REQUIRE(frame);
+                REQUIRE(presenter);
+
+                Runtime runtime("test", impl.device, impl.runtime);
+                REQUIRE(runtime.create({{"test", module}}) == Result::SUCCESS);
+                std::unordered_set<std::string> skipped;
+                std::unordered_set<std::string> stalled;
+                std::unordered_set<std::string> failed;
+                const auto compute = [&](const std::vector<F32>& values) {
+                    std::copy(values.begin(), values.end(), input.data<F32>());
+                    REQUIRE(runtime.compute({}, skipped, stalled, failed) == Result::SUCCESS);
+                    REQUIRE(failed.empty());
+                    REQUIRE(PresentFrame(*presenter) == Result::SUCCESS);
+                };
+                const auto range = [&] {
+                    return (frame->*FrameImplAccess::displayRangeMember())();
+                };
+                const auto& layer = (frame->*FrameImplAccess::layersMember()).front();
+                const auto& entries = frame->*FrameImplAccess::entriesMember();
+
+                const std::vector<F32> first = {0.25f, 0.5f, 0.75f, 1.0f};
+                const std::vector<F32> second = {-4.0f, 0.0f, 4.0f, 8.0f};
+
+                compute(first);
+                REQUIRE(layer.pendingPixels == first);
+                REQUIRE(range() == std::pair<F32, F32>{0.25f, 1.0f});
+
+                compute(second);
+                REQUIRE(layer.pendingPixels == (direct ? first : second));
+                REQUIRE(range() == (direct ? std::pair<F32, F32>{0.25f, 1.0f}
+                                           : std::pair<F32, F32>{-4.0f, 8.0f}));
+
+                sequence = 2;
+                compute(second);
+                REQUIRE(layer.pendingPixels == second);
+                REQUIRE(range() == std::pair<F32, F32>{-4.0f, 8.0f});
+
+                REQUIRE(input.setAttribute("frameProducer", std::string("camera")) == Result::SUCCESS);
+                compute(first);
+                REQUIRE(layer.pendingPixels == first);
+                REQUIRE(input.setAttribute("frameProducer", std::string("decoder")) == Result::SUCCESS);
+                compute(second);
+                REQUIRE(layer.pendingPixels == second);
+                REQUIRE(input.removeAttribute("frameProducer") == Result::SUCCESS);
+                compute(first);
+                REQUIRE(layer.pendingPixels == first);
+                REQUIRE(input.setAttribute("frameProducer", std::string("decoder")) == Result::SUCCESS);
+                compute(second);
+                REQUIRE(layer.pendingPixels == second);
+
+                const Parser::Map box{{"x", 0.0}, {"y", 0.0}, {"width", 1.0}, {"height", 1.0}};
+                REQUIRE(input.setAttribute("boxes", Parser::Sequence{box}) == Result::SUCCESS);
+                compute(second);
+                REQUIRE(entries.size() == 1);
+                REQUIRE(input.removeAttribute("boxes") == Result::SUCCESS);
+                compute(second);
+                REQUIRE(entries.empty());
+
+                Parser::Map edit;
+                edit["autoRange"] = false;
+                REQUIRE(module->reconfigure(edit) == Result::SUCCESS);
+                sequence = 3;
+                compute(first);
+                REQUIRE(range() == std::pair<F32, F32>{0.0f, 1.0f});
+
+                edit["autoRange"] = true;
+                REQUIRE(module->reconfigure(edit) == Result::SUCCESS);
+                compute(first);
+                REQUIRE(range() == std::pair<F32, F32>{0.25f, 1.0f});
+
+                REQUIRE(runtime.destroy() == Result::SUCCESS);
+                REQUIRE(module->destroy() == Result::SUCCESS);
+            }
+        }
+    }
 }
 
 #ifdef JETSTREAM_RENDER_VULKAN_AVAILABLE

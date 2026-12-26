@@ -1,7 +1,11 @@
 #include <algorithm>
+#include <any>
 #include <cmath>
 #include <limits>
+#include <optional>
+#include <string>
 
+#include <jetstream/memory/attributes.hh>
 #include <jetstream/runtime_context_native_cpu.hh>
 #include <jetstream/scheduler_context.hh>
 #include <jetstream/module_context.hh>
@@ -59,12 +63,33 @@ Result FrameImplNativeCpu::presentSubmit() {
 }
 
 Result FrameImplNativeCpu::computeSubmit() {
-    updateFrameFlag = true;
-    stageAnnotations();
-
+    bool pixelsChanged = false;
     for (auto& layer : layers) {
+        std::any producer;
+        JST_CHECK(ReadAttribute(layer.input, "frameProducer", producer));
+        const auto* producerName = std::any_cast<std::string>(&producer);
+
+        std::optional<U64> sequence;
+        if (producerName && layer.producer == *producerName) {
+            JST_CHECK(ReadAttribute(layer.input, "frameSequence", sequence));
+        }
+        if (sequence && layer.lastFrameSequence == sequence) {
+            continue;
+        }
+
+        layer.lastFrameSequence = sequence;
         std::copy_n(layer.input.data<F32>(), layer.pendingPixels.size(), layer.pendingPixels.begin());
+        pixelsChanged = true;
     }
+
+    const bool annotated = hasAnnotations();
+    if (!pixelsChanged && !annotated && !annotationsStaged) {
+        return Result::SUCCESS;
+    }
+
+    updateFrameFlag = true;
+    annotationsStaged = annotated;
+    stageAnnotations();
 
     if (!autoRange) {
         return Result::SUCCESS;

@@ -84,6 +84,10 @@ Result VideoDecoderImpl::create() {
     }
 
     JST_CHECK(frame.create(device(), DataType::F32, {height, width, kPixelBytes}));
+    JST_CHECK(frame.setAttribute("frameProducer", name()));
+    JST_CHECK(frame.setDerivedAttribute("frameSequence", [state = state]() -> std::any {
+        return state->frameSequence.load(std::memory_order_relaxed);
+    }));
     outputs()["frame"].produced(name(), "frame", frame);
 
     const U64 audioCapacity = audioSampleRate;

@@ -21,6 +21,7 @@ namespace Jetstream::Modules {
 
 struct VideoDecoderState {
     std::atomic<U64> sampleCount{0};
+    std::atomic<U64> frameSequence{0};
 };
 
 struct VideoDecoderImpl : public Module::Impl, public DynamicConfig<VideoDecoder> {

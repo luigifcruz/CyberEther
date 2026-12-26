@@ -139,8 +139,14 @@ Result FrameImpl::create() {
     layers.resize(inputs().size());
     for (U64 i = 0; i < layers.size(); ++i) {
         auto& layer = layers[i];
-        layer.input = inputs().at(detail::FrameInputPortName(i)).tensor;
+        const auto& link = inputs().at(detail::FrameInputPortName(i));
+        layer.input = link.tensor;
         layer.channels = layer.input.rank() == 3 ? layer.input.shape(2) : 1;
+        layer.producer.reset();
+        if (link.producer) {
+            layer.producer = link.producer->module;
+        }
+        layer.lastFrameSequence.reset();
         layer.pixels.resize(layer.input.size());
         layer.pendingPixels.resize(layer.input.size());
     }
@@ -156,6 +162,7 @@ Result FrameImpl::create() {
     contours = {};
     warnedAnnotations.clear();
     updateFrameFlag = false;
+    annotationsStaged = false;
 
     return Result::SUCCESS;
 }
@@ -173,6 +180,10 @@ Result FrameImpl::reconfigure() {
     const auto& config = *candidate();
     if (config.overlay != overlay || config.overlayCount != overlayCount) {
         return Result::RECREATE;
+    }
+
+    if (config.autoRange != autoRange) {
+        layers.front().lastFrameSequence.reset();
     }
 
     fit = config.fit;
@@ -612,6 +623,18 @@ Extent2D<F32> FrameImpl::imageToPlot(const Extent2D<F32>& image) const {
         ((image.x - 0.5f) / view.fitScale.x - view.center.x + 0.5f) * view.zoom + 0.5f,
         ((image.y - 0.5f) / view.fitScale.y - view.center.y + 0.5f) * view.zoom + 0.5f,
     };
+}
+
+bool FrameImpl::hasAnnotations() const {
+    if (layers.front().input.hasAttribute("contours")) {
+        return true;
+    }
+
+    return std::any_of(layers.begin(), layers.end(), [](const Layer& layer) {
+        return std::any_of(Value::AnnotationAttributes.begin(),
+                           Value::AnnotationAttributes.end(),
+                           [&](const auto& attribute) { return layer.input.hasAttribute(attribute.key); });
+    });
 }
 
 void FrameImpl::stageAnnotations() {

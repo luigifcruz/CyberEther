@@ -414,6 +414,8 @@ TEST_CASE("VideoDecoder - Plays a looped MPEG-TS stream", "[modules][video_decod
             REQUIRE(run.readout<std::string>("video").starts_with("MPEG2VIDEO 32x16 25.00 FPS"));
             REQUIRE(run.readout<std::string>("audio") == "MP2 48000 Hz 2 Ch");
             REQUIRE(run.readout<U64>("frames") > 0);
+            REQUIRE(std::any_cast<U64>(frame.attribute("frameSequence")) == run.readout<U64>("frames"));
+            REQUIRE(std::any_cast<std::string>(frame.attribute("frameProducer")) == "test");
         }
     }
 }
