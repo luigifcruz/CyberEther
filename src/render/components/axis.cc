@@ -342,13 +342,13 @@ Result Axis::create(Window* window) {
 
         // Axis titles.
         cfg.elements["x-title"] = {
-            .scale = 0.85f,
+            .scale = 0.85f * config.labelScale,
             .position = {0.0f, -0.99f},
             .alignment = {1, 2},
             .fill = config.xTitle,
         };
         cfg.elements["y-title"] = {
-            .scale = 0.85f,
+            .scale = 0.85f * config.labelScale,
             .position = {-0.99f, 0.0f},
             .alignment = {1, 0},
             .rotationDeg = 90.0f,
@@ -358,7 +358,7 @@ Result Axis::create(Window* window) {
         // X tick labels (interior lines only, pre-allocate for max).
         for (U64 i = 1; i < maxV - 1; i++) {
             cfg.elements[jst::fmt::format("x{:02d}", i)] = {
-                .scale = kTickLabelScale,
+                .scale = (kTickLabelScale * config.labelScale),
                 .position = {0.0f, 0.99f},
                 .alignment = {1, 0},
             };
@@ -368,19 +368,19 @@ Result Axis::create(Window* window) {
         for (U64 i = 1; i < maxH - 1; i++) {
             if (config.yLabelOnRight && config.yLabelOutside) {
                 cfg.elements[jst::fmt::format("y{:02d}", i)] = {
-                    .scale = kTickLabelScale,
+                    .scale = (kTickLabelScale * config.labelScale),
                     .position = {0.99f, 0.0f},
                     .alignment = {0, 1},
                 };
             } else if (config.yLabelOnRight) {
                 cfg.elements[jst::fmt::format("y{:02d}", i)] = {
-                    .scale = kTickLabelScale,
+                    .scale = (kTickLabelScale * config.labelScale),
                     .position = {0.85f, 0.0f},
                     .alignment = {2, 1},
                 };
             } else {
                 cfg.elements[jst::fmt::format("y{:02d}", i)] = {
-                    .scale = kTickLabelScale,
+                    .scale = (kTickLabelScale * config.labelScale),
                     .position = {-0.99f, 0.0f},
                     .alignment = {2, 1},
                 };
@@ -543,6 +543,29 @@ Result Axis::updateVerticalScale(F32 scale) {
     config.verticalScale = scale;
     pimpl->dividerLines = scale < 1.0f ? 1 : 0;
     JST_CHECK(pimpl->syncTickGeometry());
+    JST_CHECK(pimpl->repositionLabels());
+    return pimpl->syncResponsiveGrid();
+}
+
+Result Axis::updateLabelScale(F32 scale) {
+    if (!std::isfinite(scale) || scale <= 0.0f) {
+        return Result::ERROR;
+    }
+    if (config.labelScale == scale) {
+        return Result::SUCCESS;
+    }
+    config.labelScale = scale;
+
+    for (const auto& [id, _] : pimpl->text->getConfig().elements) {
+        auto element = pimpl->text->get(id);
+        element.scale = (id == "x-title" || id == "y-title" ? 0.85f : kTickLabelScale) * scale;
+        JST_CHECK(pimpl->text->update(id, element));
+    }
+
+    // Tick spacing depends on the label size: recompute it.
+    pimpl->xRangeInputs.reset();
+    pimpl->yRangeInputs.reset();
+    pimpl->computePaddingScale();
     JST_CHECK(pimpl->repositionLabels());
     return pimpl->syncResponsiveGrid();
 }
@@ -1073,7 +1096,7 @@ void Axis::Impl::computeYRangeTicks(const F32 availableHeightPx,
                                     const F32 collisionPadding) {
     const F64 heightPx = std::max<F64>(availableHeightPx, 1.0);
     const F64 span = yRangeTop - yRangeBottom;
-    const F64 labelPx = static_cast<F64>(config.font->lineHeight()) * kTickLabelScale;
+    const F64 labelPx = static_cast<F64>(config.font->lineHeight()) * (kTickLabelScale * config.labelScale);
     constexpr F64 kMinimumLinePx = 12.0;
     const F64 neededPx = std::max<F64>(minimumSpacingPx, kMinimumLinePx);
     const F64 labelSpacingPx = labelPx + collisionPadding;
@@ -1177,7 +1200,7 @@ void Axis::Impl::computeXRangeTicks(const F32 availableWidthPx,
         F32 labelWidth = 0.0f;
         for (const F64 value : {xRangeLeft, xRangeRight}) {
             labelWidth = std::max(labelWidth,
-                text->advance(FormatTickValue(value, ticks), kTickLabelScale));
+                text->advance(FormatTickValue(value, ticks), (kTickLabelScale * config.labelScale)));
         }
         const F64 stepPx = ticks.step / unitsPerPx;
         F64 neededPx = std::max<F64>(spacingPx, labelWidth + collisionPadding);
@@ -1240,7 +1263,7 @@ Result Axis::Impl::syncResponsiveGrid() {
         for (const F32 position : {-1.0f, 0.0f, 1.0f}) {
             maxXLabelWidth = std::max(
                 maxXLabelWidth,
-                text->advance(xTickFormatter(position), kTickLabelScale));
+                text->advance(xTickFormatter(position), (kTickLabelScale * config.labelScale)));
         }
     }
     const F32 collisionPadding =
@@ -1256,7 +1279,7 @@ Result Axis::Impl::syncResponsiveGrid() {
         maxXLabelWidth + collisionPadding);
     const F32 yRequiredSpacing = std::max(
         responsiveYSpacing,
-        static_cast<F32>(config.font->lineHeight()) * kTickLabelScale +
+        static_cast<F32>(config.font->lineHeight()) * (kTickLabelScale * config.labelScale) +
             collisionPadding);
 
     U64 verticalLines = 0;
