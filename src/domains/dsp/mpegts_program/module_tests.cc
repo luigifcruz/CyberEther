@@ -9,9 +9,11 @@
 #include <vector>
 
 #include "jetstream/domains/dsp/mpegts_program/module.hh"
+#include "jetstream/module_context.hh"
 #include "jetstream/parser.hh"
 #include "jetstream/registry.hh"
 #include "jetstream/runtime.hh"
+#include "jetstream/scheduler_context.hh"
 #include "jetstream/testing.hh"
 
 using namespace Jetstream;
@@ -196,6 +198,34 @@ TEST_CASE("MpegtsProgram - Validation rejects invalid settings and shapes", "[mo
 
             reject(Modules::MpegtsProgram{}, kPacketBytes + 1, DataType::U8);
             reject(Modules::MpegtsProgram{}, kPacketBytes, DataType::F32);
+        }
+    }
+}
+
+TEST_CASE("MpegtsProgram - Empty ticks emit nothing", "[modules][mpegts_program][skip]") {
+    for (const auto& impl : Registry::ListAvailableModules("mpegts_program")) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            ProgramRun run(impl, Modules::MpegtsProgram{}, kPackets);
+            REQUIRE((run.module->taint() & Module::Taint::BUFFERED) == Module::Taint::BUFFERED);
+            REQUIRE(run.input.setAttribute("programList", MakeProgramList()) == Result::SUCCESS);
+
+            REQUIRE(run.run() == std::vector<U16>{kPatPid, kNamedMapPid, kNullPid, kVideoPid});
+            REQUIRE(run.module->context()->scheduler()->hasPendingCompute() == Result::TIMEOUT);
+
+            REQUIRE(run.input.setAttribute("byteCount", U64{0}) == Result::SUCCESS);
+            std::unordered_set<std::string> skippedModules;
+            std::unordered_set<std::string> stalledModules;
+            std::unordered_set<std::string> failedModules;
+            REQUIRE(run.runtime->compute({}, skippedModules, stalledModules, failedModules) == Result::SUCCESS);
+            REQUIRE(failedModules.empty());
+            REQUIRE(skippedModules.contains("test"));
+            REQUIRE(std::any_cast<U64>(run.module->outputs().at("stream").tensor.attribute("byteCount")) == 0);
+            REQUIRE(run.module->context()->scheduler()->hasPendingCompute() == Result::TIMEOUT);
+
+            REQUIRE(run.input.setAttribute("byteCount", U64{kPackets.size() * kPacketBytes}) == Result::SUCCESS);
+            REQUIRE(run.run() == std::vector<U16>{kPatPid, kNamedMapPid, kNullPid, kVideoPid});
         }
     }
 }

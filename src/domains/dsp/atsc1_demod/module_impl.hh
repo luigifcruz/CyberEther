@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <memory>
+#include <optional>
 
 #include <jetstream/domains/dsp/atsc1_demod/module.hh>
 #include <jetstream/detail/module_impl.hh>
@@ -34,9 +35,13 @@ struct Atsc1DemodImpl : public Module::Impl, public DynamicConfig<Atsc1Demod> {
 
     U64 validatedSegmentRows = 0;
     U64 validatedMaxSymbols = 0;
+    Index validatedSampleAxis = 0;
+    std::optional<Index> validatedBatchAxis;
 
     U64 segmentRows = 0;
     U64 maxSymbolsPerTick = 0;
+    Index sampleAxis = 0;
+    std::optional<Index> batchAxis;
 
     std::shared_ptr<Atsc1SegmentState> segmentState;
     Tools::Snapshot<bool> locked{false};

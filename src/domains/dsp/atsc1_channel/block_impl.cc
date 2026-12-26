@@ -3,6 +3,7 @@
 
 #include <jetstream/domains/dsp/mpegts_program/module.hh>
 #include <jetstream/domains/io/video_decoder/module.hh>
+#include <jetstream/memory/attributes.hh>
 
 #include <algorithm>
 #include <mutex>
@@ -45,8 +46,9 @@ Parser::Sequence Atsc1ChannelImpl::serviceOptions() {
     if (!inputs().contains("stream")) {
         return AutoOption();
     }
-    const std::any value = inputs().at("stream").tensor.attribute("programList");
-    if (value.type() != typeid(Parser::Map)) {
+    std::any value;
+    if (ReadAttribute(inputs().at("stream").tensor, "programList", value) != Result::SUCCESS ||
+        value.type() != typeid(Parser::Map)) {
         return AutoOption();
     }
     const auto& list = std::any_cast<const Parser::Map&>(value);

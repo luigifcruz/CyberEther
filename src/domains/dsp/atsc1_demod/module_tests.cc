@@ -5,6 +5,7 @@
 #include <complex>
 #include <array>
 #include <cmath>
+#include <functional>
 #include <numbers>
 #include <random>
 #include <string>
@@ -12,6 +13,7 @@
 #include <vector>
 
 #include "jetstream/testing.hh"
+#include "jetstream/memory/axis.hh"
 #include "jetstream/registry.hh"
 #include "jetstream/runtime.hh"
 #include "jetstream/domains/dsp/atsc1_demod/module.hh"
@@ -131,6 +133,20 @@ std::vector<CF32> ShapeSignal(const std::vector<F32>& symbols) {
     return samples;
 }
 
+std::vector<CF32> AddMovingEcho(const std::vector<CF32>& samples,
+                                const U64 delay,
+                                const F32 level,
+                                const F64 shiftHz) {
+    const F64 phaseStep = 2.0 * std::numbers::pi * shiftHz / (kSymbolRate * static_cast<F64>(kSamplesPerSymbol));
+    std::vector<CF32> output = samples;
+    for (U64 index = delay; index < samples.size(); ++index) {
+        const F32 phase = static_cast<F32>(phaseStep * static_cast<F64>(index));
+        output[index] += level * CF32(std::cos(phase), std::sin(phase)) * samples[index - delay];
+    }
+
+    return output;
+}
+
 void FillSignal(Tensor& signal, const std::vector<CF32>& samples, const U64 firstSample) {
     std::copy(samples.begin() + static_cast<std::ptrdiff_t>(firstSample),
               samples.begin() + static_cast<std::ptrdiff_t>(firstSample + signal.size()),
@@ -139,6 +155,58 @@ void FillSignal(Tensor& signal, const std::vector<CF32>& samples, const U64 firs
 
 F32 Slice(const F32 value) {
     return std::clamp(2.0f * std::round((value + 7.0f) / 2.0f) - 7.0f, -7.0f, 7.0f);
+}
+
+std::vector<F32> DemodulateTicks(const Registry::ModuleRegistration& impl,
+                                 const Tensor& signal,
+                                 const std::function<void(U64)>& fillSignal) {
+    TensorMap inputs;
+    inputs["signal"].requested("test", "signal");
+    inputs["signal"].tensor = signal;
+
+    Modules::Atsc1Demod config;
+    config.sampleRate = kSymbolRate * static_cast<F64>(kSamplesPerSymbol);
+
+    std::shared_ptr<Module> module;
+    REQUIRE(Registry::BuildModule("atsc1_demod", impl.device, impl.runtime,
+                                  impl.provider, module) == Result::SUCCESS);
+    REQUIRE(module->create("test", config, inputs) == Result::SUCCESS);
+
+    Runtime runtime("test", impl.device, impl.runtime);
+    REQUIRE(runtime.create({{"test", module}}) == Result::SUCCESS);
+
+    std::vector<F32> symbols;
+    for (U64 tick = 0; tick < kTicks; ++tick) {
+        fillSignal(tick * kSamplesPerTick);
+
+        std::unordered_set<std::string> skippedModules;
+        std::unordered_set<std::string> stalledModules;
+        std::unordered_set<std::string> failedModules;
+        REQUIRE(runtime.compute({}, skippedModules, stalledModules, failedModules) == Result::SUCCESS);
+        REQUIRE(failedModules.empty());
+
+        const Tensor& segments = module->outputs().at("segments").tensor;
+        const U64 segmentCount = std::any_cast<U64>(segments.attribute("segmentCount"));
+        symbols.insert(symbols.end(), segments.data<F32>(), segments.data<F32>() + segmentCount * kSegmentSymbols);
+    }
+
+    bool locked = false;
+    REQUIRE(module->readout("locked", locked) == Result::SUCCESS);
+    REQUIRE(locked);
+
+    REQUIRE(runtime.destroy() == Result::SUCCESS);
+    REQUIRE(module->destroy() == Result::SUCCESS);
+
+    return symbols;
+}
+
+F64 MatchRate(const std::vector<F32>& symbols, const std::vector<F32>& reference, const U64 firstSymbol) {
+    U64 matched = 0;
+    for (U64 index = firstSymbol; index < reference.size(); ++index) {
+        matched += Slice(symbols[index]) == Slice(reference[index]) ? 1 : 0;
+    }
+
+    return static_cast<F64>(matched) / static_cast<F64>(reference.size() - firstSymbol);
 }
 
 void RequireAtsc1ValidationError(const Modules::Atsc1Demod& config, const Tensor& signal) {
@@ -233,6 +301,116 @@ TEST_CASE("Atsc1Demod - Synthetic 8-VSB fields lock and slice to the sent symbol
     }
 }
 
+TEST_CASE("Atsc1Demod - Symbols recover after a burst at the pilot frequency", "[modules][atsc1_demod][burst]") {
+    constexpr U64 kBurstStart = 730011;
+    constexpr U64 kBurstSamples = 2048;
+    constexpr F32 kBurstLevel = 18.0f;
+    constexpr F64 kMinimumBurstMatchRate = 0.95;
+    constexpr U64 kRecoveredSymbols = 64 * kSegmentSymbols;
+
+    auto implementations = Registry::ListAvailableModules("atsc1_demod");
+    REQUIRE(!implementations.empty());
+
+    const VsbStream stream = MakeVsbStream(kSamplesPerTick * kTicks / kSamplesPerSymbol + kSegmentSymbols);
+    const std::vector<CF32> samples = ShapeSignal(stream.symbols);
+    const F64 pilotStep = -2.0 * std::numbers::pi / (4.0 * static_cast<F64>(kSamplesPerSymbol));
+    std::vector<CF32> disturbedSamples = samples;
+    for (U64 index = 0; index < kBurstSamples; ++index) {
+        const F32 phase = static_cast<F32>(pilotStep * static_cast<F64>((kBurstStart + index) % 8));
+        disturbedSamples[kBurstStart + index] += kBurstLevel * CF32(std::cos(phase), std::sin(phase));
+    }
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            Tensor signal;
+            REQUIRE(signal.create(DeviceType::CPU, DataType::CF32, {kSamplesPerTick}) == Result::SUCCESS);
+
+            const auto cleanSymbols = DemodulateTicks(impl, signal, [&](const U64 firstSample) {
+                FillSignal(signal, samples, firstSample);
+            });
+            const auto disturbedSymbols = DemodulateTicks(impl, signal, [&](const U64 firstSample) {
+                FillSignal(signal, disturbedSamples, firstSample);
+            });
+
+            REQUIRE(cleanSymbols.size() > kRecoveredSymbols);
+            REQUIRE(disturbedSymbols.size() == cleanSymbols.size());
+
+            REQUIRE(MatchRate(disturbedSymbols, cleanSymbols, 0) >= kMinimumBurstMatchRate);
+            REQUIRE(MatchRate(disturbedSymbols, cleanSymbols, cleanSymbols.size() - kRecoveredSymbols) >=
+                    kMinimumMatchRate);
+        }
+    }
+}
+
+TEST_CASE("Atsc1Demod - The equalizer follows a moving echo", "[modules][atsc1_demod][echo]") {
+    constexpr U64 kEchoDelay = 14;
+    constexpr F32 kEchoLevel = 0.3f;
+    constexpr F64 kEchoShiftHz = 100.0;
+
+    auto implementations = Registry::ListAvailableModules("atsc1_demod");
+    REQUIRE(!implementations.empty());
+
+    const VsbStream stream = MakeVsbStream(kSamplesPerTick * kTicks / kSamplesPerSymbol + kSegmentSymbols);
+    const std::vector<CF32> samples = ShapeSignal(stream.symbols);
+    const std::vector<CF32> echoSamples = AddMovingEcho(samples, kEchoDelay, kEchoLevel, kEchoShiftHz);
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            Tensor signal;
+            REQUIRE(signal.create(DeviceType::CPU, DataType::CF32, {kSamplesPerTick}) == Result::SUCCESS);
+
+            const auto cleanSymbols = DemodulateTicks(impl, signal, [&](const U64 firstSample) {
+                FillSignal(signal, samples, firstSample);
+            });
+            const auto echoSymbols = DemodulateTicks(impl, signal, [&](const U64 firstSample) {
+                FillSignal(signal, echoSamples, firstSample);
+            });
+
+            REQUIRE(!cleanSymbols.empty());
+            REQUIRE(echoSymbols.size() == cleanSymbols.size());
+            REQUIRE(MatchRate(echoSymbols, cleanSymbols, 0) >= kMinimumMatchRate);
+        }
+    }
+}
+
+TEST_CASE("Atsc1Demod - The feedback taps cancel a long moving echo", "[modules][atsc1_demod][feedback]") {
+    constexpr U64 kEchoDelay = 40;
+    constexpr F32 kEchoLevel = 0.4f;
+    constexpr F64 kEchoShiftHz = 50.0;
+    constexpr F64 kMinimumEchoMatchRate = 0.95;
+
+    auto implementations = Registry::ListAvailableModules("atsc1_demod");
+    REQUIRE(!implementations.empty());
+
+    const VsbStream stream = MakeVsbStream(kSamplesPerTick * kTicks / kSamplesPerSymbol + kSegmentSymbols);
+    const std::vector<CF32> samples = ShapeSignal(stream.symbols);
+    const std::vector<CF32> echoSamples = AddMovingEcho(samples, kEchoDelay, kEchoLevel, kEchoShiftHz);
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            Tensor signal;
+            REQUIRE(signal.create(DeviceType::CPU, DataType::CF32, {kSamplesPerTick}) == Result::SUCCESS);
+
+            const auto cleanSymbols = DemodulateTicks(impl, signal, [&](const U64 firstSample) {
+                FillSignal(signal, samples, firstSample);
+            });
+            const auto echoSymbols = DemodulateTicks(impl, signal, [&](const U64 firstSample) {
+                FillSignal(signal, echoSamples, firstSample);
+            });
+
+            REQUIRE(!cleanSymbols.empty());
+            REQUIRE(echoSymbols.size() == cleanSymbols.size());
+            REQUIRE(MatchRate(echoSymbols, cleanSymbols, 0) >= kMinimumEchoMatchRate);
+        }
+    }
+}
+
 TEST_CASE("Atsc1Demod - Signals without a pilot stay unlocked", "[modules][atsc1_demod][unlocked]") {
     auto implementations = Registry::ListAvailableModules("atsc1_demod");
     REQUIRE(!implementations.empty());
@@ -311,4 +489,58 @@ TEST_CASE("Atsc1Demod - Validation rejects invalid settings and shapes", "[modul
     Tensor realSignal;
     REQUIRE(realSignal.create(DeviceType::CPU, DataType::F32, {16384}) == Result::SUCCESS);
     RequireAtsc1ValidationError(Modules::Atsc1Demod{}, realSignal);
+
+    Tensor channelSignal;
+    REQUIRE(channelSignal.create(DeviceType::CPU, DataType::CF32, {2, 16384}) == Result::SUCCESS);
+    REQUIRE(SetSignalAxes(channelSignal, {.sample = Index{1}, .channel = Index{0}}) == Result::SUCCESS);
+    RequireAtsc1ValidationError(Modules::Atsc1Demod{}, channelSignal);
+}
+
+TEST_CASE("Atsc1Demod - Batched signals match the one-dimensional stream", "[modules][atsc1_demod][axes]") {
+    constexpr U64 kBatches = 16;
+    constexpr U64 kSamplesPerBatch = kSamplesPerTick / kBatches;
+
+    auto implementations = Registry::ListAvailableModules("atsc1_demod");
+    REQUIRE(!implementations.empty());
+
+    const VsbStream stream = MakeVsbStream(kSamplesPerTick * kTicks / kSamplesPerSymbol + kSegmentSymbols);
+    const std::vector<CF32> samples = ShapeSignal(stream.symbols);
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            Tensor linearSignal;
+            REQUIRE(linearSignal.create(DeviceType::CPU, DataType::CF32, {kSamplesPerTick}) == Result::SUCCESS);
+
+            Tensor batchFirstSignal;
+            REQUIRE(batchFirstSignal.create(DeviceType::CPU, DataType::CF32, {kBatches, kSamplesPerBatch}) ==
+                    Result::SUCCESS);
+            REQUIRE(SetSignalAxes(batchFirstSignal, {.sample = Index{1}, .batch = Index{0}}) == Result::SUCCESS);
+
+            Tensor sampleFirstSignal;
+            REQUIRE(sampleFirstSignal.create(DeviceType::CPU, DataType::CF32, {kSamplesPerBatch, kBatches}) ==
+                    Result::SUCCESS);
+            REQUIRE(SetSignalAxes(sampleFirstSignal, {.sample = Index{0}, .batch = Index{1}}) == Result::SUCCESS);
+
+            const auto linearSegments = DemodulateTicks(impl, linearSignal, [&](const U64 firstSample) {
+                FillSignal(linearSignal, samples, firstSample);
+            });
+            const auto batchFirstSegments = DemodulateTicks(impl, batchFirstSignal, [&](const U64 firstSample) {
+                FillSignal(batchFirstSignal, samples, firstSample);
+            });
+            const auto sampleFirstSegments = DemodulateTicks(impl, sampleFirstSignal, [&](const U64 firstSample) {
+                for (U64 batch = 0; batch < kBatches; ++batch) {
+                    for (U64 sample = 0; sample < kSamplesPerBatch; ++sample) {
+                        sampleFirstSignal.at<CF32>(sample, batch) =
+                            samples[firstSample + batch * kSamplesPerBatch + sample];
+                    }
+                }
+            });
+
+            REQUIRE(!linearSegments.empty());
+            REQUIRE(batchFirstSegments == linearSegments);
+            REQUIRE(sampleFirstSegments == linearSegments);
+        }
+    }
 }

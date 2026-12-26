@@ -10,6 +10,7 @@
 #include "jetstream/domains/core/duplicate/block.hh"
 #include "jetstream/domains/core/ones_tensor/block.hh"
 #include "jetstream/domains/core/signal_attributes/block.hh"
+#include "jetstream/domains/core/signal_axes/block.hh"
 #include "jetstream/domains/dsp/atsc1_receiver/block.hh"
 #include "jetstream/domains/io/file_reader/block.hh"
 #include "jetstream/registry.hh"
@@ -91,6 +92,55 @@ TEST_CASE_METHOD(FlowgraphFixture,
             }
             REQUIRE(std::any_cast<std::string>(MetricValue(metrics, "locked")) == "Searching");
             REQUIRE(std::any_cast<std::string>(MetricValue(metrics, "snr")) == "N/A");
+        }
+    }
+}
+
+TEST_CASE_METHOD(FlowgraphFixture,
+                 "ATSC 1.0 receiver block accepts batched SDR shapes on every target",
+                 "[modules][dsp][atsc1_receiver][block]") {
+    constexpr U64 kBatches = 16;
+    constexpr U64 kSamplesPerBatch = 16384;
+
+    for (const auto& target : Registry::ListAvailableBlockTargets("atsc1_receiver")) {
+        DYNAMIC_SECTION("Device: " << target.device
+                        << " Runtime: " << target.runtime
+                        << " Provider: " << target.provider) {
+            Blocks::OnesTensor sourceConfig;
+            sourceConfig.shape = {kBatches, kSamplesPerBatch};
+            sourceConfig.dataType = "CF32";
+            REQUIRE(flowgraph->blockCreate("src", sourceConfig, {}, target.device, target.runtime, target.provider) ==
+                    Result::SUCCESS);
+
+            TensorMap axesInputs;
+            axesInputs["buffer"].requested("src", "buffer");
+
+            Blocks::SignalAxes axesConfig;
+            axesConfig.axes = "[B, S]";
+            REQUIRE(flowgraph->blockCreate("axes", axesConfig, axesInputs,
+                                           target.device, target.runtime, target.provider) == Result::SUCCESS);
+
+            TensorMap tagInputs;
+            tagInputs["buffer"].requested("axes", "buffer");
+
+            Blocks::SignalAttributes tagConfig;
+            tagConfig.sampleRate = kSampleRate;
+            REQUIRE(flowgraph->blockCreate("tag", tagConfig, tagInputs,
+                                           target.device, target.runtime, target.provider) == Result::SUCCESS);
+
+            TensorMap inputs;
+            inputs["signal"].requested("tag", "buffer");
+
+            Blocks::Atsc1Receiver atsc1ReceiverConfig;
+            REQUIRE(flowgraph->blockCreate("receiver", atsc1ReceiverConfig, inputs,
+                                           target.device, target.runtime, target.provider) == Result::SUCCESS);
+            REQUIRE(viewBlock("receiver").state == Block::State::Created);
+
+            REQUIRE(flowgraph->compute() == Result::SUCCESS);
+
+            std::vector<Flowgraph::View::MetricEntry> metrics;
+            REQUIRE(flowgraph->view().metrics("receiver", metrics) == Result::SUCCESS);
+            REQUIRE(std::any_cast<std::string>(MetricValue(metrics, "locked")) == "Searching");
         }
     }
 }

@@ -18,6 +18,11 @@ constexpr U64 kSpareSegmentRows = 2;
 }  // namespace
 
 Result Atsc1DemodImpl::validate() {
+    validatedSegmentRows = 0;
+    validatedMaxSymbols = 0;
+    validatedSampleAxis = 0;
+    validatedBatchAxis.reset();
+
     const auto& config = *candidate();
 
     if (!std::isfinite(config.sampleRate) || config.sampleRate < kMinimumSampleRate ||
@@ -43,10 +48,26 @@ Result Atsc1DemodImpl::validate() {
         return Result::SUCCESS;
     }
 
-    if (signalTensor.rank() != 1) {
-        JST_ERROR("[MODULE_ATSC1_DEMOD] Input 'signal' must have rank 1 ({}).", signalTensor.rank());
+    SignalAxes axes;
+    if (ResolveSignalAxes(signalTensor, axes) != Result::SUCCESS) {
+        JST_ERROR("[MODULE_ATSC1_DEMOD] Input 'signal' must contain valid signal axis metadata.");
         return Result::ERROR;
     }
+
+    if (axes.channel) {
+        JST_ERROR("[MODULE_ATSC1_DEMOD] Input 'signal' cannot have a channel axis.");
+        return Result::ERROR;
+    }
+
+    const Index expectedRank = axes.batch ? 2 : 1;
+    if (signalTensor.rank() != expectedRank) {
+        JST_ERROR("[MODULE_ATSC1_DEMOD] Input 'signal' must have only a sample axis and an optional batch axis ({}).",
+                  signalTensor.rank());
+        return Result::ERROR;
+    }
+
+    validatedSampleAxis = *axes.sample;
+    validatedBatchAxis = axes.batch;
 
     const F64 minimumStep = (config.sampleRate / kSymbolRate) * (1.0 - kMaxTimingDrift) - kMaxTimingNudge;
     validatedMaxSymbols = static_cast<U64>(static_cast<F64>(signalTensor.size() + kHistorySamples) / minimumStep) + 1;
@@ -70,6 +91,8 @@ Result Atsc1DemodImpl::create() {
     signal = inputs().at("signal").tensor;
     segmentRows = validatedSegmentRows;
     maxSymbolsPerTick = validatedMaxSymbols;
+    sampleAxis = validatedSampleAxis;
+    batchAxis = validatedBatchAxis;
 
     JST_CHECK(segments.create(device(), DataType::F32, {segmentRows, kSegmentSymbols}));
     JST_CHECK(segments.propagateAttributes(signal));

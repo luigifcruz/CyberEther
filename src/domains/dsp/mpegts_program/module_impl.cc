@@ -51,6 +51,8 @@ Result MpegtsProgramImpl::validate() {
 }
 
 Result MpegtsProgramImpl::define() {
+    JST_CHECK(defineTaint(Module::Taint::BUFFERED));
+
     JST_CHECK(defineInterfaceInput("stream"));
     JST_CHECK(defineInterfaceOutput("stream"));
 
