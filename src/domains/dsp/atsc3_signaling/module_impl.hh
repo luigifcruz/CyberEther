@@ -28,8 +28,18 @@ struct Atsc3SignalingState {
     std::atomic<U64> plpCodeRate{0};
     std::atomic<U64> plpTimeInterleaving{0};
     std::atomic<U64> plpFecBlockStart{0};
+    std::atomic<U64> plpId{0};
+    std::atomic<U64> corePlpId{0};
     std::atomic<U64> plpInterleaverDepth{0};
     std::atomic<U64> plpInterleaverStartRow{0};
+    std::atomic<U64> plpLayer{0};
+    std::atomic<U64> plpLdmInjectionLevel{0};
+    std::atomic<U64> corePlpStart{0};
+    std::atomic<U64> corePlpSize{0};
+    std::atomic<U64> corePlpFecType{0};
+    std::atomic<U64> corePlpModulation{0};
+    std::atomic<U64> corePlpCodeRate{0};
+    std::atomic<U64> corePlpFecBlockStart{0};
 };
 
 struct Atsc3SignalingLayout {
@@ -86,6 +96,12 @@ struct Atsc3SignalingImpl : public Module::Impl, public DynamicConfig<Atsc3Signa
     Tools::Snapshot<std::string> plpCodeRate{std::string()};
     Tools::Snapshot<std::string> plpFecType{std::string()};
     Tools::Snapshot<std::string> plpInterleaving{std::string()};
+    Tools::Snapshot<U64> plpLayer{0};
+    Tools::Snapshot<U64> plpLdmInjectionLevel{0};
+    Tools::Snapshot<std::string> corePlpModulation{std::string()};
+    Tools::Snapshot<std::string> corePlpCodeRate{std::string()};
+    Tools::Snapshot<std::string> corePlpFecType{std::string()};
+    Tools::Snapshot<bool> fillsCorePlp{false};
 };
 
 }  // namespace Jetstream::Modules

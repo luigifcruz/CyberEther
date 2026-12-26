@@ -1,6 +1,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <any>
+#include <array>
+#include <limits>
 #include <optional>
 #include <memory>
 #include <string>
@@ -228,4 +230,82 @@ TEST_CASE("Atsc3Deframer - Validation rejects invalid shapes", "[modules][atsc3_
     DeframerInputs realCells = MakeInputs(kSignalingCells, kPlpStart, kPlpSize);
     REQUIRE(realCells.preambleCells.create(DeviceType::CPU, DataType::F32, {kPreambleCells}) == Result::SUCCESS);
     RequireDeframerValidationError(MakeTensorMap(realCells, false));
+}
+
+TEST_CASE("Atsc3Deframer - LDM enhancement layer reads core PLP bounds",
+          "[modules][atsc3_deframer][cells][ldm]") {
+    for (const auto& impl : Registry::ListAvailableModules("atsc3_deframer")) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            DeframerInputs inputs = MakeInputs(kSignalingCells, 0, 0);
+            REQUIRE(inputs.detail.setAttribute("plpLayer", U64{1}) == Result::SUCCESS);
+            REQUIRE(inputs.detail.setAttribute("plpStart", kPlpStart) == Result::SUCCESS);
+            REQUIRE(inputs.detail.setAttribute("plpSize", kPlpSize) == Result::SUCCESS);
+            REQUIRE(inputs.detail.setAttribute("corePlpStart", kPlpStart) == Result::SUCCESS);
+            REQUIRE(inputs.detail.setAttribute("corePlpSize", kPlpSize) == Result::SUCCESS);
+
+            TestContext context("atsc3_deframer", impl.device, impl.runtime, impl.provider);
+            SetDeframerInputs(context, inputs, true);
+            Modules::Atsc3Deframer config;
+            config.layered = true;
+            context.setConfig(config);
+            REQUIRE(context.start() == Result::SUCCESS);
+            REQUIRE(context.compute() == Result::SUCCESS);
+
+            const Tensor& cells = context.output("cells");
+            const Tensor& reliability = context.output("reliability");
+            REQUIRE(AttributeU64(cells, "cellCount") == kPlpSize);
+            REQUIRE(AttributeU64(reliability, "cellCount") == kPlpSize);
+            REQUIRE(cells.at<CF32>(0) == inputs.preambleCells.at<CF32>(kSignalingCells + kPlpStart));
+            REQUIRE(reliability.at<F32>(0) == inputs.preambleReliability.at<F32>(kSignalingCells + kPlpStart));
+        }
+    }
+}
+
+TEST_CASE("Atsc3Deframer - Pipes the chain cannot decode emit no cells",
+          "[modules][atsc3_deframer][ldm]") {
+    struct UnusableCase {
+        const char* label;
+        bool layered;
+        U64 layer;
+        U64 start;
+        U64 size;
+        U64 coreStart;
+        U64 coreSize;
+    };
+    constexpr U64 kLargest = std::numeric_limits<U64>::max();
+    constexpr std::array<UnusableCase, 5> kCases = {{
+        {"enhanced pipe without a layered chain", false, 1, kPlpStart, kPlpSize, kPlpStart, kPlpSize},
+        {"core pipe in a layered chain", true, 0, kPlpStart, kPlpSize, kPlpStart, kPlpSize},
+        {"enhanced pipe over part of its core", true, 1, kPlpStart, kPlpSize / 2, kPlpStart, kPlpSize},
+        {"wrapping layered range", true, 1, kLargest, 2, kLargest, 2},
+        {"wrapping range", false, 0, kLargest, 2, 0, 0},
+    }};
+
+    for (const auto& impl : Registry::ListAvailableModules("atsc3_deframer")) {
+        for (const auto& entry : kCases) {
+            DYNAMIC_SECTION(entry.label << " Device: " << impl.device
+                            << " Runtime: " << impl.runtime
+                            << " Provider: " << impl.provider) {
+                DeframerInputs inputs = MakeInputs(kSignalingCells, entry.start, entry.size);
+                REQUIRE(inputs.detail.setAttribute("plpStart", entry.start) == Result::SUCCESS);
+                REQUIRE(inputs.detail.setAttribute("plpSize", entry.size) == Result::SUCCESS);
+                REQUIRE(inputs.detail.setAttribute("plpLayer", entry.layer) == Result::SUCCESS);
+                REQUIRE(inputs.detail.setAttribute("corePlpStart", entry.coreStart) == Result::SUCCESS);
+                REQUIRE(inputs.detail.setAttribute("corePlpSize", entry.coreSize) == Result::SUCCESS);
+
+                TestContext context("atsc3_deframer", impl.device, impl.runtime, impl.provider);
+                SetDeframerInputs(context, inputs, true);
+                Modules::Atsc3Deframer config;
+                config.layered = entry.layered;
+                context.setConfig(config);
+                REQUIRE(context.run() == Result::SUCCESS);
+
+                const Tensor& cells = context.output("cells");
+                REQUIRE(AttributeU64(cells, "cellCount") == 0);
+                REQUIRE(cells.at<CF32>(0) == CF32{0.0f, 0.0f});
+            }
+        }
+    }
 }

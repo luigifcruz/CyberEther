@@ -161,7 +161,7 @@ void LdpcDecoderImplNativeCpu::loadSignaling(const F32* blockLlrs, const Signali
         const U64 group = variable / kSignalingGroupBits;
         const U64 offset = variable % kSignalingGroupBits;
 
-        if (variable < kSignalingInfoBits) {
+        if (variable < signaling.infoBits) {
             const U64 padded = paddedBits(frame, group);
             const bool partialGroup = signaling.shorteningRank[group] == frame.paddedGroups;
             if (padded == kSignalingGroupBits || (partialGroup && offset < padded)) {
@@ -182,7 +182,7 @@ void LdpcDecoderImplNativeCpu::loadSignaling(const F32* blockLlrs, const Signali
         if (parity < frame.keptParityBits) {
             llr += transmittedLlr(blockLlrs, frame, frame.outerBits + frame.repeatedBits + parity);
         }
-        for (U64 repeat = parity; repeat < frame.repeatedBits; repeat += kSignalingParityBits) {
+        for (U64 repeat = parity; repeat < frame.repeatedBits; repeat += signaling.parityBits) {
             llr += transmittedLlr(blockLlrs, frame, frame.outerBits + repeat);
         }
         channel[variable] = llr;
@@ -193,7 +193,7 @@ void LdpcDecoderImplNativeCpu::packSignalingBits(const SignalingFrame& frame, U8
     std::fill(blockBits, blockBits + outputBytes, U8{0});
 
     U64 bit = 0;
-    for (U64 group = 0; group < kSignalingInfoGroups; ++group) {
+    for (U64 group = 0; group < signaling.infoGroups; ++group) {
         for (U64 offset = paddedBits(frame, group); offset < kSignalingGroupBits; ++offset) {
             if (posterior[group * kSignalingGroupBits + offset] < 0.0f) {
                 blockBits[bit / 8] |= static_cast<U8>(0x80u >> (bit % 8));
@@ -246,6 +246,12 @@ Result LdpcDecoderImplNativeCpu::computeSubmit() {
             packSignalingBits(frame, allBits + block * outputBytes);
         } else {
             packBits(allBits + block * outputBytes);
+            if (outputCodeword) {
+                U8* blockCodeword = codeword.data<U8>() + block * codewordBits;
+                for (U64 variable = 0; variable < codewordBits; ++variable) {
+                    blockCodeword[variable] = (posterior[variable] < 0.0f) ? U8{1} : U8{0};
+                }
+            }
         }
     }
 

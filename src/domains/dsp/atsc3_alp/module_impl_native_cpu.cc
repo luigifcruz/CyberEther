@@ -16,6 +16,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "module_impl.hh"
@@ -28,6 +29,9 @@ constexpr U8 kModeBit = 0x80;
 constexpr U8 kShortPointerMask = 0x7F;
 constexpr U64 kShortPointerBits = 7;
 constexpr U64 kNoPacketStart = 8191;
+constexpr U64 kShortHeaderBytes = 1;
+constexpr U64 kLongHeaderBytes = 2;
+constexpr U8 kExtensionFieldMask = 0x03;
 constexpr U8 kShortExtension = 1;
 constexpr U8 kExtensionLengthMask = 0x1F;
 constexpr U64 kExtensionLengthBits = 5;
@@ -44,7 +48,11 @@ constexpr U64 kUdpHeaderBytes = 8;
 constexpr U32 kLlsAddress = 0xE000173C;
 constexpr U16 kLlsPort = 4937;
 constexpr U64 kLlsHeaderBytes = 4;
+constexpr U8 kReservedTable = 0;
 constexpr U8 kSltTable = 1;
+constexpr U8 kSignedMultiTable = 254;
+constexpr U64 kSignedTableEntryHeaderBytes = 4;
+constexpr U64 kSignatureLengthBytes = 2;
 constexpr U64 kMaximumXmlBytes = 1048576;
 constexpr U64 kMaximumPort = 0xFFFF;
 constexpr U64 kInflateChunkBytes = 4096;
@@ -54,6 +62,11 @@ constexpr U8 kGzipSecondByte = 0x8B;
 constexpr U64 kIpv4Octets = 4;
 constexpr U64 kMaximumOctet = 255;
 constexpr int kXmlOptions = XML_PARSE_NONET | XML_PARSE_NOERROR | XML_PARSE_NOWARNING | XML_PARSE_NOBLANKS;
+
+struct BasebandHeader {
+    U64 pointer = 0;
+    U64 bytes = 0;
+};
 
 struct SltService {
     U64 serviceId = 0;
@@ -72,6 +85,15 @@ struct SltService {
 struct SltGroup {
     std::vector<U8> table;
     std::vector<SltService> services;
+};
+
+struct LayerState {
+    std::vector<U8> pending;
+    std::optional<U64> plpId;
+    std::optional<U64> restartCount;
+    std::string bsid;
+    std::map<U8, SltGroup> sltGroups;
+    U8 sltGroupCount = 0;
 };
 
 using XmlDocument = std::unique_ptr<xmlDoc, decltype(&xmlFreeDoc)>;
@@ -216,6 +238,37 @@ bool Ipv4HeaderValid(const U8* packet, const U64 length) {
     return sum == 0xFFFFu;
 }
 
+std::optional<BasebandHeader> ReadBasebandHeader(const U8* packet, const U64 length) {
+    if (length <= kShortHeaderBytes) {
+        return std::nullopt;
+    }
+
+    BasebandHeader header{packet[0] & static_cast<U64>(kShortPointerMask), kShortHeaderBytes};
+    if ((packet[0] & kModeBit) == 0) {
+        return header;
+    }
+
+    header.pointer |= static_cast<U64>(packet[1] >> 2) << kShortPointerBits;
+    header.bytes = kLongHeaderBytes;
+    const U8 extensionField = packet[1] & kExtensionFieldMask;
+    if (extensionField != 0) {
+        const U64 lengthBytes = (extensionField == kShortExtension) ? 1 : 2;
+        if (header.bytes + lengthBytes > length) {
+            return std::nullopt;
+        }
+        U64 extensionBytes = packet[header.bytes] & kExtensionLengthMask;
+        if (extensionField != kShortExtension) {
+            extensionBytes |= static_cast<U64>(packet[header.bytes + 1]) << kExtensionLengthBits;
+        }
+        header.bytes += lengthBytes + extensionBytes;
+    }
+    if (header.bytes >= length) {
+        return std::nullopt;
+    }
+
+    return header;
+}
+
 }  // namespace
 
 struct Atsc3AlpImplNativeCpu : public Atsc3AlpImpl,
@@ -228,13 +281,20 @@ struct Atsc3AlpImplNativeCpu : public Atsc3AlpImpl,
     Result computeSubmit() override;
 
  private:
-    void scan(const U8* data, U64 length, bool keepRemainder);
-    void emit(const U8* datagram, U64 length);
-    void inspectLls(const U8* datagram, U64 length);
-    void parseSlt(U8 group, U8 groupCount, std::vector<U8>&& table);
+    void scan(const U8* data, U64 length, bool keepRemainder, LayerState& layer);
+    Result processFrames(const Tensor& framePayload,
+                         const Tensor& frameValid,
+                         U64 frameRowCount,
+                         U64 frameRowBytes,
+                         const std::string& plpKey,
+                         LayerState& layer);
+    void emit(const U8* datagram, U64 length, LayerState& layer);
+    void inspectLls(const U8* datagram, U64 length, LayerState& layer);
+    void parseSlt(U8 group, U8 groupCount, std::vector<U8>&& table, LayerState& layer);
     void publishServices();
 
-    std::vector<U8> pending;
+    LayerState selectedLayer;
+    LayerState coreLayer;
     std::vector<U8> joined;
     U8* output = nullptr;
     U64 written = 0;
@@ -242,16 +302,13 @@ struct Atsc3AlpImplNativeCpu : public Atsc3AlpImpl,
     U64 totalAlpPackets = 0;
     U64 totalDatagrams = 0;
     U64 totalSkipped = 0;
-    std::string bsid;
-    std::map<U8, SltGroup> sltGroups;
-    U8 sltGroupCount = 0;
     U64 serviceListVersion = 0;
 };
 
 Result Atsc3AlpImplNativeCpu::validate() {
     JST_CHECK(Atsc3AlpImpl::validate());
 
-    for (const char* key : {"payload", "valid"}) {
+    for (const char* key : {"payload", "valid", "corePayload", "coreValid"}) {
         if (!inputs().contains(key)) {
             continue;
         }
@@ -268,19 +325,17 @@ Result Atsc3AlpImplNativeCpu::validate() {
 Result Atsc3AlpImplNativeCpu::create() {
     JST_CHECK(Atsc3AlpImpl::create());
 
-    pending.clear();
+    selectedLayer = {};
+    coreLayer = {};
     totalAlpPackets = 0;
     totalDatagrams = 0;
     totalSkipped = 0;
-    bsid.clear();
-    sltGroups.clear();
-    sltGroupCount = 0;
     serviceListVersion = 0;
 
     return Result::SUCCESS;
 }
 
-void Atsc3AlpImplNativeCpu::inspectLls(const U8* datagram, const U64 length) {
+void Atsc3AlpImplNativeCpu::inspectLls(const U8* datagram, const U64 length, LayerState& layer) {
     if (datagram[9] != kUdpProtocol || (ReadBig(datagram + 6, 2) & kFragmentMask) != 0) {
         return;
     }
@@ -297,20 +352,59 @@ void Atsc3AlpImplNativeCpu::inspectLls(const U8* datagram, const U64 length) {
     }
 
     const U8* payload = datagram + headerBytes + kUdpHeaderBytes;
-    if (payload[0] != kSltTable) {
-        return;
-    }
+    const U64 payloadBytes = udpBytes - kUdpHeaderBytes;
     const U8 group = payload[1];
     const U8 groupCount = static_cast<U8>(payload[2] + 1);
-    std::vector<U8> table(payload + kLlsHeaderBytes, payload + udpBytes - kUdpHeaderBytes);
-    const auto known = sltGroups.find(group);
-    if (known != sltGroups.end() && known->second.table == table && groupCount == sltGroupCount) {
+    const auto handleSlt = [&](const U8* tableData, const U64 tableBytes) {
+        std::vector<U8> table(tableData, tableData + tableBytes);
+        const auto known = layer.sltGroups.find(group);
+        if (known != layer.sltGroups.end() && known->second.table == table && groupCount == layer.sltGroupCount) {
+            return;
+        }
+        parseSlt(group, groupCount, std::move(table), layer);
+    };
+
+    if (payload[0] == kSltTable) {
+        handleSlt(payload + kLlsHeaderBytes, payloadBytes - kLlsHeaderBytes);
         return;
     }
-    parseSlt(group, groupCount, std::move(table));
+
+    if (payload[0] != kSignedMultiTable || payloadBytes <= kLlsHeaderBytes) {
+        return;
+    }
+
+    const U8 tableCount = payload[kLlsHeaderBytes];
+    std::vector<std::pair<U64, U64>> sltTables;
+    U64 offset = kLlsHeaderBytes + 1;
+    for (U8 index = 0; index < tableCount; ++index) {
+        if (offset + kSignedTableEntryHeaderBytes > payloadBytes) {
+            return;
+        }
+        const U8 tableId = payload[offset];
+        const U64 tableBytes = ReadBig(payload + offset + 2, 2);
+        offset += kSignedTableEntryHeaderBytes;
+        if (tableId == kReservedTable || tableId == kSignedMultiTable || offset + tableBytes > payloadBytes) {
+            return;
+        }
+        if (tableId == kSltTable) {
+            sltTables.emplace_back(offset, tableBytes);
+        }
+        offset += tableBytes;
+    }
+
+    if (offset + kSignatureLengthBytes >= payloadBytes ||
+        offset + kSignatureLengthBytes + ReadBig(payload + offset, kSignatureLengthBytes) != payloadBytes) {
+        return;
+    }
+    for (const auto& [tableOffset, tableBytes] : sltTables) {
+        handleSlt(payload + tableOffset, tableBytes);
+    }
 }
 
-void Atsc3AlpImplNativeCpu::parseSlt(const U8 group, const U8 groupCount, std::vector<U8>&& table) {
+void Atsc3AlpImplNativeCpu::parseSlt(const U8 group,
+                                     const U8 groupCount,
+                                     std::vector<U8>&& table,
+                                     LayerState& layer) {
     std::string xml;
     if (!ReadText(table, xml)) {
         return;
@@ -343,12 +437,12 @@ void Atsc3AlpImplNativeCpu::parseSlt(const U8 group, const U8 groupCount, std::v
         services.push_back(std::move(entry));
     }
 
-    if (tableBsid != bsid || groupCount != sltGroupCount) {
-        sltGroups.clear();
-        bsid = tableBsid;
-        sltGroupCount = groupCount;
+    if (tableBsid != layer.bsid || groupCount != layer.sltGroupCount) {
+        layer.sltGroups.clear();
+        layer.bsid = tableBsid;
+        layer.sltGroupCount = groupCount;
     }
-    sltGroups[group] = {std::move(table), std::move(services)};
+    layer.sltGroups[group] = {std::move(table), std::move(services)};
     publishServices();
 }
 
@@ -356,8 +450,19 @@ void Atsc3AlpImplNativeCpu::publishServices() {
     const std::vector<std::string> columns = {"Service", "Channel", "Name", "Protected"};
     std::vector<std::vector<std::string>> rows;
     Parser::Sequence entries;
-    for (const auto& [group, entry] : sltGroups) {
-        for (const auto& service : entry.services) {
+    std::vector<const SltGroup*> groups;
+    for (const LayerState* layer : {&coreLayer, &selectedLayer}) {
+        for (const auto& [group, entry] : layer->sltGroups) {
+            const bool repeated = std::any_of(groups.begin(), groups.end(), [&entry = entry](const SltGroup* other) {
+                return other->table == entry.table;
+            });
+            if (!repeated) {
+                groups.push_back(&entry);
+            }
+        }
+    }
+    for (const SltGroup* group : groups) {
+        for (const auto& service : group->services) {
             rows.push_back({jst::fmt::format("{}", service.serviceId),
                             (service.majorChannel > 0)
                                 ? jst::fmt::format("{}.{}", service.majorChannel, service.minorChannel)
@@ -386,13 +491,13 @@ void Atsc3AlpImplNativeCpu::publishServices() {
     serviceTable.publish(std::move(table));
     state->serviceList.publish(Parser::Map{
         {"version", ++serviceListVersion},
-        {"bsid", bsid},
+        {"bsid", coreLayer.bsid.empty() ? selectedLayer.bsid : coreLayer.bsid},
         {"services", std::move(entries)},
     });
 }
 
-void Atsc3AlpImplNativeCpu::emit(const U8* datagram, const U64 length) {
-    inspectLls(datagram, length);
+void Atsc3AlpImplNativeCpu::emit(const U8* datagram, const U64 length, LayerState& layer) {
+    inspectLls(datagram, length, layer);
 
     if (written + kLengthBytes + length + kLengthBytes > packets.size()) {
         ++totalSkipped;
@@ -408,7 +513,10 @@ void Atsc3AlpImplNativeCpu::emit(const U8* datagram, const U64 length) {
     ++totalDatagrams;
 }
 
-void Atsc3AlpImplNativeCpu::scan(const U8* data, const U64 length, const bool keepRemainder) {
+void Atsc3AlpImplNativeCpu::scan(const U8* data,
+                                 const U64 length,
+                                 const bool keepRemainder,
+                                 LayerState& layer) {
     U64 offset = 0;
     std::vector<U8> remainder;
     while (offset + 2 <= length) {
@@ -420,7 +528,7 @@ void Atsc3AlpImplNativeCpu::scan(const U8* data, const U64 length, const bool ke
         U64 headerBytes = 2;
         if (configuration) {
             ++totalSkipped;
-            pending.clear();
+            layer.pending.clear();
             return;
         }
 
@@ -445,7 +553,7 @@ void Atsc3AlpImplNativeCpu::scan(const U8* data, const U64 length, const bool ke
         }
         if (payloadBytes == 0) {
             ++totalSkipped;
-            pending.clear();
+            layer.pending.clear();
             return;
         }
         if (offset + headerBytes + payloadBytes > length) {
@@ -456,7 +564,7 @@ void Atsc3AlpImplNativeCpu::scan(const U8* data, const U64 length, const bool ke
         const U8* body = data + offset + headerBytes;
         if (type == kIpv4Packet) {
             if (Ipv4HeaderValid(body, payloadBytes)) {
-                emit(body, payloadBytes);
+                emit(body, payloadBytes, layer);
             } else {
                 ++totalSkipped;
             }
@@ -467,68 +575,89 @@ void Atsc3AlpImplNativeCpu::scan(const U8* data, const U64 length, const bool ke
     if (keepRemainder && length - offset <= kMaximumPendingBytes) {
         remainder.assign(data + offset, data + length);
     }
-    pending = std::move(remainder);
+    layer.pending = std::move(remainder);
 }
 
-Result Atsc3AlpImplNativeCpu::computeSubmit() {
+Result Atsc3AlpImplNativeCpu::processFrames(const Tensor& framePayload,
+                                            const Tensor& frameValid,
+                                            const U64 frameRowCount,
+                                            const U64 frameRowBytes,
+                                            const std::string& plpKey,
+                                            LayerState& layer) {
     std::optional<U64> packetCount;
-    JST_CHECK(ReadAttribute(payload, "packetCount", packetCount));
-    const U64 rows = std::min(packetCount.value_or(rowCount), rowCount);
+    JST_CHECK(ReadAttribute(framePayload, "packetCount", packetCount));
+    const U64 rows = std::min(packetCount.value_or(frameRowCount), frameRowCount);
 
-    const U8* rowsData = payload.data<U8>();
-    const U8* flags = valid.data<U8>();
-    output = packets.data<U8>();
-    written = 0;
-    frameDatagrams = 0;
+    std::optional<U64> plpId;
+    JST_CHECK(ReadAttribute(framePayload, plpKey, plpId));
+    if (plpId != layer.plpId) {
+        const bool hadServices = !layer.sltGroups.empty();
+        layer = {};
+        layer.plpId = plpId;
+        if (hadServices) {
+            publishServices();
+        }
+    }
+
+    std::optional<U64> restartCount;
+    JST_CHECK(ReadAttribute(framePayload, "restartCount", restartCount));
+    if (restartCount != layer.restartCount) {
+        layer.pending.clear();
+        layer.restartCount = restartCount;
+    }
+
+    const U8* rowsData = framePayload.data<U8>();
+    const U8* flags = frameValid.data<U8>();
 
     for (U64 row = 0; row < rows; ++row) {
         if (flags[row] == 0) {
-            pending.clear();
+            layer.pending.clear();
             continue;
         }
 
-        const U8* packet = rowsData + row * rowBytes;
-        U64 pointer = packet[0] & kShortPointerMask;
-        U64 headerBytes = 1;
-        if ((packet[0] & kModeBit) != 0) {
-            pointer |= static_cast<U64>(packet[1] >> 2) << kShortPointerBits;
-            const U8 extensionField = packet[1] & 0x03;
-            headerBytes = 2;
-            if (extensionField != 0) {
-                U64 extensionBytes = packet[headerBytes] & kExtensionLengthMask;
-                if (extensionField != kShortExtension) {
-                    extensionBytes |= static_cast<U64>(packet[headerBytes + 1]) << kExtensionLengthBits;
-                }
-                headerBytes += ((extensionField == kShortExtension) ? 1 : 2) + extensionBytes;
-            }
-        }
-        if (headerBytes >= rowBytes) {
-            pending.clear();
+        const U8* packet = rowsData + row * frameRowBytes;
+        const std::optional<BasebandHeader> header = ReadBasebandHeader(packet, frameRowBytes);
+        if (!header) {
+            layer.pending.clear();
             continue;
         }
 
-        const U8* body = packet + headerBytes;
-        const U64 bodyBytes = rowBytes - headerBytes;
+        const U64 pointer = header->pointer;
+        const U8* body = packet + header->bytes;
+        const U64 bodyBytes = frameRowBytes - header->bytes;
         if (pointer == kNoPacketStart) {
-            if (!pending.empty()) {
-                pending.insert(pending.end(), body, body + bodyBytes);
-                joined = pending;
-                scan(joined.data(), joined.size(), true);
+            if (!layer.pending.empty()) {
+                joined = layer.pending;
+                joined.insert(joined.end(), body, body + bodyBytes);
+                scan(joined.data(), joined.size(), true, layer);
             }
             continue;
         }
         if (pointer > bodyBytes) {
-            pending.clear();
+            layer.pending.clear();
             continue;
         }
 
-        if (!pending.empty()) {
-            joined = pending;
+        if (!layer.pending.empty()) {
+            joined = layer.pending;
             joined.insert(joined.end(), body, body + pointer);
-            scan(joined.data(), joined.size(), false);
+            scan(joined.data(), joined.size(), false, layer);
         }
-        scan(body + pointer, bodyBytes - pointer, true);
+        scan(body + pointer, bodyBytes - pointer, true, layer);
     }
+
+    return Result::SUCCESS;
+}
+
+Result Atsc3AlpImplNativeCpu::computeSubmit() {
+    output = packets.data<U8>();
+    written = 0;
+    frameDatagrams = 0;
+
+    if (hasCore) {
+        JST_CHECK(processFrames(corePayload, coreValid, coreRowCount, coreRowBytes, "corePlpId", coreLayer));
+    }
+    JST_CHECK(processFrames(payload, valid, rowCount, rowBytes, "plpId", selectedLayer));
 
     for (U64 index = 0; index < kLengthBytes; ++index) {
         output[written + index] = 0;

@@ -1,0 +1,10 @@
+src_lst += files([
+    'module_impl.cc',
+    'module_impl_native_cpu.cc',
+])
+
+if cfg_lst.get('JETSTREAM_SAMURAI_AVAILABLE', false)
+    src_lst += files(['module_impl_samurai.cc'])
+endif
+
+module_test_lst += files(['module_tests.cc'])

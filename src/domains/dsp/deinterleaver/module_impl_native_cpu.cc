@@ -93,7 +93,22 @@ Result DeinterleaverImplNativeCpu::validate() {
         return Result::SUCCESS;
     }
 
-    if (inputTensor.dtype() != DataType::CF32 && inputTensor.dtype() != DataType::F32) {
+    if (candidate()->mode == "atsc3_time") {
+        if (inputTensor.dtype() != DataType::CF32 && inputTensor.dtype() != DataType::F32) {
+            JST_ERROR("[MODULE_DEINTERLEAVER_NATIVE_CPU] Mode 'atsc3_time' needs CF32 or F32 input ({}).",
+                      inputTensor.dtype());
+            return Result::ERROR;
+        }
+        return Result::SUCCESS;
+    }
+
+    if (inputTensor.dtype() == DataType::U8 && !AcceptsBytes(candidate()->mode)) {
+        JST_ERROR("[MODULE_DEINTERLEAVER_NATIVE_CPU] Mode '{}' does not accept U8 input.", candidate()->mode);
+        return Result::ERROR;
+    }
+
+    if (inputTensor.dtype() != DataType::CF32 && inputTensor.dtype() != DataType::F32 &&
+        inputTensor.dtype() != DataType::U8) {
         JST_ERROR("[MODULE_DEINTERLEAVER_NATIVE_CPU] Unsupported input data type: {}.",
                   inputTensor.dtype());
         return Result::ERROR;
@@ -374,6 +389,10 @@ Result DeinterleaverImplNativeCpu::computeSubmit() {
 
     if (input.dtype() == DataType::CF32) {
         return permute<CF32>();
+    }
+
+    if (input.dtype() == DataType::U8) {
+        return permute<U8>();
     }
 
     return permute<F32>();

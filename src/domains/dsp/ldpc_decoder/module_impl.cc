@@ -585,28 +585,88 @@ const std::vector<std::vector<U32>> kAtsc316k3Of15Addresses = {
     {2211, 2288, 3937, 4310, 5952, 6597, 9692, 10445, 11064, 11272},
 };
 
-constexpr U64 kSignalingParityGroups = 36;
+const std::vector<std::vector<U32>> kAtsc316k6Of15Addresses = {
+    {27, 430, 519, 828, 1897, 1943, 2513, 2600, 2640, 3310, 3415, 4266, 5044, 5100, 5328, 5483, 5928, 6204, 6392, 6416, 6602, 7019, 7415, 7623, 8112, 8485, 8724, 8994, 9445, 9667},
+    {27, 174, 188, 631, 1172, 1427, 1779, 2217, 2270, 2601, 2813, 3196, 3582, 3895, 3908, 3948, 4463, 4955, 5120, 5809, 5988, 6478, 6604, 7096, 7673, 7735, 7795, 8925, 9613, 9670},
+    {27, 370, 617, 852, 910, 1030, 1326, 1521, 1606, 2118, 2248, 2909, 3214, 3413, 3623, 3742, 3752, 4317, 4694, 5300, 5687, 6039, 6100, 6232, 6491, 6621, 6860, 7304, 8542, 8634},
+    {990, 1753, 7635, 8540},
+    {933, 1415, 5666, 8745},
+    {27, 6567, 8707, 9216},
+    {2341, 8692, 9580, 9615},
+    {260, 1092, 5839, 6080},
+    {352, 3750, 4847, 7726},
+    {4610, 6580, 9506, 9597},
+    {2512, 2974, 4814, 9348},
+    {1461, 4021, 5060, 7009},
+    {1796, 2883, 5553, 8306},
+    {1249, 5422, 7057},
+    {3965, 6968, 9422},
+    {1498, 2931, 5092},
+    {27, 1090, 6215},
+    {26, 4232, 6354},
+};
+
 constexpr U64 kBasicModes = 7;
-constexpr U64 kDetailModes = 2;
+constexpr U64 kDetailModes = 7;
+constexpr U64 kFirstMediumRateDetailMode = 3;
+constexpr U64 kShortRateInfoGroups = 9;
+constexpr U64 kShortRateParityGroups = 36;
+constexpr U64 kMediumRateInfoGroups = 18;
+constexpr U64 kMediumRateParityGroups = 27;
 
-constexpr std::array<U32, 9> kBasicShorteningOrder = {4, 1, 5, 2, 8, 6, 0, 7, 3};
-constexpr std::array<std::array<U32, 9>, kDetailModes> kDetailShorteningOrders = {{
-    {7, 8, 5, 4, 1, 2, 6, 3, 0},
-    {6, 1, 7, 8, 0, 2, 4, 3, 5},
-}};
-
-constexpr std::array<U32, kSignalingParityGroups> kBasicParityOrder = {
+constexpr std::array<U32, kShortRateInfoGroups> kBasicShorteningOrder = {4, 1, 5, 2, 8, 6, 0, 7, 3};
+constexpr std::array<U32, kShortRateParityGroups> kBasicParityOrder = {
     20, 23, 25, 32, 38, 41, 18, 9, 10, 11, 31, 24,
     14, 15, 26, 40, 33, 19, 28, 34, 16, 39, 27, 30,
     21, 44, 43, 35, 42, 36, 12, 13, 29, 22, 37, 17,
 };
-constexpr std::array<std::array<U32, kSignalingParityGroups>, kDetailModes> kDetailParityOrders = {{
-    {16, 22, 27, 30, 37, 44, 20, 23, 25, 32, 38, 41,
-     9, 10, 17, 18, 21, 33, 35, 14, 28, 12, 15, 19,
-     11, 24, 29, 34, 36, 13, 40, 43, 31, 26, 39, 42},
-    {9, 31, 23, 10, 11, 25, 43, 29, 36, 16, 27, 34,
-     26, 18, 37, 15, 13, 17, 35, 21, 20, 24, 44, 12,
-     22, 40, 19, 32, 38, 41, 30, 33, 14, 28, 39, 42},
+
+struct DetailMode {
+    U64 infoGroups;
+    U64 parityGroups;
+    U64 modulationBits;
+    U64 maximumSignalingBits;
+    U64 repetitionNumerator;
+    U64 repetitionDenominator;
+    I64 repetitionOffset;
+    U64 puncturingNumerator;
+    U64 puncturingDenominator;
+    U64 puncturingOffset;
+    std::array<U32, kMediumRateInfoGroups> shorteningOrder;
+    std::array<U32, kShortRateParityGroups> parityOrder;
+};
+
+constexpr std::array<DetailMode, kDetailModes> kDetailModeTable = {{
+    {kShortRateInfoGroups, kShortRateParityGroups, 2, 2352, 61, 16, -508, 7, 2, 0,
+     {7, 8, 5, 4, 1, 2, 6, 3, 0},
+     {16, 22, 27, 30, 37, 44, 20, 23, 25, 32, 38, 41,
+      9, 10, 17, 18, 21, 33, 35, 14, 28, 12, 15, 19,
+      11, 24, 29, 34, 36, 13, 40, 43, 31, 26, 39, 42}},
+    {kShortRateInfoGroups, kShortRateParityGroups, 2, 3072, 0, 1, 0, 2, 1, 6036,
+     {6, 1, 7, 8, 0, 2, 4, 3, 5},
+     {9, 31, 23, 10, 11, 25, 43, 29, 36, 16, 27, 34,
+      26, 18, 37, 15, 13, 17, 35, 21, 20, 24, 44, 12,
+      22, 40, 19, 32, 38, 41, 30, 33, 14, 28, 39, 42}},
+    {kMediumRateInfoGroups, kMediumRateParityGroups, 2, 6312, 0, 1, 0, 11, 16, 4653,
+     {0, 12, 15, 13, 2, 5, 7, 9, 8, 6, 16, 10, 14, 1, 17, 11, 4, 3},
+     {19, 37, 30, 42, 23, 44, 27, 40, 21, 34, 25, 32, 29, 24,
+      26, 35, 39, 20, 18, 43, 31, 36, 38, 22, 33, 28, 41}},
+    {kMediumRateInfoGroups, kMediumRateParityGroups, 4, 6312, 0, 1, 0, 29, 32, 3200,
+     {0, 15, 5, 16, 17, 1, 6, 13, 11, 4, 7, 12, 8, 14, 2, 3, 9, 10},
+     {20, 35, 42, 39, 26, 23, 30, 18, 28, 37, 32, 27, 44, 43,
+      41, 40, 38, 36, 34, 33, 31, 29, 25, 24, 22, 21, 19}},
+    {kMediumRateInfoGroups, kMediumRateParityGroups, 6, 6312, 0, 1, 0, 3, 4, 4284,
+     {2, 4, 5, 17, 9, 7, 1, 6, 15, 8, 10, 14, 16, 0, 11, 13, 12, 3},
+     {19, 37, 33, 26, 40, 43, 22, 29, 24, 35, 44, 31, 27, 20,
+      21, 39, 25, 42, 34, 18, 32, 38, 23, 30, 28, 36, 41}},
+    {kMediumRateInfoGroups, kMediumRateParityGroups, 8, 6312, 0, 1, 0, 11, 16, 4900,
+     {0, 15, 5, 16, 17, 1, 6, 13, 11, 4, 7, 12, 8, 14, 2, 3, 9, 10},
+     {20, 35, 42, 39, 26, 23, 30, 18, 28, 37, 32, 27, 44, 43,
+      41, 40, 38, 36, 34, 33, 31, 29, 25, 24, 22, 21, 19}},
+    {kMediumRateInfoGroups, kMediumRateParityGroups, 8, 6312, 0, 1, 0, 49, 256, 8246,
+     {15, 7, 8, 11, 5, 10, 16, 4, 12, 3, 0, 6, 9, 1, 14, 17, 2, 13},
+     {44, 23, 29, 33, 24, 28, 21, 27, 42, 18, 22, 31, 32, 37,
+      43, 30, 25, 35, 20, 34, 39, 36, 19, 41, 40, 26, 38}},
 }};
 
 struct BasicMode {
@@ -621,7 +681,6 @@ constexpr std::array<BasicMode, kBasicModes> kBasicModeTable = {{
 constexpr U64 kBasicSignalingBits = 200;
 constexpr U64 kBasicRepetitionOffset = 3672;
 constexpr U64 kDetailMinimumSignalingBits = 200;
-constexpr std::array<U64, kDetailModes> kDetailMaximumSignalingBits = {2352, 3072};
 
 struct Profile {
     const std::vector<std::vector<U32>>* addresses = nullptr;
@@ -632,7 +691,7 @@ struct Profile {
     bool detailSignaling = false;
 };
 
-bool FindProfile(const std::string& name, Profile& profile) {
+bool FindProfile(const std::string& name, const U64 signalingMode, Profile& profile) {
     if (name == "atsc3_64k_2_15") {
         profile = {&kAtsc364k2Of15Addresses, 64800, 8640, 1800, false, false};
         return true;
@@ -682,7 +741,11 @@ bool FindProfile(const std::string& name, Profile& profile) {
         return true;
     }
     if (name == "atsc3_l1_detail") {
-        profile = {&kAtsc316k3Of15Addresses, 16200, 3240, 1080, false, true};
+        if (signalingMode >= kFirstMediumRateDetailMode && signalingMode <= kDetailModes) {
+            profile = {&kAtsc316k6Of15Addresses, 16200, 6480, 9720, false, true};
+        } else {
+            profile = {&kAtsc316k3Of15Addresses, 16200, 3240, 1080, false, true};
+        }
         return true;
     }
     return false;
@@ -775,17 +838,17 @@ bool LdpcDecoderImpl::LayoutSignaling(const SignalingCode& code,
     }
 
     const U64 outerBits = signalingBits + kSignalingCheckBits;
-    const U64 shortenedBits = kSignalingInfoBits - outerBits;
+    const U64 shortenedBits = code.infoBits - outerBits;
     const I64 repeatedBits = 2 * static_cast<I64>((code.repetitionNumerator * outerBits) /
                                                   code.repetitionDenominator) +
                              code.repetitionOffset;
     const U64 puncturedTemporary = (code.puncturingNumerator * shortenedBits) / code.puncturingDenominator +
                                    code.puncturingOffset;
-    if (repeatedBits < 0 || puncturedTemporary > kSignalingParityBits) {
+    if (repeatedBits < 0 || puncturedTemporary > code.parityBits) {
         return false;
     }
 
-    const U64 encodedTemporary = outerBits + kSignalingParityBits - puncturedTemporary;
+    const U64 encodedTemporary = outerBits + code.parityBits - puncturedTemporary;
     const U64 encodedBits = (encodedTemporary + code.modulationBits - 1) / code.modulationBits *
                             code.modulationBits;
     const U64 puncturedBits = puncturedTemporary - (encodedBits - encodedTemporary);
@@ -799,7 +862,7 @@ bool LdpcDecoderImpl::LayoutSignaling(const SignalingCode& code,
     frame.paddedGroups = shortenedBits / kSignalingGroupBits;
     frame.partialBits = shortenedBits % kSignalingGroupBits;
     frame.repeatedBits = static_cast<U64>(repeatedBits);
-    frame.keptParityBits = kSignalingParityBits - puncturedBits;
+    frame.keptParityBits = code.parityBits - puncturedBits;
     frame.transmittedBits = transmittedBits;
 
     return true;
@@ -822,18 +885,20 @@ Result LdpcDecoderImpl::validate() {
 
     const auto& config = *candidate();
 
-    const auto fillRanks = [this](const std::array<U32, kSignalingInfoGroups>& shorteningOrder,
-                                  const std::array<U32, kSignalingParityGroups>& parityOrder) {
-        for (U64 position = 0; position < shorteningOrder.size(); ++position) {
+    const auto fillRanks = [this](const U32* shorteningOrder,
+                                  const U64 infoGroups,
+                                  const U32* parityOrder,
+                                  const U64 parityGroups) {
+        for (U64 position = 0; position < infoGroups; ++position) {
             validatedSignaling.shorteningRank[shorteningOrder[position]] = static_cast<U32>(position);
         }
-        for (U64 position = 0; position < parityOrder.size(); ++position) {
+        for (U64 position = 0; position < parityGroups; ++position) {
             validatedSignaling.parityRank[parityOrder[position]] = static_cast<U32>(position);
         }
     };
 
     Profile candidateProfile;
-    if (!FindProfile(config.profile, candidateProfile)) {
+    if (!FindProfile(config.profile, config.signalingMode, candidateProfile)) {
         JST_ERROR("[MODULE_LDPC_DECODER] Unsupported profile '{}'.", config.profile);
         return Result::ERROR;
     }
@@ -850,6 +915,9 @@ Result LdpcDecoderImpl::validate() {
 
         const BasicMode& mode = kBasicModeTable[config.signalingMode - 1];
         validatedSignaling.enabled = true;
+        validatedSignaling.infoBits = candidateProfile.infoBits;
+        validatedSignaling.parityBits = candidateProfile.codewordBits - candidateProfile.infoBits;
+        validatedSignaling.infoGroups = kShortRateInfoGroups;
         validatedSignaling.modulationBits = mode.modulationBits;
         validatedSignaling.fixedSignalingBits = kBasicSignalingBits;
         validatedSignaling.minimumSignalingBits = kBasicSignalingBits;
@@ -857,7 +925,8 @@ Result LdpcDecoderImpl::validate() {
         validatedSignaling.repetitionOffset = (config.signalingMode == 1) ? static_cast<I64>(kBasicRepetitionOffset)
                                                                            : 0;
         validatedSignaling.puncturingOffset = mode.puncturingOffset;
-        fillRanks(kBasicShorteningOrder, kBasicParityOrder);
+        fillRanks(kBasicShorteningOrder.data(), kShortRateInfoGroups,
+                  kBasicParityOrder.data(), kShortRateParityGroups);
     }
 
     if (candidateProfile.detailSignaling) {
@@ -867,23 +936,28 @@ Result LdpcDecoderImpl::validate() {
             return Result::ERROR;
         }
 
-        const U64 mode = config.signalingMode - 1;
+        const DetailMode& mode = kDetailModeTable[config.signalingMode - 1];
         validatedSignaling.enabled = true;
         validatedSignaling.variableLength = true;
-        validatedSignaling.modulationBits = 2;
+        validatedSignaling.infoBits = candidateProfile.infoBits;
+        validatedSignaling.parityBits = candidateProfile.codewordBits - candidateProfile.infoBits;
+        validatedSignaling.infoGroups = mode.infoGroups;
+        validatedSignaling.modulationBits = mode.modulationBits;
         validatedSignaling.minimumSignalingBits = kDetailMinimumSignalingBits;
-        validatedSignaling.maximumSignalingBits = kDetailMaximumSignalingBits[mode];
-        if (mode == 0) {
-            validatedSignaling.repetitionNumerator = 61;
-            validatedSignaling.repetitionDenominator = 16;
-            validatedSignaling.repetitionOffset = -508;
-            validatedSignaling.puncturingNumerator = 7;
-            validatedSignaling.puncturingDenominator = 2;
-        } else {
-            validatedSignaling.puncturingNumerator = 2;
-            validatedSignaling.puncturingOffset = 6036;
-        }
-        fillRanks(kDetailShorteningOrders[mode], kDetailParityOrders[mode]);
+        validatedSignaling.maximumSignalingBits = mode.maximumSignalingBits;
+        validatedSignaling.repetitionNumerator = mode.repetitionNumerator;
+        validatedSignaling.repetitionDenominator = mode.repetitionDenominator;
+        validatedSignaling.repetitionOffset = mode.repetitionOffset;
+        validatedSignaling.puncturingNumerator = mode.puncturingNumerator;
+        validatedSignaling.puncturingDenominator = mode.puncturingDenominator;
+        validatedSignaling.puncturingOffset = mode.puncturingOffset;
+        fillRanks(mode.shorteningOrder.data(), mode.infoGroups,
+                  mode.parityOrder.data(), mode.parityGroups);
+    }
+
+    if (config.outputCodeword && validatedSignaling.enabled) {
+        JST_ERROR("[MODULE_LDPC_DECODER] Output codeword is not supported for signaling profile '{}'.", config.profile);
+        return Result::ERROR;
     }
 
     if (config.maxIterations == 0 || config.maxIterations > kMaxIterations) {
@@ -938,6 +1012,9 @@ Result LdpcDecoderImpl::define() {
 
     JST_CHECK(defineInterfaceInput("llrs"));
     JST_CHECK(defineInterfaceOutput("bits"));
+    if (outputCodeword) {
+        JST_CHECK(defineInterfaceOutput("codeword"));
+    }
     JST_CHECK(defineInterfaceOutput("failedChecks"));
 
     return Result::SUCCESS;
@@ -954,7 +1031,8 @@ Result LdpcDecoderImpl::create() {
     outputBytes = signaling.enabled ? (signaling.maximumSignalingBits + kSignalingCheckBits) / 8 : infoBits / 8;
 
     Profile selected;
-    FindProfile(profile, selected);
+    FindProfile(profile, signalingMode, selected);
+    firstParityChecks = selected.firstParityChecks;
     const CheckLists checks = (selected.firstParityChecks > 0) ? BuildTypeAChecks(selected)
                                                                : BuildTypeBChecks(selected);
 
@@ -996,6 +1074,14 @@ Result LdpcDecoderImpl::create() {
     JST_CHECK(bits.create(device(), DataType::U8, bitsShape));
     JST_CHECK(bits.propagateAttributes(llrs));
     outputs()["bits"].produced(name(), "bits", bits);
+
+    if (outputCodeword) {
+        Shape codewordShape = llrs.shape();
+        codewordShape.back() = codewordBits;
+        JST_CHECK(codeword.create(device(), DataType::U8, codewordShape));
+        JST_CHECK(codeword.propagateAttributes(llrs));
+        outputs()["codeword"].produced(name(), "codeword", codeword);
+    }
 
     JST_CHECK(failedChecks.create(device(), DataType::U32, {batchCount}));
     outputs()["failedChecks"].produced(name(), "failedChecks", failedChecks);

@@ -2,11 +2,9 @@
 #include <jetstream/registry.hh>
 #include <jetstream/runtime_context_native_cpu.hh>
 #include <jetstream/scheduler_context.hh>
-#include <jetstream/memory/attributes.hh>
 
 #include <algorithm>
 #include <array>
-#include <optional>
 #include <string>
 #include <utility>
 
@@ -68,30 +66,18 @@ void Atsc3DeframerImplNativeCpu::gather(const T* preamble,
 }
 
 Result Atsc3DeframerImplNativeCpu::computeSubmit() {
-    std::optional<U64> signalingCells;
-    std::optional<U64> plpStart;
-    std::optional<U64> plpSize;
-    JST_CHECK(ReadAttribute(detail, "signalingCells", signalingCells));
-    JST_CHECK(ReadAttribute(detail, "plpStart", plpStart));
-    JST_CHECK(ReadAttribute(detail, "plpSize", plpSize));
+    Atsc3DeframerPlan plan;
+    JST_CHECK(planGather(plan));
 
-    const U64 preambleStart = signalingCells.value_or(0);
-    const U64 start = plpStart.value_or(0);
-    U64 count = plpSize.value_or(0);
-    const bool fits = preambleStart > 0 && preambleStart <= preambleCells.size() &&
-                      start + count <= preambleCells.size() - preambleStart + payloadCells.size();
-    if (!fits) {
-        count = 0;
-    }
-
-    gather(preambleCells.data<CF32>(), payloadCells.data<CF32>(), preambleStart, start, count, cells.data<CF32>());
+    gather(preambleCells.data<CF32>(), payloadCells.data<CF32>(), plan.preambleStart, plan.start, plan.count,
+           cells.data<CF32>());
     if (hasReliability) {
-        gather(preambleReliability.data<F32>(), payloadReliability.data<F32>(), preambleStart, start, count,
-               reliability.data<F32>());
+        gather(preambleReliability.data<F32>(), payloadReliability.data<F32>(), plan.preambleStart, plan.start,
+               plan.count, reliability.data<F32>());
     }
 
-    state->cellCount.store(count, std::memory_order_relaxed);
-    plpCells.publish(count);
+    state->cellCount.store(plan.count, std::memory_order_relaxed);
+    plpCells.publish(plan.count);
 
     return Result::SUCCESS;
 }

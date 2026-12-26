@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <any>
 #include <array>
 #include <cmath>
 #include <complex>
@@ -295,6 +296,10 @@ TEST_CASE("Atsc3ChannelEstimator - Cell maps match the A/322 data cell tables",
                     }
                 }
                 REQUIRE(counts == layout.rows);
+
+                const auto symbolCells = std::any_cast<std::vector<U64>>(payloadCellMap.attribute("symbolCells"));
+                const auto payloadRows = counts.begin() + static_cast<std::ptrdiff_t>(layout.config.preambleSymbols);
+                REQUIRE(symbolCells == std::vector<U64>(payloadRows, counts.end()));
             }
         }
     }

@@ -3,15 +3,18 @@
 
 #include <atomic>
 #include <memory>
+#include <optional>
 
 #include <jetstream/domains/dsp/atsc3_frame_sync/module.hh>
 #include <jetstream/detail/module_impl.hh>
+#include <jetstream/memory/axis.hh>
 #include <jetstream/tools/snapshot.hh>
 
 namespace Jetstream::Modules {
 
 struct Atsc3FrameState {
     std::atomic<F64> phaseIncrement{0.0};
+    std::atomic<U64> restartCount{0};
 };
 
 struct Atsc3FrameSyncImpl : public Module::Impl, public DynamicConfig<Atsc3FrameSync> {
@@ -31,6 +34,13 @@ struct Atsc3FrameSyncImpl : public Module::Impl, public DynamicConfig<Atsc3Frame
     Tensor signal;
     Tensor frame;
 
+    U64 validatedRateSteps = 0;
+    Index validatedSampleAxis = 0;
+    std::optional<Index> validatedBatchAxis;
+
+    U64 rateSteps = 0;
+    Index sampleAxis = 0;
+    std::optional<Index> batchAxis;
     U64 frameSamples = 0;
     U64 symbolSamples = 0;
 
@@ -41,6 +51,7 @@ struct Atsc3FrameSyncImpl : public Module::Impl, public DynamicConfig<Atsc3Frame
     Tools::Snapshot<U64> preambleGuardInterval{0};
     Tools::Snapshot<U64> preamblePilotSpacing{0};
     Tools::Snapshot<U64> l1BasicMode{0};
+    Tools::Snapshot<bool> reservedPreamble{false};
 };
 
 }  // namespace Jetstream::Modules

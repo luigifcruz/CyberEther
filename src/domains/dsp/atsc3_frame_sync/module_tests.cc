@@ -9,11 +9,13 @@
 #include <unordered_set>
 #include <vector>
 
-#include <pocketfft_hdronly.h>
-
+#include "atsc3_broadcast.hh"
 #include "jetstream/testing.hh"
 #include "jetstream/registry.hh"
 #include "jetstream/runtime.hh"
+#include "jetstream/scheduler.hh"
+#include "jetstream/memory/axis.hh"
+#include "jetstream/domains/core/duplicate/module.hh"
 #include "jetstream/domains/dsp/atsc3_frame_sync/module.hh"
 
 using namespace Jetstream;
@@ -22,12 +24,6 @@ namespace {
 
 constexpr F64 kPi = std::numbers::pi;
 constexpr F64 kSampleRate = 6912000.0;
-constexpr U64 kBootstrapFft = 2304;
-constexpr U64 kShiftGrid = 2048;
-constexpr U64 kCyclicPrefix = 585;
-constexpr U64 kSymbolTail = 567;
-constexpr U64 kHalfCarriers = 749;
-constexpr U64 kZcLength = 1499;
 constexpr U64 kFftSize = 8192;
 constexpr U64 kGuardInterval = 1024;
 constexpr U64 kPreambleSymbols = 1;
@@ -39,105 +35,29 @@ constexpr F64 kCarrierOffset = 6437.0;
 constexpr F32 kNoiseLevel = 0.02f;
 constexpr std::array<U64, 3> kSignaling = {0, 2, 110};
 
-std::array<std::vector<CF64>, 4> MakeReferences() {
-    std::vector<CF64> sequence(kZcLength);
-    for (U64 index = 0; index < kZcLength; ++index) {
-        sequence[index] = std::polar(1.0, -kPi * static_cast<F64>(137 * index * (index + 1)) / static_cast<F64>(kZcLength));
-    }
-
-    std::vector<U8> chips(4 * kHalfCarriers);
-    U32 state = 0x019D;
-    for (U8& chip : chips) {
-        chip = static_cast<U8>(state & 1u);
-        const U32 feedback = (state ^ (state >> 1) ^ (state >> 14) ^ (state >> 15)) & 1u;
-        state = (state >> 1) | (feedback << 15);
-    }
-
-    std::array<std::vector<CF64>, 4> references;
-    for (U64 symbol = 0; symbol < 4; ++symbol) {
-        references[symbol].assign(kBootstrapFft, CF64{0.0, 0.0});
-        for (U64 carrier = 0; carrier < kHalfCarriers; ++carrier) {
-            references[symbol][kBootstrapFft - kHalfCarriers + carrier] =
-                sequence[carrier] * (1.0 - 2.0 * chips[symbol * kHalfCarriers + carrier]);
-            references[symbol][1 + carrier] =
-                sequence[kHalfCarriers + 1 + carrier] * (1.0 - 2.0 * chips[symbol * kHalfCarriers + kHalfCarriers - 1 - carrier]);
-        }
-    }
-
-    return references;
-}
-
-I64 CodebookShift(const U64 value) {
-    std::array<U64, 11> bits = {};
-    bits[2] = 1;
-    for (U64 bit = 3; bit < 11; ++bit) {
-        for (U64 tap = 0; tap < 11 - bit; ++tap) {
-            bits[bit] ^= (value >> (7 - tap)) & 1u;
-        }
-    }
-    I64 shift = 0;
-    for (U64 bit = 0; bit < 11; ++bit) {
-        shift |= static_cast<I64>(bits[bit] << bit);
-    }
-
-    return shift;
-}
-
-std::vector<CF64> MakeBootstrap(const std::array<U64, 3>& signaling) {
-    const auto references = MakeReferences();
-    std::vector<CF64> bootstrap;
-    I64 shift = 0;
-    for (U64 symbol = 0; symbol < 4; ++symbol) {
-        if (symbol > 0) {
-            shift -= CodebookShift(signaling[symbol - 1]);
-        }
-        std::vector<CF64> body(kBootstrapFft);
-        for (U64 bin = 0; bin < kBootstrapFft; ++bin) {
-            const I64 carrier = (bin < kBootstrapFft / 2) ? static_cast<I64>(bin) : static_cast<I64>(bin) - static_cast<I64>(kBootstrapFft);
-            const F64 phase = -2.0 * kPi * static_cast<F64>(carrier * shift) / static_cast<F64>(kShiftGrid);
-            body[bin] = references[symbol][bin] * (symbol == 3 ? -1.0 : 1.0) * std::polar(1.0, phase);
-        }
-        const pocketfft::shape_t shape = {kBootstrapFft};
-        const pocketfft::stride_t stride = {static_cast<std::ptrdiff_t>(sizeof(CF64))};
-        pocketfft::c2c(shape, stride, stride, {0}, pocketfft::BACKWARD, body.data(), body.data(), 1.0 / 48.0);
-
-        const auto prefix = body.end() - static_cast<std::ptrdiff_t>(kCyclicPrefix);
-        const auto tail = body.end() - static_cast<std::ptrdiff_t>(kSymbolTail);
-        if (symbol == 0) {
-            bootstrap.insert(bootstrap.end(), prefix, body.end());
-            bootstrap.insert(bootstrap.end(), body.begin(), body.end());
-            bootstrap.insert(bootstrap.end(), tail, body.end());
-        } else {
-            bootstrap.insert(bootstrap.end(), tail, body.end());
-            bootstrap.insert(bootstrap.end(), prefix, body.end());
-            bootstrap.insert(bootstrap.end(), body.begin(), body.end());
-        }
-    }
-
-    return bootstrap;
-}
-
 struct Broadcast {
     std::vector<CF32> received;
     std::vector<std::vector<CF64>> frames;
 };
 
-Broadcast MakeBroadcast(const std::array<U64, 3>& signaling = kSignaling) {
+Broadcast MakeBroadcast(const std::array<U64, 3>& signaling = kSignaling,
+                        const U64 guardInterval = kGuardInterval,
+                        const U64 payloadSymbols = kPayloadSymbols) {
     std::mt19937 generator(9);
     std::normal_distribution<F64> gaussian(0.0, 1.0);
-    const std::vector<CF64> bootstrap = MakeBootstrap(signaling);
+    const std::vector<CF64> bootstrap = Atsc3Broadcast::MakeBootstrap(signaling);
 
     std::vector<CF64> clean(kLeadIn, CF64{0.0, 0.0});
     Broadcast broadcast;
     for (U64 index = 0; index < kFrames; ++index) {
         clean.insert(clean.end(), bootstrap.begin(), bootstrap.end());
         std::vector<CF64> frame;
-        for (U64 symbol = 0; symbol < kPreambleSymbols + kPayloadSymbols; ++symbol) {
+        for (U64 symbol = 0; symbol < kPreambleSymbols + payloadSymbols; ++symbol) {
             std::vector<CF64> body(kFftSize);
             for (CF64& value : body) {
                 value = CF64{gaussian(generator), gaussian(generator)} * 0.5;
             }
-            frame.insert(frame.end(), body.end() - static_cast<std::ptrdiff_t>(kGuardInterval), body.end());
+            frame.insert(frame.end(), body.end() - static_cast<std::ptrdiff_t>(guardInterval), body.end());
             frame.insert(frame.end(), body.begin(), body.end());
         }
         clean.insert(clean.end(), frame.begin(), frame.end());
@@ -352,6 +272,10 @@ TEST_CASE("Atsc3FrameSync - Bootstraps report the preamble structure, and reserv
                 REQUIRE(pilotSpacing == expected.pilotSpacing);
                 REQUIRE(l1BasicMode == expected.l1BasicMode);
 
+                bool reservedPreamble = false;
+                REQUIRE(module->readout("reservedPreamble", reservedPreamble) == Result::SUCCESS);
+                REQUIRE(reservedPreamble == (expected.fftSize == 0));
+
                 REQUIRE(runtime.destroy() == Result::SUCCESS);
                 REQUIRE(module->destroy() == Result::SUCCESS);
             }
@@ -393,6 +317,10 @@ TEST_CASE("Atsc3FrameSync - Validation rejects invalid layouts and shapes", "[mo
     oddRate.sampleRate = 6900000.0;
     RequireFrameSyncValidationError(oddRate, signal);
 
+    Modules::Atsc3FrameSync driftedRate = MakeConfig();
+    driftedRate.sampleRate = 6911000.0;
+    RequireFrameSyncValidationError(driftedRate, signal);
+
     Modules::Atsc3FrameSync slowRate = MakeConfig();
     slowRate.sampleRate = 5376000.0;
     RequireFrameSyncValidationError(slowRate, signal);
@@ -413,7 +341,336 @@ TEST_CASE("Atsc3FrameSync - Validation rejects invalid layouts and shapes", "[mo
     REQUIRE(batched.create(DeviceType::CPU, DataType::CF32, {2, kChunk}) == Result::SUCCESS);
     RequireFrameSyncValidationError(MakeConfig(), batched);
 
+    Tensor channelSignal;
+    REQUIRE(channelSignal.create(DeviceType::CPU, DataType::CF32, {2, kChunk}) == Result::SUCCESS);
+    REQUIRE(SetSignalAxes(channelSignal, {.sample = Index{1}, .channel = Index{0}}) == Result::SUCCESS);
+    RequireFrameSyncValidationError(MakeConfig(), channelSignal);
+
     Tensor realSignal;
     REQUIRE(realSignal.create(DeviceType::CPU, DataType::F32, {kChunk}) == Result::SUCCESS);
     RequireFrameSyncValidationError(MakeConfig(), realSignal);
+}
+
+TEST_CASE("Atsc3FrameSync - Batched inputs and hardware-rounded sample rates cut every frame",
+          "[modules][atsc3_frame_sync][frames]") {
+    constexpr U64 kBatchCount = 8;
+    constexpr U64 kSamplesPerBatch = kChunk / kBatchCount;
+    constexpr F64 kHardwareSampleRate = 6911999.0;
+
+    auto implementations = Registry::ListAvailableModules("atsc3_frame_sync");
+    REQUIRE(!implementations.empty());
+
+    const Broadcast broadcast = MakeBroadcast();
+
+    for (const auto& impl : implementations) {
+        for (const bool batchFirst : {true, false}) {
+            DYNAMIC_SECTION("Device: " << impl.device
+                            << " Runtime: " << impl.runtime
+                            << " Provider: " << impl.provider
+                            << " BatchFirst: " << batchFirst) {
+                Tensor signal;
+                const Shape shape = batchFirst ? Shape{kBatchCount, kSamplesPerBatch}
+                                               : Shape{kSamplesPerBatch, kBatchCount};
+                REQUIRE(signal.create(DeviceType::CPU, DataType::CF32, shape) == Result::SUCCESS);
+                const SignalAxes axes = batchFirst ? SignalAxes{.sample = Index{1}, .batch = Index{0}}
+                                                   : SignalAxes{.sample = Index{0}, .batch = Index{1}};
+                REQUIRE(SetSignalAxes(signal, axes) == Result::SUCCESS);
+
+                TensorMap inputs;
+                inputs["signal"].requested("test", "signal");
+                inputs["signal"].tensor = signal;
+
+                Modules::Atsc3FrameSync config = MakeConfig();
+                config.sampleRate = kHardwareSampleRate;
+
+                std::shared_ptr<Module> module;
+                REQUIRE(Registry::BuildModule("atsc3_frame_sync", impl.device, impl.runtime,
+                                              impl.provider, module) == Result::SUCCESS);
+                REQUIRE(module->create("test", config, inputs) == Result::SUCCESS);
+
+                Runtime runtime("test", impl.device, impl.runtime);
+                REQUIRE(runtime.create({{"test", module}}) == Result::SUCCESS);
+                const Tensor& frame = module->outputs().at("frame").tensor;
+
+                SignalAxes outputAxes;
+                REQUIRE(ResolveSignalAxes(frame, outputAxes) == Result::SUCCESS);
+                REQUIRE(outputAxes.sample == Index{0});
+                REQUIRE_FALSE(outputAxes.batch.has_value());
+
+                U64 nextFrame = 0;
+                U64 matchedFrames = 0;
+                for (U64 offset = 0; offset + kChunk <= broadcast.received.size(); offset += kChunk) {
+                    if (batchFirst) {
+                        std::copy(broadcast.received.begin() + static_cast<std::ptrdiff_t>(offset),
+                                  broadcast.received.begin() + static_cast<std::ptrdiff_t>(offset + kChunk),
+                                  signal.data<CF32>());
+                    } else {
+                        for (U64 batch = 0; batch < kBatchCount; ++batch) {
+                            for (U64 sample = 0; sample < kSamplesPerBatch; ++sample) {
+                                signal.at<CF32>(sample, batch) =
+                                    broadcast.received[offset + batch * kSamplesPerBatch + sample];
+                            }
+                        }
+                    }
+
+                    std::unordered_set<std::string> skippedModules;
+                    std::unordered_set<std::string> stalledModules;
+                    std::unordered_set<std::string> failedModules;
+                    REQUIRE(runtime.compute({}, skippedModules, stalledModules, failedModules) == Result::SUCCESS);
+                    if (!skippedModules.empty()) {
+                        continue;
+                    }
+
+                    const F64 phaseIncrement = std::any_cast<F64>(frame.attribute("phaseIncrement"));
+                    F64 bestMatch = 0.0;
+                    U64 bestFrame = 0;
+                    for (U64 index = nextFrame; index < broadcast.frames.size(); ++index) {
+                        const F64 match = FrameMatch(frame, phaseIncrement, broadcast.frames[index]);
+                        if (match > bestMatch) {
+                            bestMatch = match;
+                            bestFrame = index;
+                        }
+                    }
+                    REQUIRE(bestMatch > 0.99);
+                    nextFrame = bestFrame + 1;
+                    ++matchedFrames;
+                }
+
+                REQUIRE(matchedFrames == kFrames);
+                REQUIRE(nextFrame == kFrames);
+
+                REQUIRE(runtime.destroy() == Result::SUCCESS);
+                REQUIRE(module->destroy() == Result::SUCCESS);
+            }
+        }
+    }
+}
+
+TEST_CASE("Atsc3FrameSync - Buffers over one frame drain without losing frames",
+          "[modules][atsc3_frame_sync][frames][buffered]") {
+    constexpr U64 kLargeChunk = 4 * kChunk;
+    constexpr U64 kMaximumCycles = 64;
+    const Broadcast broadcast = MakeBroadcast();
+
+    for (const auto& impl : Registry::ListAvailableModules("atsc3_frame_sync")) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            Tensor signal;
+            REQUIRE(signal.create(DeviceType::CPU, DataType::CF32, {kLargeChunk}) == Result::SUCCESS);
+            TensorMap sourceInputs;
+            sourceInputs["buffer"].requested("test", "buffer");
+            sourceInputs["buffer"].tensor = signal;
+            std::shared_ptr<Module> source;
+            REQUIRE(Registry::BuildModule("duplicate", DeviceType::CPU, RuntimeType::NATIVE, "generic", source) ==
+                    Result::SUCCESS);
+            REQUIRE(source->create("source", Modules::Duplicate{}, sourceInputs) == Result::SUCCESS);
+            const Tensor& sourceOutput = source->outputs().at("buffer").tensor;
+
+            TensorMap inputs;
+            inputs["signal"] = source->outputs().at("buffer");
+            std::shared_ptr<Module> module;
+            REQUIRE(Registry::BuildModule("atsc3_frame_sync", impl.device, impl.runtime, impl.provider, module) ==
+                    Result::SUCCESS);
+            REQUIRE(module->create("test", MakeConfig(), inputs) == Result::SUCCESS);
+            const Tensor& frame = module->outputs().at("frame").tensor;
+
+            Scheduler scheduler(SchedulerType::SYNCHRONOUS);
+            REQUIRE(scheduler.create(nullptr) == Result::SUCCESS);
+            REQUIRE(scheduler.add(source) == Result::SUCCESS);
+            REQUIRE(scheduler.add(module) == Result::SUCCESS);
+
+            U64 offset = 0;
+            const auto loadChunk = [&]() {
+                std::fill_n(signal.data<CF32>(), kLargeChunk, CF32{0.0f, 0.0f});
+                if (offset < broadcast.received.size()) {
+                    const U64 count = std::min<U64>(kLargeChunk, broadcast.received.size() - offset);
+                    std::copy_n(broadcast.received.begin() + static_cast<std::ptrdiff_t>(offset), count,
+                                signal.data<CF32>());
+                }
+                offset += kLargeChunk;
+            };
+
+            loadChunk();
+            U64 nextFrame = 0;
+            for (U64 cycle = 0; cycle < kMaximumCycles && nextFrame < kFrames; ++cycle) {
+                std::unordered_set<std::string> failedModules;
+                REQUIRE(scheduler.compute(failedModules) == Result::SUCCESS);
+                REQUIRE(failedModules.empty());
+                if (sourceOutput.at<CF32>(0) == signal.at<CF32>(0)) {
+                    loadChunk();
+                }
+
+                const F64 phaseIncrement = std::any_cast<F64>(frame.attribute("phaseIncrement"));
+                if (FrameMatch(frame, phaseIncrement, broadcast.frames[nextFrame]) > 0.99) {
+                    ++nextFrame;
+                }
+            }
+            REQUIRE(nextFrame == kFrames);
+
+            REQUIRE(scheduler.destroy() == Result::SUCCESS);
+            REQUIRE(module->destroy() == Result::SUCCESS);
+            REQUIRE(source->destroy() == Result::SUCCESS);
+        }
+    }
+}
+
+TEST_CASE("Atsc3FrameSync - Predictions inside a longer frame are searched again",
+          "[modules][atsc3_frame_sync][frames][layout]") {
+    constexpr U64 kAlignedGuard = 5632;
+    constexpr U64 kLongPayload = 10;
+    constexpr U64 kShortPayload = 4;
+    const Broadcast broadcast = MakeBroadcast(kSignaling, kAlignedGuard, kLongPayload);
+
+    for (const auto& impl : Registry::ListAvailableModules("atsc3_frame_sync")) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            Tensor signal;
+            REQUIRE(signal.create(DeviceType::CPU, DataType::CF32, {kChunk / 2}) == Result::SUCCESS);
+            TensorMap inputs;
+            inputs["signal"].requested("test", "signal");
+            inputs["signal"].tensor = signal;
+
+            Modules::Atsc3FrameSync config = MakeConfig();
+            config.guardInterval = kAlignedGuard;
+            config.payloadSymbols = kShortPayload;
+            std::shared_ptr<Module> module;
+            REQUIRE(Registry::BuildModule("atsc3_frame_sync", impl.device, impl.runtime, impl.provider, module) ==
+                    Result::SUCCESS);
+            REQUIRE(module->create("test", config, inputs) == Result::SUCCESS);
+            Runtime runtime("test", impl.device, impl.runtime);
+            REQUIRE(runtime.create({{"test", module}}) == Result::SUCCESS);
+            const Tensor& frame = module->outputs().at("frame").tensor;
+
+            U64 nextFrame = 0;
+            for (U64 offset = 0; offset + signal.size() <= broadcast.received.size(); offset += signal.size()) {
+                std::copy_n(broadcast.received.begin() + static_cast<std::ptrdiff_t>(offset), signal.size(),
+                            signal.data<CF32>());
+                std::unordered_set<std::string> skippedModules;
+                std::unordered_set<std::string> stalledModules;
+                std::unordered_set<std::string> failedModules;
+                REQUIRE(runtime.compute({}, skippedModules, stalledModules, failedModules) == Result::SUCCESS);
+                if (!skippedModules.empty()) {
+                    continue;
+                }
+
+                REQUIRE(nextFrame < kFrames);
+                const std::vector<CF64> start(broadcast.frames[nextFrame].begin(),
+                                              broadcast.frames[nextFrame].begin() +
+                                                  static_cast<std::ptrdiff_t>(frame.size()));
+                REQUIRE(FrameMatch(frame, std::any_cast<F64>(frame.attribute("phaseIncrement")), start) > 0.99);
+                ++nextFrame;
+            }
+            REQUIRE(nextFrame == kFrames);
+
+            REQUIRE(runtime.destroy() == Result::SUCCESS);
+            REQUIRE(module->destroy() == Result::SUCCESS);
+        }
+    }
+}
+
+TEST_CASE("Atsc3FrameSync - A reserved bootstrap is reported at once and expires",
+          "[modules][atsc3_frame_sync][preamble][reserved]") {
+    constexpr U64 kReservedStructure = 160;
+    constexpr U64 kSearchSamples = 500000;
+    constexpr U64 kExpirySamples = 5 * static_cast<U64>(kSampleRate);
+    const auto bootstrap = Atsc3Broadcast::MakeBootstrap({0, 2, kReservedStructure});
+    const U64 bootstrapEnd = kLeadIn + bootstrap.size();
+
+    for (const auto& impl : Registry::ListAvailableModules("atsc3_frame_sync")) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            Tensor signal;
+            REQUIRE(signal.create(DeviceType::CPU, DataType::CF32, {kChunk}) == Result::SUCCESS);
+            TensorMap inputs;
+            inputs["signal"].requested("test", "signal");
+            inputs["signal"].tensor = signal;
+
+            Modules::Atsc3FrameSync config = MakeConfig();
+            config.payloadSymbols = 100;
+            std::shared_ptr<Module> module;
+            REQUIRE(Registry::BuildModule("atsc3_frame_sync", impl.device, impl.runtime, impl.provider, module) ==
+                    Result::SUCCESS);
+            REQUIRE(module->create("test", config, inputs) == Result::SUCCESS);
+            Runtime runtime("test", impl.device, impl.runtime);
+            REQUIRE(runtime.create({{"test", module}}) == Result::SUCCESS);
+
+            for (U64 offset = 0; offset < bootstrapEnd + kExpirySamples + 2 * kChunk; offset += kChunk) {
+                std::fill_n(signal.data<CF32>(), kChunk, CF32{0.0f, 0.0f});
+                for (U64 index = 0; index < bootstrap.size(); ++index) {
+                    const U64 position = kLeadIn + index;
+                    if (position >= offset && position < offset + kChunk) {
+                        signal.at<CF32>(position - offset) = {static_cast<F32>(bootstrap[index].real()),
+                                                              static_cast<F32>(bootstrap[index].imag())};
+                    }
+                }
+                std::unordered_set<std::string> skippedModules;
+                std::unordered_set<std::string> stalledModules;
+                std::unordered_set<std::string> failedModules;
+                REQUIRE(runtime.compute({}, skippedModules, stalledModules, failedModules) == Result::SUCCESS);
+
+                const U64 received = offset + kChunk;
+                bool reserved = false;
+                REQUIRE(module->readout("reservedPreamble", reserved) == Result::SUCCESS);
+                if (received >= bootstrapEnd + kExpirySamples + 2) {
+                    REQUIRE_FALSE(reserved);
+                } else if (received >= kSearchSamples && received + 2 < bootstrapEnd + kExpirySamples) {
+                    REQUIRE(reserved);
+                }
+            }
+
+            REQUIRE(runtime.destroy() == Result::SUCCESS);
+            REQUIRE(module->destroy() == Result::SUCCESS);
+        }
+    }
+}
+
+TEST_CASE("Atsc3FrameSync - A lost frame marks one restart", "[modules][atsc3_frame_sync][frames][restart]") {
+    constexpr U64 kLostFrame = 5;
+    Broadcast broadcast = MakeBroadcast();
+    const U64 frameLength = 4 * (kGuardInterval + kFftSize);
+    const U64 period = Atsc3Broadcast::MakeBootstrap(kSignaling).size() + broadcast.frames.front().size();
+    std::fill_n(broadcast.received.begin() + static_cast<std::ptrdiff_t>(kLeadIn + kLostFrame * period),
+                period - frameLength, CF32{0.0f, 0.0f});
+
+    for (const auto& impl : Registry::ListAvailableModules("atsc3_frame_sync")) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            Tensor signal;
+            REQUIRE(signal.create(DeviceType::CPU, DataType::CF32, {kChunk}) == Result::SUCCESS);
+            TensorMap inputs;
+            inputs["signal"].requested("test", "signal");
+            inputs["signal"].tensor = signal;
+
+            std::shared_ptr<Module> module;
+            REQUIRE(Registry::BuildModule("atsc3_frame_sync", impl.device, impl.runtime, impl.provider, module) ==
+                    Result::SUCCESS);
+            REQUIRE(module->create("test", MakeConfig(), inputs) == Result::SUCCESS);
+            Runtime runtime("test", impl.device, impl.runtime);
+            REQUIRE(runtime.create({{"test", module}}) == Result::SUCCESS);
+            const Tensor& frame = module->outputs().at("frame").tensor;
+
+            U64 emittedFrames = 0;
+            for (U64 offset = 0; offset + kChunk <= broadcast.received.size(); offset += kChunk) {
+                std::copy_n(broadcast.received.begin() + static_cast<std::ptrdiff_t>(offset), kChunk,
+                            signal.data<CF32>());
+                std::unordered_set<std::string> skippedModules;
+                std::unordered_set<std::string> stalledModules;
+                std::unordered_set<std::string> failedModules;
+                REQUIRE(runtime.compute({}, skippedModules, stalledModules, failedModules) == Result::SUCCESS);
+                if (skippedModules.empty()) {
+                    ++emittedFrames;
+                    REQUIRE(std::any_cast<U64>(frame.attribute("restartCount")) ==
+                            (emittedFrames > kLostFrame ? 1 : 0));
+                }
+            }
+            REQUIRE(emittedFrames == kFrames - 1);
+
+            REQUIRE(runtime.destroy() == Result::SUCCESS);
+            REQUIRE(module->destroy() == Result::SUCCESS);
+        }
+    }
 }

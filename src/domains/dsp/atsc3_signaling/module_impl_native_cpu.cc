@@ -82,6 +82,7 @@ std::string Label(const Table& table, const U64 index) {
 }
 
 struct PlpEntry {
+    U64 subframe = 0;
     U64 id = 0;
     bool lls = false;
     U64 layer = 0;
@@ -96,6 +97,7 @@ struct PlpEntry {
     U64 fecBlockStart = 0;
     U64 interleaverDepth = 0;
     U64 interleaverStartRow = 0;
+    U64 injectionLevel = 0;
 };
 
 }  // namespace
@@ -186,6 +188,12 @@ Result Atsc3SignalingImplNativeCpu::parseBasic(const bool passed) {
         {"subframeFftSize", fields.fftSize},
         {"subframeGuardInterval", fields.guardInterval},
         {"pilotPattern", fields.pilotPattern},
+        {"pilotBoost", fields.pilotBoost},
+        {"reducedCarriers", fields.reducedCarriers},
+        {"preambleReducedCarriers", fields.preambleReducedCarriers},
+        {"boundaryFirst", fields.boundaryFirst},
+        {"boundaryLast", fields.boundaryLast},
+        {"detailMode", fields.detailMode},
         {"preambleSymbols", fields.preambleSymbols},
         {"payloadSymbols", fields.payloadSymbols},
     };
@@ -215,12 +223,28 @@ void Atsc3SignalingImplNativeCpu::clearPlp() {
     state->plpCodeRate.store(0, std::memory_order_relaxed);
     state->plpTimeInterleaving.store(0, std::memory_order_relaxed);
     state->plpFecBlockStart.store(0, std::memory_order_relaxed);
+    state->plpId.store(0, std::memory_order_relaxed);
+    state->corePlpId.store(0, std::memory_order_relaxed);
     state->plpInterleaverDepth.store(0, std::memory_order_relaxed);
     state->plpInterleaverStartRow.store(0, std::memory_order_relaxed);
+    state->plpLayer.store(0, std::memory_order_relaxed);
+    state->plpLdmInjectionLevel.store(0, std::memory_order_relaxed);
+    state->corePlpStart.store(0, std::memory_order_relaxed);
+    state->corePlpSize.store(0, std::memory_order_relaxed);
+    state->corePlpFecType.store(0, std::memory_order_relaxed);
+    state->corePlpModulation.store(0, std::memory_order_relaxed);
+    state->corePlpCodeRate.store(0, std::memory_order_relaxed);
+    state->corePlpFecBlockStart.store(0, std::memory_order_relaxed);
     plpModulation.publish(std::string());
     plpCodeRate.publish(std::string());
     plpFecType.publish(std::string());
     plpInterleaving.publish(std::string());
+    plpLayer.publish(0);
+    plpLdmInjectionLevel.publish(0);
+    corePlpModulation.publish(std::string());
+    corePlpCodeRate.publish(std::string());
+    corePlpFecType.publish(std::string());
+    fillsCorePlp.publish(false);
 }
 
 Result Atsc3SignalingImplNativeCpu::parseDetail(const bool passed) {
@@ -286,6 +310,7 @@ Result Atsc3SignalingImplNativeCpu::parseDetail(const bool passed) {
         const U64 plpCount = reader.read(6) + 1;
         for (U64 index = 0; index < plpCount && reader.good(); ++index) {
             PlpEntry entry;
+            entry.subframe = subframe;
             entry.id = reader.read(6);
             entry.lls = reader.read(1) != 0;
             entry.layer = reader.read(2);
@@ -332,7 +357,7 @@ Result Atsc3SignalingImplNativeCpu::parseDetail(const bool passed) {
                     reader.skip(1);
                 }
             } else {
-                reader.skip(kInjectionLevelBits);
+                entry.injectionLevel = reader.read(kInjectionLevelBits);
             }
             plps.push_back(entry);
         }
@@ -363,21 +388,41 @@ Result Atsc3SignalingImplNativeCpu::parseDetail(const bool passed) {
 
     U64 target = fixedPlp.value_or(0);
     if (!fixedPlp) {
-        const auto lls = std::find_if(plps.begin(), plps.end(), [](const PlpEntry& entry) {
-            return entry.lls && entry.layer == 0;
-        });
-        if (lls != plps.end()) {
-            target = lls->id;
+        for (const U64 layer : {U64{0}, U64{1}}) {
+            const auto lls = std::find_if(plps.begin(), plps.end(), [layer](const PlpEntry& entry) {
+                return entry.lls && entry.layer == layer;
+            });
+            if (lls != plps.end()) {
+                target = lls->id;
+                break;
+            }
         }
     }
     selectedPlp.publish(target);
 
     const auto selected = std::find_if(plps.begin(), plps.end(), [target](const PlpEntry& entry) {
-        return entry.id == target && entry.layer == 0;
+        return entry.id == target && entry.layer <= 1;
     });
     if (selected == plps.end()) {
         return Result::SUCCESS;
     }
+
+    const PlpEntry* core = nullptr;
+    if (selected->layer == 1) {
+        const auto match = std::find_if(plps.begin(), plps.end(), [&selected](const PlpEntry& entry) {
+            return entry.subframe == selected->subframe && entry.layer == 0 && entry.type == 0 &&
+                   entry.timeInterleaving == selected->timeInterleaving &&
+                   entry.start <= selected->start &&
+                   selected->start + selected->size <= entry.start + entry.size;
+        });
+        if (match != plps.end()) {
+            core = &(*match);
+        }
+    }
+
+    const bool extendedInterleaving = (core != nullptr) ? core->extendedInterleaving : selected->extendedInterleaving;
+    const U64 interleaverDepth = (core != nullptr) ? core->interleaverDepth : selected->interleaverDepth;
+    const U64 interleaverStartRow = (core != nullptr) ? core->interleaverStartRow : selected->interleaverStartRow;
 
     state->plpStart.store(selected->start, std::memory_order_relaxed);
     state->plpSize.store(selected->size, std::memory_order_relaxed);
@@ -386,21 +431,54 @@ Result Atsc3SignalingImplNativeCpu::parseDetail(const bool passed) {
     state->plpCodeRate.store(selected->codeRate, std::memory_order_relaxed);
     state->plpTimeInterleaving.store(selected->timeInterleaving, std::memory_order_relaxed);
     state->plpFecBlockStart.store(selected->fecBlockStart, std::memory_order_relaxed);
-    state->plpInterleaverDepth.store(selected->interleaverDepth, std::memory_order_relaxed);
-    state->plpInterleaverStartRow.store(selected->interleaverStartRow, std::memory_order_relaxed);
+    state->plpId.store(selected->id, std::memory_order_relaxed);
+    state->plpInterleaverDepth.store(interleaverDepth, std::memory_order_relaxed);
+    state->plpInterleaverStartRow.store(interleaverStartRow, std::memory_order_relaxed);
+    state->plpLayer.store(selected->layer, std::memory_order_relaxed);
+    state->plpLdmInjectionLevel.store(selected->injectionLevel, std::memory_order_relaxed);
+
+    std::string coreModulation;
+    std::string coreCodeRate;
+    std::string coreFecType;
+    if (core != nullptr) {
+        state->corePlpId.store(core->id, std::memory_order_relaxed);
+        state->corePlpStart.store(core->start, std::memory_order_relaxed);
+        state->corePlpSize.store(core->size, std::memory_order_relaxed);
+        state->corePlpFecType.store(core->fecType, std::memory_order_relaxed);
+        state->corePlpModulation.store(core->modulation, std::memory_order_relaxed);
+        state->corePlpCodeRate.store(core->codeRate, std::memory_order_relaxed);
+        state->corePlpFecBlockStart.store(core->fecBlockStart, std::memory_order_relaxed);
+        coreModulation = Label(kModulations, core->modulation);
+        coreCodeRate = Label(kCodeRates, core->codeRate);
+        coreFecType = Label(kFecTypes, core->fecType);
+    }
+
     plpModulation.publish(Label(kModulations, selected->modulation));
     plpCodeRate.publish(Label(kCodeRates, selected->codeRate));
     plpFecType.publish(Label(kFecTypes, selected->fecType));
     std::string interleaving = Label(kInterleavers, selected->timeInterleaving);
-    if (selected->extendedInterleaving) {
+    if (extendedInterleaving) {
         interleaving = jst::fmt::format("Extended {}", interleaving);
     }
     plpInterleaving.publish(interleaving);
+    plpLayer.publish(selected->layer);
+    plpLdmInjectionLevel.publish(selected->injectionLevel);
+    corePlpModulation.publish(coreModulation);
+    corePlpCodeRate.publish(coreCodeRate);
+    corePlpFecType.publish(coreFecType);
+    fillsCorePlp.publish(core != nullptr && core->start == selected->start && core->size == selected->size);
     pendingLayout = Parser::Map{
+        {"frequencyInterleaver", interleaved},
+        {"boundaryNullCells", nullCells},
         {"plpModulation", Label(kModulations, selected->modulation)},
         {"plpCodeRate", Label(kCodeRates, selected->codeRate)},
         {"plpFecType", Label(kFecTypes, selected->fecType)},
         {"plpInterleaving", interleaving},
+        {"plpLayer", selected->layer},
+        {"corePlpModulation", coreModulation},
+        {"corePlpCodeRate", coreCodeRate},
+        {"corePlpFecType", coreFecType},
+        {"fillsCorePlp", fillsCorePlp.get()},
     };
 
     return Result::SUCCESS;

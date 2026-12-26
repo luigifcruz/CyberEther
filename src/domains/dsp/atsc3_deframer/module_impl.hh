@@ -14,6 +14,12 @@ struct Atsc3DeframerState {
     std::atomic<U64> cellCount{0};
 };
 
+struct Atsc3DeframerPlan {
+    U64 preambleStart = 0;
+    U64 start = 0;
+    U64 count = 0;
+};
+
 struct Atsc3DeframerImpl : public Module::Impl, public DynamicConfig<Atsc3Deframer> {
  public:
     Result validate() override;
@@ -21,6 +27,8 @@ struct Atsc3DeframerImpl : public Module::Impl, public DynamicConfig<Atsc3Defram
     Result create() override;
 
  protected:
+    Result planGather(Atsc3DeframerPlan& plan) const;
+
     Tensor preambleCells;
     Tensor payloadCells;
     Tensor preambleReliability;

@@ -1,16 +1,23 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <random>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "atsc3_broadcast.hh"
 #include "flowgraph_fixture.hh"
 #include "jetstream/domains/core/ones_tensor/block.hh"
 #include "jetstream/domains/core/signal_attributes/block.hh"
+#include "jetstream/domains/core/signal_axes/block.hh"
 #include "jetstream/domains/dsp/atsc3_receiver/block.hh"
 #include "jetstream/domains/io/file_reader/block.hh"
+#include "jetstream/platform.hh"
 #include "jetstream/registry.hh"
 
 using namespace Jetstream;
@@ -36,6 +43,36 @@ std::any MetricValue(const std::vector<Flowgraph::View::MetricEntry>& metrics, c
                                      [&name](const auto& entry) { return entry.name == name; });
     REQUIRE(metric != metrics.end());
     return metric->value;
+}
+
+void AppendFrames(std::vector<CF32>& signal,
+                  const std::array<U64, 3>& signaling,
+                  const U64 guardInterval,
+                  const U64 symbolCount,
+                  const U64 frameCount) {
+    constexpr U64 kFftSize = 8192;
+    std::mt19937 generator(5);
+    std::normal_distribution<F32> gaussian(0.0f, 0.5f);
+    const auto bootstrap = Atsc3Broadcast::MakeBootstrap(signaling);
+    for (U64 frame = 0; frame < frameCount; ++frame) {
+        for (const auto& value : bootstrap) {
+            signal.emplace_back(static_cast<F32>(value.real()), static_cast<F32>(value.imag()));
+        }
+        for (U64 symbol = 0; symbol < symbolCount; ++symbol) {
+            std::vector<CF32> body(kFftSize);
+            for (CF32& value : body) {
+                value = {gaussian(generator), gaussian(generator)};
+            }
+            signal.insert(signal.end(), body.end() - static_cast<std::ptrdiff_t>(guardInterval), body.end());
+            signal.insert(signal.end(), body.begin(), body.end());
+        }
+    }
+}
+
+void WriteSignal(const std::filesystem::path& path, const std::vector<CF32>& signal) {
+    std::ofstream file(path, std::ios::binary);
+    file.write(reinterpret_cast<const char*>(signal.data()),
+               static_cast<std::streamsize>(signal.size() * sizeof(CF32)));
 }
 
 }  // namespace
@@ -88,6 +125,165 @@ TEST_CASE_METHOD(FlowgraphFixture,
             REQUIRE(std::any_cast<std::string>(MetricValue(metrics, "locked")) == "Searching");
         }
     }
+}
+
+TEST_CASE_METHOD(FlowgraphFixture,
+                 "ATSC 3.0 receiver block accepts batched SDR shapes and hardware-rounded sample rates on every target",
+                 "[modules][dsp][atsc3_receiver][block]") {
+    constexpr U64 kBatches = 8;
+    constexpr U64 kSamplesPerBatch = 2048;
+    constexpr F32 kHardwareSampleRate = 6911999.0f;
+
+    Blocks::OnesTensor sourceConfig;
+    sourceConfig.shape = {kBatches, kSamplesPerBatch};
+    sourceConfig.dataType = "CF32";
+    REQUIRE(flowgraph->blockCreate("src", sourceConfig, {}) == Result::SUCCESS);
+
+    TensorMap axesInputs;
+    axesInputs["buffer"].requested("src", "buffer");
+
+    Blocks::SignalAxes axesConfig;
+    axesConfig.axes = "[B, S]";
+    REQUIRE(flowgraph->blockCreate("axes", axesConfig, axesInputs) == Result::SUCCESS);
+
+    TensorMap tagInputs;
+    tagInputs["buffer"].requested("axes", "buffer");
+
+    Blocks::SignalAttributes tagConfig;
+    tagConfig.sampleRate = kHardwareSampleRate;
+    REQUIRE(flowgraph->blockCreate("tag", tagConfig, tagInputs) == Result::SUCCESS);
+
+    for (const auto& target : Registry::ListAvailableBlockTargets("atsc3_receiver")) {
+        DYNAMIC_SECTION("Device: " << target.device
+                        << " Runtime: " << target.runtime
+                        << " Provider: " << target.provider) {
+            TensorMap inputs;
+            inputs["signal"].requested("tag", "buffer");
+
+            Blocks::Atsc3Receiver atsc3ReceiverConfig;
+            REQUIRE(flowgraph->blockCreate("receiver", atsc3ReceiverConfig, inputs,
+                                           target.device, target.runtime, target.provider) == Result::SUCCESS);
+            REQUIRE(viewBlock("receiver").state == Block::State::Created);
+            REQUIRE(flowgraph->compute() == Result::SUCCESS);
+
+            std::vector<Flowgraph::View::MetricEntry> metrics;
+            REQUIRE(flowgraph->view().metrics("receiver", metrics) == Result::SUCCESS);
+            REQUIRE(std::any_cast<std::string>(MetricValue(metrics, "locked")) == "Searching");
+        }
+    }
+}
+
+TEST_CASE_METHOD(FlowgraphFixture,
+                 "ATSC 3.0 receiver block follows the bootstrap when the frame length is unexpected",
+                 "[modules][dsp][atsc3_receiver][block][layout]") {
+    constexpr U64 kGuardInterval = 1536;
+    constexpr U64 kSymbols = 51;
+    constexpr U64 kFirstMode = 25;
+    constexpr U64 kUnsupportedMode = 28;
+
+    std::vector<CF32> signal(50000);
+    AppendFrames(signal, {0, 2, kFirstMode}, kGuardInterval, kSymbols, 8);
+    AppendFrames(signal, {0, 2, kUnsupportedMode}, kGuardInterval, kSymbols, 9);
+    const auto path = std::filesystem::temp_directory_path() / "jst_test_atsc3_receiver_bootstrap.raw";
+    WriteSignal(path, signal);
+
+    for (const auto& target : Registry::ListAvailableBlockTargets("atsc3_receiver")) {
+        DYNAMIC_SECTION("Device: " << target.device
+                        << " Runtime: " << target.runtime
+                        << " Provider: " << target.provider) {
+            Blocks::FileReader readerConfig;
+            readerConfig.filepath = Platform::PathToUtf8(path);
+            readerConfig.fileFormat = "raw";
+            readerConfig.dataType = "CF32";
+            readerConfig.batchSize = kBatch;
+            readerConfig.loop = false;
+            REQUIRE(flowgraph->blockCreate("reader", readerConfig, {}) == Result::SUCCESS);
+
+            TensorMap tagInputs;
+            tagInputs["buffer"].requested("reader", "signal");
+
+            Blocks::SignalAttributes tagConfig;
+            tagConfig.sampleRate = kSampleRate;
+            REQUIRE(flowgraph->blockCreate("tag", tagConfig, tagInputs) == Result::SUCCESS);
+
+            TensorMap inputs;
+            inputs["signal"].requested("tag", "buffer");
+            REQUIRE(flowgraph->blockCreate("receiver", Blocks::Atsc3Receiver{}, inputs,
+                                           target.device, target.runtime, target.provider) == Result::SUCCESS);
+
+            bool reportsMode = false;
+            for (U64 buffer = 0; buffer < signal.size() / kBatch + 8; ++buffer) {
+                REQUIRE(flowgraph->compute() == Result::SUCCESS);
+                REQUIRE(viewBlock("receiver").state == Block::State::Created);
+                std::vector<Flowgraph::View::MetricEntry> metrics;
+                REQUIRE(flowgraph->view().metrics("receiver", metrics) == Result::SUCCESS);
+                reportsMode = reportsMode || std::any_cast<std::string>(MetricValue(metrics, "locked")) ==
+                                                 "Unsupported: L1-Basic mode 4";
+            }
+            REQUIRE(flowgraph->notifyRecreates() == 2);
+            REQUIRE(reportsMode);
+
+            REQUIRE(flowgraph->blockDestroy("receiver", false) == Result::SUCCESS);
+            REQUIRE(flowgraph->blockDestroy("tag", false) == Result::SUCCESS);
+            REQUIRE(flowgraph->blockDestroy("reader", false) == Result::SUCCESS);
+        }
+    }
+
+    std::filesystem::remove(path);
+}
+
+TEST_CASE_METHOD(FlowgraphFixture,
+                 "ATSC 3.0 receiver block reports reserved bootstraps without payload lock",
+                 "[modules][dsp][atsc3_receiver][block][layout]") {
+    constexpr U64 kGuardInterval = 1024;
+    constexpr U64 kSymbols = 51;
+    constexpr U64 kReservedStructure = 160;
+
+    std::vector<CF32> signal(50000);
+    AppendFrames(signal, {0, 2, kReservedStructure}, kGuardInterval, kSymbols, 6);
+    const auto path = std::filesystem::temp_directory_path() / "jst_test_atsc3_receiver_reserved.raw";
+    WriteSignal(path, signal);
+
+    for (const auto& target : Registry::ListAvailableBlockTargets("atsc3_receiver")) {
+        DYNAMIC_SECTION("Device: " << target.device
+                        << " Runtime: " << target.runtime
+                        << " Provider: " << target.provider) {
+            Blocks::FileReader readerConfig;
+            readerConfig.filepath = Platform::PathToUtf8(path);
+            readerConfig.fileFormat = "raw";
+            readerConfig.dataType = "CF32";
+            readerConfig.batchSize = kBatch;
+            readerConfig.loop = false;
+            REQUIRE(flowgraph->blockCreate("reader", readerConfig, {}) == Result::SUCCESS);
+
+            TensorMap tagInputs;
+            tagInputs["buffer"].requested("reader", "signal");
+
+            Blocks::SignalAttributes tagConfig;
+            tagConfig.sampleRate = kSampleRate;
+            REQUIRE(flowgraph->blockCreate("tag", tagConfig, tagInputs) == Result::SUCCESS);
+
+            TensorMap inputs;
+            inputs["signal"].requested("tag", "buffer");
+            REQUIRE(flowgraph->blockCreate("receiver", Blocks::Atsc3Receiver{}, inputs,
+                                           target.device, target.runtime, target.provider) == Result::SUCCESS);
+
+            for (U64 buffer = 0; buffer < signal.size() / kBatch + 8; ++buffer) {
+                REQUIRE(flowgraph->compute() == Result::SUCCESS);
+            }
+
+            std::vector<Flowgraph::View::MetricEntry> metrics;
+            REQUIRE(flowgraph->view().metrics("receiver", metrics) == Result::SUCCESS);
+            REQUIRE(std::any_cast<std::string>(MetricValue(metrics, "locked")) ==
+                    "Unsupported: reserved bootstrap structure");
+
+            REQUIRE(flowgraph->blockDestroy("receiver", false) == Result::SUCCESS);
+            REQUIRE(flowgraph->blockDestroy("tag", false) == Result::SUCCESS);
+            REQUIRE(flowgraph->blockDestroy("reader", false) == Result::SUCCESS);
+        }
+    }
+
+    std::filesystem::remove(path);
 }
 
 TEST_CASE_METHOD(FlowgraphFixture,
