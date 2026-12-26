@@ -133,6 +133,20 @@ std::vector<CF32> ShapeSignal(const std::vector<F32>& symbols) {
     return samples;
 }
 
+std::vector<CF32> AddMovingEcho(const std::vector<CF32>& samples,
+                                const U64 delay,
+                                const F32 level,
+                                const F64 shiftHz) {
+    const F64 phaseStep = 2.0 * std::numbers::pi * shiftHz / (kSymbolRate * static_cast<F64>(kSamplesPerSymbol));
+    std::vector<CF32> output = samples;
+    for (U64 index = delay; index < samples.size(); ++index) {
+        const F32 phase = static_cast<F32>(phaseStep * static_cast<F64>(index));
+        output[index] += level * CF32(std::cos(phase), std::sin(phase)) * samples[index - delay];
+    }
+
+    return output;
+}
+
 void FillSignal(Tensor& signal, const std::vector<CF32>& samples, const U64 firstSample) {
     std::copy(samples.begin() + static_cast<std::ptrdiff_t>(firstSample),
               samples.begin() + static_cast<std::ptrdiff_t>(firstSample + signal.size()),
@@ -184,6 +198,15 @@ std::vector<F32> DemodulateTicks(const Registry::ModuleRegistration& impl,
     REQUIRE(module->destroy() == Result::SUCCESS);
 
     return symbols;
+}
+
+F64 MatchRate(const std::vector<F32>& symbols, const std::vector<F32>& reference, const U64 firstSymbol) {
+    U64 matched = 0;
+    for (U64 index = firstSymbol; index < reference.size(); ++index) {
+        matched += Slice(symbols[index]) == Slice(reference[index]) ? 1 : 0;
+    }
+
+    return static_cast<F64>(matched) / static_cast<F64>(reference.size() - firstSymbol);
 }
 
 void RequireAtsc1ValidationError(const Modules::Atsc1Demod& config, const Tensor& signal) {
@@ -314,15 +337,76 @@ TEST_CASE("Atsc1Demod - Symbols recover after a burst at the pilot frequency", "
             REQUIRE(cleanSymbols.size() > kRecoveredSymbols);
             REQUIRE(disturbedSymbols.size() == cleanSymbols.size());
 
-            U64 matched = 0;
-            U64 recovered = 0;
-            for (U64 index = 0; index < cleanSymbols.size(); ++index) {
-                const bool equal = Slice(disturbedSymbols[index]) == Slice(cleanSymbols[index]);
-                matched += equal ? 1 : 0;
-                recovered += equal && index >= cleanSymbols.size() - kRecoveredSymbols ? 1 : 0;
-            }
-            REQUIRE(static_cast<F64>(matched) / static_cast<F64>(cleanSymbols.size()) >= kMinimumBurstMatchRate);
-            REQUIRE(static_cast<F64>(recovered) / static_cast<F64>(kRecoveredSymbols) >= kMinimumMatchRate);
+            REQUIRE(MatchRate(disturbedSymbols, cleanSymbols, 0) >= kMinimumBurstMatchRate);
+            REQUIRE(MatchRate(disturbedSymbols, cleanSymbols, cleanSymbols.size() - kRecoveredSymbols) >=
+                    kMinimumMatchRate);
+        }
+    }
+}
+
+TEST_CASE("Atsc1Demod - The equalizer follows a moving echo", "[modules][atsc1_demod][echo]") {
+    constexpr U64 kEchoDelay = 14;
+    constexpr F32 kEchoLevel = 0.3f;
+    constexpr F64 kEchoShiftHz = 100.0;
+
+    auto implementations = Registry::ListAvailableModules("atsc1_demod");
+    REQUIRE(!implementations.empty());
+
+    const VsbStream stream = MakeVsbStream(kSamplesPerTick * kTicks / kSamplesPerSymbol + kSegmentSymbols);
+    const std::vector<CF32> samples = ShapeSignal(stream.symbols);
+    const std::vector<CF32> echoSamples = AddMovingEcho(samples, kEchoDelay, kEchoLevel, kEchoShiftHz);
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            Tensor signal;
+            REQUIRE(signal.create(DeviceType::CPU, DataType::CF32, {kSamplesPerTick}) == Result::SUCCESS);
+
+            const auto cleanSymbols = DemodulateTicks(impl, signal, [&](const U64 firstSample) {
+                FillSignal(signal, samples, firstSample);
+            });
+            const auto echoSymbols = DemodulateTicks(impl, signal, [&](const U64 firstSample) {
+                FillSignal(signal, echoSamples, firstSample);
+            });
+
+            REQUIRE(!cleanSymbols.empty());
+            REQUIRE(echoSymbols.size() == cleanSymbols.size());
+            REQUIRE(MatchRate(echoSymbols, cleanSymbols, 0) >= kMinimumMatchRate);
+        }
+    }
+}
+
+TEST_CASE("Atsc1Demod - The feedback taps cancel a long moving echo", "[modules][atsc1_demod][feedback]") {
+    constexpr U64 kEchoDelay = 40;
+    constexpr F32 kEchoLevel = 0.4f;
+    constexpr F64 kEchoShiftHz = 50.0;
+    constexpr F64 kMinimumEchoMatchRate = 0.95;
+
+    auto implementations = Registry::ListAvailableModules("atsc1_demod");
+    REQUIRE(!implementations.empty());
+
+    const VsbStream stream = MakeVsbStream(kSamplesPerTick * kTicks / kSamplesPerSymbol + kSegmentSymbols);
+    const std::vector<CF32> samples = ShapeSignal(stream.symbols);
+    const std::vector<CF32> echoSamples = AddMovingEcho(samples, kEchoDelay, kEchoLevel, kEchoShiftHz);
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            Tensor signal;
+            REQUIRE(signal.create(DeviceType::CPU, DataType::CF32, {kSamplesPerTick}) == Result::SUCCESS);
+
+            const auto cleanSymbols = DemodulateTicks(impl, signal, [&](const U64 firstSample) {
+                FillSignal(signal, samples, firstSample);
+            });
+            const auto echoSymbols = DemodulateTicks(impl, signal, [&](const U64 firstSample) {
+                FillSignal(signal, echoSamples, firstSample);
+            });
+
+            REQUIRE(!cleanSymbols.empty());
+            REQUIRE(echoSymbols.size() == cleanSymbols.size());
+            REQUIRE(MatchRate(echoSymbols, cleanSymbols, 0) >= kMinimumEchoMatchRate);
         }
     }
 }

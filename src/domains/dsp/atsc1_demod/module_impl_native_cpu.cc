@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <numbers>
@@ -84,6 +85,7 @@ constexpr U64 kFeedbackVectorTaps = 24;
 constexpr U64 kFeedbackUnroll = 4;
 constexpr U64 kFeedbackGroup = 8;
 constexpr U64 kEqualizerBlock = 16;
+constexpr U64 kEqualizerUpdateUnroll = 4;
 constexpr U64 kDotLanes = 4;
 constexpr F64 kFixedPointScale = 4294967296.0;
 constexpr F32 kInverseFixedPointScale = 1.0f / 4294967296.0f;
@@ -92,6 +94,9 @@ constexpr U64 kTrigTableSize = 1ull << kTrigTableBits;
 constexpr U32 kTrigIndexShift = 32u - static_cast<U32>(kTrigTableBits);
 constexpr U32 kTrigFracMask = (1u << kTrigIndexShift) - 1u;
 constexpr F32 kTrigFracScale = 1.0f / static_cast<F32>(1u << kTrigIndexShift);
+constexpr F32 kSliceOffset = 0.5f * (kMaximumLevel + 1.0f);
+constexpr U32 kSliceIndexShift = 21;
+constexpr U64 kSliceTableSize = 1ull << (32u - kSliceIndexShift);
 constexpr F64 kRadiansToPhaseU32 = 4294967296.0 / kTwoPi;
 constexpr F32 kTrainingFeedforwardStep = 1.5e-4f;
 constexpr F32 kTrainingFeedbackStep = 1e-4f;
@@ -143,9 +148,26 @@ inline CF32 FiniteSample(const CF32 value) {
     return std::isfinite(value.real() + value.imag()) ? value : CF32{0.0f, 0.0f};
 }
 
+constexpr F32 ClampFloat(const F32 value, const F32 low, const F32 high) {
+    const F32 clampedLow = (value > low) ? value : low;
+    return (clampedLow < high) ? clampedLow : high;
+}
+
+constexpr std::array<F32, kSliceTableSize> BuildSliceTable() {
+    std::array<F32, kSliceTableSize> table = {};
+    for (U64 index = 0; index < kSliceTableSize; ++index) {
+        const F32 position = std::bit_cast<F32>(static_cast<U32>(index) << kSliceIndexShift);
+        const F32 level = ClampFloat(position, 0.0f, kMaximumLevel);
+        table[index] = 2.0f * static_cast<F32>(static_cast<I32>(level)) - kMaximumLevel;
+    }
+
+    return table;
+}
+
+constexpr std::array<F32, kSliceTableSize> kSliceTable = BuildSliceTable();
+
 inline F32 Slice8Vsb(const F32 value) {
-    const F32 quantized = 2.0f * std::ceil(value * 0.5f) - 1.0f;
-    return std::fmin(std::fmax(quantized, -kMaximumLevel), kMaximumLevel);
+    return kSliceTable[std::bit_cast<U32>(value * 0.5f + kSliceOffset) >> kSliceIndexShift];
 }
 
 inline F32 SyncSymbol(const U8 bit) {
@@ -743,11 +765,11 @@ void Atsc1DemodImplNativeCpu::trainOnFieldSync(const F32* segment) {
 }
 
 void Atsc1DemodImplNativeCpu::demodulateSegment(const F32* segment, F32* output, U64& constellationWritten) {
+    constexpr U64 kSegmentDataSymbols = kSegmentSymbols - kSegmentSyncSymbols;
     CF32* points = constellation.data<CF32>();
     F32* decisions = decisionHistory.data();
     U64 localConstellationWritten = constellationWritten;
     const U64 localConstellationPoints = constellationPoints;
-    const bool recordConstellation = localConstellationWritten < localConstellationPoints;
 
     alignas(16) F32 feedforwardScaled[kFeedforwardTaps];
     for (U64 tap = 0; tap < kFeedforwardTaps; ++tap) {
@@ -757,7 +779,6 @@ void Atsc1DemodImplNativeCpu::demodulateSegment(const F32* segment, F32* output,
     std::memcpy(feedbackTaps, feedbackReversed.data(), kFeedbackTaps * sizeof(F32));
 
     F32 localSquaredError = 0.0f;
-    U64 localErrorCount = 0;
 
     for (U64 blockStart = 0; blockStart < kSegmentSymbols; blockStart += kEqualizerBlock) {
         const F32* blockWindow = segment + blockStart - kFeedforwardCenter;
@@ -795,74 +816,80 @@ void Atsc1DemodImplNativeCpu::demodulateSegment(const F32* segment, F32* output,
         F32 decision5 = decisions[blockStart + 29];
         F32 decision6 = decisions[blockStart + 30];
         F32 decision7 = decisions[blockStart + 31];
-        for (U64 offset = 0; offset < kEqualizerBlock; ++offset) {
-            const U64 index = blockStart + offset;
-            if (offset % kFeedbackGroup == 0) {
-                F32* groupForward = forwardOut + offset;
-                for (U64 tap = 0; tap < kFeedbackVectorTaps; tap += kFeedbackUnroll) {
-                    const F32* source = decisions + index + tap;
-                    for (U64 lane = 0; lane < kFeedbackGroup; ++lane) {
-                        groupForward[lane] -= (feedbackTaps[tap + 0] * source[lane + 0] +
-                                               feedbackTaps[tap + 1] * source[lane + 1]) +
-                                              (feedbackTaps[tap + 2] * source[lane + 2] +
-                                               feedbackTaps[tap + 3] * source[lane + 3]);
-                    }
+        for (U64 groupStart = 0; groupStart < kEqualizerBlock; groupStart += kFeedbackGroup) {
+            F32* groupForward = forwardOut + groupStart;
+            const U64 groupIndex = blockStart + groupStart;
+            for (U64 tap = 0; tap < kFeedbackVectorTaps; tap += kFeedbackUnroll) {
+                const F32* source = decisions + groupIndex + tap;
+                for (U64 lane = 0; lane < kFeedbackGroup; ++lane) {
+                    groupForward[lane] -= (feedbackTaps[tap + 0] * source[lane + 0] +
+                                           feedbackTaps[tap + 1] * source[lane + 1]) +
+                                          (feedbackTaps[tap + 2] * source[lane + 2] +
+                                           feedbackTaps[tap + 3] * source[lane + 3]);
                 }
             }
-            const F32 recentSum = ((feedback24 * decision0 + feedback25 * decision1) +
-                                   (feedback26 * decision2 + feedback27 * decision3)) +
-                                  ((feedback28 * decision4 + feedback29 * decision5) +
-                                   (feedback30 * decision6 + feedback31 * decision7));
-            const F32 value = forwardOut[offset] - recentSum;
-            output[index] = value;
 
-            F32 decision = 0.0f;
-            if (blockStart == 0 && offset < kSegmentSyncSymbols) {
-                forwardScale[offset] = 0.0f;
-                backwardScale[offset] = 0.0f;
-                decision = (offset == 0 || offset == kSegmentSyncSymbols - 1) ? kSyncLevel : -kSyncLevel;
-            } else {
-                decision = Slice8Vsb(value);
-                const F32 error = decision - value;
-                forwardScale[offset] = kTrackingFeedforwardStep * error;
-                backwardScale[offset] = kTrackingFeedbackStep * error;
-                localSquaredError += error * error;
-                ++localErrorCount;
-                if (recordConstellation && localConstellationWritten < localConstellationPoints &&
-                    (offset & (kConstellationStride - 1)) == 0) {
-                    points[localConstellationWritten++] = {
-                        value * kConstellationScale,
-                        error * kConstellationErrorScale,
-                    };
+            for (U64 lane = 0; lane < kFeedbackGroup; ++lane) {
+                const U64 offset = groupStart + lane;
+                const U64 index = blockStart + offset;
+                const F32 olderSum = ((feedback24 * decision0 + feedback25 * decision1) +
+                                      (feedback26 * decision2 + feedback27 * decision3)) +
+                                     ((feedback28 * decision4 + feedback29 * decision5) +
+                                      feedback30 * decision6);
+                const F32 value = (forwardOut[offset] - olderSum) - feedback31 * decision7;
+                output[index] = value;
+
+                F32 decision = 0.0f;
+                if (index < kSegmentSyncSymbols) {
+                    forwardScale[offset] = 0.0f;
+                    backwardScale[offset] = 0.0f;
+                    decision = (index == 0 || index == kSegmentSyncSymbols - 1) ? kSyncLevel : -kSyncLevel;
+                } else {
+                    decision = Slice8Vsb(value);
+                    const F32 error = decision - value;
+                    forwardScale[offset] = kTrackingFeedforwardStep * error;
+                    backwardScale[offset] = kTrackingFeedbackStep * error;
+                    localSquaredError += error * error;
                 }
+                decisions[kFeedbackTaps + index] = decision;
+                decision0 = decision1;
+                decision1 = decision2;
+                decision2 = decision3;
+                decision3 = decision4;
+                decision4 = decision5;
+                decision5 = decision6;
+                decision6 = decision7;
+                decision7 = decision;
             }
-            decisions[kFeedbackTaps + index] = decision;
-            decision0 = decision1;
-            decision1 = decision2;
-            decision2 = decision3;
-            decision3 = decision4;
-            decision4 = decision5;
-            decision5 = decision6;
-            decision6 = decision7;
-            decision7 = decision;
         }
 
-        F32 lastTap = lastCoefficient;
-        for (U64 offset = 0; offset < kEqualizerBlock; ++offset) {
-            const F32 scale = forwardScale[offset];
+        const U64 firstOffset = (blockStart == 0) ? kSegmentSyncSymbols : 0;
+        for (U64 offset = firstOffset;
+             offset < kEqualizerBlock && localConstellationWritten < localConstellationPoints;
+             offset += kConstellationStride) {
+            const F32 value = output[blockStart + offset];
+            const F32 error = decisions[kFeedbackTaps + blockStart + offset] - value;
+            points[localConstellationWritten++] = {
+                value * kConstellationScale,
+                error * kConstellationErrorScale,
+            };
+        }
+
+        for (U64 offset = 0; offset < kEqualizerBlock; offset += kEqualizerUpdateUnroll) {
+            const F32* scales = forwardScale + offset;
             const F32* window = blockWindow + offset;
-            for (U64 tap = 0; tap < kFeedforwardVectorTaps; ++tap) {
-                feedforwardScaled[tap] += scale * window[tap];
+            for (U64 tap = 0; tap < kFeedforwardTaps; ++tap) {
+                feedforwardScaled[tap] += (scales[0] * window[tap + 0] + scales[1] * window[tap + 1]) +
+                                          (scales[2] * window[tap + 2] + scales[3] * window[tap + 3]);
             }
-            lastTap += scale * lastWindow[offset];
         }
-        feedforwardScaled[kFeedforwardVectorTaps] = lastTap;
 
-        for (U64 offset = 0; offset < kEqualizerBlock; ++offset) {
-            const F32 scale = backwardScale[offset];
+        for (U64 offset = 0; offset < kEqualizerBlock; offset += kEqualizerUpdateUnroll) {
+            const F32* scales = backwardScale + offset;
             const F32* recent = decisions + blockStart + offset;
             for (U64 tap = 0; tap < kFeedbackTaps; ++tap) {
-                feedbackTaps[tap] -= scale * recent[tap];
+                feedbackTaps[tap] -= (scales[0] * recent[tap + 0] + scales[1] * recent[tap + 1]) +
+                                     (scales[2] * recent[tap + 2] + scales[3] * recent[tap + 3]);
             }
         }
     }
@@ -875,7 +902,7 @@ void Atsc1DemodImplNativeCpu::demodulateSegment(const F32* segment, F32* output,
 
     constellationWritten = localConstellationWritten;
     squaredErrorSum += localSquaredError;
-    errorCount += localErrorCount;
+    errorCount += kSegmentDataSymbols;
 }
 
 void Atsc1DemodImplNativeCpu::processSegments() {
