@@ -108,9 +108,7 @@ Result RrcFilterImplNativeCpu::computeSubmit() {
 
 namespace {
 
-constexpr U64 kVectorLanes = 4;
-constexpr U64 kBlockVectors = 4;
-constexpr U64 kBlockComponents = kVectorLanes * kBlockVectors;
+constexpr U64 kBlockComponents = 32;
 
 template<typename T>
 void convolve(const T* samples,
@@ -125,37 +123,30 @@ void convolve(const T* samples,
     const F32 centerCoefficient = coefficients[halfTaps];
     const U64 blockEnd = outputStride == 1
         ? sampleCount - sampleCount % kBlockSamples : 0;
+    const F32* inputFloats = reinterpret_cast<const F32*>(samples);
+    F32* outputFloats = reinterpret_cast<F32*>(output);
+    const U64 halfComponents = halfTaps * kComponentsPerSample;
+    const U64 spanComponents = (taps - 1) * kComponentsPerSample;
 
     for (U64 sample = 0; sample < blockEnd; sample += kBlockSamples) {
-        const F32* centerWindow = reinterpret_cast<const F32*>(samples + sample + halfTaps);
-        alignas(16) F32 sums0[kVectorLanes];
-        alignas(16) F32 sums1[kVectorLanes];
-        alignas(16) F32 sums2[kVectorLanes];
-        alignas(16) F32 sums3[kVectorLanes];
-        for (U64 lane = 0; lane < kVectorLanes; ++lane) {
-            sums0[lane] = centerWindow[0 * kVectorLanes + lane] * centerCoefficient;
-            sums1[lane] = centerWindow[1 * kVectorLanes + lane] * centerCoefficient;
-            sums2[lane] = centerWindow[2 * kVectorLanes + lane] * centerCoefficient;
-            sums3[lane] = centerWindow[3 * kVectorLanes + lane] * centerCoefficient;
+        const U64 baseComponent = sample * kComponentsPerSample;
+        const F32* centerWindow = inputFloats + baseComponent + halfComponents;
+        alignas(16) F32 sums[kBlockComponents];
+        for (U64 lane = 0; lane < kBlockComponents; ++lane) {
+            sums[lane] = centerWindow[lane] * centerCoefficient;
         }
 
         for (U64 tap = 0; tap < halfTaps; ++tap) {
             const F32 coefficient = coefficients[tap];
-            const F32* windowLow = reinterpret_cast<const F32*>(samples + sample + tap);
-            const F32* windowHigh = reinterpret_cast<const F32*>(samples + sample + taps - 1 - tap);
-            for (U64 lane = 0; lane < kVectorLanes; ++lane) {
-                sums0[lane] += (windowLow[0 * kVectorLanes + lane] + windowHigh[0 * kVectorLanes + lane]) * coefficient;
-                sums1[lane] += (windowLow[1 * kVectorLanes + lane] + windowHigh[1 * kVectorLanes + lane]) * coefficient;
-                sums2[lane] += (windowLow[2 * kVectorLanes + lane] + windowHigh[2 * kVectorLanes + lane]) * coefficient;
-                sums3[lane] += (windowLow[3 * kVectorLanes + lane] + windowHigh[3 * kVectorLanes + lane]) * coefficient;
+            const U64 tapComponents = tap * kComponentsPerSample;
+            const F32* windowLow = inputFloats + baseComponent + tapComponents;
+            const F32* windowHigh = inputFloats + baseComponent + spanComponents - tapComponents;
+            for (U64 lane = 0; lane < kBlockComponents; ++lane) {
+                sums[lane] += (windowLow[lane] + windowHigh[lane]) * coefficient;
             }
         }
 
-        F32* destination = reinterpret_cast<F32*>(output + sample);
-        std::memcpy(destination + 0 * kVectorLanes, sums0, sizeof(sums0));
-        std::memcpy(destination + 1 * kVectorLanes, sums1, sizeof(sums1));
-        std::memcpy(destination + 2 * kVectorLanes, sums2, sizeof(sums2));
-        std::memcpy(destination + 3 * kVectorLanes, sums3, sizeof(sums3));
+        std::memcpy(outputFloats + baseComponent, sums, sizeof(sums));
     }
 
     for (U64 sample = blockEnd; sample < sampleCount; ++sample) {
