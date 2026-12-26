@@ -424,6 +424,94 @@ TEST_CASE("Frame redraws its retained surface only on input and new data",
     REQUIRE(window->destroy() == Result::SUCCESS);
 }
 
+TEST_CASE("Frame uploads the captured pixels of every layer layout",
+          "[modules][frame][present][upload]") {
+    const auto implementations = Registry::ListAvailableModules("frame");
+    REQUIRE(!implementations.empty());
+
+    for (const auto& impl : implementations) {
+        for (const bool overlay : {false, true}) {
+            for (const U64 overlayCount : {0, 1}) {
+                DYNAMIC_SECTION("Device: " << impl.device
+                                << " Runtime: " << impl.runtime
+                                << " Provider: " << impl.provider
+                                << " Overlay: " << overlay
+                                << " Overlay count: " << overlayCount) {
+                    TensorMap inputs;
+                    inputs["frame"].tensor = Tensor(impl.device, DataType::F32, {4, 4});
+                    if (overlayCount > 0) {
+                        inputs["overlay1"].tensor = Tensor(impl.device, DataType::F32, {4, 4, 4});
+                    }
+                    Modules::Frame config;
+                    config.overlay = overlay;
+                    config.overlayCount = overlayCount;
+                    auto window = std::make_shared<SurfaceTestWindow>();
+                    REQUIRE(window->create() == Result::SUCCESS);
+                    std::shared_ptr<Module> module;
+                    REQUIRE(Registry::BuildModule("frame", impl.device, impl.runtime,
+                                                  impl.provider, module) == Result::SUCCESS);
+                    REQUIRE(module->create("test", config, inputs, window) == Result::SUCCESS);
+                    auto* presenter = module->getImpl<Scheduler::Context>();
+                    REQUIRE(presenter);
+                    REQUIRE(presenter->presentInitialize() == Result::SUCCESS);
+                    auto* frame = module->getImpl<Modules::FrameImpl>();
+                    REQUIRE(frame);
+                    Runtime runtime("test", impl.device, impl.runtime);
+                    REQUIRE(runtime.create({{"test", module}}) == Result::SUCCESS);
+
+                    std::unordered_set<std::string> skipped, stalled, failed;
+                    const auto compute = [&](const F32 level) {
+                        for (auto& [port, link] : inputs) {
+                            std::fill_n(link.tensor.data<F32>(), link.tensor.size(), level);
+                        }
+                        REQUIRE(runtime.compute({}, skipped, stalled, failed) == Result::SUCCESS);
+                        REQUIRE(failed.empty());
+                    };
+                    const auto& layers = frame->*FrameImplAccess::layersMember();
+                    REQUIRE(layers.size() == overlayCount + 1);
+                    const auto requireUploads = [&](const F32 level) {
+                        for (const auto& layer : layers) {
+                            Render::Transfer::Batch batch;
+                            batch.collect(layer.buffer);
+                            REQUIRE(batch.buffers().size() == 1);
+                            const auto& upload = batch.buffers().front().upload;
+                            const std::vector<F32> expected(layer.input.size(), level);
+                            const auto* bytes = reinterpret_cast<const U8*>(expected.data());
+                            REQUIRE(upload.start == 0);
+                            REQUIRE(upload.data == std::vector<U8>(bytes, bytes + expected.size() * sizeof(F32)));
+                            batch.commit();
+                        }
+                    };
+
+                    module->surface()->pushInputEvent(MouseEvent{.type = MouseEventType::Move,
+                                                                 .position = {0.5f, 0.5f}});
+                    compute(0.25f);
+                    REQUIRE(presenter->presentCapture() == Result::SUCCESS);
+                    compute(0.75f);
+                    REQUIRE(presenter->presentSubmit() == Result::SUCCESS);
+                    requireUploads(0.25f);
+                    const auto& text = frame->*FrameImplAccess::textMember();
+                    REQUIRE(static_cast<bool>(text) == overlay);
+                    if (text) {
+                        REQUIRE(text->get("readout").fill.ends_with("  0.25"));
+                    }
+
+                    REQUIRE(PresentFrame(*presenter) == Result::SUCCESS);
+                    requireUploads(0.75f);
+                    if (text) {
+                        REQUIRE(text->get("readout").fill.ends_with("  0.75"));
+                    }
+
+                    REQUIRE(module->reconfigure({{"overlay", !overlay}}) == Result::RECREATE);
+                    REQUIRE(runtime.destroy() == Result::SUCCESS);
+                    REQUIRE(module->destroy() == Result::SUCCESS);
+                    REQUIRE(window->destroy() == Result::SUCCESS);
+                }
+            }
+        }
+    }
+}
+
 TEST_CASE("Frame header shows only the zoom while attached and hides the readout",
           "[modules][frame][present][attached]") {
     Tensor input(DeviceType::CPU, DataType::F32, {4, 4});

@@ -147,7 +147,9 @@ Result FrameImpl::create() {
             layer.producer = link.producer->module;
         }
         layer.lastFrameSequence.reset();
-        layer.pixels.resize(layer.input.size());
+        if (overlay || layers.size() > 1) {
+            layer.pixels.resize(layer.input.size());
+        }
         layer.pendingPixels.resize(layer.input.size());
     }
 
@@ -371,9 +373,10 @@ Result FrameImpl::createLayer(Layer& layer) {
     }
 
     {
+        auto& pixels = layer.pixels.empty() ? layer.pendingPixels : layer.pixels;
         Render::Buffer::Config config;
-        config.buffer = layer.pixels.data();
-        config.size = layer.pixels.size();
+        config.buffer = pixels.data();
+        config.size = pixels.size();
         config.elementByteSize = sizeof(F32);
         config.target = Render::Buffer::Target::STORAGE;
         config.enableZeroCopy = false;
@@ -469,7 +472,9 @@ Result FrameImpl::capture() {
     capturedRange = pendingRange;
     for (auto& layer : layers) {
         if (layer.buffer) {
-            std::copy(layer.pendingPixels.begin(), layer.pendingPixels.end(), layer.pixels.begin());
+            if (!layer.pixels.empty()) {
+                std::copy(layer.pendingPixels.begin(), layer.pendingPixels.end(), layer.pixels.begin());
+            }
             JST_CHECK(layer.buffer->update());
         }
     }
