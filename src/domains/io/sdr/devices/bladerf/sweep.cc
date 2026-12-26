@@ -1,5 +1,6 @@
 #include "base.hh"
 #include "tools/quick_tune_budget.hh"
+#include "tools/sync_layout.hh"
 
 #include "../sweep.hh"
 #include "../../tools/samples.hh"
@@ -44,9 +45,6 @@ constexpr std::array<F64, 16> Bladerf1FilterWidths = {
     6.0e6, 7.0e6, 8.75e6, 10.0e6, 12.0e6, 14.0e6, 20.0e6, 28.0e6,
 };
 constexpr U64 MaxQuickTuneProfiles = 256;
-constexpr unsigned SyncBuffers = 16;
-constexpr unsigned SyncBufferSize = 8192;
-constexpr unsigned SyncTransfers = 8;
 constexpr unsigned SyncTimeout = 3500;
 constexpr U64 DrainSamples = 65536;
 constexpr U64 MessageSamples = 508;
@@ -228,8 +226,14 @@ Result BladeRfSweep::open() {
         JST_ERROR("[SDR_BLADERF] Failed to allocate the drain buffer.");
         return Result::ERROR;
     }
-    if (bladerf_sync_config(handle, BLADERF_RX_X1, BLADERF_FORMAT_SC16_Q11_META,
-                            SyncBuffers, SyncBufferSize, SyncTransfers, SyncTimeout) != 0 ||
+    const auto sync = BladeRfSyncLayout::Sweep(appliedSettings.sampleRate);
+    if (bladerf_sync_config(handle,
+                            BLADERF_RX_X1,
+                            BLADERF_FORMAT_SC16_Q11_META,
+                            static_cast<unsigned>(sync.buffers),
+                            static_cast<unsigned>(sync.bufferSamples),
+                            static_cast<unsigned>(sync.transfers),
+                            SyncTimeout) != 0 ||
         bladerf_enable_module(handle, Channel, true) != 0) {
         JST_ERROR("[SDR_BLADERF] Failed to start reception.");
         return Result::ERROR;
