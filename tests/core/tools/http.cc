@@ -1,14 +1,16 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <any>
 #include <chrono>
 #include <future>
 #include <limits>
-#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
+#include "tools/attribute_json.hh"
 #include "tools/base64.hh"
 #include "tools/http.hh"
 #include "tools/oauth.hh"
@@ -118,6 +120,69 @@ TEST_CASE("Base64 and Base64URL reject non-ASCII bytes and invalid alphabets", "
     CHECK(Base64::UrlDecode("A").empty());
     CHECK(Base64::UrlDecode("A=AA").empty());
     CHECK(Base64::UrlDecode("AA===").empty());
+}
+
+TEST_CASE("Attribute JSON enforces UTF-8, numeric bounds, depth limits, and atomic failure",
+          "[core][tools][attribute_json]") {
+    Parser::Map validMap;
+    validMap["text"] = std::string("hello \xE2\x9C\x93");
+    validMap["complex"] = CF32{1.5f, -2.5f};
+    validMap["nested"] = Parser::Sequence{I64{-7}, std::vector<U64>{1, 2, 3}};
+
+    nlohmann::json encoded;
+    std::string_view error;
+    REQUIRE(Value::EncodeAttribute(validMap, encoded, 2, &error) == Result::SUCCESS);
+
+    std::any decoded;
+    REQUIRE(Value::DecodeAttribute(encoded, decoded, 2));
+    const auto* decodedMap = std::any_cast<Parser::Map>(&decoded);
+    REQUIRE(decodedMap != nullptr);
+    CHECK(*decodedMap == validMap);
+
+    const nlohmann::json sentinel = {{"type", "string"}, {"value", "unchanged"}};
+    nlohmann::json target = sentinel;
+    Parser::Map badUtf8Value;
+    badUtf8Value["ok"] = std::string("fine");
+    badUtf8Value["bad"] = std::string("\xFF\xFE");
+    CHECK(Value::EncodeAttribute(badUtf8Value, target, 1, &error) == Result::ERROR);
+    CHECK(error == "contains invalid UTF-8");
+    CHECK(target == sentinel);
+
+    Parser::Map badUtf8Key;
+    badUtf8Key[std::string("bad\xC0\xAFkey", 9)] = I64{1};
+    CHECK(Value::EncodeAttribute(badUtf8Key, target, 1, &error) == Result::ERROR);
+    CHECK(error == "contains invalid UTF-8");
+    CHECK(target == sentinel);
+
+    Parser::Sequence badFloat{I64{1}, std::numeric_limits<F64>::quiet_NaN()};
+    CHECK(Value::EncodeAttribute(badFloat, target, 1, &error) == Result::ERROR);
+    CHECK(error == "contains a non-finite number");
+    CHECK(target == sentinel);
+
+    CHECK(Value::EncodeAttribute(validMap, target, 0, &error) == Result::ERROR);
+    CHECK(error == "exceeds the nesting limit");
+    CHECK(target == sentinel);
+
+    CHECK(Value::EncodeAttribute(validMap, target, 1, &error) == Result::ERROR);
+    CHECK(error == "exceeds the nesting limit");
+    CHECK(target == sentinel);
+
+    std::any decodedTarget = std::string("keep");
+    CHECK_FALSE(Value::DecodeAttribute(encoded, decodedTarget, 1));
+    CHECK(std::any_cast<std::string>(decodedTarget) == "keep");
+    const nlohmann::json malformedNested = {
+        {"type", "map"},
+        {"value", {
+            {"good", {{"type", "I64"}, {"value", 42}}},
+            {"bad", {{"type", "string"}, {"value", std::string("\xED\xA0\x80")}}},
+        }},
+    };
+    CHECK_FALSE(Value::DecodeAttribute(malformedNested, decodedTarget, 2));
+    CHECK(std::any_cast<std::string>(decodedTarget) == "keep");
+
+    const nlohmann::json overflowInt = {{"type", "U8"}, {"value", 300}};
+    CHECK_FALSE(Value::DecodeAttribute(overflowInt, decodedTarget, 1));
+    CHECK(std::any_cast<std::string>(decodedTarget) == "keep");
 }
 
 TEST_CASE("OAuth timestamps and reply parsing handle bounds and error payloads", "[core][tools][oauth]") {
