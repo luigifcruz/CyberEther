@@ -12,8 +12,6 @@
 #include <numbers>
 #include <vector>
 
-#include <pocketfft_hdronly.h>
-
 #include "module_impl.hh"
 
 namespace Jetstream::Modules {
@@ -21,40 +19,12 @@ namespace Jetstream::Modules {
 namespace {
 
 constexpr F64 kTwoPi = 2.0 * std::numbers::pi;
-constexpr F64 kPilotOffsetFraction = 0.25;
 
-constexpr std::array<U8, 511> kPn511 = {
-    0,0,0,0,0,0,0,1,0,1,1,1,1,1,1,1,1,1,0,0,1,0,1,0,1,0,1,0,1,1,1,0,0,1,1,0,0,1,1,0,1,0,0,0,1,0,0,0,1,0,0,1,1,1,1,0,0,0,0,1,1,1,0,1,
-    0,1,1,1,1,1,0,1,0,0,1,1,0,1,0,1,0,0,1,1,1,0,1,1,0,0,1,1,1,0,1,0,0,1,0,0,0,1,0,1,1,0,0,0,1,1,1,1,0,0,1,0,0,0,0,1,0,1,0,0,0,1,1,1,
-    1,1,0,0,1,1,1,1,0,1,0,1,0,0,0,1,0,1,0,0,1,1,0,0,0,0,1,1,0,0,0,1,0,0,0,0,0,1,0,0,0,0,1,1,1,1,1,1,0,0,0,0,0,1,0,1,0,1,0,0,0,0,0,0,
-    1,1,0,0,1,1,1,1,1,1,1,0,1,1,1,0,1,0,1,0,1,0,0,1,0,1,1,0,0,1,1,0,0,0,1,1,0,1,1,1,0,1,1,1,1,0,1,1,0,1,0,0,1,0,1,0,0,1,0,0,1,1,1,0,
-    0,1,1,1,0,0,0,1,0,1,1,1,0,1,0,0,0,0,1,1,0,1,0,0,1,1,1,1,1,0,1,1,0,0,0,1,0,1,0,1,1,0,1,1,1,1,0,0,1,1,0,1,1,0,1,0,1,1,1,0,1,1,0,1,
-    1,0,0,1,0,1,1,0,1,1,0,1,1,1,0,0,1,0,0,1,0,0,1,0,1,1,1,0,0,0,1,1,1,0,0,1,0,1,1,1,1,0,1,0,0,0,1,1,0,1,0,1,1,0,0,0,0,1,0,0,1,1,0,1,
-    1,1,1,1,0,0,0,1,0,0,1,0,1,0,1,1,1,1,0,0,0,1,1,0,0,1,0,1,0,0,0,0,1,0,0,0,1,1,0,0,0,0,0,1,1,1,1,0,1,1,1,1,1,1,0,1,0,1,1,0,1,0,1,0,
-    1,1,0,0,1,0,0,1,1,0,0,1,0,0,0,1,1,1,0,1,1,1,0,0,0,0,1,0,1,1,0,1,0,0,0,0,0,1,1,0,1,1,0,0,0,0,0,0,1,0,0,1,0,0,0,0,0,0,0,1,1,1,0,
-};
-
-constexpr std::array<U8, 63> kPn63 = {
-    1,1,1,0,0,1,0,0,1,0,1,1,0,1,1,1,0,1,1,0,0,1,1,0,1,0,1,0,1,1,1,1,
-    1,1,0,0,0,0,0,1,0,0,0,0,1,1,0,0,0,1,0,1,0,0,1,1,1,1,0,1,0,0,0,
-};
-
-constexpr U64 kSegmentSyncSymbols = 4;
-constexpr U64 kTrainingSymbols = kSegmentSyncSymbols + kPn511.size() + 3 * kPn63.size();
 constexpr U64 kSegmentsPerField = 313;
 constexpr F64 kPilotRetryFields = 2.0;
 constexpr F32 kSyncLevel = 5.0f;
 constexpr F32 kMeanSymbolPower = 21.0f;
 constexpr F32 kMaximumLevel = 7.0f;
-
-constexpr U64 kPilotFftSize = 8192;
-constexpr U64 kPilotBlocks = 8;
-constexpr F64 kPilotSearchHz = 250000.0;
-constexpr I64 kPilotMinimumSearchBins = 16;
-constexpr I64 kPilotInnerGuardBins = 5;
-constexpr I64 kPilotOuterGuardBins = 24;
-constexpr F64 kPilotMinimumRatio = 6.0;
-constexpr F64 kMinimumPower = 1e-12;
 
 constexpr F32 kPilotLowpass = 0.001f;
 constexpr U64 kPilotUpdateSamples = 16;
@@ -146,10 +116,6 @@ std::array<F32, kPilotUpdateSamples> BuildPilotWeights(F32& decayOut) {
     return weights;
 }
 
-inline CF32 FiniteSample(const CF32 value) {
-    return std::isfinite(value.real() + value.imag()) ? value : CF32{0.0f, 0.0f};
-}
-
 constexpr std::array<F32, kSliceTableSize> BuildSliceTable() {
     std::array<F32, kSliceTableSize> table = {};
     table.fill(-kMaximumLevel);
@@ -203,11 +169,6 @@ inline F32 DotProduct(const F32* first, const F32* second, const U64 count) {
     return total;
 }
 
-U64 WrapBin(const I64 bin) {
-    const I64 size = static_cast<I64>(kPilotFftSize);
-    return static_cast<U64>(((bin % size) + size) % size);
-}
-
 }  // namespace
 
 struct Atsc1DemodImplNativeCpu : public Atsc1DemodImpl,
@@ -220,7 +181,6 @@ struct Atsc1DemodImplNativeCpu : public Atsc1DemodImpl,
     Result computeSubmit() override;
 
  private:
-    void acquirePilot(const CF32* samples, U64 sampleCount);
     void trackPilot(const CF32* samples, U64 sampleCount);
     void recoverTiming();
     void compactSymbols();
@@ -235,9 +195,6 @@ struct Atsc1DemodImplNativeCpu : public Atsc1DemodImpl,
     std::vector<U32> historyPhases;
     std::vector<CF32> linearSamples;
     std::vector<F32> symbols;
-    std::vector<CF32> pilotBlock;
-    std::vector<CF32> acquisitionSamples;
-    std::vector<F64> pilotSpectrum;
     std::array<F32, kTrainingSymbols> fieldSyncTraining = {};
     std::array<TrigEntry, kTrigTableSize> trigTable = {};
     alignas(16) std::array<F32, kPilotUpdateSamples> pilotWeights = {};
@@ -300,10 +257,6 @@ Result Atsc1DemodImplNativeCpu::create() {
     historyImag.assign(historyLength, 0.0f);
     historyPhases.assign(historyLength, 0u);
     linearSamples.resize(batchAxis && *batchAxis > sampleAxis ? signal.size() : 0);
-    pilotBlock.resize(kPilotFftSize);
-    acquisitionSamples.clear();
-    acquisitionSamples.reserve(kPilotBlocks * kPilotFftSize);
-    pilotSpectrum.resize(kPilotFftSize);
 
     syncWindow = kFeedforwardCenter + kSyncSegments * kSegmentSymbols + kSegmentSymbols + kSegmentSyncSymbols;
     symbols.resize(kFeedforwardCenter + syncWindow + maxSymbolsPerTick + 2 * kSegmentSymbols + kFeedforwardTaps);
@@ -347,55 +300,6 @@ Result Atsc1DemodImplNativeCpu::create() {
     std::fill(constellation.data<CF32>(), constellation.data<CF32>() + constellation.size(), CF32{0.0f, 0.0f});
 
     return Result::SUCCESS;
-}
-
-void Atsc1DemodImplNativeCpu::acquirePilot(const CF32* samples, const U64 sampleCount) {
-    const U64 target = kPilotBlocks * kPilotFftSize;
-    for (U64 index = 0; index < sampleCount && acquisitionSamples.size() < target; ++index) {
-        acquisitionSamples.push_back(FiniteSample(samples[index]));
-    }
-    if (acquisitionSamples.size() < target) {
-        return;
-    }
-
-    std::fill(pilotSpectrum.begin(), pilotSpectrum.end(), 0.0);
-    const pocketfft::shape_t shape = {kPilotFftSize};
-    const pocketfft::stride_t stride = {static_cast<std::ptrdiff_t>(sizeof(CF32))};
-    for (U64 block = 0; block < kPilotBlocks; ++block) {
-        pocketfft::c2c(shape, stride, stride, {0}, pocketfft::FORWARD,
-                       acquisitionSamples.data() + block * kPilotFftSize, pilotBlock.data(), 1.0f);
-        for (U64 bin = 0; bin < kPilotFftSize; ++bin) {
-            pilotSpectrum[bin] += static_cast<F64>(std::norm(pilotBlock[bin]));
-        }
-    }
-
-    const F64 binHz = sampleRate / static_cast<F64>(kPilotFftSize);
-    const I64 nominalBin = static_cast<I64>(std::llround(-kSymbolRate * kPilotOffsetFraction / binHz));
-    const I64 searchRadius = std::max(kPilotMinimumSearchBins, static_cast<I64>(kPilotSearchHz / binHz));
-    constexpr F64 kNeighborBins = 2.0 * static_cast<F64>(kPilotOuterGuardBins - kPilotInnerGuardBins + 1);
-
-    F64 bestPower = 0.0;
-    I64 bestBin = nominalBin;
-    bool found = false;
-    for (I64 bin = nominalBin - searchRadius; bin <= nominalBin + searchRadius; ++bin) {
-        F64 neighbors = 0.0;
-        for (I64 distance = kPilotInnerGuardBins; distance <= kPilotOuterGuardBins; ++distance) {
-            neighbors += pilotSpectrum[WrapBin(bin - distance)] + pilotSpectrum[WrapBin(bin + distance)];
-        }
-        const F64 power = pilotSpectrum[WrapBin(bin)];
-        const F64 ratio = power / (neighbors / kNeighborBins + kMinimumPower);
-        if (ratio > kPilotMinimumRatio && (!found || power > bestPower)) {
-            bestPower = power;
-            bestBin = bin;
-            found = true;
-        }
-    }
-
-    acquisitionSamples.clear();
-    if (found) {
-        pilotFrequency = kTwoPi * (-static_cast<F64>(bestBin) * binHz / sampleRate);
-        pilotAcquired = true;
-    }
 }
 
 void Atsc1DemodImplNativeCpu::trackPilot(const CF32* samples, const U64 sampleCount) {
@@ -953,7 +857,11 @@ Result Atsc1DemodImplNativeCpu::computeSubmit() {
     }
 
     if (!pilotAcquired) {
-        acquirePilot(samples, sampleCount);
+        if (const auto bin = findPilot(samples, sampleCount)) {
+            const F64 binHz = sampleRate / static_cast<F64>(kPilotFftSize);
+            pilotFrequency = kTwoPi * (-static_cast<F64>(*bin) * binHz / sampleRate);
+            pilotAcquired = true;
+        }
     }
     if (pilotAcquired && !fieldLocked) {
         unlockedSamples += sampleCount;

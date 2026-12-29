@@ -1,6 +1,7 @@
 #include "module_impl.hh"
 
 #include <any>
+#include <array>
 #include <bit>
 #include <cmath>
 
@@ -13,6 +14,24 @@ constexpr F64 kMaximumSampleRate = 36864000.0;
 constexpr F64 kMaximumSampleRateTolerance = 1.0e-4;
 constexpr U64 kMinimumFftSize = 8192;
 constexpr U64 kMaximumFftSize = 32768;
+constexpr U64 kBasicModes = 5;
+constexpr U64 kStableFrames = 3;
+
+struct PreambleStructure {
+    U64 fftSize;
+    U64 guardInterval;
+    U64 pilotSpacing;
+};
+
+constexpr std::array<PreambleStructure, 32> kPreambleStructures = {{
+    {8192, 192, 16},   {8192, 384, 8},    {8192, 512, 6},    {8192, 768, 4},    {8192, 1024, 3},
+    {8192, 1536, 4},   {8192, 2048, 3},   {16384, 192, 32},  {16384, 384, 16},  {16384, 512, 12},
+    {16384, 768, 8},   {16384, 1024, 6},  {16384, 1536, 4},  {16384, 2048, 3},  {16384, 2432, 3},
+    {16384, 3072, 4},  {16384, 3648, 4},  {16384, 4096, 3},  {32768, 192, 32},  {32768, 384, 32},
+    {32768, 512, 24},  {32768, 768, 16},  {32768, 1024, 12}, {32768, 1536, 8},  {32768, 2048, 6},
+    {32768, 2432, 6},  {32768, 3072, 8},  {32768, 3072, 3},  {32768, 3648, 8},  {32768, 3648, 3},
+    {32768, 4096, 3},  {32768, 4864, 3},
+}};
 
 }  // namespace
 
@@ -144,6 +163,53 @@ Result Atsc3FrameSyncImpl::create() {
     preamblePilotSpacing.publish(0);
     l1BasicMode.publish(0);
     reservedPreamble.publish(false);
+
+    return Result::SUCCESS;
+}
+
+std::optional<Parser::Map> Atsc3FrameSyncImpl::publishPreamble(const U64 structure) {
+    if (structure >= kPreambleStructures.size() * kBasicModes) {
+        preambleFftSize.publish(0);
+        preambleGuardInterval.publish(0);
+        preamblePilotSpacing.publish(0);
+        l1BasicMode.publish(0);
+        reservedPreamble.publish(true);
+        return std::nullopt;
+    }
+
+    const PreambleStructure& preamble = kPreambleStructures[structure / kBasicModes];
+    const U64 mode = structure % kBasicModes + 1;
+    preambleFftSize.publish(preamble.fftSize);
+    preambleGuardInterval.publish(preamble.guardInterval);
+    preamblePilotSpacing.publish(preamble.pilotSpacing);
+    l1BasicMode.publish(mode);
+    reservedPreamble.publish(false);
+
+    return Parser::Map{
+        {"preambleFftSize", preamble.fftSize},
+        {"preambleGuardInterval", preamble.guardInterval},
+        {"preamblePilotSpacing", preamble.pilotSpacing},
+        {"l1BasicMode", mode},
+    };
+}
+
+Result Atsc3FrameSyncImpl::notifyLayout(const std::optional<Parser::Map>& layout) {
+    if (!layout) {
+        layoutCandidate.clear();
+        layoutFrames = 0;
+        return Result::SUCCESS;
+    }
+
+    layoutFrames = (*layout == layoutCandidate) ? layoutFrames + 1 : 1;
+    layoutCandidate = *layout;
+    if (layoutFrames < kStableFrames || layoutCandidate == layoutNotified) {
+        return Result::SUCCESS;
+    }
+
+    for (const auto& [key, value] : layoutCandidate) {
+        JST_CHECK(notifyBlock(key, value));
+    }
+    layoutNotified = layoutCandidate;
 
     return Result::SUCCESS;
 }

@@ -262,7 +262,8 @@ TEST_CASE("RRC Filter - CF32 Impulse Response",
 
     for (const auto& impl : implementations) {
         DYNAMIC_SECTION("Device: " << impl.device
-                        << " Runtime: " << impl.runtime) {
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             TestContext ctx("rrc_filter", impl.device,
                            impl.runtime, impl.provider);
 
@@ -322,7 +323,8 @@ TEST_CASE("RRC Filter - F32 DC Passthrough",
 
     for (const auto& impl : implementations) {
         DYNAMIC_SECTION("Device: " << impl.device
-                        << " Runtime: " << impl.runtime) {
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             TestContext ctx("rrc_filter", impl.device,
                            impl.runtime, impl.provider);
 
@@ -372,7 +374,8 @@ TEST_CASE("RRC Filter - Invalid Even Taps",
 
     for (const auto& impl : implementations) {
         DYNAMIC_SECTION("Device: " << impl.device
-                        << " Runtime: " << impl.runtime) {
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             TestContext ctx("rrc_filter", impl.device,
                            impl.runtime, impl.provider);
 
@@ -404,7 +407,8 @@ TEST_CASE("RRC Filter - Matches streaming convolution across layouts and reconfi
                                       taps + 31, taps + 32, U64{257}}) {
                 for (const std::string layout : {"contiguous", "sample-first", "offset"}) {
                     DYNAMIC_SECTION("Device: " << impl.device << " Runtime: "
-                                    << impl.runtime << " taps: " << taps
+                                    << impl.runtime << " Provider: " << impl.provider
+                                    << " taps: " << taps
                                     << " samples: " << samples << " layout: " << layout) {
                         RequireRrcStreamingConvolution<F32>(impl, taps, samples, layout);
                         RequireRrcStreamingConvolution<CF32>(impl, taps, samples, layout);
@@ -423,7 +427,8 @@ TEST_CASE("RRC Filter - Invalid Sample Rate",
 
     for (const auto& impl : implementations) {
         DYNAMIC_SECTION("Device: " << impl.device
-                        << " Runtime: " << impl.runtime) {
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             TestContext ctx("rrc_filter", impl.device,
                            impl.runtime, impl.provider);
 
@@ -453,7 +458,8 @@ TEST_CASE("RRC Filter - Keeps channels independent for either sample-axis placem
     for (const auto& impl : implementations) {
         for (const bool sampleFirst : {false, true}) {
             DYNAMIC_SECTION("Device: " << impl.device << " Runtime: "
-                            << impl.runtime << " sampleFirst: " << sampleFirst) {
+                            << impl.runtime << " Provider: " << impl.provider
+                            << " sampleFirst: " << sampleFirst) {
                 TestContext ctx("rrc_filter", impl.device, impl.runtime,
                                 impl.provider);
                 Modules::RrcFilter config;
@@ -502,7 +508,9 @@ TEST_CASE("RRC Filter - Sequences batches independently per channel",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             TestContext ctx("rrc_filter", impl.device, impl.runtime, impl.provider);
             Modules::RrcFilter config;
             config.taps = 5;
@@ -540,7 +548,9 @@ TEST_CASE("RRC Filter - Rejects missing or malformed signal roles",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             Tensor missing;
             REQUIRE(missing.create(impl.device, DataType::F32, {2, 4}) ==
                     Result::SUCCESS);
@@ -576,7 +586,9 @@ TEST_CASE("RRC Filter - Rejects invalid candidates during validation",
     REQUIRE(!implementations.empty());
 
     for (const auto& impl : implementations) {
-        DYNAMIC_SECTION("Device: " << impl.device << " Runtime: " << impl.runtime) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
             SECTION("numeric configuration must be finite") {
                 Modules::RrcFilter config;
                 config.symbolRate = std::numeric_limits<F32>::quiet_NaN();
