@@ -10,9 +10,11 @@
 
 #include <algorithm>
 #include <any>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <unordered_set>
 #include <vector>
@@ -20,6 +22,28 @@
 using namespace Jetstream;
 
 namespace {
+
+constexpr F32 kSymbolRate = 1.0e6f;
+constexpr F32 kInitialSampleRate = 4.0e6f;
+constexpr F32 kInitialRollOff = 0.35f;
+constexpr F32 kReconfiguredSampleRate = 5.0e6f;
+constexpr F32 kReconfiguredRollOff = 1.0f;
+constexpr U64 kStreamingFrameCount = 3;
+constexpr U64 kReconfigureFrameIndex = 2;
+constexpr U64 kBatchedFrameBatches = 2;
+constexpr U64 kMultiChannelCount = 2;
+constexpr U64 kSignedZeroTapCount = 101;
+constexpr U64 kSignedZeroSampleCount = 4;
+constexpr std::array<U64, 3> kStreamingTapCounts = {3, 11, 101};
+constexpr U64 kStreamingSampleOffsetSmall = 7;
+constexpr U64 kStreamingSampleOffsetSubWarp = 31;
+constexpr U64 kStreamingSampleOffsetWarp = 32;
+constexpr U64 kStreamingSampleCountLarge = 257;
+constexpr F32 kSignalPhaseStepPrimary = 0.31f;
+constexpr F32 kSignalPhaseStepHarmonic = 0.73f;
+constexpr F32 kSignalHarmonicAmplitude = 0.3f;
+constexpr F32 kSignalPhaseStepImaginary = 0.17f;
+constexpr F64 kStreamingErrorTolerance = 2.0e-5;
 
 void RequireRrcFilterValidationError(const Registry::ModuleRegistration& impl,
                                      const Modules::RrcFilter& config,
@@ -55,106 +79,208 @@ void RequireRrcFilterSignalValidationError(
     REQUIRE(module->outputs().empty());
 }
 
-std::vector<F32> RrcImpulseResponse(const Registry::ModuleRegistration& impl,
-                                    const Modules::RrcFilter& config) {
-    TestContext ctx("rrc_filter", impl.device, impl.runtime, impl.provider);
-    ctx.setConfig(config);
-    Tensor impulse;
-    REQUIRE(impulse.create(DeviceType::CPU, DataType::F32, {config.taps}) ==
-            Result::SUCCESS);
-    REQUIRE(impulse.setAttribute("sampleAxis", Index{0}) == Result::SUCCESS);
-    std::fill_n(impulse.data<F32>(), config.taps, 0.0f);
-    impulse.at<F32>(0) = 1.0f;
-    ctx.setInput("buffer", impulse);
-    REQUIRE(ctx.run() == Result::SUCCESS);
-    const auto* coefficients = ctx.output("buffer").data<F32>();
-    return {coefficients, coefficients + config.taps};
+std::vector<F32> ComputeRrcCoefficients(const Modules::RrcFilter& config) {
+    constexpr F64 kSingularityTolerance = 1.0e-10;
+    const F64 samplesPerSymbol = static_cast<F64>(config.sampleRate) /
+                                 static_cast<F64>(config.symbolRate);
+    const F64 beta = static_cast<F64>(config.rollOff);
+    const F64 normalizationFactor = std::sqrt(1.0 / samplesPerSymbol);
+
+    std::vector<F32> coefficients(config.taps);
+    for (U64 index = 0; index < config.taps; ++index) {
+        const F64 timeOffset =
+            (static_cast<F64>(index) - static_cast<F64>(config.taps - 1) / 2.0) /
+            samplesPerSymbol;
+
+        F64 value = 0.0;
+        if (std::abs(timeOffset) < kSingularityTolerance) {
+            value = normalizationFactor * (1.0 + beta * (4.0 / JST_PI - 1.0));
+        } else if (std::abs(std::abs(4.0 * beta * timeOffset) - 1.0) < kSingularityTolerance) {
+            const F64 piOverFourBeta = JST_PI / (4.0 * beta);
+            value = normalizationFactor * beta / std::sqrt(2.0) *
+                    ((1.0 + 2.0 / JST_PI) * std::sin(piOverFourBeta) +
+                     (1.0 - 2.0 / JST_PI) * std::cos(piOverFourBeta));
+        } else {
+            const F64 piTime = JST_PI * timeOffset;
+            const F64 fourBetaTime = 4.0 * beta * timeOffset;
+            const F64 denominator = 1.0 - (fourBetaTime * fourBetaTime);
+            value = normalizationFactor *
+                    (std::sin(piTime * (1.0 - beta)) +
+                     fourBetaTime * std::cos(piTime * (1.0 + beta))) /
+                    (piTime * denominator);
+        }
+
+        coefficients[index] = static_cast<F32>(value);
+    }
+
+    return coefficients;
+}
+
+std::array<U64, 7> StreamingSampleCounts(const U64 taps) {
+    return {
+        1,
+        taps - 1,
+        taps,
+        taps + kStreamingSampleOffsetSmall,
+        taps + kStreamingSampleOffsetSubWarp,
+        taps + kStreamingSampleOffsetWarp,
+        kStreamingSampleCountLarge,
+    };
+}
+
+template<typename T>
+using StreamingAccumulator = std::conditional_t<std::is_same_v<T, CF32>, CF64, F64>;
+
+template<typename T>
+struct RrcStreamingReference {
+    std::vector<std::vector<T>> inputs;
+    std::vector<std::vector<StreamingAccumulator<T>>> expected;
+};
+
+template<typename T>
+RrcStreamingReference<T> BuildRrcStreamingReference(
+    const std::vector<F32>& initialCoefficients,
+    const std::vector<F32>& reconfiguredCoefficients,
+    const U64 sampleCount,
+    const U64 batchCount,
+    const U64 channelCount) {
+    const U64 taps = initialCoefficients.size();
+    const U64 totalSamplesPerChannel = kStreamingFrameCount * batchCount * sampleCount;
+    RrcStreamingReference<T> reference;
+    reference.inputs.resize(channelCount);
+    reference.expected.resize(channelCount);
+    for (U64 channel = 0; channel < channelCount; ++channel) {
+        reference.inputs[channel].resize(totalSamplesPerChannel);
+        reference.expected[channel].resize(totalSamplesPerChannel);
+    }
+
+    for (U64 frame = 0; frame < kStreamingFrameCount; ++frame) {
+        const auto& coefficients = (frame >= kReconfigureFrameIndex)
+            ? reconfiguredCoefficients
+            : initialCoefficients;
+        for (U64 batch = 0; batch < batchCount; ++batch) {
+            for (U64 channel = 0; channel < channelCount; ++channel) {
+                for (U64 sample = 0; sample < sampleCount; ++sample) {
+                    const U64 time = (frame * batchCount + batch) * sampleCount + sample;
+                    const F32 timeScalar = static_cast<F32>(time);
+                    const F32 real = std::sin(kSignalPhaseStepPrimary * timeScalar +
+                                              static_cast<F32>(channel)) +
+                                     kSignalHarmonicAmplitude *
+                                     std::cos(kSignalPhaseStepHarmonic * timeScalar);
+                    T value;
+                    if constexpr (std::is_same_v<T, CF32>) {
+                        value = CF32(real,
+                                     std::cos(kSignalPhaseStepImaginary * timeScalar +
+                                              static_cast<F32>(channel)));
+                    } else {
+                        value = real;
+                    }
+                    reference.inputs[channel][time] = value;
+
+                    StreamingAccumulator<T> sum{};
+                    for (U64 tapIndex = 0; tapIndex < std::min(taps, time + 1); ++tapIndex) {
+                        sum += static_cast<StreamingAccumulator<T>>(
+                                   reference.inputs[channel][time - tapIndex]) *
+                               static_cast<F64>(coefficients[tapIndex]);
+                    }
+                    reference.expected[channel][time] = sum;
+                }
+            }
+        }
+    }
+
+    return reference;
 }
 
 template<typename T>
 void RequireRrcStreamingConvolution(const Registry::ModuleRegistration& impl,
-                                    const U64 taps,
+                                    const Modules::RrcFilter& initialConfig,
+                                    const Modules::RrcFilter& reconfiguredConfig,
+                                    const RrcStreamingReference<T>& reference,
                                     const U64 sampleCount,
-                                    const std::string& layout) {
-    Modules::RrcFilter config;
-    config.taps = taps;
-    config.symbolRate = 1.0e6f;
-    config.sampleRate = 4.0e6f;
-    config.rollOff = 0.35f;
-    auto coefficients = RrcImpulseResponse(impl, config);
-
-    const bool sampleFirst = layout == "sample-first";
-    const bool offsetView = layout == "offset";
-    const Index sampleAxis = sampleFirst ? 0 : 2;
+                                    const std::string_view layout,
+                                    const bool batched) {
+    const bool singleChannel = !batched && layout == "1d";
+    const bool sampleFirst = layout == "sample-first" || layout == "offset-sample-first";
+    const bool offsetView = layout == "offset" || layout == "offset-sample-first";
+    const U64 batchCount = batched ? kBatchedFrameBatches : 1;
+    const U64 channelCount = singleChannel ? 1 : kMultiChannelCount;
+    const Index sampleAxis = batched ? (sampleFirst ? 0 : 2)
+                                     : ((singleChannel || sampleFirst) ? 0 : 1);
+    const Index channelAxis = batched ? 1 : (sampleFirst ? 1 : 0);
     const Index batchAxis = sampleFirst ? 2 : 0;
+
     Tensor input;
-    REQUIRE(input.create(DeviceType::CPU, TypeToDataType<T>(),
-                         sampleFirst ? Shape{sampleCount, 2, 2}
-                                     : (offsetView ? Shape{2, 2, 2, sampleCount}
-                                                   : Shape{2, 2, sampleCount})) ==
-            Result::SUCCESS);
-    if (offsetView) {
-        REQUIRE(input.slice({Token(1), Token(), Token(), Token()}) ==
-                Result::SUCCESS);
+    if (batched) {
+        const Shape inputShape = sampleFirst
+            ? Shape{sampleCount, channelCount, batchCount}
+            : (offsetView ? Shape{2, batchCount, channelCount, sampleCount}
+                          : Shape{batchCount, channelCount, sampleCount});
+        REQUIRE(input.create(DeviceType::CPU,
+                             TypeToDataType<T>(),
+                             inputShape) == Result::SUCCESS);
+        if (offsetView) {
+            REQUIRE(input.slice({Token(1), Token(), Token(), Token()}) == Result::SUCCESS);
+        }
+        REQUIRE(input.setAttribute("sampleAxis", sampleAxis) == Result::SUCCESS);
+        REQUIRE(input.setAttribute("channelAxis", channelAxis) == Result::SUCCESS);
+        REQUIRE(input.setAttribute("batchAxis", batchAxis) == Result::SUCCESS);
+    } else if (singleChannel) {
+        REQUIRE(input.create(DeviceType::CPU,
+                             TypeToDataType<T>(),
+                             Shape{sampleCount}) == Result::SUCCESS);
+        REQUIRE(input.setAttribute("sampleAxis", Index{0}) == Result::SUCCESS);
+    } else {
+        const Shape inputShape = offsetView
+            ? (sampleFirst ? Shape{2, sampleCount, channelCount}
+                           : Shape{2, channelCount, sampleCount})
+            : (sampleFirst ? Shape{sampleCount, channelCount}
+                           : Shape{channelCount, sampleCount});
+        REQUIRE(input.create(DeviceType::CPU,
+                             TypeToDataType<T>(),
+                             inputShape) == Result::SUCCESS);
+        if (offsetView) {
+            REQUIRE(input.slice({Token(1), Token(), Token()}) == Result::SUCCESS);
+        }
+        REQUIRE(input.setAttribute("sampleAxis", sampleAxis) == Result::SUCCESS);
+        REQUIRE(input.setAttribute("channelAxis", channelAxis) == Result::SUCCESS);
     }
-    REQUIRE(input.setAttribute("sampleAxis", sampleAxis) == Result::SUCCESS);
-    REQUIRE(input.setAttribute("channelAxis", Index{1}) == Result::SUCCESS);
-    REQUIRE(input.setAttribute("batchAxis", batchAxis) == Result::SUCCESS);
 
     TestContext ctx("rrc_filter", impl.device, impl.runtime, impl.provider);
-    ctx.setConfig(config);
+    ctx.setConfig(initialConfig);
     ctx.setInput("buffer", input);
     REQUIRE(ctx.start() == Result::SUCCESS);
 
-    std::vector<T> streams[2];
-    for (U64 frame = 0; frame < 3; ++frame) {
-        if (frame == 2) {
-            config.rollOff = 1.0f;
-            config.sampleRate = 5.0e6f;
-            REQUIRE(ctx.reconfigure(config) == Result::SUCCESS);
-            coefficients = RrcImpulseResponse(impl, config);
+    for (U64 frame = 0; frame < kStreamingFrameCount; ++frame) {
+        if (frame == kReconfigureFrameIndex) {
+            REQUIRE(ctx.reconfigure(reconfiguredConfig) == Result::SUCCESS);
         }
-        for (U64 batch = 0; batch < 2; ++batch) {
-            for (U64 channel = 0; channel < 2; ++channel) {
+        for (U64 batch = 0; batch < batchCount; ++batch) {
+            for (U64 channel = 0; channel < channelCount; ++channel) {
                 for (U64 sample = 0; sample < sampleCount; ++sample) {
-                    const F32 time = static_cast<F32>((frame * 2 + batch) *
-                                                     sampleCount + sample);
-                    const F32 real = std::sin(0.31f * time + channel) +
-                                     0.3f * std::cos(0.73f * time);
-                    T value;
-                    if constexpr (std::is_same_v<T, CF32>) {
-                        value = CF32(real, std::cos(0.17f * time + channel));
-                    } else {
-                        value = real;
-                    }
-                    const U64 offset = batch * input.stride(batchAxis) +
-                                       channel * input.stride(1) +
+                    const U64 time = (frame * batchCount + batch) * sampleCount + sample;
+                    const U64 offset = (batched ? batch * input.stride(batchAxis) : U64{0}) +
+                                       (singleChannel ? U64{0} : channel * input.stride(channelAxis)) +
                                        sample * input.stride(sampleAxis);
-                    input.data<T>()[offset] = value;
-                    streams[channel].push_back(value);
+                    input.data<T>()[offset] = reference.inputs[channel][time];
                 }
             }
         }
 
         REQUIRE(ctx.compute() == Result::SUCCESS);
         const auto& output = ctx.output("buffer");
-        for (U64 batch = 0; batch < 2; ++batch) {
-            for (U64 channel = 0; channel < 2; ++channel) {
+        for (U64 batch = 0; batch < batchCount; ++batch) {
+            for (U64 channel = 0; channel < channelCount; ++channel) {
                 for (U64 sample = 0; sample < sampleCount; ++sample) {
-                    const U64 time = (frame * 2 + batch) * sampleCount + sample;
-                    using Accumulator = std::conditional_t<std::is_same_v<T, CF32>,
-                                                           CF64, F64>;
-                    Accumulator expected{};
-                    for (U64 k = 0; k < std::min(taps, time + 1); ++k) {
-                        expected += static_cast<Accumulator>(streams[channel][time - k]) *
-                                    static_cast<F64>(coefficients[k]);
-                    }
-                    const U64 offset = batch * output.stride(batchAxis) +
-                                       channel * output.stride(1) +
+                    const U64 time = (frame * batchCount + batch) * sampleCount + sample;
+                    const U64 offset = (batched ? batch * output.stride(batchAxis) : U64{0}) +
+                                       (singleChannel ? U64{0} : channel * output.stride(channelAxis)) +
                                        sample * output.stride(sampleAxis);
-                    const auto actual = static_cast<Accumulator>(output.data<T>()[offset]);
+                    const auto actual = static_cast<StreamingAccumulator<T>>(
+                        output.data<T>()[offset]);
                     CAPTURE(frame, batch, channel, sample);
-                    REQUIRE(std::abs(actual - expected) < 2.0e-5);
+                    REQUIRE(std::abs(actual - reference.expected[channel][time]) <
+                            kStreamingErrorTolerance);
                 }
             }
         }
@@ -401,19 +527,208 @@ TEST_CASE("RRC Filter - Matches streaming convolution across layouts and reconfi
     const auto implementations = Registry::ListAvailableModules("rrc_filter");
     REQUIRE(!implementations.empty());
 
-    for (const auto& impl : implementations) {
-        for (const U64 taps : {3, 11, 101}) {
-            for (const U64 samples : {U64{1}, taps - 1, taps, taps + 7,
-                                      taps + 31, taps + 32, U64{257}}) {
-                for (const std::string layout : {"contiguous", "sample-first", "offset"}) {
+    for (const U64 taps : kStreamingTapCounts) {
+        Modules::RrcFilter initialConfig;
+        initialConfig.taps = taps;
+        initialConfig.symbolRate = kSymbolRate;
+        initialConfig.sampleRate = kInitialSampleRate;
+        initialConfig.rollOff = kInitialRollOff;
+
+        Modules::RrcFilter reconfiguredConfig = initialConfig;
+        reconfiguredConfig.rollOff = kReconfiguredRollOff;
+        reconfiguredConfig.sampleRate = kReconfiguredSampleRate;
+
+        const auto initialCoefficients = ComputeRrcCoefficients(initialConfig);
+        const auto reconfiguredCoefficients = ComputeRrcCoefficients(reconfiguredConfig);
+
+        for (const U64 samples : StreamingSampleCounts(taps)) {
+            const auto referenceF32 = BuildRrcStreamingReference<F32>(
+                initialCoefficients,
+                reconfiguredCoefficients,
+                samples,
+                kBatchedFrameBatches,
+                kMultiChannelCount);
+            const auto referenceCF32 = BuildRrcStreamingReference<CF32>(
+                initialCoefficients,
+                reconfiguredCoefficients,
+                samples,
+                kBatchedFrameBatches,
+                kMultiChannelCount);
+
+            for (const auto& impl : implementations) {
+                for (const std::string_view layout : {"contiguous", "sample-first", "offset"}) {
                     DYNAMIC_SECTION("Device: " << impl.device << " Runtime: "
                                     << impl.runtime << " Provider: " << impl.provider
                                     << " taps: " << taps
                                     << " samples: " << samples << " layout: " << layout) {
-                        RequireRrcStreamingConvolution<F32>(impl, taps, samples, layout);
-                        RequireRrcStreamingConvolution<CF32>(impl, taps, samples, layout);
+                        RequireRrcStreamingConvolution<F32>(impl,
+                                                            initialConfig,
+                                                            reconfiguredConfig,
+                                                            referenceF32,
+                                                            samples,
+                                                            layout,
+                                                            true);
+                        RequireRrcStreamingConvolution<CF32>(impl,
+                                                             initialConfig,
+                                                             reconfiguredConfig,
+                                                             referenceCF32,
+                                                             samples,
+                                                             layout,
+                                                             true);
                     }
                 }
+            }
+        }
+    }
+}
+
+TEST_CASE("RRC Filter - Matches unbatched streaming convolution across layouts and reconfiguration",
+          "[modules][rrc_filter][streaming]") {
+    const auto implementations = Registry::ListAvailableModules("rrc_filter");
+    REQUIRE(!implementations.empty());
+
+    for (const U64 taps : kStreamingTapCounts) {
+        Modules::RrcFilter initialConfig;
+        initialConfig.taps = taps;
+        initialConfig.symbolRate = kSymbolRate;
+        initialConfig.sampleRate = kInitialSampleRate;
+        initialConfig.rollOff = kInitialRollOff;
+
+        Modules::RrcFilter reconfiguredConfig = initialConfig;
+        reconfiguredConfig.rollOff = kReconfiguredRollOff;
+        reconfiguredConfig.sampleRate = kReconfiguredSampleRate;
+
+        const auto initialCoefficients = ComputeRrcCoefficients(initialConfig);
+        const auto reconfiguredCoefficients = ComputeRrcCoefficients(reconfiguredConfig);
+
+        for (const U64 samples : StreamingSampleCounts(taps)) {
+            const auto singleChannelReferenceF32 = BuildRrcStreamingReference<F32>(
+                initialCoefficients,
+                reconfiguredCoefficients,
+                samples,
+                1,
+                1);
+            const auto singleChannelReferenceCF32 = BuildRrcStreamingReference<CF32>(
+                initialCoefficients,
+                reconfiguredCoefficients,
+                samples,
+                1,
+                1);
+            const auto multiChannelReferenceF32 = BuildRrcStreamingReference<F32>(
+                initialCoefficients,
+                reconfiguredCoefficients,
+                samples,
+                1,
+                kMultiChannelCount);
+            const auto multiChannelReferenceCF32 = BuildRrcStreamingReference<CF32>(
+                initialCoefficients,
+                reconfiguredCoefficients,
+                samples,
+                1,
+                kMultiChannelCount);
+
+            for (const auto& impl : implementations) {
+                for (const std::string_view layout : {"1d", "contiguous", "sample-first", "offset",
+                                                      "offset-sample-first"}) {
+                    const auto& referenceF32 = (layout == "1d")
+                        ? singleChannelReferenceF32
+                        : multiChannelReferenceF32;
+                    const auto& referenceCF32 = (layout == "1d")
+                        ? singleChannelReferenceCF32
+                        : multiChannelReferenceCF32;
+                    DYNAMIC_SECTION("Device: " << impl.device << " Runtime: "
+                                    << impl.runtime << " Provider: " << impl.provider
+                                    << " taps: " << taps
+                                    << " samples: " << samples << " layout: " << layout) {
+                        RequireRrcStreamingConvolution<F32>(impl,
+                                                            initialConfig,
+                                                            reconfiguredConfig,
+                                                            referenceF32,
+                                                            samples,
+                                                            layout,
+                                                            false);
+                        RequireRrcStreamingConvolution<CF32>(impl,
+                                                             initialConfig,
+                                                             reconfiguredConfig,
+                                                             referenceCF32,
+                                                             samples,
+                                                             layout,
+                                                             false);
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("RRC Filter - Preserves signed zero on first-frame zero padding",
+          "[modules][rrc_filter][streaming]") {
+    const auto implementations = Registry::ListAvailableModules("rrc_filter");
+    REQUIRE(!implementations.empty());
+
+    Modules::RrcFilter config;
+    config.taps = kSignedZeroTapCount;
+    config.symbolRate = kSymbolRate;
+    config.sampleRate = kInitialSampleRate;
+    config.rollOff = kInitialRollOff;
+
+    const F32 negativeDenorm = -std::numeric_limits<F32>::denorm_min();
+
+    for (const auto& impl : implementations) {
+        for (const bool batched : {false, true}) {
+            DYNAMIC_SECTION("Device: " << impl.device
+                            << " Runtime: " << impl.runtime
+                            << " Provider: " << impl.provider
+                            << " batched: " << batched) {
+                const Shape shape = batched
+                    ? Shape{kBatchedFrameBatches, kSignedZeroSampleCount}
+                    : Shape{kSignedZeroSampleCount};
+
+                Tensor realInput;
+                REQUIRE(realInput.create(DeviceType::CPU,
+                                         DataType::F32,
+                                         shape) == Result::SUCCESS);
+                std::fill_n(realInput.data<F32>(), realInput.size(), 0.0f);
+                realInput.data<F32>()[0] = negativeDenorm;
+                if (batched) {
+                    REQUIRE(realInput.setAttribute("batchAxis", Index{0}) == Result::SUCCESS);
+                    REQUIRE(realInput.setAttribute("sampleAxis", Index{1}) == Result::SUCCESS);
+                } else {
+                    REQUIRE(realInput.setAttribute("sampleAxis", Index{0}) == Result::SUCCESS);
+                }
+
+                TestContext realCtx("rrc_filter", impl.device, impl.runtime, impl.provider);
+                realCtx.setConfig(config);
+                realCtx.setInput("buffer", realInput);
+                REQUIRE(realCtx.run() == Result::SUCCESS);
+
+                const F32 realValue = realCtx.output("buffer").data<F32>()[0];
+                REQUIRE(realValue == 0.0f);
+                REQUIRE_FALSE(std::signbit(realValue));
+
+                Tensor complexInput;
+                REQUIRE(complexInput.create(DeviceType::CPU,
+                                            DataType::CF32,
+                                            shape) == Result::SUCCESS);
+                std::fill_n(complexInput.data<CF32>(), complexInput.size(), CF32(0.0f, 0.0f));
+                complexInput.data<CF32>()[0] = CF32(negativeDenorm, negativeDenorm);
+                if (batched) {
+                    REQUIRE(complexInput.setAttribute("batchAxis", Index{0}) == Result::SUCCESS);
+                    REQUIRE(complexInput.setAttribute("sampleAxis", Index{1}) == Result::SUCCESS);
+                } else {
+                    REQUIRE(complexInput.setAttribute("sampleAxis", Index{0}) == Result::SUCCESS);
+                }
+
+                TestContext complexCtx("rrc_filter", impl.device, impl.runtime, impl.provider);
+                complexCtx.setConfig(config);
+                complexCtx.setInput("buffer", complexInput);
+                REQUIRE(complexCtx.run() == Result::SUCCESS);
+
+                const CF32 complexValue = complexCtx.output("buffer").data<CF32>()[0];
+                REQUIRE(complexValue.real() == 0.0f);
+                REQUIRE_FALSE(std::signbit(complexValue.real()));
+                REQUIRE(complexValue.imag() == 0.0f);
+                REQUIRE_FALSE(std::signbit(complexValue.imag()));
             }
         }
     }
