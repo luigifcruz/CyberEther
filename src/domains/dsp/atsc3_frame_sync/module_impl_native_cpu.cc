@@ -52,25 +52,7 @@ constexpr I64 kMaximumTimingShift = 384;
 constexpr U64 kRefinementTail = 512;
 constexpr F64 kMinimumCyclicPrefixMetric = 0.5;
 constexpr F64 kTinyPower = 1e-30;
-constexpr U64 kBasicModes = 5;
-constexpr U64 kStableFrames = 3;
 constexpr F64 kMaximumFrameSeconds = 5.0;
-
-struct PreambleStructure {
-    U64 fftSize;
-    U64 guardInterval;
-    U64 pilotSpacing;
-};
-
-constexpr std::array<PreambleStructure, 32> kPreambleStructures = {{
-    {8192, 192, 16},   {8192, 384, 8},    {8192, 512, 6},    {8192, 768, 4},    {8192, 1024, 3},
-    {8192, 1536, 4},   {8192, 2048, 3},   {16384, 192, 32},  {16384, 384, 16},  {16384, 512, 12},
-    {16384, 768, 8},   {16384, 1024, 6},  {16384, 1536, 4},  {16384, 2048, 3},  {16384, 2432, 3},
-    {16384, 3072, 4},  {16384, 3648, 4},  {16384, 4096, 3},  {32768, 192, 32},  {32768, 384, 32},
-    {32768, 512, 24},  {32768, 768, 16},  {32768, 1024, 12}, {32768, 1536, 8},  {32768, 2048, 6},
-    {32768, 2432, 6},  {32768, 3072, 8},  {32768, 3072, 3},  {32768, 3648, 8},  {32768, 3648, 3},
-    {32768, 4096, 3},  {32768, 4864, 3},
-}};
 
 U64 WrapIndex(const I64 index, const U64 size) {
     const I64 length = static_cast<I64>(size);
@@ -121,8 +103,7 @@ struct Atsc3FrameSyncImplNativeCpu : public Atsc3FrameSyncImpl,
     bool searchBootstrap(U64 position);
     bool decodeBootstrap(U64 start, F64 fractionalOffset, F64& totalOffset);
     bool readSignaling(U64 start, F64 offset);
-    std::optional<Parser::Map> publishPreamble();
-    Result notifyLayout(const std::optional<Parser::Map>& layout);
+    std::optional<Parser::Map> publishDecodedPreamble();
     void loadBody(U64 start, F64 offset, std::vector<CF64>& body) const;
     bool refineTiming(F64 postStart, I64& timingShift, F64& residualOffset);
 
@@ -148,9 +129,6 @@ struct Atsc3FrameSyncImplNativeCpu : public Atsc3FrameSyncImpl,
     std::vector<CF64> refinement;
     std::array<I64, kCodebookValues> codebook = {};
     std::array<U64, kBootstrapSymbols - 1> fields = {};
-    Parser::Map layoutCandidate;
-    U64 layoutFrames = 0;
-    Parser::Map layoutNotified;
 
     bool isLocked = false;
     bool startPredicted = false;
@@ -437,33 +415,14 @@ bool Atsc3FrameSyncImplNativeCpu::readSignaling(const U64 start, const F64 offse
     return true;
 }
 
-std::optional<Parser::Map> Atsc3FrameSyncImplNativeCpu::publishPreamble() {
-    const U64 structure = fields[2];
-    if (structure >= kPreambleStructures.size() * kBasicModes) {
-        preambleFftSize.publish(0);
-        preambleGuardInterval.publish(0);
-        preamblePilotSpacing.publish(0);
-        l1BasicMode.publish(0);
-        reservedPreamble.publish(true);
+std::optional<Parser::Map> Atsc3FrameSyncImplNativeCpu::publishDecodedPreamble() {
+    const auto layout = publishPreamble(fields[2]);
+    if (!layout) {
         reservedUntil = static_cast<U64>(std::floor(frameStart)) + bootstrapSamples +
                         static_cast<U64>(kMaximumFrameSeconds * sampleRate);
-        return std::nullopt;
     }
 
-    const PreambleStructure& preamble = kPreambleStructures[structure / kBasicModes];
-    const U64 mode = structure % kBasicModes + 1;
-    preambleFftSize.publish(preamble.fftSize);
-    preambleGuardInterval.publish(preamble.guardInterval);
-    preamblePilotSpacing.publish(preamble.pilotSpacing);
-    l1BasicMode.publish(mode);
-    reservedPreamble.publish(false);
-
-    return Parser::Map{
-        {"preambleFftSize", preamble.fftSize},
-        {"preambleGuardInterval", preamble.guardInterval},
-        {"preamblePilotSpacing", preamble.pilotSpacing},
-        {"l1BasicMode", mode},
-    };
+    return layout;
 }
 
 bool Atsc3FrameSyncImplNativeCpu::searchBootstrap(const U64 position) {
@@ -620,27 +579,6 @@ bool Atsc3FrameSyncImplNativeCpu::searchBootstrap(const U64 position) {
     return false;
 }
 
-Result Atsc3FrameSyncImplNativeCpu::notifyLayout(const std::optional<Parser::Map>& layout) {
-    if (!layout) {
-        layoutCandidate.clear();
-        layoutFrames = 0;
-        return Result::SUCCESS;
-    }
-
-    layoutFrames = (*layout == layoutCandidate) ? layoutFrames + 1 : 1;
-    layoutCandidate = *layout;
-    if (layoutFrames < kStableFrames || layoutCandidate == layoutNotified) {
-        return Result::SUCCESS;
-    }
-
-    for (const auto& [key, value] : layoutCandidate) {
-        JST_CHECK(notifyBlock(key, value));
-    }
-    layoutNotified = layoutCandidate;
-
-    return Result::SUCCESS;
-}
-
 bool Atsc3FrameSyncImplNativeCpu::refineTiming(const F64 postStart, I64& timingShift, F64& residualOffset) {
     const U64 first = static_cast<U64>(std::floor(postStart)) - kTimingMargin;
     const F64 phaseStep = -2.0 * kPi * bootstrapOffset / sampleRate;
@@ -742,7 +680,7 @@ Result Atsc3FrameSyncImplNativeCpu::cutFrame() {
         if (searchBootstrap(searchPosition)) {
             isLocked = true;
             startPredicted = false;
-            (void)publishPreamble();
+            (void)publishDecodedPreamble();
             break;
         }
         searchPosition += kSearchWindow - bootstrapSamples;
@@ -760,7 +698,7 @@ Result Atsc3FrameSyncImplNativeCpu::cutFrame() {
 
     const bool decoded = readSignaling(static_cast<U64>(std::floor(frameStart)), bootstrapOffset);
     if (decoded) {
-        JST_CHECK(notifyLayout(publishPreamble()));
+        JST_CHECK(notifyLayout(publishDecodedPreamble()));
     }
     if (startPredicted && !decoded && !lengthVerified) {
         isLocked = false;

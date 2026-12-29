@@ -8,6 +8,7 @@
 #include <jetstream/domains/dsp/atsc3_frame_sync/module.hh>
 #include <jetstream/detail/module_impl.hh>
 #include <jetstream/memory/axis.hh>
+#include <jetstream/parser.hh>
 #include <jetstream/tools/snapshot.hh>
 
 namespace Jetstream::Modules {
@@ -31,6 +32,9 @@ struct Atsc3FrameSyncImpl : public Module::Impl, public DynamicConfig<Atsc3Frame
     static constexpr U64 kBootstrapSymbols = 4;
     static constexpr U64 kRateStep = 768000;
 
+    std::optional<Parser::Map> publishPreamble(U64 structure);
+    Result notifyLayout(const std::optional<Parser::Map>& layout);
+
     Tensor signal;
     Tensor frame;
 
@@ -52,6 +56,11 @@ struct Atsc3FrameSyncImpl : public Module::Impl, public DynamicConfig<Atsc3Frame
     Tools::Snapshot<U64> preamblePilotSpacing{0};
     Tools::Snapshot<U64> l1BasicMode{0};
     Tools::Snapshot<bool> reservedPreamble{false};
+
+ private:
+    Parser::Map layoutCandidate;
+    U64 layoutFrames = 0;
+    Parser::Map layoutNotified;
 };
 
 }  // namespace Jetstream::Modules
