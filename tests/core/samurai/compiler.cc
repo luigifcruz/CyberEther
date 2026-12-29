@@ -3415,6 +3415,209 @@ TEST_CASE("Samurai preserves rounded products across reuse, subtraction and cont
     }
 }
 
+TEST_CASE("Samurai lets two products cancel",
+          "[core][samurai][compiler][mul-add]") {
+    constexpr const char* kCrossKernel = R"samurai(
+(kernel cross
+  (workgroup 1 1 1)
+  (params (x (Buf CF32)) (y (Buf CF32)) (im (MutBuf F32)))
+  (let ((a (load x gid.x))
+        (b (load y gid.x)))
+    (store im gid.x (+ (* a.re b.im) (* a.im b.re)))))
+)samurai";
+
+    constexpr const char* kComplexProductsKernel = R"samurai(
+(kernel complex_products
+  (workgroup 1 1 1)
+  (params (x (Buf CF32)) (y (Buf CF32)) (wideX (Buf CF64)) (wideY (Buf CF64))
+          (out (MutBuf CF32)) (wideOut (MutBuf CF64)))
+  (let ((a (load x gid.x))
+        (b (load y gid.x))
+        (wa (load wideX gid.x))
+        (wb (load wideY gid.x)))
+    (store out gid.x (* a b))
+    (store wideOut gid.x (* wa wb))))
+)samurai";
+
+    constexpr const char* kSumOfProductsEdgesKernel = R"samurai(
+(kernel sum_of_products_edges
+  (workgroup 1 1 1)
+  (params (x (Buf CF32)) (y (Buf CF32)) (out (MutBuf F32))
+          (scaleA F32) (scaleB F32) (n U32))
+  (let ((base (* gid.x 7u64))
+        (a0 (load x base))
+        (b0 (load y base))
+        (a1 (load x (+ base 1u64)))
+        (b1 (load y (+ base 1u64)))
+        (a2 (load x (+ base 2u64)))
+        (b2 (load y (+ base 2u64)))
+        (a3 (load x (+ base 3u64)))
+        (b3 (load y (+ base 3u64)))
+        (a4 (load x (+ base 4u64)))
+        (b4 (load y (+ base 4u64)))
+        (a5 (load x (+ base 5u64)))
+        (b5 (load y (+ base 5u64)))
+        (a6 (load x (+ base 6u64)))
+        (b6 (load y (+ base 6u64)))
+        (reusedFirst (* a0.re b0.im))
+        (singleFirst (* a1.im b1.re))
+        (reusedSecond (* a1.re b1.im))
+        (outerProduct (* a5.re b5.im))
+        (beforeBarrier (* a6.re b6.im)))
+    (store out 0 reusedFirst)
+    (store out 1 (+ reusedFirst (* a0.im b0.re)))
+    (store out 2 reusedSecond)
+    (store out 3 (+ singleFirst reusedSecond))
+    (store out 4 (+ (* a2.re b2.im) (- (* a2.im b2.re))))
+    (store out 5 (+ (- (* a3.re b3.im)) (* a3.im b3.re)))
+    (store out 6 (+ (* a4.re b4.im) (- (- (* a4.im b4.re)))))
+    (store out 7 (- (* a4.re b4.re) (* a4.im b4.im)))
+    (when (< gid.x n)
+      (store out 8 (+ outerProduct (* a5.im b5.re))))
+    (barrier)
+    (store out 9 (+ beforeBarrier (* a6.im b6.re)))
+    (for (i 0u32 n)
+      (let ((sample (load x (cast U64 i))))
+        (store out (+ (cast U64 i) 10u64) (+ (* scaleA scaleB) (* sample.re sample.im)))))))
+)samurai";
+
+    constexpr const char* kNegatedAddendKernel = R"samurai(
+(kernel negated_addend
+  (workgroup 1 1 1)
+  (params (out (MutBuf F32)) (a F32) (b F32) (c F32))
+  (store out gid.x (+ (* a b) (- c))))
+)samurai";
+
+    SECTION("Direct sum of two products stays uncontracted on every target") {
+        for (const auto target : {Samurai::Target::PTX, Samurai::Target::SPIRV, Samurai::Target::MSL}) {
+            for (const bool optimize : {false, true}) {
+                CAPTURE(target, optimize);
+                Samurai::Options options;
+                options.target = target;
+                options.optimize = optimize;
+                options.useCache = false;
+                Samurai::Artifact artifact;
+                REQUIRE(Samurai::Compile(kCrossKernel, {}, options, artifact) == Result::SUCCESS);
+                if (target == Samurai::Target::PTX) {
+                    CHECK(artifact.ptx.find("fma.") == std::string::npos);
+                    CHECK(artifact.ptx.find("mul.rn.f32") != std::string::npos);
+                    CHECK(artifact.ptx.find("add.rn.f32") != std::string::npos);
+                } else if (target == Samurai::Target::SPIRV) {
+                    CHECK(CountSpirvGlslExtInst(artifact.spirv, spv::GLSL_Fma) == 0);
+                    CHECK(CountSpirvOpcode(artifact.spirv, spv::OpFMul) == 2);
+                    CHECK(CountSpirvOpcode(artifact.spirv, spv::OpFAdd) == 1);
+                    CHECK(CountSpirvDecoration(artifact.spirv, spv::DecNoContraction) == 3);
+                } else {
+                    const auto entry = artifact.msl.find("kernel void _samurai_entry");
+                    REQUIRE(entry != std::string::npos);
+                    CHECK(artifact.msl.find("fma(", entry) == std::string::npos);
+                    CHECK(artifact.msl.find(" * ", entry) != std::string::npos);
+                    CHECK(artifact.msl.find(" + ", entry) != std::string::npos);
+                }
+            }
+        }
+    }
+
+    SECTION("Complex multiplication stays uncontracted in F32 and F64 on every target") {
+        for (const auto target : {Samurai::Target::PTX, Samurai::Target::SPIRV, Samurai::Target::MSL}) {
+            CAPTURE(target);
+            Samurai::Options options;
+            options.target = target;
+            options.optimize = true;
+            options.useCache = false;
+            Samurai::Artifact artifact;
+            REQUIRE(Samurai::Compile(kComplexProductsKernel, {}, options, artifact) == Result::SUCCESS);
+            if (target == Samurai::Target::PTX) {
+                CHECK(artifact.ptx.find("fma.") == std::string::npos);
+                CHECK(artifact.ptx.find("mul.rn.f32") != std::string::npos);
+                CHECK(artifact.ptx.find("add.rn.f32") != std::string::npos);
+                CHECK(artifact.ptx.find("sub.rn.f32") != std::string::npos);
+                CHECK(artifact.ptx.find("mul.rn.f64") != std::string::npos);
+                CHECK(artifact.ptx.find("add.rn.f64") != std::string::npos);
+                CHECK(artifact.ptx.find("sub.rn.f64") != std::string::npos);
+            } else if (target == Samurai::Target::SPIRV) {
+                CHECK(CountSpirvGlslExtInst(artifact.spirv, spv::GLSL_Fma) == 0);
+                CHECK(CountSpirvOpcode(artifact.spirv, spv::OpFMul) == 8);
+                CHECK(CountSpirvOpcode(artifact.spirv, spv::OpFAdd) == 2);
+                CHECK(CountSpirvOpcode(artifact.spirv, spv::OpFSub) == 2);
+                CHECK(CountSpirvDecoration(artifact.spirv, spv::DecNoContraction) == 12);
+            } else {
+                const auto entry = artifact.msl.find("kernel void _samurai_entry");
+                REQUIRE(entry != std::string::npos);
+                CHECK(artifact.msl.find("fma(", entry) == std::string::npos);
+                CHECK(artifact.msl.find("= samurai_f64_mul(", entry) != std::string::npos);
+                CHECK(artifact.msl.find("= samurai_f64_add(", entry) != std::string::npos);
+                CHECK(artifact.msl.find("= samurai_f64_sub(", entry) != std::string::npos);
+            }
+        }
+    }
+
+    SECTION("Reused, negated, outer-block, pre-barrier, and loop-invariant products block contraction") {
+        for (const auto target : {Samurai::Target::PTX, Samurai::Target::SPIRV, Samurai::Target::MSL}) {
+            CAPTURE(target);
+            Samurai::Options options;
+            options.target = target;
+            options.optimize = true;
+            options.useCache = false;
+            Samurai::Artifact artifact;
+            REQUIRE(Samurai::Compile(kSumOfProductsEdgesKernel, {}, options, artifact) == Result::SUCCESS);
+            if (target == Samurai::Target::PTX) {
+                CHECK(artifact.ptx.find("fma.") == std::string::npos);
+                CHECK(artifact.ptx.find("mul.rn.f32") != std::string::npos);
+                CHECK(artifact.ptx.find("add.rn.f32") != std::string::npos);
+                CHECK(artifact.ptx.find("sub.rn.f32") != std::string::npos);
+            } else if (target == Samurai::Target::SPIRV) {
+                const U64 mulCount = CountSpirvOpcode(artifact.spirv, spv::OpFMul);
+                const U64 addCount = CountSpirvOpcode(artifact.spirv, spv::OpFAdd);
+                const U64 subCount = CountSpirvOpcode(artifact.spirv, spv::OpFSub);
+                CHECK(CountSpirvGlslExtInst(artifact.spirv, spv::GLSL_Fma) == 0);
+                CHECK(mulCount > 0);
+                CHECK(addCount > 0);
+                CHECK(subCount > 0);
+                CHECK(CountSpirvDecoration(artifact.spirv, spv::DecNoContraction) ==
+                      mulCount + addCount + subCount);
+            } else {
+                const auto entry = artifact.msl.find("kernel void _samurai_entry");
+                REQUIRE(entry != std::string::npos);
+                CHECK(artifact.msl.find("fma(", entry) == std::string::npos);
+                CHECK(artifact.msl.find(" * ", entry) != std::string::npos);
+                CHECK(artifact.msl.find(" + ", entry) != std::string::npos);
+                CHECK(artifact.msl.find(" - ", entry) != std::string::npos);
+            }
+        }
+    }
+
+    SECTION("A single product added to a negated non-product still contracts") {
+        for (const auto target : {Samurai::Target::PTX, Samurai::Target::SPIRV, Samurai::Target::MSL}) {
+            for (const bool optimize : {false, true}) {
+                CAPTURE(target, optimize);
+                Samurai::Options options;
+                options.target = target;
+                options.optimize = optimize;
+                options.useCache = false;
+                Samurai::Artifact artifact;
+                REQUIRE(Samurai::Compile(kNegatedAddendKernel, {}, options, artifact) == Result::SUCCESS);
+                if (target == Samurai::Target::PTX) {
+                    CHECK((artifact.ptx.find("fma.rn.f32") != std::string::npos) == optimize);
+                    CHECK((artifact.ptx.find("mul.rn.f32") == std::string::npos) == optimize);
+                    CHECK((artifact.ptx.find("add.rn.f32") == std::string::npos) == optimize);
+                } else if (target == Samurai::Target::SPIRV) {
+                    CHECK(CountSpirvGlslExtInst(artifact.spirv, spv::GLSL_Fma) == (optimize ? 1 : 0));
+                    CHECK(CountSpirvOpcode(artifact.spirv, spv::OpFMul) == (optimize ? 0 : 1));
+                    CHECK(CountSpirvOpcode(artifact.spirv, spv::OpFAdd) == (optimize ? 0 : 1));
+                    CHECK(CountSpirvDecoration(artifact.spirv, spv::DecNoContraction) == (optimize ? 0 : 2));
+                } else {
+                    const auto entry = artifact.msl.find("kernel void _samurai_entry");
+                    REQUIRE(entry != std::string::npos);
+                    CHECK(artifact.msl.find("fma(", entry) == std::string::npos);
+                    CHECK(artifact.msl.find(" * ", entry) != std::string::npos);
+                    CHECK(artifact.msl.find(" + ", entry) != std::string::npos);
+                }
+            }
+        }
+    }
+}
+
 TEST_CASE("Samurai schedules independent PTX reads inside a straight-line region",
           "[core][samurai][compiler][ptx]") {
     Samurai compiler;
