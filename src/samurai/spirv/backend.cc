@@ -1081,6 +1081,11 @@ class Emitter {
                 res = emitOp(spv::OpExtInst, getType(in.type),
                              {glslExt, spv::GLSL_Sqrt, val(in.args[0])});
                 break;
+            case OpCode::Floor:
+                res = emitOp(spv::OpExtInst,
+                             getType(in.type),
+                             {glslExt, spv::GLSL_Floor, val(in.args[0])});
+                break;
             case OpCode::Rint:
                 res = emitOp(spv::OpExtInst, getType(in.type),
                              {glslExt, spv::GLSL_RoundEven, val(in.args[0])});

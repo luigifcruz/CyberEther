@@ -1459,12 +1459,13 @@ class FrontendCompiler {
             return Result::SUCCESS;
         }
 
-        if (head == "sqrt" || head == "rint") {
+        if (head == "sqrt" || head == "rint" || (head == "floor" && !program.functions.contains(head))) {
             FrontendVal x;
             JST_CHECK(compileArgument(expr, 1, blk, x));
             IRType irt;
             JST_CHECK(toIRScalar(x.type.dt, irt));
-            const OpCode op = (head == "sqrt") ? OpCode::Sqrt : OpCode::Rint;
+            const OpCode op = (head == "sqrt")  ? OpCode::Sqrt  :
+                              (head == "floor") ? OpCode::Floor : OpCode::Rint;
             out = FrontendVal::Scalar(x.type.dt, ir.emit(blk, Inst{kInvalidValue, op, irt, {x.vals[0]}}));
             return Result::SUCCESS;
         }

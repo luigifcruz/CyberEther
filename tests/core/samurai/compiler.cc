@@ -745,6 +745,17 @@ TEST_CASE("Samurai rejects ambiguous declarations and malformed expressions on e
         "(kernel k (local a (Array CF16 4)) (barrier))",
         "(kernel k (params (out (MutBuf F16))) (atomic-add out 0u64 1.0f))",
         "(kernel k (params (in (Buf U16))) (let ((x (bitcast F16 (load in 0u64)))) (barrier)))",
+        "(kernel k (floor))",
+        "(kernel k (floor 1.0f 2.0f))",
+        "(kernel k (floor 1i32))",
+        "(kernel k (floor true))",
+        "(kernel k (floor (cf32 1.0f 2.0f)))",
+        "(kernel k (params (v (Buf F32x2))) (floor (load v 0u64)))",
+        "(kernel k (params (v (Buf F32x4))) (floor (load v 0u64)))",
+        "(fn floor ((x F32)) F32 x) (fn floor ((x F32)) F32 x) (kernel k)",
+        "(fn floor ((x F32)) F32 (floor x)) (kernel k (floor 1.0f))",
+        "(fn floor ((x F32) (y F32)) F32 (+ x y)) (kernel k (floor 1.0f))",
+        "(fn floor ((x I32)) I32 x) (kernel k (floor 1.0f))",
     };
 
     for (const auto target : {Samurai::Target::PTX, Samurai::Target::SPIRV, Samurai::Target::MSL}) {
@@ -1226,17 +1237,18 @@ TEST_CASE("Samurai MSL kernels run on the native Metal runtime context",
 (kernel soft_f64_ops
   (workgroup 64 1 1)
   (params
-    (a       (Buf F64))
-    (b       (Buf F64))
-    (outAdd  (MutBuf F64))
-    (outSub  (MutBuf F64))
-    (outMul  (MutBuf F64))
-    (outDiv  (MutBuf F64))
-    (outSqrt (MutBuf F64))
-    (outRint (MutBuf F64))
-    (outF32  (MutBuf F32))
-    (outI64  (MutBuf I64))
-    (n       U64))
+    (a        (Buf F64))
+    (b        (Buf F64))
+    (outAdd   (MutBuf F64))
+    (outSub   (MutBuf F64))
+    (outMul   (MutBuf F64))
+    (outDiv   (MutBuf F64))
+    (outSqrt  (MutBuf F64))
+    (outFloor (MutBuf F64))
+    (outRint  (MutBuf F64))
+    (outF32   (MutBuf F32))
+    (outI64   (MutBuf I64))
+    (n        U64))
   (let ((idx gid.x))
     (when (< idx n)
       (let ((va (load a idx))
@@ -1246,6 +1258,7 @@ TEST_CASE("Samurai MSL kernels run on the native Metal runtime context",
         (store outMul idx (* va vb))
         (store outDiv idx (/ va vb))
         (store outSqrt idx (sqrt (abs va)))
+        (store outFloor idx (floor va))
         (store outRint idx (rint va))
         (store outF32 idx (cast F32 (+ va vb)))
         (store outI64 idx (cast I64 (rint va)))))))
@@ -1255,20 +1268,24 @@ TEST_CASE("Samurai MSL kernels run on the native Metal runtime context",
         const F64 inf = std::numeric_limits<F64>::infinity();
         const F64 denorm = std::numeric_limits<F64>::denorm_min();
         const std::vector<F64> hostA = {
-            0.0, -0.0, 1.0, -1.0, 2.5, -2.5, 3.5, -3.5,
+            0.0, -0.0, 1.0, -1.0, 1.5, -1.5, 0.5, -0.5,
+            2.5, -2.5, 3.5, -3.5,
             123456.789012345, -98765.432109876, 1e-12, 1e12,
             0.125, 42.75, 16.0, 0.0625,
-            qnan, inf, -inf, 1.0, 0.0, 1e308, denorm, 1e-310,
+            qnan, inf, -inf, 1.0, 0.0, 1e308, -1e308, denorm, -denorm, 1e-310, -1e-310,
+            4503599627370495.5, -4503599627370495.5, 4503599627370496.0, -4503599627370496.0,
         };
         const std::vector<F64> hostB = {
-            1.0, 2.0, 3.0, -4.0, 1.25, -0.5, 7.0, 0.25,
+            1.0, 2.0, 3.0, -4.0, 0.5, -0.5, 1.0, -1.0,
+            1.25, -0.5, 7.0, 0.25,
             0.000123456789, 54321.123456789, 2e-12, 0.5e12,
             0.375, -10.25, 4.0, 0.25,
-            1.0, 2.0, inf, 0.0, 0.0, 10.0, 2.0, 2.0,
+            1.0, 2.0, inf, 0.0, 0.0, 10.0, -10.0, 2.0, -2.0, 2.0, -2.0,
+            1.0, -1.0, 1.0, -1.0,
         };
         const U64 count = hostA.size();
 
-        Tensor a, b, outAdd, outSub, outMul, outDiv, outSqrt, outRint, outF32, outI64;
+        Tensor a, b, outAdd, outSub, outMul, outDiv, outSqrt, outFloor, outRint, outF32, outI64;
         REQUIRE(a.create(DeviceType::Metal, DataType::F64, {count}) == Result::SUCCESS);
         REQUIRE(b.create(DeviceType::Metal, DataType::F64, {count}) == Result::SUCCESS);
         REQUIRE(outAdd.create(DeviceType::Metal, DataType::F64, {count}) == Result::SUCCESS);
@@ -1276,6 +1293,7 @@ TEST_CASE("Samurai MSL kernels run on the native Metal runtime context",
         REQUIRE(outMul.create(DeviceType::Metal, DataType::F64, {count}) == Result::SUCCESS);
         REQUIRE(outDiv.create(DeviceType::Metal, DataType::F64, {count}) == Result::SUCCESS);
         REQUIRE(outSqrt.create(DeviceType::Metal, DataType::F64, {count}) == Result::SUCCESS);
+        REQUIRE(outFloor.create(DeviceType::Metal, DataType::F64, {count}) == Result::SUCCESS);
         REQUIRE(outRint.create(DeviceType::Metal, DataType::F64, {count}) == Result::SUCCESS);
         REQUIRE(outF32.create(DeviceType::Metal, DataType::F32, {count}) == Result::SUCCESS);
         REQUIRE(outI64.create(DeviceType::Metal, DataType::I64, {count}) == Result::SUCCESS);
@@ -1299,6 +1317,7 @@ TEST_CASE("Samurai MSL kernels run on the native Metal runtime context",
             NativeMetalRuntimeContext::makeBufferBinding(outMul, false),
             NativeMetalRuntimeContext::makeBufferBinding(outDiv, false),
             NativeMetalRuntimeContext::makeBufferBinding(outSqrt, false),
+            NativeMetalRuntimeContext::makeBufferBinding(outFloor, false),
             NativeMetalRuntimeContext::makeBufferBinding(outRint, false),
             NativeMetalRuntimeContext::makeBufferBinding(outF32, false),
             NativeMetalRuntimeContext::makeBufferBinding(outI64, false),
@@ -1318,6 +1337,7 @@ TEST_CASE("Samurai MSL kernels run on the native Metal runtime context",
         Tensor mulCpu(DeviceType::CPU, outMul);
         Tensor divCpu(DeviceType::CPU, outDiv);
         Tensor sqrtCpu(DeviceType::CPU, outSqrt);
+        Tensor floorCpu(DeviceType::CPU, outFloor);
         Tensor rintCpu(DeviceType::CPU, outRint);
         Tensor f32Cpu(DeviceType::CPU, outF32);
         Tensor i64Cpu(DeviceType::CPU, outI64);
@@ -1338,6 +1358,11 @@ TEST_CASE("Samurai MSL kernels run on the native Metal runtime context",
             requireFloatMatch(mulCpu.at<F64>(i), va * vb);
             requireFloatMatch(divCpu.at<F64>(i), va / vb);
             requireFloatMatch(sqrtCpu.at<F64>(i), std::sqrt(std::abs(va)));
+            const F64 expectedFloor = std::floor(va);
+            requireFloatMatch(floorCpu.at<F64>(i), expectedFloor);
+            if (expectedFloor == 0.0) {
+                REQUIRE(std::signbit(floorCpu.at<F64>(i)) == std::signbit(expectedFloor));
+            }
             requireFloatMatch(rintCpu.at<F64>(i), std::rint(va));
             requireFloatMatch(f32Cpu.at<F32>(i), static_cast<F32>(va + vb));
             if (std::isfinite(va) && std::abs(va) < 1e18) {
@@ -4650,4 +4675,490 @@ TEST_CASE("Samurai optimizes only eligible unsigned PTX divisions", "[core][samu
 TEST_CASE("Samurai PTX constant division and remainder are exact at unsigned boundaries",
           "[core][samurai][cuda]") {
     CheckConstDivModCuda();
+}
+
+namespace {
+
+constexpr const char* kFloorKernel = R"samurai(
+(kernel floor_scalar
+  (workgroup 64 1 1)
+  (spec (N U64) (T Type))
+  (params
+    (input  (Buf T))
+    (output (MutBuf T)))
+  (let ((idx gid.x))
+    (when (< idx N)
+      (store output idx (floor (load input idx))))))
+)samurai";
+
+constexpr F32 kFloorShadowBias = 10.0f;
+
+constexpr const char* kFloorShadowKernel = R"samurai(
+(fn floor ((x F32)) F32
+  (+ x 10.0f))
+
+(kernel floor_shadow
+  (workgroup 64 1 1)
+  (spec (N U64))
+  (params
+    (input  (Buf F32))
+    (output (MutBuf F32)))
+  (let ((idx gid.x))
+    (when (< idx N)
+      (store output idx (floor (load input idx))))))
+)samurai";
+
+struct FloorParityReference {
+    std::vector<F32> f32Inputs;
+    std::vector<F32> f32Expected;
+    U64 f32NormalCount = 0;
+    U64 f32IeeeEdgeEnd = 0;
+
+    std::vector<F32> shadowInputs;
+    std::vector<F32> shadowExpected;
+
+    std::vector<F64> f64Inputs;
+    std::vector<F64> f64Expected;
+    U64 f64NormalCount = 0;
+
+    std::vector<F16> f16Inputs;
+    std::vector<F32> f16ExpectedF32;
+    std::vector<F16> f16Expected;
+    U64 f16NormalCount = 0;
+    U64 f16SubnormalEnd = 0;
+};
+
+FloorParityReference BuildFloorParityReference() {
+    FloorParityReference reference;
+
+    const F32 qnanF32 = std::numeric_limits<F32>::quiet_NaN();
+    const F32 infF32 = std::numeric_limits<F32>::infinity();
+    const F32 denormF32 = std::numeric_limits<F32>::denorm_min();
+    reference.f32Inputs = {
+        -1.5f, -1.0f, -0.5f, -0.0f, 0.0f, 0.5f, 1.0f, 1.5f,
+        -1e-6f, 1e-6f, -4194304.5f, 4194304.5f, -8388608.0f, 8388608.0f,
+        -1e20f, 1e20f,
+    };
+    reference.f32NormalCount = reference.f32Inputs.size();
+    reference.f32Inputs.insert(reference.f32Inputs.end(), {infF32, -infF32, qnanF32});
+    reference.f32IeeeEdgeEnd = reference.f32Inputs.size();
+    reference.f32Inputs.insert(reference.f32Inputs.end(), {-denormF32, denormF32});
+    reference.f32Expected.reserve(reference.f32Inputs.size());
+    for (const F32 value : reference.f32Inputs) {
+        reference.f32Expected.push_back(std::floor(value));
+    }
+
+    // Exact dyadic values so (+ x 10.0f) has zero rounding error under any IEEE rounding mode.
+    reference.shadowInputs = {-1.5f, -1.0f, -0.5f, -0.0f, 0.0f, 0.5f, 1.0f, 1.5f};
+    reference.shadowExpected.reserve(reference.shadowInputs.size());
+    for (const F32 value : reference.shadowInputs) {
+        reference.shadowExpected.push_back(value + kFloorShadowBias);
+    }
+
+    const F64 qnanF64 = std::numeric_limits<F64>::quiet_NaN();
+    const F64 infF64 = std::numeric_limits<F64>::infinity();
+    const F64 denormF64 = std::numeric_limits<F64>::denorm_min();
+    reference.f64Inputs = {
+        -1.5, -1.0, -0.5, -0.0, 0.0, 0.5, 1.0, 1.5,
+        -4503599627370495.5, 4503599627370495.5,
+        -4503599627370496.0, 4503599627370496.0,
+        -1e308, 1e308,
+    };
+    reference.f64NormalCount = reference.f64Inputs.size();
+    reference.f64Inputs.insert(reference.f64Inputs.end(),
+                               {-denormF64, denormF64, -1e-310, 1e-310, infF64, -infF64, qnanF64});
+    reference.f64Expected.reserve(reference.f64Inputs.size());
+    for (const F64 value : reference.f64Inputs) {
+        reference.f64Expected.push_back(std::floor(value));
+    }
+
+    reference.f16Inputs = {
+        F16(-1.5f), F16(-1.0f), F16(-0.5f),
+        F16::FromBits(0x8000u), F16::FromBits(0x0000u),
+        F16(0.5f), F16(1.0f), F16(1.5f),
+        F16::FromBits(0x8400u), F16::FromBits(0x0400u),
+        F16::FromBits(0xFBFFu), F16::FromBits(0x7BFFu),
+    };
+    reference.f16NormalCount = reference.f16Inputs.size();
+    reference.f16Inputs.insert(reference.f16Inputs.end(),
+                               {F16::FromBits(0x8001u), F16::FromBits(0x0001u)});
+    reference.f16SubnormalEnd = reference.f16Inputs.size();
+    reference.f16Inputs.insert(reference.f16Inputs.end(),
+                               {F16::FromBits(0xFC00u), F16::FromBits(0x7C00u), F16::FromBits(0x7E00u)});
+    reference.f16ExpectedF32.reserve(reference.f16Inputs.size());
+    reference.f16Expected.reserve(reference.f16Inputs.size());
+    for (const F16 value : reference.f16Inputs) {
+        const F32 expectedF32 = std::floor(static_cast<F32>(value));
+        reference.f16ExpectedF32.push_back(expectedF32);
+        reference.f16Expected.push_back(F16(expectedF32));
+    }
+
+    return reference;
+}
+
+struct FloorParityTestConfig : public Module::Config {
+    JST_MODULE_TYPE(test_floor_samurai);
+    JST_MODULE_PARAMS();
+};
+
+template<DeviceType D>
+struct FloorParityRunner : public Module::Impl,
+                           public DynamicConfig<FloorParityTestConfig>,
+                           public SamuraiRuntimeContext<D>,
+                           public Scheduler::Context {
+    static constexpr U64 kWorkgroupSize = 64;
+
+    U64 f32Count = 0;
+    U64 shadowCount = 0;
+    U64 f64Count = 0;
+    U64 f16Count = 0;
+    bool runF64 = false;
+    bool runF16 = false;
+
+    Tensor inputF32;
+    Tensor outputF32;
+    Tensor inputShadow;
+    Tensor outputShadow;
+    Tensor inputF64;
+    Tensor outputF64;
+    Tensor inputF16;
+    Tensor outputF16;
+
+    Result define() override {
+        return this->defineTaint(Module::Taint::STATELESS);
+    }
+
+    Result create() override {
+        const Buffer::Config shared{.residency = Residency::Shared};
+        JST_CHECK(inputF32.create(D, DataType::F32, {f32Count}, shared));
+        JST_CHECK(outputF32.create(D, DataType::F32, {f32Count}, shared));
+        JST_CHECK(inputShadow.create(D, DataType::F32, {shadowCount}, shared));
+        JST_CHECK(outputShadow.create(D, DataType::F32, {shadowCount}, shared));
+        if (runF64) {
+            JST_CHECK(inputF64.create(D, DataType::F64, {f64Count}, shared));
+            JST_CHECK(outputF64.create(D, DataType::F64, {f64Count}, shared));
+        }
+        if (runF16) {
+            JST_CHECK(inputF16.create(D, DataType::F16, {f16Count}, shared));
+            JST_CHECK(outputF16.create(D, DataType::F16, {f16Count}, shared));
+        }
+
+        return Result::SUCCESS;
+    }
+
+    Result computeInitialize() override {
+        JST_CHECK(this->createKernel("floor_f32", kFloorKernel, {{"N", f32Count}, {"T", DataType::F32}}));
+        JST_CHECK(this->createKernel("floor_shadow", kFloorShadowKernel, {{"N", shadowCount}}));
+        if (runF64) {
+            JST_CHECK(this->createKernel("floor_f64", kFloorKernel, {{"N", f64Count}, {"T", DataType::F64}}));
+        }
+        if (runF16) {
+            JST_CHECK(this->createKernel("floor_f16", kFloorKernel, {{"N", f16Count}, {"T", DataType::F16}}));
+        }
+
+        return Result::SUCCESS;
+    }
+
+    void computePlan(Samurai::Plan& plan) const override {
+        plan.dispatch("floor_f32",
+                      {(f32Count + kWorkgroupSize - 1) / kWorkgroupSize, 1, 1},
+                      {&inputF32, &outputF32});
+        plan.dispatch("floor_shadow",
+                      {(shadowCount + kWorkgroupSize - 1) / kWorkgroupSize, 1, 1},
+                      {&inputShadow, &outputShadow});
+        if (runF64) {
+            plan.dispatch("floor_f64",
+                          {(f64Count + kWorkgroupSize - 1) / kWorkgroupSize, 1, 1},
+                          {&inputF64, &outputF64});
+        }
+        if (runF16) {
+            plan.dispatch("floor_f16",
+                          {(f16Count + kWorkgroupSize - 1) / kWorkgroupSize, 1, 1},
+                          {&inputF16, &outputF16});
+        }
+    }
+
+    Result computeDeinitialize() override {
+        JST_CHECK(this->destroyKernel("floor_f32"));
+        JST_CHECK(this->destroyKernel("floor_shadow"));
+        if (runF64) {
+            JST_CHECK(this->destroyKernel("floor_f64"));
+        }
+        if (runF16) {
+            JST_CHECK(this->destroyKernel("floor_f16"));
+        }
+
+        return Result::SUCCESS;
+    }
+};
+
+template<DeviceType D>
+void RunFloorParity(const FloorParityReference& reference) {
+    if constexpr (Backend::GetBackend<D>::enabled) {
+        DYNAMIC_SECTION("Device: " << D << " Runtime: " << RuntimeType::NATIVE << " Provider: samurai") {
+            RequireGpuDevice<D>();
+
+            auto impl = std::make_shared<FloorParityRunner<D>>();
+            if (!impl->supportsInt64()) {
+                SKIP("Device does not support required 64-bit integer indexing.");
+            }
+
+            constexpr bool kStrictIeeeEdges = (D != DeviceType::Vulkan);
+            constexpr bool kPreserveF32Denorms = (D == DeviceType::CUDA);
+            bool preserveHalfDenorms = (D == DeviceType::CUDA);
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+            if constexpr (D == DeviceType::Vulkan) {
+                preserveHalfDenorms = Backend::State<DeviceType::Vulkan>()->supportsShaderDenormPreserveFloat16();
+            }
+#endif
+
+            impl->f32Count = kPreserveF32Denorms ? reference.f32Inputs.size()
+                                                 : (kStrictIeeeEdges ? reference.f32IeeeEdgeEnd : reference.f32NormalCount);
+            impl->shadowCount = reference.shadowInputs.size();
+            impl->f64Count = kStrictIeeeEdges ? reference.f64Inputs.size() : reference.f64NormalCount;
+            impl->f16Count = kStrictIeeeEdges ? reference.f16Inputs.size()
+                                              : (preserveHalfDenorms ? reference.f16SubnormalEnd : reference.f16NormalCount);
+            impl->runF64 = impl->supportsFloat64();
+            impl->runF16 = impl->supportsFloat16();
+
+            // The module owns the runner. Its context and staged config point back to it.
+            const std::shared_ptr<FloorParityRunner<D>> borrowed(std::shared_ptr<void>{}, impl.get());
+            auto context = std::make_shared<Module::Context>(
+                std::static_pointer_cast<Runtime::Context>(borrowed),
+                std::static_pointer_cast<Scheduler::Context>(borrowed),
+                nullptr,
+                nullptr);
+            auto staged = std::static_pointer_cast<Module::Config>(borrowed);
+            auto candidate = std::static_pointer_cast<Module::Config>(impl->candidate());
+            auto module = std::make_shared<Module>(D, RuntimeType::NATIVE, "samurai", impl, context, staged, candidate);
+            Parser::Map config;
+            REQUIRE(module->create("floor_test", config, {}) == Result::SUCCESS);
+
+            Tensor hostF32Input(DeviceType::CPU, DataType::F32, {impl->f32Count});
+            for (U64 i = 0; i < impl->f32Count; ++i) {
+                hostF32Input.at<F32>(i) = reference.f32Inputs[i];
+            }
+            REQUIRE(impl->inputF32.copyFrom(hostF32Input) == Result::SUCCESS);
+
+            Tensor hostShadowInput(DeviceType::CPU, DataType::F32, {impl->shadowCount});
+            for (U64 i = 0; i < impl->shadowCount; ++i) {
+                hostShadowInput.at<F32>(i) = reference.shadowInputs[i];
+            }
+            REQUIRE(impl->inputShadow.copyFrom(hostShadowInput) == Result::SUCCESS);
+
+            if (impl->runF64) {
+                Tensor hostF64Input(DeviceType::CPU, DataType::F64, {impl->f64Count});
+                for (U64 i = 0; i < impl->f64Count; ++i) {
+                    hostF64Input.at<F64>(i) = reference.f64Inputs[i];
+                }
+                REQUIRE(impl->inputF64.copyFrom(hostF64Input) == Result::SUCCESS);
+            }
+            if (impl->runF16) {
+                Tensor hostF16Input(DeviceType::CPU, DataType::F16, {impl->f16Count});
+                for (U64 i = 0; i < impl->f16Count; ++i) {
+                    hostF16Input.at<F16>(i) = reference.f16Inputs[i];
+                }
+                REQUIRE(impl->inputF16.copyFrom(hostF16Input) == Result::SUCCESS);
+            }
+
+            Runtime runtime("floor_runtime", D, RuntimeType::NATIVE);
+            REQUIRE(runtime.create({{"floor_test", module}}) == Result::SUCCESS);
+            std::unordered_set<std::string> skipped;
+            std::unordered_set<std::string> stalled;
+            std::unordered_set<std::string> failed;
+            REQUIRE(runtime.compute({"floor_test"}, skipped, stalled, failed) == Result::SUCCESS);
+            REQUIRE(failed.empty());
+
+            Tensor outputF32Host(DeviceType::CPU, impl->outputF32);
+            for (U64 i = 0; i < impl->f32Count; ++i) {
+                CAPTURE(i, reference.f32Inputs[i]);
+                const F32 expected = reference.f32Expected[i];
+                const F32 actual = outputF32Host.at<F32>(i);
+                if (std::isnan(expected)) {
+                    REQUIRE(std::isnan(actual));
+                } else {
+                    REQUIRE(actual == expected);
+                    if (kStrictIeeeEdges && expected == 0.0f) {
+                        REQUIRE(std::signbit(actual) == std::signbit(expected));
+                    }
+                }
+            }
+
+            Tensor outputShadowHost(DeviceType::CPU, impl->outputShadow);
+            for (U64 i = 0; i < impl->shadowCount; ++i) {
+                CAPTURE(i, reference.shadowInputs[i]);
+                REQUIRE(outputShadowHost.at<F32>(i) == reference.shadowExpected[i]);
+            }
+
+            if (impl->runF64) {
+                Tensor outputF64Host(DeviceType::CPU, impl->outputF64);
+                for (U64 i = 0; i < impl->f64Count; ++i) {
+                    CAPTURE(i, reference.f64Inputs[i]);
+                    const F64 expected = reference.f64Expected[i];
+                    const F64 actual = outputF64Host.at<F64>(i);
+                    if (std::isnan(expected)) {
+                        REQUIRE(std::isnan(actual));
+                    } else {
+                        REQUIRE(actual == expected);
+                        if (kStrictIeeeEdges && expected == 0.0) {
+                            REQUIRE(std::signbit(actual) == std::signbit(expected));
+                        }
+                    }
+                }
+            }
+
+            if (impl->runF16) {
+                Tensor outputF16Host(DeviceType::CPU, impl->outputF16);
+                for (U64 i = 0; i < impl->f16Count; ++i) {
+                    if (i >= reference.f16NormalCount && i < reference.f16SubnormalEnd && !preserveHalfDenorms) {
+                        continue;
+                    }
+                    CAPTURE(i, reference.f16Inputs[i].bits);
+                    const F32 expectedF32 = reference.f16ExpectedF32[i];
+                    const F16 actual = outputF16Host.at<F16>(i);
+                    if (std::isnan(expectedF32)) {
+                        REQUIRE(std::isnan(static_cast<F32>(actual)));
+                    } else if (kStrictIeeeEdges) {
+                        REQUIRE(actual.bits == reference.f16Expected[i].bits);
+                    } else {
+                        REQUIRE(static_cast<F32>(actual) == expectedF32);
+                    }
+                }
+            }
+
+            REQUIRE(runtime.destroy() == Result::SUCCESS);
+            REQUIRE(module->destroy() == Result::SUCCESS);
+        }
+    }
+}
+
+}  // namespace
+
+TEST_CASE("Samurai lowers floor across PTX, SPIR-V, and MSL and allows user function shadowing",
+          "[core][samurai][compiler][floor]") {
+    constexpr U64 kFloorElementCount = 64;
+    constexpr const char* kFloorAllTypesKernel = R"samurai(
+(fn require_f16 ((x F16)) F16 x)
+
+(kernel floor_all_types
+  (workgroup 64 1 1)
+  (params
+    (inH  (Buf F16))
+    (inF  (Buf F32))
+    (inD  (Buf F64))
+    (outH (MutBuf F16))
+    (outF (MutBuf F32))
+    (outD (MutBuf F64)))
+  (let ((i gid.x))
+    (store outH i (require_f16 (floor (load inH i))))
+    (store outF i (floor (load inF i)))
+    (store outD i (floor (load inD i)))))
+)samurai";
+
+    constexpr const char* kFloorShadowMultiArgKernel = R"samurai(
+(fn floor ((x F32) (y F32)) F32
+  (+ x y))
+
+(kernel floor_shadow_two
+  (workgroup 64 1 1)
+  (params (inA (Buf F32)) (inB (Buf F32)) (out (MutBuf F32)))
+  (store out gid.x (floor (load inA gid.x) (load inB gid.x))))
+)samurai";
+
+    constexpr const char* kFloorShadowIntKernel = R"samurai(
+(fn floor ((x I32)) I32
+  (+ x 1i32))
+
+(kernel floor_shadow_int
+  (workgroup 64 1 1)
+  (params (input (Buf I32)) (output (MutBuf I32)))
+  (store output gid.x (floor (load input gid.x))))
+)samurai";
+
+    constexpr const char* kFloorShadowForwardKernel = R"samurai(
+(fn helper ((x F32)) F32
+  (floor x))
+
+(fn floor ((x F32)) F32
+  (* x 2.0f))
+
+(kernel floor_shadow_forward
+  (workgroup 64 1 1)
+  (params (input (Buf F32)) (output (MutBuf F32)))
+  (store output gid.x (helper (load input gid.x))))
+)samurai";
+
+    for (const auto target : {Samurai::Target::PTX, Samurai::Target::SPIRV, Samurai::Target::MSL}) {
+        for (const bool optimize : {false, true}) {
+            CAPTURE(target, optimize);
+            Samurai::Options options;
+            options.target = target;
+            options.optimize = optimize;
+            options.useCache = false;
+            Samurai::Artifact artifact;
+
+            REQUIRE(Samurai::Compile(kFloorAllTypesKernel, {}, options, artifact) == Result::SUCCESS);
+            if (target == Samurai::Target::PTX) {
+                CHECK(artifact.ptx.find("cvt.f32.f16") != std::string::npos);
+                CHECK(CountOccurrences(artifact.ptx, "cvt.rmi.f32.f32", artifact.ptx.size()) == 2);
+                CHECK(artifact.ptx.find("cvt.rn.f16.f32") != std::string::npos);
+                CHECK(CountOccurrences(artifact.ptx, "cvt.rmi.f64.f64", artifact.ptx.size()) == 1);
+            } else if (target == Samurai::Target::SPIRV) {
+                CHECK(CountSpirvGlslExtInst(artifact.spirv, spv::GLSL_Floor) == 3);
+                CHECK(HasSpirvCapability(artifact.spirv, spv::CapFloat16));
+                CHECK(HasSpirvCapability(artifact.spirv, spv::CapFloat64));
+                CHECK(HasSpirvCapability(artifact.spirv, spv::CapRoundingModeRTE));
+            } else {
+                CHECK(CountOccurrences(artifact.msl, "= floor(", artifact.msl.size()) == 2);
+                CHECK(CountOccurrences(artifact.msl, "= samurai_f64_floor(", artifact.msl.size()) == 1);
+                CHECK(artifact.msl.find("inline uint64_t samurai_f64_floor(uint64_t a)") != std::string::npos);
+            }
+
+            REQUIRE(Samurai::Compile(kFloorKernel,
+                                     {{"N", kFloorElementCount}, {"T", DataType::F32}},
+                                     options,
+                                     artifact) == Result::SUCCESS);
+            if (target == Samurai::Target::PTX) {
+                CHECK(artifact.ptx.find("cvt.rmi.f32.f32") != std::string::npos);
+                CHECK(artifact.ptx.find("cvt.rmi.f64.f64") == std::string::npos);
+            } else if (target == Samurai::Target::SPIRV) {
+                CHECK(CountSpirvGlslExtInst(artifact.spirv, spv::GLSL_Floor) == 1);
+                CHECK_FALSE(HasSpirvCapability(artifact.spirv, spv::CapFloat16));
+                CHECK_FALSE(HasSpirvCapability(artifact.spirv, spv::CapFloat64));
+            } else {
+                CHECK(artifact.msl.find("= floor(") != std::string::npos);
+                CHECK(artifact.msl.find("samurai_f64_floor") == std::string::npos);
+            }
+
+            for (const auto* shadowKernel : {kFloorShadowKernel, kFloorShadowMultiArgKernel,
+                                             kFloorShadowIntKernel, kFloorShadowForwardKernel}) {
+                CAPTURE(shadowKernel);
+                const Samurai::SpecMap specs = (shadowKernel == kFloorShadowKernel)
+                    ? Samurai::SpecMap{{"N", kFloorElementCount}}
+                    : Samurai::SpecMap{};
+                REQUIRE(Samurai::Compile(shadowKernel, specs, options, artifact) == Result::SUCCESS);
+                if (target == Samurai::Target::PTX) {
+                    CHECK(artifact.ptx.find("cvt.rmi") == std::string::npos);
+                } else if (target == Samurai::Target::SPIRV) {
+                    CHECK(CountSpirvGlslExtInst(artifact.spirv, spv::GLSL_Floor) == 0);
+                } else {
+                    CHECK(artifact.msl.find("= floor(") == std::string::npos);
+                    CHECK(artifact.msl.find("= samurai_f64_floor(") == std::string::npos);
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("Samurai executes floor across GPU backends and honors user function shadowing",
+          "[core][samurai][floor][parity]") {
+    if constexpr (!Backend::GetBackend<DeviceType::CUDA>::enabled &&
+                  !Backend::GetBackend<DeviceType::Vulkan>::enabled &&
+                  !Backend::GetBackend<DeviceType::Metal>::enabled) {
+        SKIP("No Samurai GPU backend is enabled in this build.");
+    }
+    const FloorParityReference reference = BuildFloorParityReference();
+    RunFloorParity<DeviceType::CUDA>(reference);
+    RunFloorParity<DeviceType::Vulkan>(reference);
+    RunFloorParity<DeviceType::Metal>(reference);
 }
