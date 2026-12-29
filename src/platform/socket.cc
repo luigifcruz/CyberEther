@@ -1,11 +1,14 @@
 #include "jetstream/platform.hh"
+#include "jetstream/config.hh"
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstring>
 #include <iterator>
 #include <limits>
 #include <system_error>
+#include <utility>
 
 #if defined(JST_OS_WINDOWS)
 #define WIN32_LEAN_AND_MEAN
@@ -30,6 +33,9 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <fstream>
+#endif
 #endif
 
 namespace Jetstream::Platform {
@@ -50,7 +56,23 @@ struct InterfaceRecord {
     std::string name;
     U32 index = 0;
     std::vector<sockaddr_storage> addresses;
+    U64 speedMbps = 0;
 };
+
+[[maybe_unused]] constexpr U64 kBitsPerMegabit = 1000000;
+constexpr U32 kIpv4Mask8 = 0xff000000u;
+constexpr U32 kIpv4Mask12 = 0xfff00000u;
+constexpr U32 kIpv4Mask16 = 0xffff0000u;
+constexpr U32 kIpv4Private10 = 0x0a000000u;
+constexpr U32 kIpv4Private172 = 0xac100000u;
+constexpr U32 kIpv4Private192 = 0xc0a80000u;
+constexpr U32 kIpv4Loopback = 0x7f000000u;
+constexpr U8 kIpv6UniqueLocalMask = 0xfe;
+constexpr U8 kIpv6UniqueLocalPrefix = 0xfc;
+constexpr I32 kSingleHopLimit = 1;
+#if defined(JETSTREAM_PLATFORM_SENDMMSG_AVAILABLE)
+constexpr U64 kSendBatchSize = 32;
+#endif
 
 int LastSocketError() {
 #if defined(JST_OS_WINDOWS)
@@ -181,6 +203,16 @@ const in6_addr& Ipv6(const sockaddr_storage& address) {
     return reinterpret_cast<const sockaddr_in6&>(address).sin6_addr;
 }
 
+U16 Port(const sockaddr_storage& address) {
+    if (address.ss_family == AF_INET) {
+        return ntohs(reinterpret_cast<const sockaddr_in&>(address).sin_port);
+    }
+    if (address.ss_family == AF_INET6) {
+        return ntohs(reinterpret_cast<const sockaddr_in6&>(address).sin6_port);
+    }
+    return 0;
+}
+
 bool IsMulticast(const sockaddr_storage& address) {
     if (address.ss_family == AF_INET) {
         return (ntohl(Ipv4(address).s_addr) & 0xF0000000u) == 0xE0000000u;
@@ -206,6 +238,7 @@ sockaddr_storage Unmapped(const sockaddr_storage& address) {
     sockaddr_storage ipv4{};
     auto& target = reinterpret_cast<sockaddr_in&>(ipv4);
     target.sin_family = AF_INET;
+    target.sin_port = reinterpret_cast<const sockaddr_in6&>(address).sin6_port;
     std::memcpy(&target.sin_addr, bytes + 12, sizeof(target.sin_addr));
     return ipv4;
 }
@@ -311,6 +344,10 @@ std::vector<InterfaceRecord> CollectInterfaces() {
         InterfaceRecord record;
         record.name = PathToUtf8(std::filesystem::path(adapter->FriendlyName));
         record.index = adapter->Ipv6IfIndex != 0 ? adapter->Ipv6IfIndex : adapter->IfIndex;
+        const auto speed = std::min(adapter->TransmitLinkSpeed, adapter->ReceiveLinkSpeed);
+        if (speed != std::numeric_limits<U64>::max()) {
+            record.speedMbps = speed / kBitsPerMegabit;
+        }
         for (auto* unicast = adapter->FirstUnicastAddress; unicast; unicast = unicast->Next) {
             const auto* address = unicast->Address.lpSockaddr;
             if (!address || (address->sa_family != AF_INET && address->sa_family != AF_INET6)) {
@@ -350,6 +387,27 @@ std::vector<InterfaceRecord> CollectInterfaces() {
         record->addresses.push_back(address);
     }
 
+#if defined(JST_OS_MAC)
+    for (auto* entry = list; entry; entry = entry->ifa_next) {
+        if (entry->ifa_addr && entry->ifa_addr->sa_family == AF_LINK && entry->ifa_data) {
+            const auto record = std::ranges::find(records, entry->ifa_name, &InterfaceRecord::name);
+            const auto baudrate = static_cast<const if_data*>(entry->ifa_data)->ifi_baudrate;
+            if (record != records.end() && baudrate < std::numeric_limits<U32>::max()) {
+                record->speedMbps = static_cast<U64>(baudrate) / kBitsPerMegabit;
+            }
+        }
+    }
+#elif defined(__FreeBSD__)
+    for (auto* entry = list; entry; entry = entry->ifa_next) {
+        if (entry->ifa_addr && entry->ifa_addr->sa_family == AF_LINK && entry->ifa_data) {
+            const auto record = std::ranges::find(records, entry->ifa_name, &InterfaceRecord::name);
+            const auto baudrate = static_cast<const if_data*>(entry->ifa_data)->ifi_baudrate;
+            if (record != records.end() && baudrate < std::numeric_limits<U64>::max()) {
+                record->speedMbps = static_cast<U64>(baudrate) / kBitsPerMegabit;
+            }
+        }
+    }
+#endif
     freeifaddrs(list);
 #endif
 
@@ -383,6 +441,45 @@ bool InterfaceAddress(const InterfaceRecord& record, const int family, sockaddr_
         address = *fallback;
     }
     return fallback != nullptr;
+}
+
+bool SocketAcceptsSource(const SocketHandle handle, const int socketFamily, const sockaddr_storage& source) {
+    if (socketFamily == AF_INET) {
+        return source.ss_family == AF_INET;
+    }
+    if (socketFamily != AF_INET6) {
+        return false;
+    }
+
+    int v6Only = 1;
+    SocketLength optionLength = sizeof(v6Only);
+    if (getsockopt(handle, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<char*>(&v6Only), &optionLength) != 0) {
+        return false;
+    }
+    const bool dualStackFlag = v6Only == 0;
+
+    sockaddr_storage local{};
+    SocketLength localLength = sizeof(local);
+    if (getsockname(handle, reinterpret_cast<sockaddr*>(&local), &localLength) != 0 ||
+        local.ss_family != AF_INET6) {
+        return false;
+    }
+
+    bool acceptsIpv4 = false;
+    bool acceptsIpv6 = true;
+    const auto& localIpv6 = Ipv6(local);
+    if (IN6_IS_ADDR_UNSPECIFIED(&localIpv6)) {
+        acceptsIpv4 = dualStackFlag;
+    } else if (Unmapped(local).ss_family == AF_INET) {
+        acceptsIpv4 = dualStackFlag;
+        acceptsIpv6 = false;
+    }
+
+    const sockaddr_storage normalized = Unmapped(source);
+    if (normalized.ss_family == AF_INET) {
+        return acceptsIpv4;
+    }
+    return normalized.ss_family == AF_INET6 && acceptsIpv6;
 }
 
 }  // namespace
@@ -460,7 +557,9 @@ Result LocalNetworkAddress(std::string& address) {
 
 struct UdpSocket::Impl {
     SocketHandle handle = InvalidSocket;
+    int family = AF_UNSPEC;
     std::vector<sockaddr_storage> sources;
+    U16 sourcePort = 0;
     bool connected = false;
     bool filtered = false;
 
@@ -479,8 +578,11 @@ struct UdpSocket::Impl {
     }
 #endif
 
-    Result create(const int family, std::string& error) {
-        return OpenSocket(family, SOCK_DGRAM, IPPROTO_UDP, handle, error);
+    Result create(const int socketFamily, std::string& error) {
+        JST_CHECK(OpenSocket(socketFamily, SOCK_DGRAM, IPPROTO_UDP, handle, error));
+        family = socketFamily;
+
+        return Result::SUCCESS;
     }
 
     Result fail(std::string& error) {
@@ -500,8 +602,11 @@ struct UdpSocket::Impl {
             CloseSocket(handle);
         }
         handle = InvalidSocket;
+        family = AF_UNSPEC;
+        sources.clear();
         connected = false;
         filtered = false;
+        sourcePort = 0;
     }
 };
 
@@ -516,7 +621,14 @@ Result UdpSocket::ListInterfaces(std::vector<Interface>& interfaces) {
 #endif
 
     for (const auto& record : CollectInterfaces()) {
-        Interface entry{.name = record.name};
+        Interface entry{.name = record.name, .speedMbps = record.speedMbps};
+#if defined(__linux__)
+        std::ifstream speed("/sys/class/net/" + record.name + "/speed");
+        I64 megabits = 0;
+        if (speed >> megabits && megabits > 0 && megabits < std::numeric_limits<U32>::max()) {
+            entry.speedMbps = static_cast<U64>(megabits);
+        }
+#endif
         for (const bool linkLocal : {false, true}) {
             for (const int family : {AF_INET, AF_INET6}) {
                 for (const auto& address : record.addresses) {
@@ -536,6 +648,24 @@ Result UdpSocket::ListInterfaces(std::vector<Interface>& interfaces) {
 #endif
 
     return Result::SUCCESS;
+}
+
+bool UdpSocket::IsPrivateAddress(const std::string& address, const bool allowLoopback) {
+    if (address.find('\0') != std::string::npos) {
+        return false;
+    }
+    in_addr ipv4{};
+    if (inet_pton(AF_INET, address.c_str(), &ipv4) == 1) {
+        const auto host = ntohl(ipv4.s_addr);
+        return (host & kIpv4Mask8) == kIpv4Private10 ||
+               (host & kIpv4Mask12) == kIpv4Private172 ||
+               (host & kIpv4Mask16) == kIpv4Private192 ||
+               (allowLoopback && (host & kIpv4Mask8) == kIpv4Loopback);
+    }
+    in6_addr ipv6{};
+    return inet_pton(AF_INET6, address.c_str(), &ipv6) == 1 &&
+           ((allowLoopback && IN6_IS_ADDR_LOOPBACK(&ipv6)) ||
+            (ipv6.s6_addr[0] & kIpv6UniqueLocalMask) == kIpv6UniqueLocalPrefix);
 }
 
 UdpSocket::UdpSocket() : impl(std::make_unique<Impl>()) {}
@@ -645,6 +775,18 @@ Result UdpSocket::connect(const Config& config, std::string& error) {
         return Result::ERROR;
     }
 
+    if (config.singleHop) {
+        const sockaddr_storage normalized = Unmapped(address);
+        if (normalized.ss_family != address.ss_family) {
+            address = normalized;
+            length = sizeof(sockaddr_in);
+        }
+        if (IsMulticast(address)) {
+            error = "Single-hop mode requires unicast";
+            return Result::ERROR;
+        }
+    }
+
     InterfaceRecord selected;
     const bool pinned = !config.interfaceName.empty();
     if (pinned) {
@@ -653,8 +795,18 @@ Result UdpSocket::connect(const Config& config, std::string& error) {
 
     JST_CHECK(impl->create(address.ss_family, error));
 
+    if (config.singleHop) {
+        const bool ipv4 = address.ss_family == AF_INET;
+        if (!SetSocketOption(impl->handle,
+                             ipv4 ? IPPROTO_IP : IPPROTO_IPV6,
+                             ipv4 ? IP_TTL : IPV6_UNICAST_HOPS,
+                             kSingleHopLimit)) {
+            return impl->fail(error);
+        }
+    }
+
     const int enabled = 1;
-    if (address.ss_family == AF_INET &&
+    if (!config.singleHop && address.ss_family == AF_INET &&
         !SetSocketOption(impl->handle, SOL_SOCKET, SO_BROADCAST, enabled)) {
         return impl->fail(error);
     }
@@ -688,6 +840,61 @@ Result UdpSocket::connect(const Config& config, std::string& error) {
     return Result::SUCCESS;
 }
 
+Result UdpSocket::localPort(U16& port, std::string* localAddress) const {
+    sockaddr_storage address{};
+    SocketLength length = sizeof(address);
+    port = 0;
+    if (localAddress) {
+        localAddress->clear();
+    }
+    if (!open() || getsockname(impl->handle, reinterpret_cast<sockaddr*>(&address), &length) != 0) {
+        return Result::ERROR;
+    }
+    if (address.ss_family != AF_INET && address.ss_family != AF_INET6) {
+        return Result::ERROR;
+    }
+    if (localAddress) {
+        *localAddress = FormatAddress(address);
+        if (localAddress->empty()) {
+            return Result::ERROR;
+        }
+    }
+    port = Port(address);
+
+    return Result::SUCCESS;
+}
+
+Result UdpSocket::filterSource(const std::string& address, const U16 port) {
+    if (!open() || !port || address.empty() || address.find('\0') != std::string::npos) {
+        return Result::ERROR;
+    }
+
+    addrinfo hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_DGRAM;
+    hints.ai_protocol = IPPROTO_UDP;
+    hints.ai_flags = AI_NUMERICHOST;
+
+    addrinfo* results = nullptr;
+    if (getaddrinfo(address.c_str(), nullptr, &hints, &results) != 0 || !results) {
+        return Result::ERROR;
+    }
+
+    sockaddr_storage source{};
+    std::memcpy(&source, results->ai_addr, std::min<std::size_t>(results->ai_addrlen, sizeof(source)));
+    freeaddrinfo(results);
+
+    if (!SocketAcceptsSource(impl->handle, impl->family, source)) {
+        return Result::ERROR;
+    }
+
+    impl->sources.assign(1, source);
+    impl->sourcePort = port;
+    impl->filtered = true;
+
+    return Result::SUCCESS;
+}
+
 Result UdpSocket::receive(void* data, const U64 size, U64& received) {
     received = 0;
     if (!open()) {
@@ -707,6 +914,9 @@ Result UdpSocket::receive(void* data, const U64 size, U64& received) {
         return SocketTimedOut(LastSocketError()) ? Result::TIMEOUT : Result::ERROR;
     }
 
+    if (impl->sourcePort && Port(sender) != impl->sourcePort) {
+        return Result::SKIP;
+    }
     if (impl->filtered && std::none_of(impl->sources.begin(), impl->sources.end(), [&](const auto& source) {
             return SameHost(sender, source);
         })) {
@@ -741,6 +951,56 @@ Result UdpSocket::send(const void* data, const U64 size) {
 #endif
         return SocketTimedOut(code) ? Result::TIMEOUT : Result::ERROR;
     }
+}
+
+Result UdpSocket::sendBatch(std::span<const std::span<const U8>> packets) {
+    if (!open() || !impl->connected) {
+        return Result::ERROR;
+    }
+
+#if defined(JETSTREAM_PLATFORM_SENDMMSG_AVAILABLE)
+    std::array<mmsghdr, kSendBatchSize> messages{};
+    std::array<iovec, kSendBatchSize> buffers{};
+    while (!packets.empty()) {
+        const U64 count = std::min<U64>(packets.size(), kSendBatchSize);
+        for (U64 index = 0; index < count; ++index) {
+            buffers[index] = {const_cast<U8*>(packets[index].data()), packets[index].size()};
+            messages[index] = {};
+            messages[index].msg_hdr.msg_iov = &buffers[index];
+            messages[index].msg_hdr.msg_iovlen = 1;
+        }
+        const auto sent = ::sendmmsg(impl->handle, messages.data(), static_cast<U32>(count), 0);
+        if (sent < 0) {
+            const int code = LastSocketError();
+            if (code == EINTR) {
+                continue;
+            }
+            return SocketTimedOut(code) ? Result::TIMEOUT : Result::ERROR;
+        }
+        if (sent == 0) {
+            return Result::ERROR;
+        }
+        const U64 sentCount = static_cast<U64>(sent);
+        if (sentCount > count) {
+            return Result::ERROR;
+        }
+        for (U64 index = 0; index < sentCount; ++index) {
+            if (std::cmp_not_equal(messages[index].msg_len, packets[index].size())) {
+                return Result::ERROR;
+            }
+        }
+        packets = packets.subspan(sentCount);
+    }
+#else
+    for (const auto packet : packets) {
+        const auto result = send(packet.data(), packet.size());
+        if (result != Result::SUCCESS) {
+            return result;
+        }
+    }
+#endif
+
+    return Result::SUCCESS;
 }
 
 void UdpSocket::close() {

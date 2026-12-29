@@ -30,6 +30,15 @@ endif
 
 if not jst_is_browser
     src_lst += files('socket.cc')
+    if cpp.links('''
+        #include <sys/socket.h>
+        int main() {
+            mmsghdr message{};
+            return ::sendmmsg(-1, &message, 1, 0);
+        }
+    ''', name: 'sendmmsg')
+        cfg_lst.set('JETSTREAM_PLATFORM_SENDMMSG_AVAILABLE', true)
+    endif
 endif
 
 if jst_is_ios

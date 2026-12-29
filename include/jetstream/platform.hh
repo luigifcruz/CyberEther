@@ -8,6 +8,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -134,14 +135,17 @@ class JETSTREAM_API UdpSocket {
         std::string source;
         U64 bufferBytes = 0;
         U64 timeoutMilliseconds = 0;
+        bool singleHop = false;
     };
 
     struct Interface {
         std::string name;
         std::vector<std::string> addresses;
+        U64 speedMbps = 0;
     };
 
     static Result ListInterfaces(std::vector<Interface>& interfaces);
+    static bool IsPrivateAddress(const std::string& address, bool allowLoopback = false);
 
     UdpSocket();
     ~UdpSocket();
@@ -151,8 +155,11 @@ class JETSTREAM_API UdpSocket {
 
     Result bind(const Config& config, std::string& error);
     Result connect(const Config& config, std::string& error);
+    Result localPort(U16& port, std::string* localAddress = nullptr) const;
+    Result filterSource(const std::string& address, U16 port);
     Result receive(void* data, U64 size, U64& received);
     Result send(const void* data, U64 size);
+    Result sendBatch(std::span<const std::span<const U8>> packets);
     void close();
     bool open() const;
 
