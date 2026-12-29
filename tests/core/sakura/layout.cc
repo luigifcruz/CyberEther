@@ -1246,6 +1246,34 @@ TEST_CASE("Stacks reclaim a child another parent mounted while their config was 
     CHECK(child.visible());
 }
 
+TEST_CASE("Stack sizing changes preserve the visibility of mounted items", "[core][sakura][layout]") {
+    Probe first({24.0f, 12.0f});
+    Probe second({24.0f, 12.0f});
+    Stack stack;
+    Host host(stack);
+    Stack::Config config{.items = {{.child = &first}, {.child = &second}}};
+    stack.update(config);
+    first.setVisible(false);
+    config.spacing = 24.0f;
+    config.items.front().size = 42.0f;
+    stack.update(config);
+    host.place(MakeContext(), {0.0f, 0.0f, 100.0f, 80.0f});
+    CHECK_FALSE(first.visible());
+    CHECK(second.laidFrame.y == 0.0f);
+}
+
+TEST_CASE("Grids restore children moved to another parent even with the same items", "[core][sakura][layout]") {
+    Probe child({24.0f, 12.0f});
+    Grid grid;
+    Stack other;
+    grid.update({.items = {&child}});
+    other.update({.items = {{.child = &child}}});
+    CHECK(Find<Probe>(grid).empty());
+    grid.update({.items = {&child}});
+    CHECK(Find<Probe>(grid).size() == 1);
+    CHECK(Find<Probe>(other).empty());
+}
+
 TEST_CASE("Horizontal stacks shrink flagged items when their children overflow", "[core][sakura][layout]") {
     const auto ctx = MakeContext();
     Probe wide({300.0f, 20.0f});

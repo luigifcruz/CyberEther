@@ -77,13 +77,15 @@ void Grid::update(Config config) {
     if (config != impl->config) {
         invalidate(Dirty::Layout);
     }
-    std::vector<Component*> items;
-    for (auto* item : config.items) {
-        if (item) {
-            items.push_back(item);
-        }
+    const bool mounted = config.items == impl->config.items &&
+                         std::all_of(config.items.begin(), config.items.end(), [this](const Component* item) {
+        return !item || (impl->clipLayer.hasChild(*item) && item->visible());
+    });
+    if (!mounted) {
+        auto items = config.items;
+        std::erase(items, nullptr);
+        impl->clipLayer.mount(items);
     }
-    impl->clipLayer.mount(items);
     impl->config = std::move(config);
 }
 
