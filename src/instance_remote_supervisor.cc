@@ -5,8 +5,8 @@
 #include <cctype>
 #include <cstdio>
 #include <iostream>
-#include <string_view>
-#include <qrencode.h>
+
+#include "tools/qr.hh"
 
 namespace Jetstream {
 
@@ -84,54 +84,17 @@ void Instance::Remote::Supervisor::run() {
 }
 
 void Instance::Remote::Supervisor::print() const {
-    QRcode* qr = QRcode_encodeString8bit(remote_->inviteUrl().c_str(), 0, QR_ECLEVEL_L);
-    if (!qr) {
+    Qr qr;
+    qr.encode(remote_->inviteUrl());
+    if (!qr.width) {
         jst::fmt::print(stderr, "[QR encode error]\n");
-        return;
+    } else {
+        qr.print({
+            .title = "CyberEther Remote",
+            .hint = "Scan QR code or open link to connect",
+            .border = 2,
+        });
     }
-
-    const int qrWidth = qr->width;
-    const int minimumInner = static_cast<int>(std::string_view("Scan QR code or open link to connect").size()) + 2;
-    const int border = std::max(2, (minimumInner - 4 - qrWidth + 1) / 2);
-    const int totalWidth = qrWidth + border * 2;
-    const int boxInner = totalWidth + 4;
-
-    auto isBlack = [&](int x, int y) -> bool {
-        if (x < 0 || y < 0 || x >= qrWidth || y >= qrWidth) return false;
-        return (qr->data[y * qrWidth + x] & 1) != 0;
-    };
-
-    std::string hLine;
-    for (int i = 0; i < boxInner; ++i) hLine += "═";
-
-    auto printCentered = [&](const std::string& text) {
-        int totalPad = boxInner - static_cast<int>(text.length());
-        int left = totalPad / 2;
-        int right = totalPad - left;
-        jst::fmt::print("║{:>{}}{}{:>{}}\n", "", left, text, "║", right + 1);
-    };
-
-    jst::fmt::print("\n╔{}╗\n", hLine);
-    printCentered("CyberEther Remote");
-    printCentered("Scan QR code or open link to connect");
-    jst::fmt::print("╠{}╣\n", hLine);
-
-    for (int y = -border; y < qrWidth + border; y += 2) {
-        std::string row;
-        for (int x = -border; x < qrWidth + border; ++x) {
-            const bool upper = isBlack(x, y);
-            const bool lower = isBlack(x, y + 1);
-            if (upper && lower)      row += "█";
-            else if (upper)          row += "▀";
-            else if (lower)          row += "▄";
-            else                     row += " ";
-        }
-        jst::fmt::print("║  {}  ║\n", row);
-    }
-
-    jst::fmt::print("╚{}╝\n\n", hLine);
-
-    QRcode_free(qr);
 
     jst::fmt::print("Room ID:      {}\n", remote_->roomId());
     jst::fmt::print("Join URL:     {}\n", remote_->inviteUrl());

@@ -12,12 +12,14 @@
 #include "tools/base64.hh"
 #include "tools/http.hh"
 #include "tools/oauth.hh"
+#include "tools/qr.hh"
 
 using namespace Jetstream;
 
 namespace {
 
 constexpr I32 kMaxRfc850FutureDays = 50 * 366;
+constexpr U64 kMaxQrBinaryBytes = 2953;
 
 }  // namespace
 
@@ -250,4 +252,36 @@ TEST_CASE("OAuth callback rejects incomplete replies and distinguishes cancellat
         REQUIRE(params);
         CHECK(params->at("error") == "access_denied");
     }
+}
+
+TEST_CASE("QR encoding handles embedded NUL bytes and rejects invalid terminal dimensions", "[core][tools][qr]") {
+    Qr qr;
+    qr.encode("");
+    CHECK(qr.width == 0);
+    CHECK(qr.data.empty());
+    CHECK(qr.format({.title = "Title", .hint = "Hint"}).empty());
+
+    qr.encode("abc");
+    REQUIRE(qr.width > 0);
+    const auto prefixData = qr.data;
+    const I32 prefixWidth = qr.width;
+    CHECK(prefixData.size() == static_cast<U64>(prefixWidth) * static_cast<U64>(prefixWidth));
+
+    qr.encode(std::string("abc\0def", 7));
+    REQUIRE(qr.width > 0);
+    CHECK(qr.data != prefixData);
+
+    qr.encode(std::string(kMaxQrBinaryBytes, 'a'));
+    CHECK(qr.width > 0);
+    CHECK(qr.data.size() == static_cast<U64>(qr.width) * static_cast<U64>(qr.width));
+
+    qr.encode(std::string(kMaxQrBinaryBytes + 1, 'a'));
+    CHECK(qr.width == 0);
+    CHECK(qr.data.empty());
+
+    qr.encode("abc");
+    REQUIRE(qr.width > 0);
+    CHECK_FALSE(qr.format({.title = "Title", .hint = "Hint", .border = 2}).empty());
+    CHECK(qr.format({.title = "Title", .hint = "Hint", .border = -1}).empty());
+    CHECK(qr.format({.title = "Title", .hint = "Hint", .border = std::numeric_limits<I32>::max()}).empty());
 }

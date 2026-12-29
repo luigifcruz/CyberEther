@@ -4,6 +4,7 @@ src_lst += files([
     'http.cc',
     'json.cc',
     'oauth.cc',
+    'qr.cc',
 ])
 
 if cfg_lst.get('JETSTREAM_LOADER_MINIAUDIO_AVAILABLE', false)
