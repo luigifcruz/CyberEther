@@ -134,6 +134,7 @@ Result SamuraiImpl::configure() {
     moduleConfig->inputCount = inputCount;
     moduleConfig->outputCount = outputCount;
     moduleConfig->outputTensorSpecs = outputTensorSpecs;
+    moduleConfig->workItemCount = workItemCount;
 
     return Result::SUCCESS;
 }
@@ -191,6 +192,12 @@ Result SamuraiImpl::define() {
                                          {"source", "outputTensorSpecs"},
                                          {"showDevice", false}}));
     }
+
+    JST_CHECK(defineInterfaceConfig("workItemCount",
+                                    "Work Items",
+                                    "Number of kernel threads to launch, rounded up to whole workgroups. "
+                                    "Zero uses the element count of the first output, or of the first input without outputs.",
+                                    {{"type", "uint"}, {"advanced", true}}));
 
     JST_CHECK(defineInterfaceMetric("samuraiDiagnostic",
                                     "Samurai Diagnostic",

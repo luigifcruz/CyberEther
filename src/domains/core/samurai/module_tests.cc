@@ -13,12 +13,15 @@
 #include <vector>
 
 #include "jetstream/backend/base.hh"
+#include "jetstream/detail/module_impl.hh"
 #include "jetstream/domains/core/samurai/block.hh"
 #include "jetstream/domains/core/samurai/module.hh"
 #include "jetstream/memory/axis.hh"
 #include "jetstream/module.hh"
 #include "jetstream/platform.hh"
 #include "jetstream/registry.hh"
+#include "jetstream/runtime.hh"
+#include "jetstream/runtime_context_samurai.hh"
 #include "jetstream/testing.hh"
 
 using namespace Jetstream;
@@ -27,6 +30,15 @@ namespace {
 
 constexpr U64 kElementCount = 64;
 constexpr U64 kSubgroupSize = 32;
+
+bool SupportsWideIndexing(const DeviceType device) {
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+    if (device == DeviceType::Vulkan) {
+        return Backend::State<DeviceType::Vulkan>()->supportsShaderInt64();
+    }
+#endif
+    return true;
+}
 
 bool SupportsHalfArithmetic(const DeviceType device, const DataType storage) {
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
@@ -161,6 +173,65 @@ class SamuraiSourceFiles {
  private:
     std::filesystem::path root;
 };
+
+struct RecordingPlan final : public Jetstream::Samurai::Plan {
+    std::vector<Extent3D<U64>> grids;
+
+    void barrier() override {}
+
+ private:
+    void append(const std::string&, const Extent3D<U64>& grid, Bindings, const void*, U32) override {
+        grids.push_back(grid);
+    }
+};
+
+template<DeviceType D>
+std::vector<Extent3D<U64>> PlannedGrids(const Module& module) {
+    const auto* context = module.getImpl<SamuraiRuntimeContext<D>>();
+    REQUIRE(context != nullptr);
+    RecordingPlan plan;
+    context->computePlan(plan);
+    return plan.grids;
+}
+
+std::vector<Extent3D<U64>> PlannedGrids(const Module& module) {
+#ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
+    if (module.device() == DeviceType::CUDA) {
+        return PlannedGrids<DeviceType::CUDA>(module);
+    }
+#endif
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+    if (module.device() == DeviceType::Vulkan) {
+        return PlannedGrids<DeviceType::Vulkan>(module);
+    }
+#endif
+#ifdef JETSTREAM_BACKEND_METAL_AVAILABLE
+    if (module.device() == DeviceType::Metal) {
+        return PlannedGrids<DeviceType::Metal>(module);
+    }
+#endif
+    return {};
+}
+
+constexpr const char* kCountThreadsKernel = R"samurai(
+(kernel count_threads
+  (workgroup 16 1 1)
+  (params (marks (MutBuf U32)) (threads (MutBuf U32)))
+  (when (< gid.x 64u64)
+    (store marks gid.x 1u32))
+  (atomic-add threads 0u64 1u32))
+)samurai";
+
+Modules::Samurai MakeCountThreadsConfig(const U64 workItemCount) {
+    Modules::Samurai config;
+    config.code = kCountThreadsKernel;
+    config.inputCount = 0;
+    config.outputCount = 2;
+    config.outputTensorSpecs = {{.shape = "[64]", .dtype = "U32"},
+                                {.shape = "[1]", .dtype = "U32"}};
+    config.workItemCount = workItemCount;
+    return config;
+}
 
 }  // namespace
 
@@ -580,7 +651,7 @@ TEST_CASE("Samurai - Documentation Reference Kernels Compile and Run", "[modules
     }
 
     const auto docKernels = ExtractSamuraiDocKernels();
-    constexpr U64 kDocKernelCount = 8;
+    constexpr U64 kDocKernelCount = 9;
     REQUIRE(docKernels.size() == kDocKernelCount);
 
     for (const auto& impl : implementations) {
@@ -790,6 +861,41 @@ TEST_CASE("Samurai - Documentation Reference Kernels Compile and Run", "[modules
                     CHECK(output.at<F32>(i) == static_cast<F32>(F16(x * x)) + static_cast<F32>(F16(y * y)));
                 }
             }
+
+            SECTION("histogram") {
+                if (!SupportsWideIndexing(impl.device)) {
+                    SKIP("The kernel uses 64-bit indexing, which the device lacks.");
+                }
+
+                constexpr U64 kBinCount = 8;
+                constexpr U64 kInputCount = 1000;
+                TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
+                Modules::Samurai config;
+                config.outputTensorSpecs = {{.shape = "[8]", .dtype = "U32"}};
+                config.workItemCount = kInputCount;
+                config.code = docKernels[8];
+                ctx.setConfig(config);
+
+                Tensor input = ctx.createTensor<U32>({kInputCount});
+                std::vector<U32> expected(kBinCount);
+                for (U64 i = 0; i < kInputCount; ++i) {
+                    input.at<U32>(i) = static_cast<U32>(i * i);
+                    ++expected[(i * i) % kBinCount];
+                }
+                ctx.setInput("input0", input);
+
+                REQUIRE(ctx.start() == Result::SUCCESS);
+                for (U32 cycle = 1; cycle <= 2; ++cycle) {
+                    CAPTURE(cycle);
+                    REQUIRE(ctx.compute() == Result::SUCCESS);
+                    const Tensor& bins = ctx.output("output0");
+                    REQUIRE(bins.shape() == Shape{kBinCount});
+                    for (U64 i = 0; i < kBinCount; ++i) {
+                        CHECK(bins.at<U32>(i) == cycle * expected[i]);
+                    }
+                }
+                REQUIRE(ctx.stop() == Result::SUCCESS);
+            }
         }
     }
 }
@@ -907,6 +1013,263 @@ TEST_CASE("Samurai - Validation Rejects Bad Config and Mismatched Kernel Params"
                 inputs["input0"].tensor = sliced;
                 CHECK(module->create("samurai_offset", *config, inputs) == Result::ERROR);
                 CHECK(module->state() == Module::State::ERRORED);
+            }
+        }
+    }
+}
+
+TEST_CASE("Samurai - Work Items Set the Launched Thread Count", "[modules][samurai][work-items]") {
+    struct LaunchCase {
+        U64 workItemCount;
+        U32 threadCount;
+    };
+    constexpr LaunchCase kLaunchCases[] = {
+        {0, 64}, {1, 16}, {16, 16}, {17, 32}, {64, 64}, {1000, 1008},
+    };
+
+    const auto implementations = ListUsableSamuraiModules();
+    if (implementations.empty()) {
+        SKIP("No Samurai module implementations are available on this host.");
+    }
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            if (!SupportsWideIndexing(impl.device)) {
+                SKIP("The kernel uses 64-bit indexing, which the device lacks.");
+            }
+
+            for (const auto& [workItemCount, threadCount] : kLaunchCases) {
+                CAPTURE(workItemCount);
+                TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
+                ctx.setConfig(MakeCountThreadsConfig(workItemCount));
+                REQUIRE(ctx.run() == Result::SUCCESS);
+
+                CHECK(ctx.output("output1").at<U32>(0) == threadCount);
+                const Tensor& marks = ctx.output("output0");
+                REQUIRE(marks.shape() == Shape{kElementCount});
+                for (U64 i = 0; i < kElementCount; ++i) {
+                    CHECK(marks.at<U32>(i) == (i < threadCount ? 1 : 0));
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("Samurai - Work Items Reduce Many Inputs Into One Output", "[modules][samurai][work-items]") {
+    constexpr U64 kInputCount = 1000;
+    const auto implementations = ListUsableSamuraiModules();
+    if (implementations.empty()) {
+        SKIP("No Samurai module implementations are available on this host.");
+    }
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            if (!SupportsWideIndexing(impl.device)) {
+                SKIP("The kernel uses 64-bit indexing, which the device lacks.");
+            }
+
+            TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
+            Modules::Samurai config;
+            config.outputTensorSpecs = {{.shape = "[1]", .dtype = "U32"}};
+            config.workItemCount = kInputCount;
+            config.code = R"samurai(
+(kernel sum
+  (workgroup 64 1 1)
+  (spec (IN0_N U64))
+  (params (input (Buf U32)) (total (MutBuf U32)))
+  (when (< gid.x IN0_N)
+    (atomic-add total 0u64 (load input gid.x))))
+)samurai";
+            ctx.setConfig(config);
+
+            Tensor input = ctx.createTensor<U32>({kInputCount});
+            for (U64 i = 0; i < kInputCount; ++i) {
+                input.at<U32>(i) = static_cast<U32>(i + 1);
+            }
+            ctx.setInput("input0", input);
+
+            REQUIRE(ctx.run() == Result::SUCCESS);
+            CHECK(ctx.output("output0").at<U32>(0) == kInputCount * (kInputCount + 1) / 2);
+        }
+    }
+}
+
+TEST_CASE("Samurai - Work Items Write Several Outputs per Thread", "[modules][samurai][work-items]") {
+    constexpr U64 kInputCount = 24;
+    constexpr U64 kRecordCount = 16;
+    constexpr U64 kRecordSize = 4;
+    const auto implementations = ListUsableSamuraiModules();
+    if (implementations.empty()) {
+        SKIP("No Samurai module implementations are available on this host.");
+    }
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            if (!SupportsWideIndexing(impl.device)) {
+                SKIP("The kernel uses 64-bit indexing, which the device lacks.");
+            }
+
+            TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
+            Modules::Samurai config;
+            config.outputCount = 2;
+            config.outputTensorSpecs = {{.shape = "[16, 4]", .dtype = "U32"},
+                                        {.shape = "[1]", .dtype = "U32"}};
+            config.workItemCount = kRecordCount;
+            config.code = R"samurai(
+(kernel records
+  (workgroup 8 1 1)
+  (params (input (Buf U32)) (output (MutBuf U32)) (threads (MutBuf U32)))
+  (atomic-add threads 0u64 1u32)
+  (when (< gid.x 16u64)
+    (let ((seed (load input gid.x)) (base (* gid.x 4u64)))
+      (for (field 0u32 4u32)
+        (store output (+ base (cast U64 field)) (+ seed field))))))
+)samurai";
+            ctx.setConfig(config);
+
+            Tensor input = ctx.createTensor<U32>({kInputCount});
+            for (U64 i = 0; i < kInputCount; ++i) {
+                input.at<U32>(i) = static_cast<U32>(100 * (i + 1));
+            }
+            ctx.setInput("input0", input);
+
+            REQUIRE(ctx.run() == Result::SUCCESS);
+            CHECK(ctx.output("output1").at<U32>(0) == kRecordCount);
+            const Tensor& output = ctx.output("output0");
+            REQUIRE(output.shape() == Shape{kRecordCount, kRecordSize});
+            for (U64 i = 0; i < kRecordCount; ++i) {
+                for (U64 field = 0; field < kRecordSize; ++field) {
+                    CHECK(output.at<U32>(i, field) == 100 * (i + 1) + field);
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("Samurai - Work Items Recreate on Change and Respect the Device Limit",
+          "[modules][samurai][work-items][validation]") {
+    const auto implementations = ListUsableSamuraiModules();
+    if (implementations.empty()) {
+        SKIP("No Samurai module implementations are available on this host.");
+    }
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            if (!SupportsWideIndexing(impl.device)) {
+                SKIP("The kernel uses 64-bit indexing, which the device lacks.");
+            }
+
+            TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
+            ctx.setConfig(MakeCountThreadsConfig(0));
+            REQUIRE(ctx.start() == Result::SUCCESS);
+            REQUIRE(ctx.compute() == Result::SUCCESS);
+            CHECK(ctx.output("output1").at<U32>(0) == kElementCount);
+
+            CHECK(ctx.reconfigure(MakeCountThreadsConfig(0)) == Result::SUCCESS);
+            CHECK(ctx.reconfigure(MakeCountThreadsConfig(128)) == Result::RECREATE);
+            REQUIRE(ctx.stop() == Result::SUCCESS);
+            REQUIRE(ctx.start() == Result::SUCCESS);
+            REQUIRE(ctx.compute() == Result::SUCCESS);
+            CHECK(ctx.output("output1").at<U32>(0) == 128);
+            REQUIRE(ctx.stop() == Result::SUCCESS);
+
+            ctx.setConfig(MakeCountThreadsConfig(std::numeric_limits<U64>::max()));
+            CHECK(ctx.start() == Result::ERROR);
+
+            constexpr U64 kThreadLimit = U64{1} << 32;
+            ctx.setConfig(MakeCountThreadsConfig(kThreadLimit + 1));
+            CHECK(ctx.start() == Result::ERROR);
+        }
+    }
+}
+
+TEST_CASE("Samurai - Work Items Need a One-Dimensional Workgroup", "[modules][samurai][work-items][validation]") {
+    constexpr U32 kDefaultThreadCount = 128;
+    const auto implementations = ListUsableSamuraiModules();
+    if (implementations.empty()) {
+        SKIP("No Samurai module implementations are available on this host.");
+    }
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            if (!SupportsWideIndexing(impl.device)) {
+                SKIP("The kernel uses 64-bit indexing, which the device lacks.");
+            }
+
+            TestContext ctx("samurai", impl.device, impl.runtime, impl.provider);
+            Modules::Samurai config;
+            config.inputCount = 0;
+            config.outputTensorSpecs = {{.shape = "[64]", .dtype = "U32"}};
+            config.code = R"samurai(
+(kernel plane
+  (workgroup 16 2 1)
+  (params (threads (MutBuf U32)))
+  (atomic-add threads 0u64 1u32))
+)samurai";
+            ctx.setConfig(config);
+            REQUIRE(ctx.run() == Result::SUCCESS);
+            CHECK(ctx.output("output0").at<U32>(0) == kDefaultThreadCount);
+
+            config.workItemCount = 16;
+            ctx.setConfig(config);
+            CHECK(ctx.start() == Result::ERROR);
+        }
+    }
+}
+
+TEST_CASE("Samurai - Work Items Default to the First Input Without Outputs", "[modules][samurai][work-items]") {
+    struct GridCase {
+        U64 workItemCount;
+        U64 groupCount;
+    };
+    constexpr GridCase kGridCases[] = {{0, 2}, {1, 1}, {1000, 16}};
+    constexpr U64 kInputCount = 100;
+
+    const auto implementations = ListUsableSamuraiModules();
+    if (implementations.empty()) {
+        SKIP("No Samurai module implementations are available on this host.");
+    }
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            for (const auto& [workItemCount, groupCount] : kGridCases) {
+                CAPTURE(workItemCount);
+                Modules::Samurai config;
+                config.outputCount = 0;
+                config.workItemCount = workItemCount;
+                config.code = "(kernel sink (workgroup 64 1 1) (params (input (Buf U32))))";
+
+                TensorMap inputs;
+                inputs["input0"].requested("test", "input0");
+                REQUIRE(inputs["input0"].tensor.create(impl.device, DataType::U32, {kInputCount}) == Result::SUCCESS);
+
+                std::shared_ptr<Module> module;
+                REQUIRE(Registry::BuildModule("samurai", impl.device, impl.runtime, impl.provider, module) ==
+                        Result::SUCCESS);
+                REQUIRE(module->create("sink", config, inputs) == Result::SUCCESS);
+                Runtime runtime("sink", impl.device, impl.runtime);
+                REQUIRE(runtime.create({{"sink", module}}) == Result::SUCCESS);
+
+                const auto grids = PlannedGrids(*module);
+                REQUIRE(grids.size() == 1);
+                CHECK(grids[0].x == groupCount);
+                CHECK(grids[0].y == 1);
+                CHECK(grids[0].z == 1);
+
+                REQUIRE(runtime.destroy() == Result::SUCCESS);
+                REQUIRE(module->destroy() == Result::SUCCESS);
             }
         }
     }

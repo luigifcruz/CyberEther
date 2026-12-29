@@ -53,6 +53,15 @@ bool IsDeviceAvailable(const DeviceType device) {
     return false;
 }
 
+bool SupportsWideIndexing(const DeviceType device) {
+#ifdef JETSTREAM_BACKEND_VULKAN_AVAILABLE
+    if (device == DeviceType::Vulkan) {
+        return Backend::State<DeviceType::Vulkan>()->supportsShaderInt64();
+    }
+#endif
+    return true;
+}
+
 std::vector<Registry::BlockTarget> ListUsableSamuraiBlockTargets() {
     const auto available = Registry::ListAvailableBlockTargets("samurai");
     const auto hasRegistration = [&](const DeviceType device) {
@@ -427,6 +436,98 @@ TEST_CASE_METHOD(FlowgraphFixture,
             CHECK(restored.healthy);
             CHECK(restored.status == "Running.");
             CHECK(restored.console.empty());
+        }
+    }
+}
+
+TEST_CASE_METHOD(FlowgraphFixture,
+                 "Samurai block launches the configured work items and recovers from an excessive count",
+                 "[modules][core][samurai][block][work-items]") {
+    const auto targets = ListUsableSamuraiBlockTargets();
+    if (targets.empty()) {
+        SKIP("No Samurai block targets are available on this host.");
+    }
+
+    for (const auto& target : targets) {
+        DYNAMIC_SECTION("Device: " << target.device
+                        << " Runtime: " << target.runtime
+                        << " Provider: " << target.provider) {
+            if (!SupportsWideIndexing(target.device)) {
+                SKIP("The kernel uses 64-bit indexing, which the device lacks.");
+            }
+
+            Parser::Map samuraiConfig;
+            samuraiConfig["inputCount"] = U64(0);
+            samuraiConfig["code"] = std::string(R"samurai(
+(kernel count_threads
+  (workgroup 16 1 1)
+  (params (threads (MutBuf U32)))
+  (atomic-add threads 0u64 1u32))
+)samurai");
+            REQUIRE(Parser::Serialize(samuraiConfig,
+                                      "outputTensorSpecs",
+                                      std::vector<Modules::Samurai::TensorSpec>{{.shape = "[64]", .dtype = "U32"}}) ==
+                    Result::SUCCESS);
+            REQUIRE(flowgraph->blockCreate("kernel", "samurai", samuraiConfig, {},
+                                           target.device, target.runtime, target.provider) == Result::SUCCESS);
+            const auto created = viewBlock("kernel");
+            const auto field = std::ranges::find(created.interfaceConfigs,
+                                                 "workItemCount",
+                                                 &Flowgraph::View::InterfaceEntry::name);
+            REQUIRE(field != created.interfaceConfigs.end());
+            CHECK(field->format == Parser::Map{{"type", "uint"}, {"advanced", true}});
+
+            TensorMap readbackInputs;
+            readbackInputs["buffer"].requested("kernel", "output0");
+            REQUIRE(flowgraph->blockCreate("readback", "duplicate", {{"outputDevice", "cpu"}}, readbackInputs,
+                                           target.device, target.runtime, target.provider) == Result::SUCCESS);
+            const auto threadCount = [&]() {
+                REQUIRE(flowgraph->compute() == Result::SUCCESS);
+                const auto readback = viewBlock("readback");
+                REQUIRE(readback.state == Block::State::Created);
+                return readback.outputs.at("buffer").tensor.at<U32>(0);
+            };
+            CHECK(threadCount() == 64);
+
+            for (const U64 workItemCount : {U64{16}, U64{1024}, U64{0}}) {
+                CAPTURE(workItemCount);
+                bool recreated = false;
+                REQUIRE(flowgraph->blockReconfigure("kernel", {{"workItemCount", workItemCount}}, recreated) ==
+                        Result::SUCCESS);
+                CHECK(recreated);
+                CHECK(threadCount() == (workItemCount == 0 ? 64 : workItemCount));
+            }
+
+            bool recreated = false;
+            REQUIRE(flowgraph->blockReconfigure("kernel", {{"workItemCount", U64{16}}}) == Result::SUCCESS);
+            const std::string plane = "(kernel plane (workgroup 16 2 1) (params (threads (MutBuf U32))))";
+            REQUIRE(flowgraph->blockReconfigure("kernel", {{"code", plane}}, recreated) == Result::SUCCESS);
+            CHECK_FALSE(recreated);
+            const auto retained = CompilerDiagnostic(viewBlock("kernel"));
+            CHECK_FALSE(retained.healthy);
+            CHECK(retained.status.find("one-dimensional workgroup") != std::string::npos);
+            CHECK(threadCount() == 16);
+            REQUIRE(flowgraph->blockReconfigure("kernel", {{"code", samuraiConfig["code"]}}) == Result::SUCCESS);
+
+            REQUIRE(flowgraph->blockReconfigure("kernel", {{"workItemCount", std::numeric_limits<U64>::max()}}) ==
+                    Result::SUCCESS);
+            const auto rejected = viewBlock("kernel");
+            CHECK(rejected.state == Block::State::Errored);
+            CHECK(CompilerDiagnostic(rejected).status.find("exceeds device limit") != std::string::npos);
+
+            REQUIRE(flowgraph->blockReconfigure("kernel", {{"workItemCount", U64{32}}}) == Result::SUCCESS);
+            REQUIRE(viewBlock("kernel").state == Block::State::Created);
+            CHECK(threadCount() == 32);
+
+            std::vector<char> blob;
+            REQUIRE(flowgraph->exportToBlob(blob) == Result::SUCCESS);
+            Flowgraph restored;
+            REQUIRE(restored.create({}, nullptr, nullptr, nullptr) == Result::SUCCESS);
+            REQUIRE(restored.importFromBlob(blob) == Result::SUCCESS);
+            CHECK(std::any_cast<U64>(ViewBlock(restored, "kernel").config.at("workItemCount")) == 32);
+            REQUIRE(restored.compute() == Result::SUCCESS);
+            CHECK(ViewBlock(restored, "readback").outputs.at("buffer").tensor.at<U32>(0) == 32);
+            REQUIRE(restored.destroy() == Result::SUCCESS);
         }
     }
 }

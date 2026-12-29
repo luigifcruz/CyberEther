@@ -24,12 +24,13 @@ struct Samurai : public Block::Config {
     U64 inputCount = 1;
     U64 outputCount = 1;
     std::vector<Modules::Samurai::TensorSpec> outputTensorSpecs = {Modules::Samurai::TensorSpec{}};
+    U64 workItemCount = 0;
 
     JST_BLOCK_TYPE(samurai);
     JST_BLOCK_DOMAIN("Core");
     JST_BLOCK_NODE_SIZE(XL);
     JST_BLOCK_PARAMS(source, code, file, inputCount, outputCount,
-                     outputTensorSpecs);
+                     outputTensorSpecs, workItemCount);
     JST_BLOCK_DESCRIPTION(
         "Samurai",
         "Runs a custom Samurai GPU kernel.",
@@ -73,6 +74,10 @@ struct Samurai : public Block::Config {
         "| **Output 0** | Shape [1], F32, no axes | Positive dimensions, any numeric or"
         " complex type | Fixed shape, data type, and signal axes of the output. One per"
         " output. |\n"
+        "| **Work Items** | 0 | 0 to 4,294,967,296 threads, within device limits | "
+        "Kernel threads to launch, rounded up to whole workgroups. Zero follows the "
+        "element count of Output 0, or Input 0 without outputs. Any other value needs a"
+        " one-dimensional workgroup. |\n"
         "\n"
         "## Troubleshooting\n"
         "\n"
@@ -314,13 +319,31 @@ struct Samurai : public Block::Config {
         "        (store output gid.x (+ (cast F32 xx) yy))))))\n"
         "```\n"
         "\n"
+        "### Launch More or Fewer Threads\n"
+        "\n"
+        "Set **Work Items** to the number of threads the kernel needs when it differs "
+        "from the size of **Output 0**, as below with one thread per input value and "
+        "one output element per bin. Threads launch along `gid.x` in whole workgroups, "
+        "so bound the index in the kernel to skip the extra ones. Outputs keep their "
+        "contents between cycles, so atomic totals accumulate.\n"
+        "\n"
+        "```samurai\n"
+        "(kernel histogram\n"
+        "  (workgroup 64 1 1)\n"
+        "  (spec (IN0_N U64) (OUT0_N U64))\n"
+        "  (params\n"
+        "    (input (Buf U32))\n"
+        "    (bins  (MutBuf U32)))\n"
+        "  (let ((idx gid.x))\n"
+        "    (when (< idx IN0_N)\n"
+        "      (atomic-add bins (% (cast U64 (load input idx)) OUT0_N) 1u32))))\n"
+        "```\n"
+        "\n"
         "### Configure Output Axes\n"
         "\n"
-        "The block sizes a 1D workgroup dispatch grid automatically from the first "
-        "output element count (or the first input when Output Count is 0) and the "
-        "kernel's `(workgroup ...)` width. Write output axis roles in brackets next to "
-        "the shape in each output spec, such as `[B, S]`, with `B` for batch, `C` for "
-        "channel, `S` for sample, and `_` for none.\n"
+        "Write output axis roles in brackets next to the shape in each output spec, "
+        "such as `[B, S]`, with `B` for batch, `C` for channel, `S` for sample, and `_`"
+        " for none.\n"
         "\n"
         "## Under the Hood\n"
         "\n"

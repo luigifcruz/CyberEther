@@ -33,10 +33,11 @@ struct Samurai : public Module::Config {
     U64 inputCount = 1;
     U64 outputCount = 1;
     std::vector<TensorSpec> outputTensorSpecs;
+    U64 workItemCount = 0;
 
     JST_MODULE_TYPE(samurai);
     JST_MODULE_PARAMS(source, code, file, inputCount, outputCount,
-                      outputTensorSpecs);
+                      outputTensorSpecs, workItemCount);
 };
 
 }  // namespace Jetstream::Modules
