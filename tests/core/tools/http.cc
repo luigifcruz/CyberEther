@@ -1,8 +1,17 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
+#include <future>
+#include <limits>
+#include <optional>
+#include <string>
+#include <vector>
 
+#include <nlohmann/json.hpp>
+
+#include "tools/base64.hh"
 #include "tools/http.hh"
+#include "tools/oauth.hh"
 
 using namespace Jetstream;
 
@@ -88,5 +97,157 @@ TEST_CASE("HTTP retry delays parse all date formats, handle boundaries, and satu
                                 "Thu, 31 Sep 2026 12:00:05 GMT"}) {
         CAPTURE(invalid);
         CHECK_FALSE(Http::RetryAfter(invalid, now));
+    }
+}
+
+TEST_CASE("Base64 and Base64URL reject non-ASCII bytes and invalid alphabets", "[core][tools][base64]") {
+    const std::vector<U8> payload{0xFB, 0xFF, 0xFE, 0x00, 0x01};
+    const auto encoded = Base64::UrlEncode(payload.data(), payload.size());
+    CHECK(encoded.find('+') == std::string::npos);
+    CHECK(encoded.find('/') == std::string::npos);
+    CHECK(encoded.find('=') == std::string::npos);
+    CHECK(Base64::UrlDecode(encoded) == payload);
+    CHECK(Base64::UrlDecode(encoded + "=") == payload);
+
+    CHECK(Base64::Decode(std::string("\x80\x81\x82\x83", 4)).empty());
+    CHECK(Base64::Decode(std::string("AA\xFF=", 4)).empty());
+    CHECK(Base64::UrlDecode(std::string("\x80\x81\x82\x83", 4)).empty());
+    CHECK(Base64::UrlDecode("+/==").empty());
+    CHECK(Base64::UrlDecode("A").empty());
+    CHECK(Base64::UrlDecode("A=AA").empty());
+    CHECK(Base64::UrlDecode("AA===").empty());
+}
+
+TEST_CASE("OAuth timestamps and reply parsing handle bounds and error payloads", "[core][tools][oauth]") {
+    const nlohmann::json payload = {
+        {"signed", -42},
+        {"negativeFloat", -0.5},
+        {"unsigned", 3600U},
+        {"float", 123.75},
+        {"null", nullptr},
+        {"tooBigUnsigned", std::numeric_limits<U64>::max()},
+        {"tooBigFloat", 1e30},
+        {"text", "3600"},
+    };
+    CHECK(OAuth::TimestampField(payload, "signed") == -42);
+    CHECK(OAuth::TimestampField(payload, "unsigned") == 3600);
+    CHECK(OAuth::TimestampField(payload, "float") == 123);
+    CHECK_FALSE(OAuth::TimestampField(payload, "tooBigUnsigned").has_value());
+    CHECK_FALSE(OAuth::TimestampField(payload, "tooBigFloat").has_value());
+    CHECK_FALSE(OAuth::TimestampField(payload, "text").has_value());
+    CHECK_FALSE(OAuth::TimestampField(payload, "missing").has_value());
+
+    std::optional<I64> optionalTimestamp = 99;
+    CHECK(OAuth::OptionalTimestampField(payload, "missing", optionalTimestamp));
+    CHECK_FALSE(optionalTimestamp.has_value());
+    optionalTimestamp = 99;
+    CHECK(OAuth::OptionalTimestampField(payload, "null", optionalTimestamp));
+    CHECK_FALSE(optionalTimestamp.has_value());
+    CHECK(OAuth::OptionalTimestampField(payload, "unsigned", optionalTimestamp));
+    CHECK(optionalTimestamp == 3600);
+    CHECK_FALSE(OAuth::OptionalTimestampField(payload, "tooBigFloat", optionalTimestamp));
+    CHECK(optionalTimestamp == 3600);
+    CHECK_FALSE(OAuth::OptionalTimestampField(payload, "text", optionalTimestamp));
+    CHECK(optionalTimestamp == 3600);
+
+    std::optional<I64> optionalLifetime = 99;
+    CHECK(OAuth::OptionalLifetimeField(payload, "missing", optionalLifetime));
+    CHECK_FALSE(optionalLifetime.has_value());
+    optionalLifetime = 99;
+    CHECK(OAuth::OptionalLifetimeField(payload, "null", optionalLifetime));
+    CHECK_FALSE(optionalLifetime.has_value());
+    CHECK(OAuth::OptionalLifetimeField(payload, "float", optionalLifetime));
+    CHECK(optionalLifetime == 123);
+    CHECK_FALSE(OAuth::OptionalLifetimeField(payload, "signed", optionalLifetime));
+    CHECK(optionalLifetime == 123);
+    CHECK_FALSE(OAuth::OptionalLifetimeField(payload, "negativeFloat", optionalLifetime));
+    CHECK(optionalLifetime == 123);
+    CHECK_FALSE(OAuth::OptionalLifetimeField(payload, "tooBigFloat", optionalLifetime));
+    CHECK(optionalLifetime == 123);
+
+    CHECK(OAuth::ExpiresAt(std::numeric_limits<I64>::max() - 10, 100) == std::numeric_limits<I64>::max());
+    CHECK(OAuth::ExpiresAt(std::numeric_limits<I64>::min() + 10, -100) == std::numeric_limits<I64>::min());
+
+    Platform::Http::Client::Response response;
+    response.status = 400;
+    response.body = R"({"error":{"code":"invalid_grant","message":"Expired token."}})";
+    const auto parsed = OAuth::ParseReply(response);
+    CHECK_FALSE(parsed.ok());
+    CHECK(parsed.error == "invalid_grant");
+    CHECK(parsed.description == "Expired token.");
+    CHECK(parsed.message("Refresh failed") == "Refresh failed: Expired token (HTTP 400).");
+}
+
+TEST_CASE("OAuth callback rejects incomplete replies and distinguishes cancellation from errors",
+          "[core][tools][oauth]") {
+    if (!OAuth::Available()) {
+        SKIP("OAuth is unavailable in this build.");
+    }
+
+    const auto fetch = [](const std::string& fullUrl) {
+        const auto parsed = Http::ParseUrl(fullUrl);
+        REQUIRE(parsed);
+        Platform::Http::Client::Request request;
+        request.method = "GET";
+        request.host = parsed->origin;
+        request.path = parsed->path;
+        request.timeoutSeconds = 5;
+        return Platform::Http::Client::Send(request);
+    };
+
+    SECTION("Incomplete callback does not consume state and empty error is normalized") {
+        OAuth::Callback callback;
+        REQUIRE(callback.start({.path = "/callback", .state = "expected-state"}) == Result::SUCCESS);
+
+        auto waiter = std::async(std::launch::async, [&] {
+            return callback.wait(std::chrono::seconds(5), {});
+        });
+
+        const auto missingCode = fetch(callback.redirectUri() + "?state=expected-state");
+        CHECK(missingCode.status == 400);
+
+        const auto ok = fetch(callback.redirectUri() + "?state=expected-state&code=abc&error=");
+        CHECK(ok.status == 200);
+        CHECK(ok.body.find("Sign-in Response Received") != std::string::npos);
+
+        const auto params = waiter.get();
+        REQUIRE(params);
+        CHECK(params->at("code") == "abc");
+        CHECK_FALSE(params->contains("error"));
+    }
+
+    SECTION("Non-cancellation OAuth errors use neutral confirmation copy") {
+        OAuth::Callback callback;
+        REQUIRE(callback.start({.path = "/callback", .state = "error-state"}) == Result::SUCCESS);
+
+        auto waiter = std::async(std::launch::async, [&] {
+            return callback.wait(std::chrono::seconds(5), {});
+        });
+
+        const auto response = fetch(callback.redirectUri() + "?state=error-state&error=server_error");
+        CHECK(response.status == 200);
+        CHECK(response.body.find("Sign-in Response Received") != std::string::npos);
+        CHECK(response.body.find("Sign-in Cancelled") == std::string::npos);
+
+        const auto params = waiter.get();
+        REQUIRE(params);
+        CHECK(params->at("error") == "server_error");
+    }
+
+    SECTION("Access denied OAuth error shows cancellation copy") {
+        OAuth::Callback callback;
+        REQUIRE(callback.start({.path = "/callback", .state = "cancel-state"}) == Result::SUCCESS);
+
+        auto waiter = std::async(std::launch::async, [&] {
+            return callback.wait(std::chrono::seconds(5), {});
+        });
+
+        const auto response = fetch(callback.redirectUri() + "?state=cancel-state&error=access_denied");
+        CHECK(response.status == 200);
+        CHECK(response.body.find("Sign-in Cancelled") != std::string::npos);
+
+        const auto params = waiter.get();
+        REQUIRE(params);
+        CHECK(params->at("error") == "access_denied");
     }
 }

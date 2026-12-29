@@ -1,11 +1,11 @@
 #include "connectors_auth.hh"
 #include "endpoint.hh"
-#include "oauth.hh"
 
 #include "jetstream/logger.hh"
 #include "jetstream/platform.hh"
 
 #include "tools/json.hh"
+#include "tools/oauth.hh"
 #include "tools/text.hh"
 
 #include <nlohmann/json.hpp>
@@ -81,28 +81,25 @@ Answer Fetch(const std::string& url, const std::string& contentType, const std::
         .followRedirects = !posts,
     });
 
-    const auto parsed = Json::parse(response.body, nullptr, false);
-    if (!response.error && response.status >= 200 && response.status < 300 && parsed.is_object()) {
-        return {.body = parsed, .status = response.status};
+    const auto reply = OAuth::ParseReply(response);
+    if (reply.ok() && reply.body.is_object()) {
+        return {.body = reply.body, .status = reply.status};
     }
 
-    auto error = Value::StringField(parsed, "error_description");
-    if (error.empty()) {
-        error = Value::StringField(parsed, "error");
-    }
+    std::string error = !reply.description.empty() ? reply.description : reply.error;
     if (error.empty()) {
         error = response.error ? endpoint->explain(response.error)
-                               : jst::fmt::format("{} answered with HTTP {}.", endpoint->origin, response.status);
+                               : jst::fmt::format("{} answered with HTTP {}.", endpoint->origin, reply.status);
     }
-    return {.error = Text::Sentence(error), .status = response.error ? 0 : response.status};
+    return {.error = Text::Sentence(error), .status = response.error ? 0 : reply.status};
 }
 
-Answer Submit(const std::string& url, const AgentOAuth::Fields& fields, const Agent::Cancellation& cancelled) {
-    AgentOAuth::Fields present;
+Answer Submit(const std::string& url, const OAuth::Fields& fields, const Agent::Cancellation& cancelled) {
+    OAuth::Fields present;
     std::copy_if(fields.begin(), fields.end(), std::back_inserter(present), [](const auto& field) {
         return !field.second.empty();
     });
-    return Fetch(url, "application/x-www-form-urlencoded", AgentOAuth::FormBody(present), cancelled);
+    return Fetch(url, "application/x-www-form-urlencoded", OAuth::FormBody(present), cancelled);
 }
 
 bool Lists(const Json& metadata, const char* name, const Json& value) {
@@ -241,6 +238,11 @@ bool Apply(const Json& reply, AgentConnectors::Auth::Session& session, std::stri
         error = "The server sent no access token.";
         return false;
     }
+    std::optional<I64> lifetime;
+    if (!OAuth::OptionalLifetimeField(reply, "expires_in", lifetime)) {
+        error = "The server sent an invalid token lifetime.";
+        return false;
+    }
     session.accessToken = access;
     if (const auto refresh = Value::StringField(reply, "refresh_token"); !refresh.empty()) {
         session.refreshToken = refresh;
@@ -248,8 +250,7 @@ bool Apply(const Json& reply, AgentConnectors::Auth::Session& session, std::stri
     if (const auto scope = Value::StringField(reply, "scope"); !scope.empty()) {
         session.scope = scope;
     }
-    const auto expires = reply.find("expires_in");
-    session.expiresAt = expires != reply.end() && expires->is_number() ? AgentOAuth::Now() + expires->get<I64>() : 0;
+    session.expiresAt = lifetime ? OAuth::ExpiresAt(OAuth::Now(), *lifetime) : 0;
     return true;
 }
 
@@ -289,7 +290,11 @@ void AgentConnectors::Auth::load(const Agent::Cancellation& cancelled) {
         assign(std::move(next));
         return;
     }
-    const auto expires = session->find("expiresAt");
+    std::optional<I64> expiresAt;
+    if (!OAuth::OptionalTimestampField(*session, "expiresAt", expiresAt)) {
+        assign(std::move(next));
+        return;
+    }
     next.session = Session{
         .clientId = Value::StringField(*session, "clientId"),
         .clientSecret = Value::StringField(*session, "clientSecret"),
@@ -298,7 +303,7 @@ void AgentConnectors::Auth::load(const Agent::Cancellation& cancelled) {
         .scope = Value::StringField(*session, "scope"),
         .accessToken = Value::StringField(*session, "accessToken"),
         .refreshToken = Value::StringField(*session, "refreshToken"),
-        .expiresAt = expires != session->end() && expires->is_number() ? expires->get<I64>() : 0,
+        .expiresAt = expiresAt.value_or(0),
     };
     assign(std::move(next));
 }
@@ -319,10 +324,10 @@ std::optional<std::string> AgentConnectors::Auth::header(const Agent::Cancellati
         return std::string{};
     }
 
-    const auto now = AgentOAuth::Now();
+    const auto now = OAuth::Now();
     const auto expiresAt = credential.session->expiresAt;
     const bool expired = credential.session->accessToken.empty() || (expiresAt > 0 && now >= expiresAt);
-    const bool expiring = expired || (expiresAt > 0 && now + kRefreshMargin >= expiresAt);
+    const bool expiring = expired || (expiresAt > 0 && OAuth::ExpiresAt(now, kRefreshMargin) >= expiresAt);
     const auto renewal = expiring ? refresh(cancelled) : Renewal::Done;
     if (expired && renewal == Renewal::Unavailable) {
         return std::nullopt;
@@ -454,14 +459,13 @@ Result AgentConnectors::Auth::authorize(const std::string& challenge, const Open
         return fail("The server does not let apps register for sign-in. Use a token instead.");
     }
 
-    const auto verifier = AgentOAuth::RandomToken(48);
-    const auto state = AgentOAuth::RandomToken(24);
-    if (verifier.empty() || state.empty()) {
+    const auto authorization = OAuth::CreateAuthorization();
+    if (!authorization) {
         return fail("Can't generate a secure sign-in request.");
     }
 
-    AgentOAuth::Callback callback;
-    if (callback.start({.path = kCallbackPath, .state = state}) != Result::SUCCESS) {
+    OAuth::Callback callback;
+    if (callback.start({.path = kCallbackPath, .state = authorization->state}) != Result::SUCCESS) {
         return fail("Can't listen for the sign-in response on this computer.");
     }
 
@@ -495,20 +499,20 @@ Result AgentConnectors::Auth::authorize(const std::string& challenge, const Open
         return fail("The server did not register CyberEther. " + detail);
     }
 
-    AgentOAuth::Fields query = {
+    OAuth::Fields query = {
         {"response_type", "code"},
         {"client_id", session.clientId},
         {"redirect_uri", callback.redirectUri()},
-        {"code_challenge", AgentOAuth::Challenge(verifier)},
+        {"code_challenge", authorization->challenge},
         {"code_challenge_method", "S256"},
-        {"state", state},
+        {"state", authorization->state},
         {"resource", session.resource},
     };
     if (!session.scope.empty()) {
         query.emplace_back("scope", session.scope);
     }
     const auto separator = server->authorization.find('?') == std::string::npos ? "?" : "&";
-    open(server->authorization + separator + AgentOAuth::FormBody(query));
+    open(server->authorization + separator + OAuth::FormBody(query));
 
     auto params = callback.wait(kSignInTimeout, cancelled);
     if (!params) {
@@ -520,18 +524,15 @@ Result AgentConnectors::Auth::authorize(const std::string& challenge, const Open
     if (params->contains("iss") && (*params)["iss"] != server->issuer) {
         return fail("The sign-in reply came from a different server.");
     }
-    if (params->contains("error")) {
+    if (const auto error = params->find("error"); error != params->end()) {
         const auto description = (*params)["error_description"];
         if (!description.empty()) {
             return fail(Text::Sentence(description));
         }
-        if ((*params)["error"] == "access_denied") {
+        if (error->second == "access_denied") {
             return fail("The sign-in was declined.");
         }
-        return fail("The server rejected the sign-in (" + (*params)["error"] + ").");
-    }
-    if ((*params)["code"].empty()) {
-        return fail("The server did not return an authorization code.");
+        return fail("The server rejected the sign-in (" + error->second + ").");
     }
 
     auto tokens = Submit(server->token, {
@@ -540,7 +541,7 @@ Result AgentConnectors::Auth::authorize(const std::string& challenge, const Open
         {"redirect_uri", callback.redirectUri()},
         {"client_id", session.clientId},
         {"client_secret", session.clientSecret},
-        {"code_verifier", verifier},
+        {"code_verifier", authorization->verifier},
         {"resource", session.resource},
     }, cancelled);
     if (!tokens.body || !Apply(*tokens.body, session, tokens.error)) {

@@ -2,12 +2,12 @@
 #include "connectors_auth.hh"
 #include "connectors_client.hh"
 #include "endpoint.hh"
-#include "oauth.hh"
 #include "providers.hh"
 
 #include "jetstream/logger.hh"
 #include "jetstream/platform.hh"
 
+#include "tools/oauth.hh"
 #include "tools/text.hh"
 
 #include <algorithm>
@@ -198,7 +198,7 @@ struct AgentConnectors::Impl {
                 .message = failure.status == 403 ? "The token does not have enough permission for this server."
                                                  : "The server rejected the token.",
             });
-        } else if (AgentOAuth::Available()) {
+        } else if (OAuth::Available()) {
             update(server, {
                 .phase = Status::Phase::SignIn,
                 .signedIn = signedIn,

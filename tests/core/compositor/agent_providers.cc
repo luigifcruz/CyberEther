@@ -3,8 +3,8 @@
 
 #include "compositor/default/actions/agent.hh"
 #include "compositor/default/support/agent/chatgpt.hh"
-#include "compositor/default/support/agent/oauth.hh"
 #include "environment.hh"
+#include "tools/oauth.hh"
 #include "tools/random.hh"
 
 #include <filesystem>
@@ -245,8 +245,23 @@ TEST_CASE("ChatGPT credentials round-trip and refresh before expiry", "[agent][c
     withoutPlan.scope = "openid chatgpt.tokens.use";
     CHECK_FALSE(withoutPlan.planEnabled());
 
+    const auto omittedExpiry = AgentChatGpt::Credentials::Decode(
+        R"({"client_id":"oaiapp_test","refresh_token":"refresh"})");
+    REQUIRE(omittedExpiry.has_value());
+    CHECK(omittedExpiry->expiresAt == 0);
+    const auto nullExpiry = AgentChatGpt::Credentials::Decode(
+        R"({"client_id":"oaiapp_test","refresh_token":"refresh","expires_at":null})");
+    REQUIRE(nullExpiry.has_value());
+    CHECK(nullExpiry->expiresAt == 0);
+
     CHECK_FALSE(AgentChatGpt::Credentials::Decode("sk-plain-api-key").has_value());
     CHECK_FALSE(AgentChatGpt::Credentials::Decode(R"({"client_id":"oaiapp_test"})").has_value());
+    CHECK_FALSE(AgentChatGpt::Credentials::Decode(
+        R"({"client_id":"oaiapp_test","refresh_token":"refresh","expires_at":1e30})").has_value());
+    CHECK_FALSE(AgentChatGpt::Credentials::Decode(
+        R"({"client_id":"oaiapp_test","refresh_token":"refresh","expires_at":18446744073709551615})").has_value());
+    CHECK_FALSE(AgentChatGpt::Credentials::Decode(
+        R"({"client_id":"oaiapp_test","refresh_token":"refresh","expires_at":"soon"})").has_value());
 }
 
 TEST_CASE("ChatGPT authorization requests register once and reuse the issued client",
@@ -261,7 +276,7 @@ TEST_CASE("ChatGPT authorization requests register once and reuse the issued cli
 
     const auto registration = AgentChatGpt::AuthorizeUrl(authorization);
     REQUIRE(registration.starts_with("https://auth.openai.com/api/accounts/authorize?"));
-    const auto first = AgentOAuth::ParseQuery(registration.substr(registration.find('?') + 1));
+    const auto first = OAuth::ParseQuery(registration.substr(registration.find('?') + 1));
     CHECK(first.at("client_id") == "dynamic_agent_client");
     CHECK(first.at("agent_name_hint") == "CyberEther");
     CHECK(first.at("ext_agent_host_id") == authorization.hostId);
@@ -275,7 +290,7 @@ TEST_CASE("ChatGPT authorization requests register once and reuse the issued cli
     CHECK_FALSE(first.contains("id_token_hint"));
     CHECK_FALSE(first.contains("login_hint"));
 
-    const auto callback = AgentOAuth::ParseQuery("code=a%2Fb%3D&state=s+1&client_id=oaiapp_x&empty&code=ignored");
+    const auto callback = OAuth::ParseQuery("code=a%2Fb%3D&state=s+1&client_id=oaiapp_x&empty&code=ignored");
     CHECK(callback.at("code") == "a/b=");
     CHECK(callback.at("state") == "s 1");
     CHECK(callback.at("client_id") == "oaiapp_x");
@@ -283,10 +298,10 @@ TEST_CASE("ChatGPT authorization requests register once and reuse the issued cli
 }
 
 TEST_CASE("ChatGPT PKCE challenges are unpadded base64url SHA-256 digests", "[agent][compositor][providers][chatgpt]") {
-    if (!AgentOAuth::Available()) {
+    if (!OAuth::Available()) {
         SKIP("Sign in with ChatGPT is unavailable in this build.");
     }
-    CHECK(AgentOAuth::Challenge("dBjftJeZ4CVP-mJ92K9OSRVHVDKiTc6iSJYhvTm4r8k") ==
+    CHECK(OAuth::Challenge("dBjftJeZ4CVP-mJ92K9OSRVHVDKiTc6iSJYhvTm4r8k") ==
           "eaeoO5ynwr6rfFEOKTLk-6T9WIOvp7BWGM-YMWVtLLc");
 
     const auto hostId = AgentChatGpt::NewHostId();

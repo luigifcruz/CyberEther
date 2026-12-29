@@ -1,10 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
-#include "jetstream/config.hh"
-
-#if defined(JETSTREAM_LOADER_CPPHTTPLIB_AVAILABLE)
-
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -13,66 +9,64 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
+#include "jetstream/config.hh"
+#include "compositor/default/support/agent/connectors_auth.hh"
+#include "tools/oauth.hh"
+
+#if defined(JETSTREAM_LOADER_CPPHTTPLIB_AVAILABLE)
 #include "agent_provider.hh"
 #include "environment.hh"
 #include "compositor/default/actions/agent.hh"
 #include "compositor/default/model/callbacks.hh"
 #include "compositor/default/model/state.hh"
 #include "compositor/default/support/agent/connectors.hh"
-#include "compositor/default/support/agent/connectors_auth.hh"
 #include "compositor/default/support/agent/connectors_client.hh"
 #include "compositor/default/support/agent/endpoint.hh"
 #include "compositor/default/support/agent/mcp.hh"
-#include "compositor/default/support/agent/oauth.hh"
 #include "compositor/default/support/agent/runtime.hh"
 #include "tools/base64.hh"
-
-using namespace Jetstream;
-using namespace std::chrono_literals;
+#endif
 
 namespace {
-
-using Json = nlohmann::json;
-using Connector = AgentConnectors::Connector;
-using Phase = AgentConnectors::Status::Phase;
 
 struct MemoryVault {
     std::mutex mutex;
     std::map<std::string, std::string> entries;
     std::atomic<bool> locked{false};
 
-    AgentConnectors::Vault handle() {
+    Jetstream::AgentConnectors::Vault handle() {
         return {
             .read = [this](const std::string& id, std::string& value) {
                 std::lock_guard lock(mutex);
                 const auto found = entries.find(id);
                 if (found == entries.end()) {
-                    return Result::ERROR;
+                    return Jetstream::Result::ERROR;
                 }
                 value = found->second;
-                return Result::SUCCESS;
+                return Jetstream::Result::SUCCESS;
             },
             .write = [this](const std::string& id, const std::string& value) {
                 std::lock_guard lock(mutex);
                 if (locked) {
-                    return Result::ERROR;
+                    return Jetstream::Result::ERROR;
                 }
                 entries[id] = value;
-                return Result::SUCCESS;
+                return Jetstream::Result::SUCCESS;
             },
             .erase = [this](const std::string& id) {
                 std::lock_guard lock(mutex);
                 if (locked) {
-                    return Result::ERROR;
+                    return Jetstream::Result::ERROR;
                 }
                 entries.erase(id);
-                return Result::SUCCESS;
+                return Jetstream::Result::SUCCESS;
             },
         };
     }
@@ -87,6 +81,19 @@ struct MemoryVault {
     }
 };
 
+}  // namespace
+
+#if defined(JETSTREAM_LOADER_CPPHTTPLIB_AVAILABLE)
+
+using namespace Jetstream;
+using namespace std::chrono_literals;
+
+namespace {
+
+using Json = nlohmann::json;
+using Connector = AgentConnectors::Connector;
+using Phase = AgentConnectors::Status::Phase;
+
 class McpServer {
  public:
     std::atomic<bool> stream{false};
@@ -96,6 +103,7 @@ class McpServer {
     std::atomic<bool> tokensSlow{false};
     std::atomic<U64> tokenRequests{0};
     std::atomic<I64> lifetime{3600};
+    std::optional<Json> expiresIn;
     std::string padding;
     std::string redirect;
     std::atomic<U64> initialized{0};
@@ -178,7 +186,7 @@ class McpServer {
     }
 
     void approve(const std::string& link) {
-        const auto params = AgentOAuth::ParseQuery(link.substr(link.find('?') + 1));
+        const auto params = OAuth::ParseQuery(link.substr(link.find('?') + 1));
         REQUIRE(params.at("client_id") == "registered");
         REQUIRE(params.at("code_challenge_method") == "S256");
         REQUIRE(params.at("resource") == url());
@@ -195,6 +203,12 @@ class McpServer {
         const auto forged = browser.Get(redirect->path + "?code=forged&state=wrong");
         REQUIRE(forged);
         CHECK(forged->status == 400);
+        const auto incomplete = browser.Get(redirect->path + "?state=" + params.at("state"));
+        REQUIRE(incomplete);
+        CHECK(incomplete->status == 400);
+        const auto emptyCode = browser.Get(redirect->path + "?code=&state=" + params.at("state"));
+        REQUIRE(emptyCode);
+        CHECK(emptyCode->status == 400);
         const auto landed = browser.Get(redirect->path + "?code=granted&state=" + params.at("state") + answered);
         REQUIRE(landed);
         CHECK(landed->status == 200);
@@ -315,7 +329,7 @@ class McpServer {
     }
 
     void token(const httplib::Request& request, httplib::Response& response) {
-        const auto params = AgentOAuth::ParseQuery(request.body);
+        const auto params = OAuth::ParseQuery(request.body);
         ++tokenRequests;
         if (tokensSlow) {
             std::this_thread::sleep_for(100ms);
@@ -327,7 +341,7 @@ class McpServer {
         std::lock_guard lock(mutex);
         if (params.at("grant_type") == "authorization_code") {
             const bool proven = params.at("code") == "granted" &&
-                                AgentOAuth::Challenge(params.at("code_verifier")) == challenge;
+                                OAuth::Challenge(params.at("code_verifier")) == challenge;
             response.status = proven ? 200 : 400;
             accepted = "access-0" + padding;
             missing.clear();
@@ -340,11 +354,16 @@ class McpServer {
             accepted = "access-" + std::to_string(++refreshed) + padding;
             renewable = "refresh-" + std::to_string(refreshed);
         }
-        response.set_content(Json{
+        Json payload{
             {"access_token", accepted},
             {"refresh_token", renewable},
-            {"expires_in", lifetime.load()},
-        }.dump(), "application/json");
+        };
+        if (!expiresIn) {
+            payload["expires_in"] = lifetime.load();
+        } else if (!expiresIn->is_discarded()) {
+            payload["expires_in"] = *expiresIn;
+        }
+        response.set_content(payload.dump(), "application/json");
     }
 
     AgentTest::ProviderServer http;
@@ -626,7 +645,7 @@ TEST_CASE("Keychain failures reach the user and stay quiet when nothing was stor
 }
 
 TEST_CASE("OAuth sign-in connects, renews rejected access and signs out", "[core][compositor][connectors][oauth]") {
-    if (!AgentOAuth::Available()) {
+    if (!OAuth::Available()) {
         SKIP("OAuth is unavailable in this build.");
     }
     McpServer server;
@@ -659,7 +678,7 @@ TEST_CASE("OAuth sign-in connects, renews rejected access and signs out", "[core
 
 TEST_CASE("A provider outage keeps the sign-in and recovers without asking again",
           "[core][compositor][connectors][oauth]") {
-    if (!AgentOAuth::Available()) {
+    if (!OAuth::Available()) {
         SKIP("OAuth is unavailable in this build.");
     }
     McpServer server;
@@ -693,7 +712,7 @@ TEST_CASE("A provider outage keeps the sign-in and recovers without asking again
 
 TEST_CASE("Renaming an MCP server during a refresh spends the refresh token only once",
           "[core][compositor][connectors][oauth]") {
-    if (!AgentOAuth::Available()) {
+    if (!OAuth::Available()) {
         SKIP("OAuth is unavailable in this build.");
     }
     McpServer server;
@@ -721,7 +740,7 @@ TEST_CASE("Renaming an MCP server during a refresh spends the refresh token only
 
 TEST_CASE("Sign-ins too large for the keychain are stored without the access token",
           "[core][compositor][connectors][oauth]") {
-    if (!AgentOAuth::Available()) {
+    if (!OAuth::Available()) {
         SKIP("OAuth is unavailable in this build.");
     }
     McpServer server;
@@ -807,7 +826,7 @@ TEST_CASE("Structured MCP results join the text unless the text repeats them", "
 
 TEST_CASE("OAuth sign-in can be cancelled and never opens an unsafe address",
           "[core][compositor][connectors][oauth]") {
-    if (!AgentOAuth::Available()) {
+    if (!OAuth::Available()) {
         SKIP("OAuth is unavailable in this build.");
     }
     McpServer server;
@@ -843,7 +862,7 @@ TEST_CASE("OAuth sign-in can be cancelled and never opens an unsafe address",
 
 TEST_CASE("OAuth replies must come from the authorization server that was asked",
           "[core][compositor][connectors][oauth]") {
-    if (!AgentOAuth::Available()) {
+    if (!OAuth::Available()) {
         SKIP("OAuth is unavailable in this build.");
     }
     McpServer server;
@@ -870,7 +889,7 @@ TEST_CASE("OAuth replies must come from the authorization server that was asked"
 
 TEST_CASE("A tool that needs more scope asks for it on top of the granted one",
           "[core][compositor][connectors][oauth]") {
-    if (!AgentOAuth::Available()) {
+    if (!OAuth::Available()) {
         SKIP("OAuth is unavailable in this build.");
     }
     McpServer server;
@@ -1036,7 +1055,7 @@ TEST_CASE("Stale MCP tool lists are refreshed between turns", "[core][compositor
 }
 
 TEST_CASE("Shutdown interrupts a pending MCP sign-in", "[core][compositor][connectors][oauth]") {
-    if (!AgentOAuth::Available()) {
+    if (!OAuth::Available()) {
         SKIP("OAuth is unavailable in this build.");
     }
     McpServer server;
@@ -1160,4 +1179,110 @@ TEST_CASE("Saving an MCP server keeps its token out of settings and asks for it 
     CHECK(settings.intelligence.connectors == connectors);
 }
 
+namespace {
+
+void RunTokenLifetimeCase(std::optional<Json> expiresIn, bool expectReady, const std::string& expectedMessage) {
+    McpServer server;
+    server.require("unknown");
+    server.expiresIn = std::move(expiresIn);
+    Rig rig(Server(server));
+    REQUIRE(rig.reach(Phase::SignIn));
+
+    rig.connectors.signIn("My Lab");
+    server.approve(rig.link());
+    if (expectReady) {
+        REQUIRE(rig.reach(Phase::Ready));
+        const auto stored = Json::parse(rig.vault.all());
+        const bool explicitZero = server.expiresIn && server.expiresIn->is_number_integer() &&
+                                  server.expiresIn->get<I64>() == 0;
+        if (explicitZero) {
+            const auto storedExpiry = stored["session"]["expiresAt"].get<I64>();
+            CHECK(storedExpiry > 0);
+            CHECK(storedExpiry <= OAuth::Now());
+            CHECK(server.refreshed > 0);
+        } else {
+            CHECK(stored["session"]["expiresAt"] == 0);
+        }
+    } else {
+        REQUIRE(rig.reach(Phase::SignIn));
+        CHECK(rig.status().message == expectedMessage);
+        CHECK(rig.vault.all().empty());
+    }
+}
+
+}  // namespace
+
+#else
+
+namespace {
+
+void RunTokenLifetimeCase(std::optional<nlohmann::json>, bool, const std::string&) {
+    FAIL("OAuth is unexpectedly available without cpp-httplib.");
+}
+
+}  // namespace
+
 #endif
+
+TEST_CASE("OAuth token responses reject invalid lifetimes and allow zero, null, and omitted ones",
+          "[core][compositor][connectors][oauth]") {
+    if (!Jetstream::OAuth::Available()) {
+        SKIP("OAuth is unavailable in this build.");
+    }
+
+    SECTION("Out-of-range expires_in fails sign-in without saving credentials") {
+        RunTokenLifetimeCase(nlohmann::json(1e30),
+                             false,
+                             "Can't finish signing in. The server sent an invalid token lifetime.");
+    }
+
+    SECTION("Negative expires_in fails sign-in without saving credentials") {
+        RunTokenLifetimeCase(nlohmann::json(-10),
+                             false,
+                             "Can't finish signing in. The server sent an invalid token lifetime.");
+    }
+
+    SECTION("Negative fractional expires_in fails sign-in without saving credentials") {
+        RunTokenLifetimeCase(nlohmann::json(-0.5),
+                             false,
+                             "Can't finish signing in. The server sent an invalid token lifetime.");
+    }
+
+    SECTION("Zero expires_in completes sign-in with an immediate expiry") {
+        RunTokenLifetimeCase(nlohmann::json(0), true, {});
+    }
+
+    SECTION("Null expires_in completes sign-in with an unset expiry") {
+        RunTokenLifetimeCase(nlohmann::json(nullptr), true, {});
+    }
+
+    SECTION("Omitted expires_in completes sign-in with an unset expiry") {
+        RunTokenLifetimeCase(nlohmann::json(nlohmann::json::value_t::discarded), true, {});
+    }
+}
+
+TEST_CASE("Connector auth rejects stored sessions with out-of-range expiries",
+          "[core][compositor][connectors][oauth]") {
+    MemoryVault vault;
+    Jetstream::AgentConnectors::Connector connector{
+        .name = "Lab",
+        .url = "https://mcp.example.test/v1",
+        .credentialId = "cred-malformed",
+        .enabled = true,
+    };
+    vault.entries[connector.credentialId] = nlohmann::json({
+        {"url", connector.url},
+        {"session", {
+            {"clientId", "client-1"},
+            {"accessToken", "access-1"},
+            {"refreshToken", "refresh-1"},
+            {"expiresAt", 1e30},
+        }},
+    }).dump();
+
+    Jetstream::AgentConnectors::Auth auth(vault.handle(), connector, [](auto) {});
+    auth.load({});
+    const auto header = auth.header({});
+    REQUIRE(header.has_value());
+    CHECK(header->empty());
+}
