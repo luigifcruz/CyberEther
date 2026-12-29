@@ -15,6 +15,7 @@ namespace {
 
 constexpr const char* kSamuraiKernelName = "samurai_kernel";
 constexpr const char* kReplacementKernelName = "samurai_replacement";
+constexpr U64 kMaxWorkItemThreads = U64{1} << 32;
 
 Runtime::Context::Diagnostic KernelDiagnostic(const Jetstream::Samurai::Diagnostic& error, bool running) {
     Runtime::Context::Diagnostic result;
@@ -54,6 +55,7 @@ void AddTensorSpecs(Jetstream::Samurai::SpecMap& specs,
 Result ValidateArtifact(const Jetstream::Samurai::Artifact& artifact,
                         const std::vector<DataType>& inputDtypes,
                         const std::vector<DataType>& outputDtypes,
+                        const U64 workItemCount,
                         const U64 elementCount,
                         const Extent3D<U64>& maxGrid,
                         Extent3D<U64>& launchGrid) {
@@ -112,9 +114,16 @@ Result ValidateArtifact(const Jetstream::Samurai::Artifact& artifact,
         }
     }
 
+    if (workItemCount > 0 && (artifact.workgroupSize.y > 1 || artifact.workgroupSize.z > 1)) {
+        JST_ERROR("[MODULE_SAMURAI_SAMURAI] Work item count {} needs a one-dimensional workgroup, but the kernel declares ({}, {}, {}).",
+                  workItemCount, artifact.workgroupSize.x, artifact.workgroupSize.y, artifact.workgroupSize.z);
+        return Result::ERROR;
+    }
+
+    const U64 launchCount = workItemCount > 0 ? workItemCount : elementCount;
     const U64 workgroupX = artifact.workgroupSize.x > 0 ? artifact.workgroupSize.x : 1;
     launchGrid = {
-        (elementCount / workgroupX) + ((elementCount % workgroupX) != 0 ? 1 : 0),
+        (launchCount / workgroupX) + ((launchCount % workgroupX) != 0 ? 1 : 0),
         1,
         1,
     };
@@ -122,6 +131,12 @@ Result ValidateArtifact(const Jetstream::Samurai::Artifact& artifact,
     if (launchGrid.x > maxGrid.x || launchGrid.y > maxGrid.y || launchGrid.z > maxGrid.z) {
         JST_ERROR("[MODULE_SAMURAI_SAMURAI] Launch grid ({}, {}, {}) exceeds device limit ({}, {}, {}).",
                   launchGrid.x, launchGrid.y, launchGrid.z, maxGrid.x, maxGrid.y, maxGrid.z);
+        return Result::ERROR;
+    }
+
+    if (workItemCount > 0 && launchGrid.x > kMaxWorkItemThreads / workgroupX) {
+        JST_ERROR("[MODULE_SAMURAI_SAMURAI] Work item count {} launches {} threads, but at most {} are supported.",
+                  workItemCount, launchGrid.x * workgroupX, kMaxWorkItemThreads);
         return Result::ERROR;
     }
 
@@ -243,6 +258,7 @@ Result SamuraiImplSamurai<D>::loadKernel(const std::string& source, Jetstream::S
     const auto validation = ValidateArtifact(artifact,
                                              inputDtypes,
                                              outputDtypes,
+                                             workItemCount,
                                              elementCount,
                                              this->maxGridSize(),
                                              grid);

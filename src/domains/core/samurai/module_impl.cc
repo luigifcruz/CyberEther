@@ -356,7 +356,8 @@ Result SamuraiImpl::reconfigure() {
         config.file != file ||
         config.inputCount != inputCount ||
         config.outputCount != outputCount ||
-        config.outputTensorSpecs != outputTensorSpecs) {
+        config.outputTensorSpecs != outputTensorSpecs ||
+        config.workItemCount != workItemCount) {
         return Result::RECREATE;
     }
 
