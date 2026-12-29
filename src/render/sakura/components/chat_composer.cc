@@ -320,6 +320,8 @@ struct ChatComposer::Impl {
     std::string text;
     Rect usageRect;
     Rect sendRect;
+    Rect fieldRect;
+    bool fieldPressed = false;
     Text hint;
     bool sendHovered = false;
     bool usageHovered = false;
@@ -703,6 +705,9 @@ void ChatComposer::update(Config config) {
         state.stale = true;
         invalidate(Dirty::Layout);
     }
+    if (config.id != previous.id || !config.style.compact) {
+        state.fieldPressed = false;
+    }
     state.stale = state.stale || config.id != previous.id || config.style.fontSize != previous.style.fontSize ||
                   config.style.minLines != previous.style.minLines || config.style.maxLines != previous.style.maxLines;
     state.config = std::move(config);
@@ -768,6 +773,7 @@ void ChatComposer::layout(const Context& ctx) {
                                       {state.inputWidth(m, bounds.width, pickerWidth),
                                        std::numeric_limits<F32>::infinity()}).y;
     const auto rects = state.rects(m, bounds, measured + 2.0f * m.textPad, pickerWidth);
+    state.fieldRect = style.compact ? Rect{bounds.x, bounds.y, rects.input.right() - bounds.x, bounds.height} : Rect{};
     const Rect pickerRect = {rects.send.x - m.pad - pickerWidth, rects.send.y, pickerWidth, m.control};
     if (pickerWidth > 0.0f) {
         layoutChild(ctx, state.picker, pickerRect);
@@ -956,7 +962,25 @@ bool ChatComposer::mouseEvent(const MouseEvent& event) {
             invalidate(Dirty::Layout);
         }
     }
-    return mouseEventChildren(event);
+    if (event.type == MouseEventType::Cancel || event.type == MouseEventType::Leave) {
+        state.fieldPressed = false;
+    }
+    if (event.type == MouseEventType::Release && event.button == MouseButton::Left &&
+        std::exchange(state.fieldPressed, false)) {
+        if (state.fieldRect.contains(event.position.x, event.position.y)) {
+            state.input.focus();
+        }
+        return true;
+    }
+    if (mouseEventChildren(event)) {
+        return true;
+    }
+    if (event.type == MouseEventType::Click && event.button == MouseButton::Left &&
+        state.fieldRect.contains(event.position.x, event.position.y)) {
+        state.fieldPressed = true;
+        return true;
+    }
+    return false;
 }
 
 }  // namespace Jetstream::Sakura
