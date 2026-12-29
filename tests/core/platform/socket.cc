@@ -3,17 +3,33 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <cerrno>
+#include <chrono>
 #include <cstring>
 #if defined(__linux__)
 #include <fstream>
 #endif
+#include <future>
 #include <limits>
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
+#include "jetstream/config.hh"
 #include "jetstream/platform.hh"
+
+#if defined(JETSTREAM_LOADER_CPPHTTPLIB_AVAILABLE)
+#include <httplib.h>
+#ifdef ERROR
+#undef ERROR
+#endif
+#ifdef FATAL
+#undef FATAL
+#endif
+#endif
 
 #if defined(JST_OS_WINDOWS)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -28,6 +44,7 @@
 #undef FATAL
 #else
 #include <arpa/inet.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -47,9 +64,33 @@ using SocketLength = socklen_t;
 constexpr SocketHandle InvalidSocket = -1;
 #endif
 
+constexpr bool kWebSocketClientSupported =
+#if defined(JETSTREAM_LOADER_CPPHTTPLIB_AVAILABLE)
+    true;
+#else
+    false;
+#endif
+
 constexpr U16 kMulticastPort = 5000;
+constexpr I32 kListenBacklog = 8;
 constexpr U64 kControlBufferBytes = 64;
 constexpr U64 kOversizedDatagramBytes = 65536;
+constexpr U64 kTcpTimeoutMilliseconds = 1000;
+constexpr U64 kMillisecondsPerSecond = 1000;
+constexpr U64 kMicrosecondsPerMillisecond = 1000;
+constexpr U64 kNoConnectionWaitMilliseconds = 100;
+constexpr U64 kWebSocketConnectTimeoutSeconds = 5;
+constexpr U64 kWebSocketUnboundedReadSeconds = 0;
+constexpr U64 kWebSocketShortTimeoutSeconds = 1;
+constexpr I32 kHttpSwitchingProtocolsStatus = 101;
+constexpr I32 kHttpForbiddenStatus = 403;
+constexpr U64 kHttpReadBufferBytes = 4096;
+constexpr U64 kReuseStreamCount = 4;
+constexpr auto kBoundedCompletionWait = std::chrono::seconds(2);
+constexpr auto kServerWatchdogWait = std::chrono::seconds(10);
+constexpr auto kServerReadPollTimeout = std::chrono::milliseconds(20);
+constexpr auto kReadBlockSettleDelay = std::chrono::milliseconds(20);
+constexpr auto kZeroWait = std::chrono::milliseconds(0);
 
 void CloseNativeSocket(const SocketHandle handle) {
     if (handle == InvalidSocket) {
@@ -101,6 +142,389 @@ struct NativeSocket {
     NativeSocket(const NativeSocket&) = delete;
     NativeSocket& operator=(const NativeSocket&) = delete;
 };
+
+struct NativeTcpSocket {
+    SocketHandle handle = InvalidSocket;
+
+    NativeTcpSocket() = default;
+    explicit NativeTcpSocket(const SocketHandle socketHandle) : handle(socketHandle) {}
+
+    NativeTcpSocket(NativeTcpSocket&& other) noexcept : handle(other.handle) {
+        other.handle = InvalidSocket;
+    }
+
+    NativeTcpSocket& operator=(NativeTcpSocket&& other) noexcept {
+        if (this != &other) {
+            CloseNativeSocket(handle);
+            handle = other.handle;
+            other.handle = InvalidSocket;
+        }
+        return *this;
+    }
+
+    ~NativeTcpSocket() {
+        CloseNativeSocket(handle);
+    }
+
+    NativeTcpSocket(const NativeTcpSocket&) = delete;
+    NativeTcpSocket& operator=(const NativeTcpSocket&) = delete;
+
+    bool valid() const {
+        return handle != InvalidSocket;
+    }
+
+    void close() {
+        CloseNativeSocket(handle);
+        handle = InvalidSocket;
+    }
+
+    bool sendAll(const std::string_view data) const {
+#if defined(MSG_NOSIGNAL)
+        constexpr int flags = MSG_NOSIGNAL;
+#else
+        constexpr int flags = 0;
+#endif
+        U64 sent = 0;
+        while (sent < data.size()) {
+#if defined(JST_OS_WINDOWS)
+            const int written = ::send(handle, data.data() + sent, static_cast<int>(data.size() - sent), flags);
+#else
+            const ssize_t written = ::send(handle, data.data() + sent, data.size() - sent, flags);
+#endif
+            if (written <= 0) {
+                return false;
+            }
+            sent += static_cast<U64>(written);
+        }
+        return true;
+    }
+
+    std::string readHttpRequest() const {
+        std::string request;
+        std::array<char, kHttpReadBufferBytes> buffer{};
+        while (request.find("\r\n\r\n") == std::string::npos) {
+#if defined(JST_OS_WINDOWS)
+            const int received = ::recv(handle, buffer.data(), static_cast<int>(buffer.size()), 0);
+#else
+            const ssize_t received = ::recv(handle, buffer.data(), buffer.size(), 0);
+#endif
+            if (received <= 0) {
+                break;
+            }
+            request.append(buffer.data(), static_cast<U64>(received));
+        }
+        return request;
+    }
+};
+
+struct NativeTcpListener {
+    WinsockGuard winsock;
+    NativeTcpSocket socket;
+    U16 port = 0;
+
+    NativeTcpListener() : socket(::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)) {
+        REQUIRE(socket.valid());
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        SocketLength length = sizeof(address);
+        REQUIRE(::bind(socket.handle, reinterpret_cast<const sockaddr*>(&address), length) == 0);
+        REQUIRE(::listen(socket.handle, kListenBacklog) == 0);
+        REQUIRE(getsockname(socket.handle, reinterpret_cast<sockaddr*>(&address), &length) == 0);
+        port = ntohs(address.sin_port);
+        REQUIRE(port != 0);
+    }
+
+    Result accept(NativeTcpSocket& accepted, const U64 timeoutMilliseconds) const {
+        accepted.close();
+#if defined(JST_OS_WINDOWS)
+        fd_set readable;
+        FD_ZERO(&readable);
+        FD_SET(socket.handle, &readable);
+        timeval wait{};
+        wait.tv_sec = static_cast<long>(timeoutMilliseconds / kMillisecondsPerSecond);
+        wait.tv_usec = static_cast<long>((timeoutMilliseconds % kMillisecondsPerSecond) * kMicrosecondsPerMillisecond);
+        const int ready = ::select(0, &readable, nullptr, nullptr, &wait);
+#else
+        pollfd entry{};
+        entry.fd = socket.handle;
+        entry.events = POLLIN;
+        int ready = 0;
+        do {
+            ready = ::poll(&entry, 1, static_cast<int>(timeoutMilliseconds));
+        } while (ready < 0 && errno == EINTR);
+#endif
+        if (ready == 0) {
+            return Result::TIMEOUT;
+        }
+        if (ready < 0) {
+            return Result::ERROR;
+        }
+
+        const SocketHandle peerHandle = ::accept(socket.handle, nullptr, nullptr);
+        if (peerHandle == InvalidSocket) {
+            return Result::ERROR;
+        }
+#if defined(JST_OS_WINDOWS)
+        const DWORD timeout = static_cast<DWORD>(kTcpTimeoutMilliseconds);
+#else
+        const timeval timeout{static_cast<time_t>(kTcpTimeoutMilliseconds / kMillisecondsPerSecond), 0};
+#endif
+        if (setsockopt(peerHandle,
+                       SOL_SOCKET,
+                       SO_RCVTIMEO,
+                       reinterpret_cast<const char*>(&timeout),
+                       sizeof(timeout)) != 0) {
+            CloseNativeSocket(peerHandle);
+            return Result::ERROR;
+        }
+        accepted = NativeTcpSocket(peerHandle);
+
+        return Result::SUCCESS;
+    }
+};
+
+struct ReleaseSignal {
+    std::promise<void> promise;
+    std::shared_future<void> future = promise.get_future().share();
+    std::atomic<bool> released{false};
+
+    void release() {
+        if (!released.exchange(true)) {
+            promise.set_value();
+        }
+    }
+};
+
+struct ScopedThread {
+    std::thread thread;
+    ReleaseSignal* signal = nullptr;
+
+    ScopedThread() = default;
+
+    ScopedThread(std::thread worker, ReleaseSignal* releaseSignal = nullptr)
+        : thread(std::move(worker)), signal(releaseSignal) {}
+
+    ~ScopedThread() {
+        join();
+    }
+
+    ScopedThread(const ScopedThread&) = delete;
+    ScopedThread& operator=(const ScopedThread&) = delete;
+
+    void join() {
+        if (signal) {
+            signal->release();
+        }
+        if (thread.joinable()) {
+            thread.join();
+        }
+    }
+};
+
+struct ScopedRelease {
+    ReleaseSignal& signal;
+
+    explicit ScopedRelease(ReleaseSignal& releaseSignal) : signal(releaseSignal) {}
+
+    ~ScopedRelease() {
+        signal.release();
+    }
+
+    ScopedRelease(const ScopedRelease&) = delete;
+    ScopedRelease& operator=(const ScopedRelease&) = delete;
+};
+
+bool PeerIdleWithoutEof(const NativeTcpSocket& peer) {
+#if defined(JST_OS_WINDOWS)
+    fd_set readable;
+    FD_ZERO(&readable);
+    FD_SET(peer.handle, &readable);
+    timeval immediate{};
+    return ::select(0, &readable, nullptr, nullptr, &immediate) == 0;
+#else
+    pollfd entry{};
+    entry.fd = peer.handle;
+    entry.events = POLLIN;
+    int ready = 0;
+    do {
+        ready = ::poll(&entry, 1, 0);
+    } while (ready < 0 && errno == EINTR);
+    return ready == 0;
+#endif
+}
+
+void VerifyTcpBidirectionalAlive(const NativeTcpSocket& peer, Platform::TcpSocket& client) {
+    REQUIRE(client.alive());
+    REQUIRE(PeerIdleWithoutEof(peer));
+
+    const char serverToClient = 'r';
+    REQUIRE(peer.sendAll(std::string_view(&serverToClient, 1)));
+    char receivedByClient = 0;
+    U64 receivedBytes = 0;
+    REQUIRE(client.receive(&receivedByClient, 1, receivedBytes) == Result::SUCCESS);
+    REQUIRE(receivedBytes == 1);
+    REQUIRE(receivedByClient == serverToClient);
+
+    const char clientToServer = 's';
+    REQUIRE(client.send(&clientToServer, 1) == Result::SUCCESS);
+    char receivedByPeer = 0;
+    REQUIRE(::recv(peer.handle, &receivedByPeer, 1, 0) == 1);
+    REQUIRE(receivedByPeer == clientToServer);
+}
+
+void VerifyReusePoolIntact(NativeTcpListener& unrelatedListener, Platform::WebSocket::Client& target) {
+    std::array<Platform::TcpSocket, kReuseStreamCount> unrelatedClients;
+    std::array<NativeTcpSocket, kReuseStreamCount> unrelatedPeers;
+    std::string error;
+    for (U64 index = 0; index < kReuseStreamCount; ++index) {
+        REQUIRE(unrelatedClients[index].connect({
+            .address = "127.0.0.1",
+            .port = unrelatedListener.port,
+            .connectTimeoutMilliseconds = kTcpTimeoutMilliseconds,
+            .readTimeoutMilliseconds = kTcpTimeoutMilliseconds,
+            .writeTimeoutMilliseconds = kTcpTimeoutMilliseconds,
+        }, error) == Result::SUCCESS);
+        REQUIRE(unrelatedListener.accept(unrelatedPeers[index], kTcpTimeoutMilliseconds) == Result::SUCCESS);
+    }
+
+    target.interrupt();
+    for (U64 index = 0; index < kReuseStreamCount; ++index) {
+        VerifyTcpBidirectionalAlive(unrelatedPeers[index], unrelatedClients[index]);
+    }
+}
+
+#if defined(JETSTREAM_LOADER_CPPHTTPLIB_AVAILABLE)
+struct LocalWebSocketServer {
+    httplib::Server server;
+    std::thread thread;
+    U16 port = 0;
+
+    template<typename Handler>
+    explicit LocalWebSocketServer(Handler&& handler) {
+        server.WebSocket("/link", std::forward<Handler>(handler));
+        const int boundPort = server.bind_to_any_port("127.0.0.1");
+        REQUIRE(boundPort > 0);
+        port = static_cast<U16>(boundPort);
+        thread = std::thread([this]() {
+            server.listen_after_bind();
+        });
+        server.wait_until_ready();
+    }
+
+    ~LocalWebSocketServer() {
+        stop();
+    }
+
+    LocalWebSocketServer(const LocalWebSocketServer&) = delete;
+    LocalWebSocketServer& operator=(const LocalWebSocketServer&) = delete;
+
+    void stop() {
+        server.stop();
+        if (thread.joinable()) {
+            thread.join();
+        }
+    }
+};
+
+void VerifyClosedWebSocketReuse(NativeTcpListener& unrelatedListener) {
+    std::atomic<bool> serverObservedClose{false};
+    LocalWebSocketServer server([&](const httplib::Request&, httplib::ws::WebSocket& socket) {
+        socket.set_read_timeout(kServerReadPollTimeout);
+        std::string frame;
+        while (socket.is_open()) {
+            const auto readState = socket.read(frame);
+            if (readState == httplib::ws::Timeout) {
+                continue;
+            }
+            if (readState == httplib::ws::Fail) {
+                serverObservedClose = true;
+                break;
+            }
+        }
+    });
+
+    Platform::WebSocket::Client connected({
+        .url = "ws://127.0.0.1:" + std::to_string(server.port) + "/link",
+        .connectTimeoutSeconds = kWebSocketShortTimeoutSeconds,
+        .readTimeoutSeconds = kWebSocketShortTimeoutSeconds,
+        .writeTimeoutSeconds = kWebSocketShortTimeoutSeconds,
+    });
+    REQUIRE(connected.valid());
+
+    const auto upgradeConnection = connected.connect();
+    REQUIRE(upgradeConnection);
+    REQUIRE(upgradeConnection.status == kHttpSwitchingProtocolsStatus);
+    REQUIRE(connected.open());
+
+    connected.close();
+    server.stop();
+    REQUIRE(serverObservedClose.load());
+
+    REQUIRE_FALSE(connected.connect());
+
+    VerifyReusePoolIntact(unrelatedListener, connected);
+}
+
+void VerifyBlockedWebSocketReadInterrupt() {
+    ReleaseSignal releaseServer;
+    std::atomic<bool> serverReleasedExplicitly{false};
+    LocalWebSocketServer server([&](const httplib::Request&, httplib::ws::WebSocket& socket) {
+        socket.send("ready");
+        serverReleasedExplicitly = releaseServer.future.wait_for(kServerWatchdogWait) == std::future_status::ready;
+    });
+    ScopedRelease releaseOnExit(releaseServer);
+
+    Platform::WebSocket::Client reader({
+        .url = "ws://127.0.0.1:" + std::to_string(server.port) + "/link",
+        .connectTimeoutSeconds = kWebSocketShortTimeoutSeconds,
+        .readTimeoutSeconds = kWebSocketUnboundedReadSeconds,
+        .writeTimeoutSeconds = kWebSocketShortTimeoutSeconds,
+    });
+    REQUIRE(reader.valid());
+
+    const auto connection = reader.connect();
+    REQUIRE(connection);
+    REQUIRE(connection.status == kHttpSwitchingProtocolsStatus);
+
+    std::string readyPayload;
+    REQUIRE(reader.read(readyPayload) == Platform::WebSocket::Message::Text);
+    REQUIRE(readyPayload == "ready");
+
+    std::promise<void> readStartedPromise;
+    auto readStartedFuture = readStartedPromise.get_future();
+    std::promise<Platform::WebSocket::Message> readResultPromise;
+    auto readResultFuture = readResultPromise.get_future();
+    std::string blockedPayload;
+    ScopedThread readWorker(std::thread([&]() {
+        readStartedPromise.set_value();
+        readResultPromise.set_value(reader.read(blockedPayload));
+    }));
+
+    const auto startedWait = readStartedFuture.wait_for(kBoundedCompletionWait);
+    std::future_status pendingBeforeInterrupt = std::future_status::ready;
+    if (startedWait == std::future_status::ready) {
+        std::this_thread::sleep_for(kReadBlockSettleDelay);
+        pendingBeforeInterrupt = readResultFuture.wait_for(kZeroWait);
+        reader.interrupt();
+    }
+    const auto readWait = readResultFuture.wait_for(kBoundedCompletionWait);
+    const bool serverStillHolding = !serverReleasedExplicitly.load();
+    releaseServer.release();
+    readWorker.join();
+    server.stop();
+
+    REQUIRE(startedWait == std::future_status::ready);
+    REQUIRE(pendingBeforeInterrupt == std::future_status::timeout);
+    REQUIRE(readWait == std::future_status::ready);
+    REQUIRE(serverStillHolding);
+    REQUIRE(serverReleasedExplicitly.load());
+    REQUIRE(readResultFuture.get() == Platform::WebSocket::Message::Closed);
+}
+#else
+void VerifyClosedWebSocketReuse(NativeTcpListener&) {}
+void VerifyBlockedWebSocketReadInterrupt() {}
+#endif
 
 struct UdpPeer {
     Platform::UdpSocket sender;
@@ -571,4 +995,196 @@ TEST_CASE("UDP binding and failed setup clear the connected state",
 
     const char payload = 'u';
     REQUIRE(peer.sender.send(&payload, 1) == Result::ERROR);
+}
+
+TEST_CASE("WebSocket client URL normalization validates schemes and paths",
+          "[core][platform][websocket]") {
+    std::string normalized;
+    REQUIRE(Platform::WebSocket::Client::NormalizeUrl("ws://127.0.0.1:8080", normalized));
+    REQUIRE(normalized == "ws://127.0.0.1:8080/");
+    REQUIRE(Platform::WebSocket::Client::NormalizeUrl("wss://example.com?token=1", normalized));
+    REQUIRE(normalized == "wss://example.com/?token=1");
+    REQUIRE(Platform::WebSocket::Client::NormalizeUrl("wss://example.com/stream", normalized));
+    REQUIRE(normalized == "wss://example.com/stream");
+
+    REQUIRE_FALSE(Platform::WebSocket::Client::NormalizeUrl("http://example.com", normalized));
+    REQUIRE(normalized.empty());
+    REQUIRE_FALSE(Platform::WebSocket::Client::NormalizeUrl("ws://", normalized));
+    REQUIRE_FALSE(Platform::WebSocket::Client::NormalizeUrl("ws:///path", normalized));
+    REQUIRE_FALSE(Platform::WebSocket::Client::NormalizeUrl("ws://example.com/path#frag", normalized));
+}
+
+TEST_CASE("WebSocket client interruption before connect aborts without connecting",
+          "[core][platform][websocket]") {
+    if (!kWebSocketClientSupported) {
+        SKIP("WebSocket client is unavailable in this build.");
+    }
+
+    NativeTcpListener listener;
+    Platform::WebSocket::Client client({
+        .url = "ws://127.0.0.1:" + std::to_string(listener.port) + "/link",
+        .connectTimeoutSeconds = kWebSocketShortTimeoutSeconds,
+        .readTimeoutSeconds = kWebSocketShortTimeoutSeconds,
+        .writeTimeoutSeconds = kWebSocketShortTimeoutSeconds,
+    });
+    REQUIRE(client.valid());
+
+    client.interrupt();
+    const auto connection = client.connect();
+    REQUIRE_FALSE(connection);
+    REQUIRE(connection.status == -1);
+    REQUIRE(connection.error == "Interrupted");
+
+    NativeTcpSocket unexpectedPeer;
+    REQUIRE(listener.accept(unexpectedPeer, kNoConnectionWaitMilliseconds) == Result::TIMEOUT);
+}
+
+TEST_CASE("WebSocket client interruption aborts an in-flight handshake promptly",
+          "[core][platform][websocket]") {
+    if (!kWebSocketClientSupported) {
+        SKIP("WebSocket client is unavailable in this build.");
+    }
+
+    NativeTcpListener listener;
+    Platform::WebSocket::Client client({
+        .url = "ws://127.0.0.1:" + std::to_string(listener.port) + "/link",
+        .connectTimeoutSeconds = kWebSocketConnectTimeoutSeconds,
+        .readTimeoutSeconds = kWebSocketConnectTimeoutSeconds,
+        .writeTimeoutSeconds = kWebSocketShortTimeoutSeconds,
+    });
+    REQUIRE(client.valid());
+
+    std::promise<Result> acceptedPromise;
+    auto acceptedFuture = acceptedPromise.get_future();
+    ReleaseSignal releaseServer;
+    ScopedThread serverWorker(std::thread([&]() {
+        NativeTcpSocket peer;
+        const Result accepted = listener.accept(peer, kTcpTimeoutMilliseconds);
+        acceptedPromise.set_value(accepted);
+        releaseServer.future.wait();
+        peer.close();
+    }), &releaseServer);
+
+    std::promise<Platform::WebSocket::Client::Connection> connectPromise;
+    auto connectFuture = connectPromise.get_future();
+    ScopedThread clientWorker(std::thread([&]() {
+        connectPromise.set_value(client.connect());
+    }));
+
+    const auto acceptWait = acceptedFuture.wait_for(kBoundedCompletionWait);
+    const Result acceptResult = acceptWait == std::future_status::ready ? acceptedFuture.get() : Result::TIMEOUT;
+    if (acceptResult == Result::SUCCESS) {
+        client.interrupt();
+    }
+    const auto connectWait = connectFuture.wait_for(kBoundedCompletionWait);
+    releaseServer.release();
+    clientWorker.join();
+    serverWorker.join();
+
+    REQUIRE(acceptWait == std::future_status::ready);
+    REQUIRE(acceptResult == Result::SUCCESS);
+    REQUIRE(connectWait == std::future_status::ready);
+    const auto connection = connectFuture.get();
+    REQUIRE_FALSE(connection);
+    REQUIRE(connection.status == -1);
+    REQUIRE(connection.error == "Interrupted");
+    REQUIRE_FALSE(client.open());
+}
+
+TEST_CASE("WebSocket client failures and closure leave reused descriptors on connected streams intact",
+          "[core][platform][websocket]") {
+    if (!kWebSocketClientSupported) {
+        SKIP("WebSocket client is unavailable in this build.");
+    }
+
+    NativeTcpListener unrelatedListener;
+
+    SECTION("rejected upgrade and overlapping interruption leave a reused connected stream readable") {
+        NativeTcpListener rejectListener;
+        Platform::WebSocket::Client rejected({
+            .url = "ws://127.0.0.1:" + std::to_string(rejectListener.port) + "/link",
+            .connectTimeoutSeconds = kWebSocketShortTimeoutSeconds,
+            .readTimeoutSeconds = kWebSocketShortTimeoutSeconds,
+            .writeTimeoutSeconds = kWebSocketShortTimeoutSeconds,
+        });
+        REQUIRE(rejected.valid());
+
+        std::promise<Result> rejectAcceptedPromise;
+        auto rejectAcceptedFuture = rejectAcceptedPromise.get_future();
+        ScopedThread rejectServer(std::thread([&]() {
+            NativeTcpSocket peer;
+            const Result accepted = rejectListener.accept(peer, kTcpTimeoutMilliseconds);
+            rejectAcceptedPromise.set_value(accepted);
+            if (accepted != Result::SUCCESS) {
+                return;
+            }
+            (void)peer.readHttpRequest();
+            (void)peer.sendAll("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            peer.close();
+        }));
+
+        const auto rejectedConnection = rejected.connect();
+        rejectServer.join();
+        REQUIRE(rejectAcceptedFuture.get() == Result::SUCCESS);
+        REQUIRE_FALSE(rejectedConnection);
+        REQUIRE(rejectedConnection.status == kHttpForbiddenStatus);
+
+        VerifyReusePoolIntact(unrelatedListener, rejected);
+    }
+
+    SECTION("overlapping interruption during peer closure leaves a reused connected stream readable") {
+        NativeTcpListener raceListener;
+        Platform::WebSocket::Client raced({
+            .url = "ws://127.0.0.1:" + std::to_string(raceListener.port) + "/link",
+            .connectTimeoutSeconds = kWebSocketConnectTimeoutSeconds,
+            .readTimeoutSeconds = kWebSocketConnectTimeoutSeconds,
+            .writeTimeoutSeconds = kWebSocketShortTimeoutSeconds,
+        });
+        REQUIRE(raced.valid());
+
+        std::promise<Result> acceptedPromise;
+        auto acceptedFuture = acceptedPromise.get_future();
+        std::promise<void> peerClosedPromise;
+        auto peerClosedFuture = peerClosedPromise.get_future();
+        ScopedThread raceServer(std::thread([&]() {
+            NativeTcpSocket peer;
+            const Result accepted = raceListener.accept(peer, kTcpTimeoutMilliseconds);
+            acceptedPromise.set_value(accepted);
+            if (accepted == Result::SUCCESS) {
+                (void)peer.readHttpRequest();
+                peer.close();
+            }
+            peerClosedPromise.set_value();
+        }));
+
+        std::promise<Platform::WebSocket::Client::Connection> connectPromise;
+        auto connectFuture = connectPromise.get_future();
+        ScopedThread raceClient(std::thread([&]() {
+            connectPromise.set_value(raced.connect());
+        }));
+
+        const auto acceptWait = acceptedFuture.wait_for(kBoundedCompletionWait);
+        const Result acceptResult = acceptWait == std::future_status::ready ? acceptedFuture.get() : Result::TIMEOUT;
+        const auto closeWait = peerClosedFuture.wait_for(kBoundedCompletionWait);
+        raced.interrupt();
+        const auto connectWait = connectFuture.wait_for(kBoundedCompletionWait);
+        raceClient.join();
+        raceServer.join();
+
+        REQUIRE(acceptWait == std::future_status::ready);
+        REQUIRE(acceptResult == Result::SUCCESS);
+        REQUIRE(closeWait == std::future_status::ready);
+        REQUIRE(connectWait == std::future_status::ready);
+        REQUIRE_FALSE(connectFuture.get());
+
+        VerifyReusePoolIntact(unrelatedListener, raced);
+    }
+
+    SECTION("successful WebSocket close and descriptor release leave a reused connected stream readable") {
+        VerifyClosedWebSocketReuse(unrelatedListener);
+    }
+
+    SECTION("interruption wakes a blocked WebSocket read promptly") {
+        VerifyBlockedWebSocketReadInterrupt();
+    }
 }
