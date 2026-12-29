@@ -84,7 +84,7 @@ struct TestContext::Impl {
 
     Result snapshotOutputs() {
         for (const auto& [name, entry] : module->outputs()) {
-            if (entry.tensor.device() == DeviceType::CPU) {
+            if (!entry.tensor.validShape() || entry.tensor.device() == DeviceType::CPU) {
                 cpuOutputs[name] = entry.tensor;
             } else if (entry.tensor.device() == DeviceType::CUDA &&
                        entry.tensor.contiguous() &&
