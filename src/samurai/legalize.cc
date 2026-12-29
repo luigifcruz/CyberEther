@@ -172,8 +172,8 @@ class Legalizer {
 
                     ValueId replacement = kInvalidValue;
                     if (in.type == IRType::F16 &&
-                        (in.op == OpCode::Div || in.op == OpCode::Sqrt || in.op == OpCode::Rint ||
-                         in.op == OpCode::Min || in.op == OpCode::Max)) {
+                        (in.op == OpCode::Div || in.op == OpCode::Sqrt || in.op == OpCode::Floor ||
+                         in.op == OpCode::Rint || in.op == OpCode::Min || in.op == OpCode::Max)) {
                         replacement = lowerHalfMath(out, in);
                     } else if (in.op == OpCode::Hypot && !targetCaps.nativeHypot) {
                         replacement = lowerHypot(out, in);

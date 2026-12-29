@@ -23,6 +23,10 @@ constant uint64_t kF64ExpMask  = 0x7FF0000000000000ULL;
 constant uint64_t kF64FracMask = 0x000FFFFFFFFFFFFFULL;
 constant uint64_t kF64QuietNaN = 0x7FF8000000000000ULL;
 constant uint64_t kF64Implicit = 0x0010000000000000ULL;
+constant uint32_t kF64FracBits = 52u;
+constant int32_t  kF64ExpBias  = 1023;
+constant int32_t  kF64ExpInf   = 0x7FF;
+constant uint64_t kF64OneBits  = 0x3FF0000000000000ULL;
 
 inline bool samurai_f64_isnan(uint64_t a) {
     return (a & ~kF64SignMask) > kF64ExpMask;
@@ -325,6 +329,26 @@ inline uint64_t samurai_f64_sqrt(uint64_t a) {
         }
     }
     return samurai_f64_pack(0ULL, exp, root << 8, rem != 0ULL ? 1ULL : 0ULL);
+}
+
+inline uint64_t samurai_f64_floor(uint64_t a) {
+    uint64_t sign = a & kF64SignMask;
+    int32_t exp = int32_t((a >> kF64FracBits) & uint64_t(kF64ExpInf));
+    uint64_t frac = a & kF64FracMask;
+    if (exp == kF64ExpInf) { return (frac != 0ULL) ? (a | kF64QuietNaN) : a; }
+    if (exp >= kF64ExpBias + int32_t(kF64FracBits)) { return a; }
+    if (exp < kF64ExpBias) {
+        if (exp == 0 && frac == 0ULL) { return a; }
+        return (sign != 0ULL) ? (kF64SignMask | kF64OneBits) : 0ULL;
+    }
+    uint32_t fracBits = uint32_t(kF64ExpBias + int32_t(kF64FracBits) - exp);
+    uint64_t mask = (1ULL << fracBits) - 1ULL;
+    uint64_t rem = a & mask;
+    uint64_t base = a & ~mask;
+    if (sign != 0ULL && rem != 0ULL) {
+        base += (1ULL << fracBits);
+    }
+    return base;
 }
 
 inline uint64_t samurai_f64_rint(uint64_t a) {
@@ -1124,7 +1148,11 @@ class Emitter {
                 break;
 
             case OpCode::Floor:
-                expr = jst::fmt::format("floor({})", Val(in.args[0]));
+                if (in.type == IRType::F64) {
+                    expr = jst::fmt::format("samurai_f64_floor({})", Val(in.args[0]));
+                } else {
+                    expr = jst::fmt::format("floor({})", Val(in.args[0]));
+                }
                 break;
 
             case OpCode::Rint:

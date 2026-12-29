@@ -202,7 +202,7 @@ constexpr std::string_view kSamuraiConstants[] = {
 constexpr std::string_view kSamuraiIntrinsics[] = {
     "load", "load-streaming", "store", "at", "atomic-add",
     "cast", "bitcast", "select", "tuple", "cf32", "cf32x2",
-    "sin", "cos", "tanh", "sqrt", "rint", "abs", "norm2",
+    "sin", "cos", "tanh", "sqrt", "floor", "rint", "abs", "norm2",
     "frexp", "min", "max", "isfinite", "popcount",
     "ballot", "shfl", "shfl-xor", "prmt", "dp4a",
     "pack-f16x2", "unpack-f16x2", "f16x2-add", "f16x2-sub", "f16x2-mul", "f16x2-mul-add",

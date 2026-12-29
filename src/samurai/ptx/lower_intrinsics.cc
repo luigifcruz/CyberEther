@@ -25,6 +25,13 @@ bool LowerIntrinsic(Context& ctx, const Analysis& /*analysis*/, const Inst& in) 
             }
             return true;
 
+        case OpCode::Floor: {
+            const std::string suffix = ctx.arithSuffix(in.type);
+            out << "    cvt.rmi" << suffix << suffix << " " << ctx.reg(in.id)
+                << ", " << ctx.reg(in.args[0]) << ";\n";
+            return true;
+        }
+
         case OpCode::Rint: {
             const std::string sfx = ctx.arithSuffix(in.type);
             out << "    cvt.rni" << sfx << sfx << " " << ctx.reg(in.id)

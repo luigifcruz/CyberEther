@@ -168,6 +168,7 @@ inline constexpr U32 BIGlobalInvocationId = 28;
 inline constexpr U32 GLSL_RoundEven = 2;
 inline constexpr U32 GLSL_FAbs = 4;
 inline constexpr U32 GLSL_SAbs = 5;
+inline constexpr U32 GLSL_Floor = 8;
 inline constexpr U32 GLSL_Sin  = 13;
 inline constexpr U32 GLSL_Cos  = 14;
 inline constexpr U32 GLSL_Tanh = 21;

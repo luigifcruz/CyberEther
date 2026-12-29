@@ -52,7 +52,7 @@ const std::unordered_map<std::string_view, Signature> kOperators = {
     {"select", {3, 3, Operand::Bool, Operand::Value}},
     {"sin", {1, 1, Operand::Number}}, {"cos", {1, 1, Operand::Number}}, {"tanh", {1, 1, Operand::Number}},
     {"log2", {1, 1, Operand::Number}}, {"exp2", {1, 1, Operand::Number}},
-    {"sqrt", {1, 1, Operand::FloatOrVector}}, {"rint", {1, 1, Operand::Float}},
+    {"sqrt", {1, 1, Operand::FloatOrVector}}, {"floor", {1, 1, Operand::Float}}, {"rint", {1, 1, Operand::Float}},
     {"abs", {1, 1, Operand::Arithmetic}}, {"norm2", {1, 1, Operand::Complex}}, {"isfinite", {1, 1, Operand::Float}},
     {"min", {2, 2, Operand::NumberOrVector}}, {"max", {2, 2, Operand::NumberOrVector}},
     {"frexp", {1, 1, Operand::Number}}, {"popcount", {1, 1, Operand::Integer}},
@@ -243,7 +243,7 @@ class Validator {
             return fail(form, "Expected '(fn name ((arg type) ...) returnType body ...)'.");
         }
         const auto& name = items[1].atom;
-        if (kOperators.contains(name) || program.functions.contains(name) || name == "params" ||
+        if ((kOperators.contains(name) && name != "floor") || program.functions.contains(name) || name == "params" ||
             name == "args" || name == "spec" || name == "workgroup" || name == "block" ||
             name == "kernel" || name == "fn") {
             return fail(items[1], "Function '{}' is already defined.", name);
@@ -321,7 +321,7 @@ class Validator {
         }
         const auto& name = items[0].atom;
         const U64 count = items.size() - 1;
-        const auto op = kOperators.find(name);
+        const auto op = program.functions.contains(name) ? kOperators.end() : kOperators.find(name);
         if (op == kOperators.end()) {
             const auto fn = program.functions.find(name);
             if (fn == program.functions.end()) {

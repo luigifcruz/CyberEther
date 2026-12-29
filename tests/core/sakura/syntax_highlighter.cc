@@ -273,6 +273,22 @@ TEST_CASE("Samurai highlighter recognizes subgroup reductions and scans",
     }
 }
 
+TEST_CASE("Samurai highlighter recognizes floor as an intrinsic without styling bindings",
+          "[core][sakura][syntax][samurai]") {
+    Highlighter highlighter;
+    const std::vector<std::string> lines = {
+        "(kernel rounding",
+        "  (let ((floor 1.5f))",
+        "    (floor floor)))",
+    };
+    const auto styles = highlighter.highlight(lines, Highlighter::Language::Samurai);
+
+    REQUIRE(styles.size() == lines.size());
+    CHECK(styles[1][9] == Highlighter::Default);
+    CHECK(styles[2][5] == Highlighter::Function);
+    CHECK(styles[2][11] == Highlighter::Default);
+}
+
 TEST_CASE("Samurai highlighter distinguishes body-start atoms, let bindings, cast types, and workgroup intrinsics",
           "[core][sakura][syntax][samurai]") {
     Highlighter highlighter;
