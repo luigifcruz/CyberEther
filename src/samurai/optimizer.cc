@@ -163,8 +163,13 @@ class Optimizer {
 
     void contractMulAdds(KernelIR& ir) {
         std::vector<U64> uses(ir.nextValueId);
+        std::vector<bool> productValues(ir.nextValueId);
+        std::vector<const Inst*> productInst(ir.nextValueId, nullptr);
+        std::vector<U64> productRegion(ir.nextValueId, 0);
+        U64 region = 1;
         collectUses(ir.body, uses);
-        if (contractMulAddsBlock(ir.body, uses)) {
+        collectProducts(ir.body, productValues);
+        if (contractMulAddsBlock(ir.body, uses, productValues, productInst, productRegion, region)) {
             dce(ir);
         }
     }
@@ -1419,21 +1424,55 @@ class Optimizer {
         return changed;
     }
 
+    // Record scalar F32/F64 Mul values (and their exact negations) across the kernel so
+    // sums of two products stay uncontracted even when one product is reused, negated, or
+    // defined in an outer block or before a barrier.
+    static void collectProducts(const Block& blk, std::vector<bool>& productValues) {
+        for (const auto& s : blk) {
+            if (s.kind == Stmt::Kind::Inst) {
+                const auto& in = s.inst;
+                if (in.id == kInvalidValue || in.id >= productValues.size() ||
+                    (in.type != IRType::F32 && in.type != IRType::F64)) {
+                    continue;
+                }
+                if (in.op == OpCode::Mul) {
+                    productValues[in.id] = true;
+                } else if (in.op == OpCode::Neg && !in.args.empty() &&
+                           in.args[0] < productValues.size() && productValues[in.args[0]]) {
+                    productValues[in.id] = true;
+                }
+            } else if (s.kind == Stmt::Kind::If) {
+                collectProducts(s.thenBlock, productValues);
+                collectProducts(s.elseBlock, productValues);
+            } else if (s.kind == Stmt::Kind::While) {
+                collectProducts(s.condBlock, productValues);
+                collectProducts(s.bodyBlock, productValues);
+            }
+        }
+    }
+
     // Only contract a product whose sole consumer is an add in the same straight-line
     // region. A second use anywhere in the kernel can observe the rounded product.
-    static bool contractMulAddsBlock(Block& blk, const std::vector<U64>& uses) {
-        std::unordered_map<ValueId, const Inst*> products;
+    // A sum of two products stays as it is. Rounding only one of them would leave a
+    // remainder where they cancel, as in the imaginary part of a value times its conjugate.
+    static bool contractMulAddsBlock(Block& blk,
+                                     const std::vector<U64>& uses,
+                                     const std::vector<bool>& productValues,
+                                     std::vector<const Inst*>& productInst,
+                                     std::vector<U64>& productRegion,
+                                     U64& region) {
+        U64 currentRegion = region++;
         bool changed = false;
         for (auto& s : blk) {
             if (s.kind != Stmt::Kind::Inst || s.inst.op == OpCode::Barrier) {
-                products.clear();
                 if (s.kind == Stmt::Kind::If) {
-                    changed |= contractMulAddsBlock(s.thenBlock, uses);
-                    changed |= contractMulAddsBlock(s.elseBlock, uses);
+                    changed |= contractMulAddsBlock(s.thenBlock, uses, productValues, productInst, productRegion, region);
+                    changed |= contractMulAddsBlock(s.elseBlock, uses, productValues, productInst, productRegion, region);
                 } else if (s.kind == Stmt::Kind::While) {
-                    changed |= contractMulAddsBlock(s.condBlock, uses);
-                    changed |= contractMulAddsBlock(s.bodyBlock, uses);
+                    changed |= contractMulAddsBlock(s.condBlock, uses, productValues, productInst, productRegion, region);
+                    changed |= contractMulAddsBlock(s.bodyBlock, uses, productValues, productInst, productRegion, region);
                 }
+                currentRegion = region++;
                 continue;
             }
 
@@ -1441,17 +1480,21 @@ class Optimizer {
             if (in.type != IRType::F32 && in.type != IRType::F64) {
                 continue;
             }
-            if (in.op == OpCode::Mul && uses[in.id] == 1) {
-                products.emplace(in.id, &in);
-            } else if (in.op == OpCode::Add) {
+            if (in.op == OpCode::Mul && in.id != kInvalidValue && in.id < uses.size() &&
+                uses[in.id] == 1 && in.args.size() == 2) {
+                productInst[in.id] = &in;
+                productRegion[in.id] = currentRegion;
+            } else if (in.op == OpCode::Add && in.args.size() == 2) {
                 for (U64 i = 0; i < 2; ++i) {
-                    const auto it = products.find(in.args[i]);
-                    if (it == products.end()) {
+                    const ValueId candidate = in.args[i];
+                    const ValueId other = in.args[1 - i];
+                    if (candidate >= productInst.size() || productRegion[candidate] != currentRegion ||
+                        (other < productValues.size() && productValues[other])) {
                         continue;
                     }
-                    const auto& product = *it->second;
+                    const auto& product = *productInst[candidate];
                     in.op = OpCode::MulAdd;
-                    in.args = {product.args[0], product.args[1], in.args[1 - i]};
+                    in.args = {product.args[0], product.args[1], other};
                     changed = true;
                     break;
                 }
