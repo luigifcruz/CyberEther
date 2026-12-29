@@ -132,8 +132,7 @@ Result ValidateAttribute(const std::string_view key, const std::any& value) {
         }
         return CheckFiniteF32(key, "F32 or vector<F32>", value);
     }
-    if (key == SampleAxisAttribute || key == BatchAxisAttribute ||
-        key == ChannelAxisAttribute) {
+    if (IsSignalAxisAttribute(key)) {
         if (value.type() != typeid(Index)) {
             return AttributeTypeError(key, "Index", value);
         }

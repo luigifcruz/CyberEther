@@ -38,6 +38,18 @@ TEST_CASE("ResolveInsertionAxis normalizes dimension insertion axes",
     REQUIRE_FALSE(ResolveInsertionAxis(0, std::numeric_limits<Index>::max()));
 }
 
+TEST_CASE("Signal axis metadata can be validated before allocating a tensor", "[core][memory][axis]") {
+    REQUIRE(IsSignalAxisAttribute("sampleAxis"));
+    REQUIRE(IsSignalAxisAttribute("batchAxis"));
+    REQUIRE(IsSignalAxisAttribute("channelAxis"));
+    REQUIRE_FALSE(IsSignalAxisAttribute("sampleRate"));
+    REQUIRE_FALSE(IsSignalAxisAttribute("customAxis"));
+    REQUIRE(ValidateSignalAxes(2, {}) == Result::SUCCESS);
+    REQUIRE(ValidateSignalAxes(2, {.batch = 0, .channel = 1}) == Result::SUCCESS);
+    REQUIRE(ValidateSignalAxes(2, {.channel = 2}) == Result::ERROR);
+    REQUIRE(ValidateSignalAxes(2, {.batch = 1, .channel = 1}) == Result::ERROR);
+}
+
 TEST_CASE("ResolveSignalAxes validates standard signal axes",
            "[core][memory][axis]") {
     Tensor samples(DeviceType::CPU, DataType::F32, {8});

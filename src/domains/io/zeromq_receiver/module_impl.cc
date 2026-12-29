@@ -25,10 +25,6 @@ bool IsVector(const std::any& value) {
            value.type() == typeid(std::vector<F32>) || value.type() == typeid(std::vector<F64>);
 }
 
-bool IsAxis(const std::string& key) {
-    return key == SampleAxisAttribute || key == BatchAxisAttribute || key == ChannelAxisAttribute;
-}
-
 }  // namespace
 
 Result ZeromqReceiverImpl::validate() {
@@ -375,7 +371,7 @@ void ZeromqReceiverImpl::applyAttributes(const Mark& mark) {
     appliedKeys.clear();
 
     for (const auto& attribute : *mark.attributes) {
-        if (IsAxis(attribute.key) || IsVector(attribute.value)) {
+        if (IsSignalAxisAttribute(attribute.key) || IsVector(attribute.value)) {
             continue;
         }
         if (ValidateAttribute(attribute.key, attribute.value) != Result::SUCCESS) {
