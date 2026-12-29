@@ -123,6 +123,7 @@ core_test_domains = {
     'tools': [
         'tools/annotations.cc',
         'tools/circular_buffer.cc',
+        'tools/http.cc',
         'tools/throughput.cc',
     ],
 }
