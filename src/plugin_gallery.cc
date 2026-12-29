@@ -5,6 +5,7 @@
 #include "jetstream/config.hh"
 #include "jetstream/logger.hh"
 #include "tools/catalog.hh"
+#include "tools/http.hh"
 #include "tools/text.hh"
 
 #include <nlohmann/json.hpp>
@@ -252,10 +253,19 @@ Result Plugin::Gallery::Download(const Source& source,
                                  const std::filesystem::path& destination,
                                  const std::function<bool()>& cancelled) {
 #if defined(JETSTREAM_LOADER_OPENSSL_AVAILABLE)
-    std::string host;
-    std::string path;
-    if (!entry.available() || !Catalog::SplitUrl(entry.url, host, path) || !source.send) {
+    if (!entry.available()) {
         JST_ERROR("[PLUGIN] The gallery entry for plugin '{}' has no download.", entry.id);
+        return Result::ERROR;
+    }
+
+    const auto url = Http::ParseUrl(entry.url);
+    if (!url) {
+        JST_ERROR("[PLUGIN] The gallery entry for plugin '{}' has an invalid download URL.", entry.id);
+        return Result::ERROR;
+    }
+
+    if (!source.send) {
+        JST_ERROR("[PLUGIN] Failed to download plugin '{}': HTTP transport is unavailable.", entry.id);
         return Result::ERROR;
     }
 
@@ -277,8 +287,8 @@ Result Plugin::Gallery::Download(const Source& source,
     bool written = true;
 
     Platform::Http::Client::Request request;
-    request.host = host;
-    request.path = path;
+    request.host = url->origin;
+    request.path = url->path;
     request.timeoutSeconds = kDownloadTimeoutSeconds;
     request.cancelled = cancelled;
     request.onResponse = [](I32 status, const Platform::Http::Headers&) {

@@ -5,6 +5,7 @@
 #include "jetstream/parser.hh"
 #include "jetstream/platform.hh"
 #include "tools/catalog.hh"
+#include "tools/http.hh"
 
 #include <nlohmann/json.hpp>
 
@@ -272,10 +273,8 @@ std::optional<std::string> Download(const Home::Gallery::Remote::Source& source,
                                     const Entry& entry,
                                     bool verifiable,
                                     const std::function<bool()>& cancelled) {
-    std::string host;
-    std::string path;
-    auto file = Catalog::SplitUrl(entry.url, host, path) ? Request(source, host, path, cancelled)
-                                                          : Platform::Http::Client::Response{};
+    const auto url = Http::ParseUrl(entry.url);
+    auto file = url ? Request(source, url->origin, url->path, cancelled) : Platform::Http::Client::Response{};
     if (file.error || file.status != 200 || (entry.size > 0 && file.body.size() != entry.size)) {
         JST_WARN("[GALLERY] Skipping flowgraph '{}' because its file could not be downloaded.", entry.slug);
         return std::nullopt;

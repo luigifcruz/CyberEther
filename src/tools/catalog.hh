@@ -16,17 +16,6 @@ inline bool ValidDigest(const std::string& digest) {
     });
 }
 
-inline bool SplitUrl(const std::string& url, std::string& host, std::string& path) {
-    const auto scheme = url.find("://");
-    if (scheme == std::string::npos) {
-        return false;
-    }
-    const auto slash = url.find('/', scheme + 3);
-    host = url.substr(0, slash);
-    path = slash == std::string::npos ? "/" : url.substr(slash);
-    return host.size() > scheme + 3;
-}
-
 inline bool ReadText(const nlohmann::json& item, const char* name, std::string& value) {
     const auto field = item.find(name);
     if (field == item.end() || field->is_null()) {

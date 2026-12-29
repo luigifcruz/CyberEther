@@ -4,7 +4,7 @@ namespace Jetstream {
 
 void RemoteQrView::update(Config config) {
     this->config = std::move(config);
-    encode(this->config.inviteUrl);
+    qr.encode(this->config.inviteUrl);
 
     using Text = Sakura::Text;
 
@@ -41,7 +41,7 @@ void RemoteQrView::update(Config config) {
         },
     });
 
-    code.update({.data = data, .width = width, .heightRatio = HeightRatio, .rounding = TileRounding});
+    code.update({.data = qr.data, .width = qr.width, .heightRatio = HeightRatio, .rounding = TileRounding});
 
     close.update({
         .str = "Close",
@@ -86,28 +86,6 @@ void RemoteQrView::update(Config config) {
 
 Sakura::Component& RemoteQrView::component() {
     return panel;
-}
-
-void RemoteQrView::encode(const std::string& next) {
-    if (next == url) {
-        return;
-    }
-    url = next;
-    data.clear();
-    width = 0;
-    if (url.empty()) {
-        return;
-    }
-    QRcode* qr = QRcode_encodeString8bit(url.c_str(), 0, QR_ECLEVEL_L);
-    if (!qr) {
-        return;
-    }
-    width = qr->width;
-    data.resize(static_cast<U64>(width) * static_cast<U64>(width));
-    for (U64 index = 0; index < data.size(); ++index) {
-        data[index] = qr->data[index] & 1;
-    }
-    QRcode_free(qr);
 }
 
 }  // namespace Jetstream

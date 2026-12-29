@@ -6,11 +6,10 @@
 #include "jetstream/render/sakura/base.hh"
 #include "jetstream/render/tools/icons_lucide.hh"
 
-#include <qrencode.h>
+#include "tools/qr.hh"
 
 #include <string>
 #include <utility>
-#include <vector>
 
 namespace Jetstream {
 
@@ -29,8 +28,6 @@ struct RemoteQrView {
     Sakura::Component& component();
 
  private:
-    void encode(const std::string& next);
-
     Config config;
     Sakura::Text icon;
     Sakura::Text title;
@@ -43,9 +40,7 @@ struct RemoteQrView {
     Sakura::Grid footer;
     Sakura::Stack stack;
     Sakura::Panel panel;
-    std::string url;
-    std::vector<U8> data;
-    int width = 0;
+    Qr qr;
 };
 
 }  // namespace Jetstream

@@ -1,16 +1,17 @@
 #include "chatgpt.hh"
-#include "oauth.hh"
 
 #include "jetstream/config.hh"
 #include "jetstream/logger.hh"
 #include "jetstream/platform.hh"
 
 #include "tools/base64.hh"
+#include "tools/http.hh"
 #include "tools/json.hh"
+#include "tools/oauth.hh"
 
 #include <nlohmann/json.hpp>
 
-#if defined(JETSTREAM_AGENT_OAUTH_AVAILABLE)
+#if defined(JETSTREAM_OAUTH_AVAILABLE)
 #include <openssl/bn.h>
 #include <openssl/core_names.h>
 #include <openssl/evp.h>
@@ -45,9 +46,11 @@ constexpr const char* kRegistrationClient = "dynamic_agent_client";
 constexpr const char* kAgentName = "CyberEther";
 constexpr const char* kCallbackPath = "/auth/callback";
 constexpr U16 kPreferredPort = 1455;
+constexpr U64 kNonceBytes = 24;
 constexpr auto kSignInTimeout = std::chrono::minutes(10);
 constexpr I64 kRefreshMargin = 120;
 constexpr I64 kClockSkew = 300;
+constexpr I64 kDefaultLifetime = 3600;
 
 constexpr std::array<std::string_view, 6> kTerminalRefreshErrors{
     "invalid_grant",
@@ -69,65 +72,13 @@ bool HasScope(const std::string& scopes, std::string_view scope) {
     return false;
 }
 
-#if defined(JETSTREAM_AGENT_OAUTH_AVAILABLE)
+#if defined(JETSTREAM_OAUTH_AVAILABLE)
 
-std::vector<U8> Base64UrlDecode(std::string value) {
-    for (auto& character : value) {
-        if (character == '-') {
-            character = '+';
-        } else if (character == '_') {
-            character = '/';
-        }
-    }
-    while (value.size() % 4 != 0) {
-        value += '=';
-    }
-    return Base64::Decode(value);
-}
-
-std::pair<std::string, std::string> SplitUrl(const std::string& url) {
-    const auto scheme = url.find("://");
-    if (scheme == std::string::npos) {
-        return {};
-    }
-    const auto path = url.find('/', scheme + 3);
-    if (path == std::string::npos) {
-        return {url, "/"};
-    }
-    return {url.substr(0, path), url.substr(path)};
-}
-
-struct Reply {
-    I32 status = 0;
-    Json body;
-    std::string error;
-    std::string description;
-    std::string transport;
-
-    bool ok() const {
-        return transport.empty() && status >= 200 && status < 300;
-    }
-
-    std::string message(const std::string& context) const {
-        if (!transport.empty()) {
-            return context + ": " + transport + ".";
-        }
-        std::string detail = description.empty() ? error : description;
-        if (detail.empty()) {
-            detail = Value::StringField(body, "detail");
-        }
-        if (detail.empty()) {
-            return jst::fmt::format("{} (HTTP {}).", context, status);
-        }
-        if (detail.ends_with('.')) {
-            detail.pop_back();
-        }
-        return jst::fmt::format("{}: {} (HTTP {}).", context, detail, status);
-    }
-};
-
-Reply Send(const std::string& method, const std::string& host, const std::string& path, const std::string& form,
-           const Agent::Cancellation& cancelled = {}) {
+OAuth::Reply Send(const std::string& method,
+                  const std::string& host,
+                  const std::string& path,
+                  const std::string& form,
+                  const Agent::Cancellation& cancelled = {}) {
     Platform::Http::Client::Request request;
     request.method = method;
     request.host = host;
@@ -140,28 +91,12 @@ Reply Send(const std::string& method, const std::string& host, const std::string
     request.timeoutSeconds = 30;
     request.cancelled = cancelled;
 
-    const auto response = Platform::Http::Client::Send(request);
-    Reply reply;
-    reply.status = response.status;
-    if (response.error) {
-        reply.transport = response.error.message.empty() ? "Network request failed" : response.error.message;
-        return reply;
-    }
-    reply.body = Json::parse(response.body, nullptr, false);
+    auto reply = OAuth::Send(request);
     if (reply.body.is_discarded()) {
         reply.body = Json::object();
     }
-    if (reply.body.is_object()) {
-        const auto error = reply.body.find("error");
-        if (error != reply.body.end() && error->is_string()) {
-            reply.error = error->get<std::string>();
-        } else if (error != reply.body.end() && error->is_object()) {
-            reply.error = Value::StringField(*error, "code");
-            reply.description = Value::StringField(*error, "message");
-        }
-        if (reply.description.empty()) {
-            reply.description = Value::StringField(reply.body, "error_description");
-        }
+    if (reply.description.empty() && reply.error.empty()) {
+        reply.description = Value::StringField(reply.body, "detail");
     }
     return reply;
 }
@@ -214,12 +149,12 @@ class Jwks {
         if (!loadDiscovery(error)) {
             return false;
         }
-        const auto [host, path] = SplitUrl(Value::StringField(discovery, "jwks_uri"));
-        if (host.empty() || !host.starts_with("https://")) {
-            error = "The OpenAI sign-in configuration has no signing keys";
+        const auto url = Http::ParseUrl(Value::StringField(discovery, "jwks_uri"));
+        if (!url || !url->origin.starts_with("https://")) {
+            error = "The OpenAI sign-in configuration does not provide a valid HTTPS signing keys endpoint";
             return false;
         }
-        const auto reply = Send("GET", host, path, {});
+        const auto reply = Send("GET", url->origin, url->path, {});
         if (!reply.ok() || !reply.body.is_object() || !reply.body.contains("keys")) {
             error = reply.message("Can't load the OpenAI signing keys");
             return false;
@@ -246,8 +181,8 @@ class Jwks {
 };
 
 bool VerifyRs256(const Json& jwk, std::string_view message, const std::vector<U8>& signature) {
-    const auto modulus = Base64UrlDecode(Value::StringField(jwk, "n"));
-    const auto exponent = Base64UrlDecode(Value::StringField(jwk, "e"));
+    const auto modulus = Base64::UrlDecode(Value::StringField(jwk, "n"));
+    const auto exponent = Base64::UrlDecode(Value::StringField(jwk, "e"));
     if (modulus.empty() || exponent.empty() || signature.empty()) {
         return false;
     }
@@ -308,8 +243,8 @@ bool ValidateIdToken(const std::string& token, const std::string& clientId, cons
         return false;
     }
 
-    const auto headerBytes = Base64UrlDecode(token.substr(0, first));
-    const auto claimBytes = Base64UrlDecode(token.substr(first + 1, second - first - 1));
+    const auto headerBytes = Base64::UrlDecode(token.substr(0, first));
+    const auto claimBytes = Base64::UrlDecode(token.substr(first + 1, second - first - 1));
     const auto header = Json::parse(headerBytes.begin(), headerBytes.end(), nullptr, false);
     const auto claims = Json::parse(claimBytes.begin(), claimBytes.end(), nullptr, false);
     if (!header.is_object() || !claims.is_object()) {
@@ -325,15 +260,14 @@ bool ValidateIdToken(const std::string& token, const std::string& clientId, cons
     if (!jwk) {
         return false;
     }
-    const auto signature = Base64UrlDecode(token.substr(second + 1));
+    const auto signature = Base64::UrlDecode(token.substr(second + 1));
     if (!VerifyRs256(*jwk, std::string_view(token).substr(0, second), signature)) {
         error = "The sign-in identity token has an invalid signature";
         return false;
     }
 
-    const auto expiry = claims.find("exp");
-    const bool expired = expiry == claims.end() || !expiry->is_number() ||
-                         expiry->get<I64>() + kClockSkew < AgentOAuth::Now();
+    const auto expiry = OAuth::TimestampField(claims, "exp");
+    const bool expired = !expiry || *expiry < OAuth::ExpiresAt(OAuth::Now(), -kClockSkew);
     if (Value::StringField(claims, "iss") != kIssuer || !AudienceMatches(claims, clientId) || expired) {
         error = "The sign-in identity token is not valid for CyberEther";
         return false;
@@ -355,7 +289,11 @@ bool ValidateIdToken(const std::string& token, const std::string& clientId, cons
     return true;
 }
 
-void ApplyTokens(const Json& body, AgentChatGpt::Credentials& credentials) {
+bool ApplyTokens(const Json& body, AgentChatGpt::Credentials& credentials) {
+    std::optional<I64> lifetime;
+    if (!OAuth::OptionalLifetimeField(body, "expires_in", lifetime)) {
+        return false;
+    }
     credentials.accessToken = Value::StringField(body, "access_token");
     if (const auto refresh = Value::StringField(body, "refresh_token"); !refresh.empty()) {
         credentials.refreshToken = refresh;
@@ -363,12 +301,8 @@ void ApplyTokens(const Json& body, AgentChatGpt::Credentials& credentials) {
     if (const auto scope = Value::StringField(body, "scope"); !scope.empty()) {
         credentials.scope = scope;
     }
-    I64 lifetime = 3600;
-    const auto expires = body.find("expires_in");
-    if (expires != body.end() && expires->is_number()) {
-        lifetime = expires->get<I64>();
-    }
-    credentials.expiresAt = AgentOAuth::Now() + lifetime;
+    credentials.expiresAt = OAuth::ExpiresAt(OAuth::Now(), lifetime.value_or(kDefaultLifetime));
+    return true;
 }
 
 #endif
@@ -380,7 +314,7 @@ bool AgentChatGpt::Credentials::planEnabled() const {
 }
 
 bool AgentChatGpt::Credentials::expiring(I64 now) const {
-    return accessToken.empty() || expiresAt - kRefreshMargin <= now;
+    return accessToken.empty() || expiresAt <= OAuth::ExpiresAt(now, kRefreshMargin);
 }
 
 std::string AgentChatGpt::Credentials::encode() const {
@@ -409,10 +343,11 @@ std::optional<AgentChatGpt::Credentials> AgentChatGpt::Credentials::Decode(const
         .subject = Value::StringField(json, "sub"),
         .email = Value::StringField(json, "email"),
     };
-    const auto expires = json.find("expires_at");
-    if (expires != json.end() && expires->is_number()) {
-        credentials.expiresAt = expires->get<I64>();
+    std::optional<I64> expiresAt;
+    if (!OAuth::OptionalTimestampField(json, "expires_at", expiresAt)) {
+        return std::nullopt;
     }
+    credentials.expiresAt = expiresAt.value_or(0);
     if (credentials.clientId.empty() || credentials.refreshToken.empty()) {
         return std::nullopt;
     }
@@ -420,7 +355,7 @@ std::optional<AgentChatGpt::Credentials> AgentChatGpt::Credentials::Decode(const
 }
 
 std::string AgentChatGpt::AuthorizeUrl(const Authorization& authorization) {
-    const AgentOAuth::Fields fields{
+    const OAuth::Fields fields{
         {"client_id", kRegistrationClient},
         {"agent_name_hint", kAgentName},
         {"ext_agent_host_id", authorization.hostId},
@@ -433,10 +368,10 @@ std::string AgentChatGpt::AuthorizeUrl(const Authorization& authorization) {
         {"code_challenge", authorization.challenge},
         {"code_challenge_method", "S256"},
     };
-    return std::string(kAuthHost) + kAuthorizePath + "?" + AgentOAuth::FormBody(fields);
+    return std::string(kAuthHost) + kAuthorizePath + "?" + OAuth::FormBody(fields);
 }
 
-#if defined(JETSTREAM_AGENT_OAUTH_AVAILABLE)
+#if defined(JETSTREAM_OAUTH_AVAILABLE)
 
 std::string AgentChatGpt::NewHostId() {
     std::array<U8, 16> bytes{};
@@ -467,18 +402,19 @@ AgentChatGpt::SignInResult AgentChatGpt::SignIn(const std::string& hostId, const
         return fail("Can't create an identifier for this computer.");
     }
 
-    const auto verifier = AgentOAuth::RandomToken(48);
-    Authorization authorization{
-        .hostId = hostId,
-        .state = AgentOAuth::RandomToken(24),
-        .nonce = AgentOAuth::RandomToken(24),
-        .challenge = AgentOAuth::Challenge(verifier),
-    };
-    if (verifier.empty() || authorization.state.empty() || authorization.nonce.empty()) {
+    const auto request = OAuth::CreateAuthorization();
+    const auto nonce = OAuth::RandomToken(kNonceBytes);
+    if (!request || nonce.empty()) {
         return fail("Can't generate a secure sign-in request.");
     }
+    Authorization authorization{
+        .hostId = hostId,
+        .state = request->state,
+        .nonce = nonce,
+        .challenge = request->challenge,
+    };
 
-    AgentOAuth::Callback callback;
+    OAuth::Callback callback;
     if (callback.start({
             .path = kCallbackPath,
             .state = authorization.state,
@@ -499,12 +435,12 @@ AgentChatGpt::SignInResult AgentChatGpt::SignIn(const std::string& hostId, const
     }
     auto params = std::move(*reply);
 
-    if (params.contains("error")) {
-        if (params["error"] == "access_denied") {
+    if (const auto error = params.find("error"); error != params.end()) {
+        if (error->second == "access_denied") {
             return {.success = false, .message = "Sign-in was cancelled in the browser."};
         }
         const auto description = params["error_description"];
-        return fail(description.empty() ? "ChatGPT rejected the sign-in (" + params["error"] + ")."
+        return fail(description.empty() ? "ChatGPT rejected the sign-in (" + error->second + ")."
                                         : description);
     }
 
@@ -513,15 +449,12 @@ AgentChatGpt::SignInResult AgentChatGpt::SignIn(const std::string& hostId, const
     if (credentials.clientId.empty() || credentials.clientId == kRegistrationClient) {
         return fail("ChatGPT did not register CyberEther for this account.");
     }
-    if (params["code"].empty()) {
-        return fail("ChatGPT did not return an authorization code.");
-    }
 
-    const auto tokens = Send("POST", kAuthHost, kTokenPath, AgentOAuth::FormBody({
+    const auto tokens = Send("POST", kAuthHost, kTokenPath, OAuth::FormBody({
         {"grant_type", "authorization_code"},
         {"client_id", credentials.clientId},
         {"code", params["code"]},
-        {"code_verifier", verifier},
+        {"code_verifier", request->verifier},
         {"redirect_uri", authorization.redirectUri},
         {"resource", kResource},
     }), cancelled);
@@ -529,7 +462,12 @@ AgentChatGpt::SignInResult AgentChatGpt::SignIn(const std::string& hostId, const
         return fail(tokens.message("Can't finish signing in"));
     }
 
-    ApplyTokens(tokens.body, credentials);
+    if (!tokens.body.is_object()) {
+        return fail("ChatGPT did not return the expected tokens.");
+    }
+    if (!ApplyTokens(tokens.body, credentials)) {
+        return fail("ChatGPT returned an invalid token lifetime.");
+    }
     if (credentials.accessToken.empty() || credentials.refreshToken.empty()) {
         return fail("ChatGPT did not return the expected tokens.");
     }
@@ -548,7 +486,7 @@ AgentChatGpt::SignInResult AgentChatGpt::SignIn(const std::string& hostId, const
 }
 
 AgentChatGpt::RefreshResult AgentChatGpt::Refresh(Credentials& credentials) {
-    const auto reply = Send("POST", kAuthHost, kTokenPath, AgentOAuth::FormBody({
+    const auto reply = Send("POST", kAuthHost, kTokenPath, OAuth::FormBody({
         {"grant_type", "refresh_token"},
         {"client_id", credentials.clientId},
         {"refresh_token", credentials.refreshToken},
@@ -561,8 +499,13 @@ AgentChatGpt::RefreshResult AgentChatGpt::Refresh(Credentials& credentials) {
         return {.success = false, .terminal = terminal, .message = reply.message("Can't refresh the ChatGPT sign-in")};
     }
 
+    if (!reply.body.is_object()) {
+        return {.success = false, .message = "The ChatGPT sign-in refresh returned no access token."};
+    }
     auto next = credentials;
-    ApplyTokens(reply.body, next);
+    if (!ApplyTokens(reply.body, next)) {
+        return {.success = false, .message = "The ChatGPT sign-in refresh returned an invalid token lifetime."};
+    }
     if (next.accessToken.empty()) {
         return {.success = false, .message = "The ChatGPT sign-in refresh returned no access token."};
     }
@@ -573,13 +516,14 @@ AgentChatGpt::RefreshResult AgentChatGpt::Refresh(Credentials& credentials) {
 
 bool AgentChatGpt::Revoke(const Credentials& credentials) {
     std::string error;
-    const auto [host, path] = SplitUrl(Jwks::Shared().endpoint("revocation_endpoint", error));
-    if (host.empty() || !host.starts_with("https://")) {
-        JST_WARN("[AGENT] Can't revoke the ChatGPT sign-in: {}", error.empty() ? "no revocation endpoint" : error);
+    const auto url = Http::ParseUrl(Jwks::Shared().endpoint("revocation_endpoint", error));
+    if (!url || !url->origin.starts_with("https://")) {
+        JST_WARN("[AGENT] Can't revoke the ChatGPT sign-in: {}",
+                 error.empty() ? "no valid HTTPS revocation endpoint." : error);
         return false;
     }
 
-    const auto reply = Send("POST", host, path, AgentOAuth::FormBody({
+    const auto reply = Send("POST", url->origin, url->path, OAuth::FormBody({
         {"token", credentials.refreshToken},
         {"token_type_hint", "refresh_token"},
         {"client_id", credentials.clientId},

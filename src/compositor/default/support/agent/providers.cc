@@ -1,11 +1,14 @@
 #include "providers.hh"
 #include "chatgpt.hh"
-#include "oauth.hh"
 
 #include "jetstream/logger.hh"
 #include "jetstream/platform.hh"
 
+#include "tools/json.hh"
+#include "tools/oauth.hh"
 #include "tools/text.hh"
+
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <mutex>
@@ -38,9 +41,24 @@ std::optional<Record> ReadRecord(const std::string& keyId) {
     return Record{secret.substr(0, separator), secret.substr(separator + 1)};
 }
 
+std::optional<AgentChatGpt::Credentials> ReadRevocationCredentials(const std::string& record) {
+    const auto json = nlohmann::json::parse(record, nullptr, false);
+    if (!json.is_object()) {
+        return std::nullopt;
+    }
+    AgentChatGpt::Credentials credentials{
+        .clientId = Value::StringField(json, "client_id"),
+        .refreshToken = Value::StringField(json, "refresh_token"),
+    };
+    if (credentials.clientId.empty() || credentials.refreshToken.empty()) {
+        return std::nullopt;
+    }
+    return credentials;
+}
+
 std::optional<AgentChatGpt::Credentials> ReadCredentials(const std::string& keyId) {
     const auto record = ReadRecord(keyId);
-    return record ? AgentChatGpt::Credentials::Decode(record->value) : std::nullopt;
+    return record ? ReadRevocationCredentials(record->value) : std::nullopt;
 }
 
 std::string ChatGptHostId() {
@@ -293,7 +311,7 @@ DefaultCompositorState::AgentState::ProviderKeyResult AgentProviders::Store(std:
         }
     }
 
-    const auto stored = plan ? AgentChatGpt::Credentials::Decode(apiKey) : std::nullopt;
+    const auto stored = plan ? ReadRevocationCredentials(apiKey) : std::nullopt;
     const bool superseded = replaced && (!stored || stored->refreshToken != replaced->refreshToken);
     if (superseded && !AgentChatGpt::Revoke(*replaced)) {
         return {true, "", ChatGptRevokeWarning};
@@ -417,7 +435,7 @@ std::pair<bool, std::string> AgentProviders::Test(Provider provider, std::string
 }
 
 bool AgentProviders::SignInAvailable() {
-    static const bool available = AgentOAuth::Available() && Platform::SecretStoreAvailable();
+    static const bool available = OAuth::Available() && Platform::SecretStoreAvailable();
     return available;
 }
 
@@ -488,7 +506,7 @@ std::string AgentProviders::Key(const Provider& provider, std::string* error) {
     if (PlanBilled(provider)) {
         return PlanToken(provider, secret.substr(separator + 1));
     }
-    if (AgentChatGpt::Credentials::Decode(secret.substr(separator + 1))) {
+    if (ReadRevocationCredentials(secret.substr(separator + 1))) {
         return {};
     }
     return secret.substr(separator + 1);
@@ -501,7 +519,7 @@ std::string AgentProviders::PlanToken(const Provider& provider, const std::strin
                  provider.name);
         return {};
     }
-    if (!credentials->expiring(AgentOAuth::Now())) {
+    if (!credentials->expiring(OAuth::Now())) {
         return credentials->accessToken;
     }
 
@@ -512,14 +530,14 @@ std::string AgentProviders::PlanToken(const Provider& provider, const std::strin
     if (!credentials) {
         return {};
     }
-    if (!credentials->expiring(AgentOAuth::Now())) {
+    if (!credentials->expiring(OAuth::Now())) {
         return credentials->accessToken;
     }
 
     const auto refreshed = AgentChatGpt::Refresh(*credentials);
     if (!refreshed.success) {
         JST_WARN("[AGENT] {}{}", refreshed.message, refreshed.terminal ? " Sign in to ChatGPT again in Settings." : "");
-        return credentials->expiresAt > AgentOAuth::Now() ? credentials->accessToken : std::string{};
+        return credentials->expiresAt > OAuth::Now() ? credentials->accessToken : std::string{};
     }
 
     const auto value = provider.host + "\n" + credentials->encode();

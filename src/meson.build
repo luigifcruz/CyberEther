@@ -11,6 +11,12 @@ subdir('compositor')
 subdir('superluminal')
 subdir('runtime')
 
+if cfg_lst.get('JETSTREAM_LOADER_OPENSSL_AVAILABLE', false) and \
+   cfg_lst.get('JETSTREAM_PLATFORM_HTTP_AVAILABLE', false) and \
+   not jst_is_browser and not jst_is_ios
+    cfg_lst.set('JETSTREAM_OAUTH_AVAILABLE', true)
+endif
+
 if jst_is_browser
     src_lst += files('run_browser.cc')
 endif

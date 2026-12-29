@@ -40,8 +40,6 @@ class Retry {
  public:
     static constexpr auto MaxAfter = std::chrono::seconds(120);
 
-    static std::optional<std::chrono::milliseconds> After(std::string_view value,
-                                                          std::chrono::system_clock::time_point now);
     static JETSTREAM_API std::optional<std::chrono::milliseconds> Delay(
         const Provider::Error& failure, U32 attempt, U32 maxRetries,
         std::chrono::system_clock::time_point now = std::chrono::system_clock::now());
