@@ -1,11 +1,20 @@
 #include "buffer_backend.hh"
 
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <vector>
 
 #include "jetstream/logger.hh"
 #include "jetstream/memory/macros.hh"
+
+#ifdef JETSTREAM_MEMORY_FD_AVAILABLE
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #ifdef JETSTREAM_BACKEND_METAL_AVAILABLE
 #include "jetstream/backend/devices/metal/base.hh"
@@ -76,6 +85,25 @@ class CpuBackend final : public Backend {
         return Result::SUCCESS;
     }
 
+#ifdef JETSTREAM_MEMORY_FD_AVAILABLE
+    Result createShared(const U64& bytes, const I32 importFd) override {
+        destroy();
+
+        sizeBytes = bytes;
+        borrowed = false;
+        ownsMemory = true;
+        locationState = Location::Host;
+
+        U64 alignedBytes = 0;
+        if (!CheckedPageAlignedSize(bytes, alignedBytes) || alignedBytes > std::numeric_limits<std::size_t>::max()) {
+            JST_ERROR("[MEMORY:BUFFER:CPU] Allocation size {} is too large.", bytes);
+            return Result::ERROR;
+        }
+
+        return mapShared(importFd, bytes);
+    }
+#endif
+
     Result create(void* pointer, const U64& bytes) override {
         destroy();
 
@@ -112,6 +140,7 @@ class CpuBackend final : public Backend {
                 ownsMemory = false;
                 locationState = Location::Unified;
                 externalDevice = DeviceType::Metal;
+                importedIdentity = source.storageIdentity();
 
                 return Result::SUCCESS;
             }
@@ -134,6 +163,7 @@ class CpuBackend final : public Backend {
             ownsMemory = false;
             locationState = source.location();
             externalDevice = DeviceType::Vulkan;
+            importedIdentity = source.storageIdentity();
 
             return Result::SUCCESS;
         }
@@ -159,6 +189,7 @@ class CpuBackend final : public Backend {
             ownsMemory = false;
             locationState = source.location();
             externalDevice = DeviceType::CUDA;
+            importedIdentity = source.storageIdentity();
 
             return Result::SUCCESS;
         }
@@ -170,7 +201,18 @@ class CpuBackend final : public Backend {
 
     Result copyFrom(const Backend& source, void*) override {
         JST_TRACE("[MEMORY:BUFFER:CPU] Copying buffer.");
+#ifdef JETSTREAM_MEMORY_FD_AVAILABLE
+        const auto dstShared = SharedFd::FindForRange(dataPtr, sizeBytes);
+        if (dstShared && dstShared == SharedFd::FindForRange(source.rawHandle(), source.size())) {
+            std::vector<U8> staging(source.size());
+            std::memcpy(staging.data(), source.rawHandle(), source.size());
+            std::memcpy(dataPtr, staging.data(), source.size());
+
+            return Result::SUCCESS;
+        }
+#endif
         std::memmove(dataPtr, source.rawHandle(), source.size());
+
         return Result::SUCCESS;
     }
 
@@ -198,7 +240,45 @@ class CpuBackend final : public Backend {
         return sizeBytes;
     }
 
+#ifdef JETSTREAM_MEMORY_FD_AVAILABLE
+    Result exportFd(I32& fd) const override {
+        fd = -1;
+        if (!sharedFd) {
+            return Result::SKIP;
+        }
+
+        return sharedFd->duplicate(fd);
+    }
+#endif
+
+    std::shared_ptr<const void> storageIdentity() const override {
+        if (importedIdentity) {
+            return importedIdentity;
+        }
+#ifdef JETSTREAM_MEMORY_FD_AVAILABLE
+        return sharedFd;
+#else
+        return nullptr;
+#endif
+    }
+
     void destroy() override {
+#ifdef JETSTREAM_MEMORY_FD_AVAILABLE
+        if (sharedFd && dataPtr && mappedBytes > 0) {
+            sharedFd->unregisterMapping(dataPtr, mappedBytes);
+        }
+        if (mappedBytes > 0) {
+            if (dataPtr) {
+                if (munmap(dataPtr, static_cast<std::size_t>(mappedBytes)) != 0) {
+                    JST_WARN("[MEMORY:BUFFER:CPU] Failed to unmap shared memory: {}.", std::strerror(errno));
+                }
+                dataPtr = nullptr;
+            }
+            mappedBytes = 0;
+        }
+        sharedFd.reset();
+#endif
+        importedIdentity.reset();
 #ifdef JST_OS_WINDOWS
         if (dataPtr && ownsMemory) {
             VirtualFree(dataPtr, 0, MEM_RELEASE);
@@ -217,12 +297,99 @@ class CpuBackend final : public Backend {
     }
 
  private:
+#ifdef JETSTREAM_MEMORY_FD_AVAILABLE
+    std::shared_ptr<SharedFd> sharedFd;
+    U64 mappedBytes = 0;
+
+    Result mapShared(const I32 source, const U64 bytes) {
+        constexpr I32 kSeals = F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL;
+        if (bytes > static_cast<U64>(std::numeric_limits<off_t>::max())) {
+            JST_ERROR("[MEMORY:BUFFER:CPU] Shared allocation size {} exceeds the file size limit.", bytes);
+            return Result::ERROR;
+        }
+        if (source < 0) {
+            I32 createdFd = memfd_create("jetstream", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+            if (createdFd < 0) {
+                JST_ERROR("[MEMORY:BUFFER:CPU] Failed to create a shared descriptor: {}.", std::strerror(errno));
+                return Result::ERROR;
+            }
+            auto createdGuard = SharedFd::MakeGuard(createdFd);
+            if (ftruncate(createdFd, static_cast<off_t>(bytes)) != 0) {
+                JST_ERROR("[MEMORY:BUFFER:CPU] Failed to resize the shared allocation to {} bytes: {}.",
+                          bytes,
+                          std::strerror(errno));
+                return Result::ERROR;
+            }
+            if (fcntl(createdFd, F_ADD_SEALS, kSeals) != 0) {
+                JST_ERROR("[MEMORY:BUFFER:CPU] Failed to seal the shared allocation: {}.", std::strerror(errno));
+                return Result::ERROR;
+            }
+            auto* mapping = mmap(nullptr,
+                                 static_cast<std::size_t>(bytes),
+                                 PROT_READ | PROT_WRITE,
+                                 MAP_SHARED,
+                                 createdFd,
+                                 0);
+            if (mapping == MAP_FAILED) {
+                JST_ERROR("[MEMORY:BUFFER:CPU] Failed to map {} shared bytes: {}.", bytes, std::strerror(errno));
+                return Result::ERROR;
+            }
+            mappedBytes = bytes;
+            dataPtr = mapping;
+            JST_CHECK(SharedFd::Adopt(createdFd, sharedFd));
+            sharedFd->registerMapping(dataPtr, mappedBytes);
+
+            return Result::SUCCESS;
+        }
+
+        const auto seals = fcntl(source, F_GET_SEALS);
+        if (seals < 0) {
+            JST_ERROR("[MEMORY:BUFFER:CPU] Failed to query the shared allocation seals: {}.", std::strerror(errno));
+            return Result::ERROR;
+        }
+        if ((seals & kSeals) != kSeals) {
+            JST_ERROR("[MEMORY:BUFFER:CPU] The shared allocation lacks the required size seals.");
+            return Result::ERROR;
+        }
+        struct stat info{};
+        if (fstat(source, &info) != 0) {
+            JST_ERROR("[MEMORY:BUFFER:CPU] Failed to inspect the shared allocation: {}.", std::strerror(errno));
+            return Result::ERROR;
+        }
+        if (!S_ISREG(info.st_mode)) {
+            JST_ERROR("[MEMORY:BUFFER:CPU] The shared descriptor must refer to a regular file.");
+            return Result::ERROR;
+        }
+        if (info.st_size != static_cast<off_t>(bytes)) {
+            JST_ERROR("[MEMORY:BUFFER:CPU] Expected {} shared bytes, got {}.", bytes, info.st_size);
+            return Result::ERROR;
+        }
+        auto* mapping = mmap(nullptr,
+                             static_cast<std::size_t>(bytes),
+                             PROT_READ | PROT_WRITE,
+                             MAP_SHARED,
+                             source,
+                             0);
+        if (mapping == MAP_FAILED) {
+            JST_ERROR("[MEMORY:BUFFER:CPU] Failed to map {} shared bytes: {}.", bytes, std::strerror(errno));
+            return Result::ERROR;
+        }
+        mappedBytes = bytes;
+        dataPtr = mapping;
+        JST_CHECK(SharedFd::Acquire(source, sharedFd));
+        sharedFd->registerMapping(dataPtr, mappedBytes);
+
+        return Result::SUCCESS;
+    }
+#endif
+
     void* dataPtr = nullptr;
     U64 sizeBytes = 0;
     bool ownsMemory = true;
     bool borrowed = false;
     Location locationState = Location::Host;
     DeviceType externalDevice = DeviceType::None;
+    std::shared_ptr<const void> importedIdentity;
 };
 
 }  // namespace

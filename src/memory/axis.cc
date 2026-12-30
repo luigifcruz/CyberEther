@@ -30,55 +30,10 @@ std::string_view Trim(const std::string_view value) {
     return value.substr(begin, end - begin);
 }
 
-Result ReadAxis(const Tensor& tensor,
-                const std::string_view name,
-                std::optional<Index>& axis) {
-    axis.reset();
-
-    std::optional<Index> resolvedAxis;
-    JST_CHECK(ReadAttribute(tensor, std::string(name), resolvedAxis));
-    if (resolvedAxis && *resolvedAxis >= tensor.rank()) {
-        JST_ERROR("[MEMORY:AXIS] Attribute '{}' axis {} is out of range for rank {}.",
-                  name, *resolvedAxis, tensor.rank());
-        return Result::ERROR;
-    }
-
-    axis = resolvedAxis;
-    return Result::SUCCESS;
-}
-
-Result ValidateAxes(const Tensor& tensor,
-                    const SignalAxes& axes,
-                    const bool requireSample) {
-    if (requireSample && !axes.sample) {
-        JST_ERROR("[MEMORY:AXIS] Signal tensor is missing sampleAxis metadata.");
-        return Result::ERROR;
-    }
-
-    const std::array roles{
-        std::pair{SampleAxisAttribute, axes.sample},
-        std::pair{BatchAxisAttribute, axes.batch},
-        std::pair{ChannelAxisAttribute, axes.channel},
-    };
-
-    for (std::size_t i = 0; i < roles.size(); ++i) {
-        const auto& [name, axis] = roles[i];
-        if (!axis) {
-            continue;
-        }
-        if (*axis >= tensor.rank()) {
-            JST_ERROR("[MEMORY:AXIS] Attribute '{}' axis {} is out of range for rank {}.",
-                      name, *axis, tensor.rank());
-            return Result::ERROR;
-        }
-        for (std::size_t j = i + 1; j < roles.size(); ++j) {
-            if (roles[j].second && *axis == *roles[j].second) {
-                JST_ERROR("[MEMORY:AXIS] Attributes '{}' and '{}' cannot use axis {}.",
-                          name, roles[j].first, *axis);
-                return Result::ERROR;
-            }
-        }
-    }
+Result ReadSignalAxes(const Tensor& tensor, SignalAxes& axes) {
+    JST_CHECK(ReadAttribute(tensor, std::string(SampleAxisAttribute), axes.sample));
+    JST_CHECK(ReadAttribute(tensor, std::string(BatchAxisAttribute), axes.batch));
+    JST_CHECK(ReadAttribute(tensor, std::string(ChannelAxisAttribute), axes.channel));
 
     return Result::SUCCESS;
 }
@@ -90,6 +45,39 @@ bool HasSignalAxes(const Tensor& tensor) {
 }
 
 }  // namespace
+
+Result ValidateSignalAxes(const Index rank, const SignalAxes& axes) {
+    const std::array roles{
+        std::pair{SampleAxisAttribute, axes.sample},
+        std::pair{BatchAxisAttribute, axes.batch},
+        std::pair{ChannelAxisAttribute, axes.channel},
+    };
+
+    for (Index i = 0; i < roles.size(); ++i) {
+        const auto& [name, axis] = roles[i];
+        if (!axis) {
+            continue;
+        }
+        if (*axis >= rank) {
+            JST_ERROR("[MEMORY:AXIS] Attribute '{}' axis {} is out of range for rank {}.",
+                      name,
+                      *axis,
+                      rank);
+            return Result::ERROR;
+        }
+        for (Index j = i + 1; j < roles.size(); ++j) {
+            if (roles[j].second && *axis == *roles[j].second) {
+                JST_ERROR("[MEMORY:AXIS] Attributes '{}' and '{}' cannot use axis {}.",
+                          name,
+                          roles[j].first,
+                          *axis);
+                return Result::ERROR;
+            }
+        }
+    }
+
+    return Result::SUCCESS;
+}
 
 Result ParseSignalAxesLayout(const std::string_view value,
                              const Index rank,
@@ -224,19 +212,20 @@ std::optional<Index> ResolveInsertionAxis(const I64 axis, const Index rank) {
 Result ResolveSignalAxes(const Tensor& tensor, SignalAxes& axes) {
     axes = {};
 
-    JST_CHECK(ReadAxis(tensor, SampleAxisAttribute, axes.sample));
-    JST_CHECK(ReadAxis(tensor, BatchAxisAttribute, axes.batch));
-    JST_CHECK(ReadAxis(tensor, ChannelAxisAttribute, axes.channel));
+    JST_CHECK(ReadSignalAxes(tensor, axes));
     if (!axes.sample && tensor.rank() == 1) {
         axes.sample = Index{0};
     }
-    JST_CHECK(ValidateAxes(tensor, axes, true));
+    if (!axes.sample) {
+        JST_ERROR("[MEMORY:AXIS] Signal tensor is missing sampleAxis metadata.");
+        return Result::ERROR;
+    }
 
-    return Result::SUCCESS;
+    return ValidateSignalAxes(tensor.rank(), axes);
 }
 
 Result SetSignalAxes(Tensor& tensor, const SignalAxes& axes) {
-    JST_CHECK(ValidateAxes(tensor, axes, false));
+    JST_CHECK(ValidateSignalAxes(tensor.rank(), axes));
 
     const auto setOrRemove = [&](const std::string_view name,
                                  const std::optional<Index>& axis) -> Result {
@@ -270,13 +259,11 @@ Result MapSignalAxes(const Tensor& tensor,
     }
 
     SignalAxes inputAxes;
-    JST_CHECK(ReadAxis(tensor, SampleAxisAttribute, inputAxes.sample));
-    JST_CHECK(ReadAxis(tensor, BatchAxisAttribute, inputAxes.batch));
-    JST_CHECK(ReadAxis(tensor, ChannelAxisAttribute, inputAxes.channel));
+    JST_CHECK(ReadSignalAxes(tensor, inputAxes));
     if (!hasSignalAxes) {
         inputAxes.sample = Index{0};
     }
-    JST_CHECK(ValidateAxes(tensor, inputAxes, false));
+    JST_CHECK(ValidateSignalAxes(tensor.rank(), inputAxes));
 
     const auto mapAxis = [&](const std::optional<Index>& inputAxis,
                              std::optional<Index>& outputAxis) {

@@ -56,6 +56,7 @@ class JETSTREAM_API Tensor : public std::enable_shared_from_this<Tensor> {
                   const Buffer::Config& config = {});
     Result create(void* pointer, const DeviceType& device, const DataType& dtype, const Shape& shape);
     Result create(const DeviceType& device, const Tensor& source);
+    Result createShared(const DeviceType& device, const DataType& dtype, const Shape& shape, I32 importFd = -1);
 
     Tensor clone() const;
 
@@ -166,6 +167,10 @@ public:
 
     Result create(const DeviceType& device, const Shape& shape) {
         return Tensor::create(device, StorageDataType(), StorageShape(shape));
+    }
+
+    Result createShared(const DeviceType& device, const Shape& shape, const I32 importFd = -1) {
+        return Tensor::createShared(device, StorageDataType(), StorageShape(shape), importFd);
     }
 
     T* data() {

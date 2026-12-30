@@ -547,7 +547,10 @@ Result Tensor::create(const DeviceType& device, const DataType& dtype, const Sha
                       const Buffer::Config& config) {
     ensureImpl();
 
-    if (dtype == DataType::None) {
+    const DeviceType targetDevice = device;
+    const DataType targetDtype = dtype;
+
+    if (targetDtype == DataType::None) {
         JST_ERROR("[MEMORY:TENSOR] Invalid data type.");
         return Result::ERROR;
     }
@@ -558,19 +561,54 @@ Result Tensor::create(const DeviceType& device, const DataType& dtype, const Sha
     }
 
     Impl::Layout candidateLayout;
-    JST_CHECK(candidateLayout.initialize(shape, DataTypeSize(dtype)));
+    JST_CHECK(candidateLayout.initialize(shape, DataTypeSize(targetDtype)));
 
     Buffer buffer;
-    JST_CHECK(buffer.create(device, candidateLayout.sizeBytes, config));
+    JST_CHECK(buffer.create(targetDevice, candidateLayout.sizeBytes, config));
 
     auto candidateStorage = std::make_shared<Impl::Storage>();
-    candidateStorage->rootDevice = device;
-    candidateStorage->buffers.emplace(device, std::move(buffer));
+    candidateStorage->rootDevice = targetDevice;
+    candidateStorage->buffers.emplace(targetDevice, std::move(buffer));
 
-    impl->dtype = dtype;
+    impl->dtype = targetDtype;
     impl->layout = std::move(candidateLayout);
     impl->storage = std::move(candidateStorage);
-    impl->currentDevice = device;
+    impl->currentDevice = targetDevice;
+    impl->identifier = g_tensor_counter.fetch_add(1, std::memory_order_relaxed);
+
+    return Result::SUCCESS;
+}
+
+Result Tensor::createShared(const DeviceType& device, const DataType& dtype, const Shape& shape, const I32 importFd) {
+    ensureImpl();
+
+    const DeviceType targetDevice = device;
+    const DataType targetDtype = dtype;
+
+    if (targetDtype == DataType::None) {
+        JST_ERROR("[MEMORY:TENSOR] Invalid data type.");
+        return Result::ERROR;
+    }
+
+    if (shape.empty()) {
+        JST_ERROR("[MEMORY:TENSOR] Shape cannot be empty.");
+        return Result::ERROR;
+    }
+
+    Impl::Layout candidateLayout;
+    JST_CHECK(candidateLayout.initialize(shape, DataTypeSize(targetDtype)));
+
+    Buffer buffer;
+    JST_CHECK(buffer.createShared(targetDevice, candidateLayout.sizeBytes, importFd));
+
+    auto candidateStorage = std::make_shared<Impl::Storage>();
+    candidateStorage->rootDevice = targetDevice;
+    candidateStorage->buffers.emplace(targetDevice, std::move(buffer));
+
+    impl->dtype = targetDtype;
+    impl->layout = std::move(candidateLayout);
+    impl->storage = std::move(candidateStorage);
+    impl->currentDevice = targetDevice;
     impl->identifier = g_tensor_counter.fetch_add(1, std::memory_order_relaxed);
 
     return Result::SUCCESS;
@@ -980,6 +1018,15 @@ Result Tensor::copyFrom(const Tensor& source, void* context) {
         return Result::ERROR;
     }
 
+    if (impl->storage == source.impl->storage) {
+        return Result::SUCCESS;
+    }
+
+    const auto selfIdentity = buffer().storageIdentity();
+    if (selfIdentity && selfIdentity == source.buffer().storageIdentity()) {
+        return Result::SUCCESS;
+    }
+
     const auto target = impl->storage->buffers.find(source.device());
     if (target != impl->storage->buffers.end() && (!target->second.valid() || target->second.device() != source.device() || target->second.sizeBytes() != sizeBytes())) {
         JST_ERROR("[MEMORY:TENSOR] Destination tensor mapping is invalid or does not cover its logical storage.");
@@ -989,10 +1036,6 @@ Result Tensor::copyFrom(const Tensor& source, void* context) {
     if (target == impl->storage->buffers.end() && !validBuffer(impl->storage, impl->storage->rootDevice, sizeBytes())) {
         JST_ERROR("[MEMORY:TENSOR] Destination tensor root buffer cannot provide the requested mapping.");
         return Result::ERROR;
-    }
-
-    if (impl->storage == source.impl->storage) {
-        return Result::SUCCESS;
     }
 
     // Try to map the buffer to the source device.
@@ -1224,7 +1267,8 @@ bool Tensor::sharesStorage(const Tensor& other) const {
 
             for (const auto& [_, lhsBuffer] : lhs->buffers) {
                 for (const auto& [_, rhsBuffer] : rhs->buffers) {
-                    if (PointerRangesOverlap(lhsBuffer.hostData(), lhsBuffer.sizeBytes(),
+                    if (lhsBuffer.sharesStorage(rhsBuffer) ||
+                        PointerRangesOverlap(lhsBuffer.hostData(), lhsBuffer.sizeBytes(),
                                              rhsBuffer.hostData(), rhsBuffer.sizeBytes())) {
                         return true;
                     }

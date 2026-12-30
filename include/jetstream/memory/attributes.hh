@@ -29,6 +29,10 @@ inline constexpr std::string_view RadioLostSamplesAttribute = "radioLostSamples"
 inline constexpr std::string_view RadioGapsAttribute = "radioGaps";
 inline constexpr std::string_view BufferLostSamplesAttribute = "bufferLostSamples";
 
+inline constexpr bool IsSignalAxisAttribute(const std::string_view key) {
+    return key == SampleAxisAttribute || key == BatchAxisAttribute || key == ChannelAxisAttribute;
+}
+
 JETSTREAM_API Result ValidateAttribute(std::string_view key, const std::any& value);
 JETSTREAM_API Result AttributeTypeError(std::string_view key,
                                         std::string_view expected,

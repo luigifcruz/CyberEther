@@ -39,6 +39,7 @@ JETSTREAM_API Result ParseSignalAxesLayout(std::string_view value,
                                            Index rank,
                                            SignalAxesLayoutMode mode,
                                            SignalAxesLayout& layout);
+JETSTREAM_API Result ValidateSignalAxes(Index rank, const SignalAxes& axes);
 JETSTREAM_API Result ResolveSignalAxes(const Tensor& tensor, SignalAxes& axes);
 JETSTREAM_API Result SetSignalAxes(Tensor& tensor, const SignalAxes& axes);
 JETSTREAM_API Result MapSignalAxes(const Tensor& tensor,

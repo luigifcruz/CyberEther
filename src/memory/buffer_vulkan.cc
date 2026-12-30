@@ -1,8 +1,13 @@
 #include "buffer_backend.hh"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstring>
 #include <vector>
+
+#if !defined(JST_OS_WINDOWS)
+#include <unistd.h>
+#endif
 
 #include "jetstream/backend/base.hh"
 #include "jetstream/backend/devices/vulkan/base.hh"
@@ -12,6 +17,7 @@
 #include "jetstream/memory/devices/vulkan/buffer.hh"
 
 #ifdef JETSTREAM_BACKEND_CUDA_AVAILABLE
+#include "backend/devices/selection.hh"
 #include "jetstream/backend/devices/cuda/base.hh"
 #include "jetstream/backend/devices/cuda/helpers.hh"
 #include "jetstream/memory/devices/cuda/buffer.hh"
@@ -316,17 +322,30 @@ class VulkanBackend final : public VulkanBufferBackend, public Backend {
                 return Result::ERROR;
             }
 
+            const auto vulkanUuid = vkState->getDeviceUuid();
+            if (vulkanUuid.empty()) {
+                JST_ERROR("[MEMORY:BUFFER:VULKAN] Vulkan device UUID is unavailable for CUDA interop.");
+                return Result::ERROR;
+            }
+
+            CUuuid cudaUuid{};
+            JST_CUDA_CHECK(cuDeviceGetUuid(&cudaUuid, cudaState->getDevice()), [&] {
+                JST_ERROR("[MEMORY:BUFFER:VULKAN] Failed to query CUDA device UUID: {}.", err);
+            });
+            const auto formattedCudaUuid = Jetstream::Backend::FormatDeviceUuid(
+                reinterpret_cast<const U8*>(cudaUuid.bytes));
+            if (formattedCudaUuid != vulkanUuid) {
+                JST_ERROR("[MEMORY:BUFFER:VULKAN] CUDA device '{}' does not match Vulkan device '{}'.",
+                          formattedCudaUuid,
+                          vulkanUuid);
+                return Result::ERROR;
+            }
+
             U64 alignedSize = 0;
             if (!CheckedPageAlignedSize(source.size(), alignedSize)) {
                 JST_ERROR("[MEMORY:BUFFER:VULKAN] Source buffer is too large to import.");
                 return Result::ERROR;
             }
-
-            int fd = -1;
-            auto handle = cudaBackend->allocationHandle();
-            JST_CUDA_CHECK(cuMemExportToShareableHandle(&fd, handle, CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR, 0), [&] {
-                JST_ERROR("[MEMORY:BUFFER:VULKAN] Failed to export CUDA memory handle: {}.", err);
-            });
 
             // Create Vulkan buffer object.
             VkExternalMemoryBufferCreateInfo extBufferCreateInfo = {};
@@ -371,7 +390,7 @@ class VulkanBackend final : public VulkanBufferBackend, public Backend {
 
             VkImportMemoryFdInfoKHR importInfo = {};
             importInfo.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR;
-            importInfo.fd = fd;
+            importInfo.fd = -1;
             importInfo.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
 
             VkMemoryAllocateInfo memoryAllocateInfo = {};
@@ -382,13 +401,27 @@ class VulkanBackend final : public VulkanBufferBackend, public Backend {
                                                                          memoryProperties);
             memoryAllocateInfo.pNext = &importInfo;
 
+#ifdef JETSTREAM_MEMORY_FD_AVAILABLE
+            JST_CHECK(source.exportFd(importInfo.fd));
+#else
+            JST_CUDA_CHECK(cuMemExportToShareableHandle(&importInfo.fd,
+                                                        cudaBackend->allocationHandle(),
+                                                        CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR,
+                                                        0), [&] {
+                JST_ERROR("[MEMORY:BUFFER:VULKAN] Failed to export CUDA memory handle: {}.", err);
+            });
+#endif
+            if (importInfo.fd < 0) {
+                JST_ERROR("[MEMORY:BUFFER:VULKAN] Exported CUDA memory produced an invalid descriptor.");
+                return Result::ERROR;
+            }
             JST_VK_CHECK(vkAllocateMemory(device, &memoryAllocateInfo, nullptr, &_memory), [&] {
-                close(fd);
+                if (close(importInfo.fd) != 0) {
+                    JST_WARN("[MEMORY:BUFFER:VULKAN] Failed to close imported CUDA descriptor: {}.",
+                             std::strerror(errno));
+                }
                 JST_ERROR("[MEMORY:BUFFER:VULKAN] Failed to allocate imported Vulkan memory.");
             });
-
-            // Ownership of fd transfers to Vulkan on successful import.
-            fd = -1;
 
             JST_VK_CHECK(vkBindBufferMemory(device, _buffer, _memory, 0), [&] {
                 JST_ERROR("[MEMORY:BUFFER:VULKAN] Failed to bind imported memory.");
@@ -404,7 +437,8 @@ class VulkanBackend final : public VulkanBufferBackend, public Backend {
             borrowed = true;
             ownsMemory = true;
             importedFromCuda = true;
-            importedCudaHandle = static_cast<U64>(handle);
+            importedCudaHandle = static_cast<U64>(cudaBackend->allocationHandle());
+            importedIdentity = source.storageIdentity();
             return Result::SUCCESS;
         }
 #endif
@@ -420,20 +454,28 @@ class VulkanBackend final : public VulkanBufferBackend, public Backend {
             return Result::SUCCESS;
         }
 
+        if (source.device() == DeviceType::Vulkan) {
+            const auto* srcImpl = dynamic_cast<const VulkanBackend*>(&source);
+            const bool sameBuffer = (srcImpl && srcImpl->_buffer != VK_NULL_HANDLE && srcImpl->_buffer == _buffer);
+            const bool sameMemory = (srcImpl && _memory != VK_NULL_HANDLE && srcImpl->_memory == _memory);
+            bool sameImportedCuda = false;
+            if (importedFromCuda && srcImpl && srcImpl->importedFromCuda) {
+                if (importedIdentity && srcImpl->importedIdentity) {
+                    sameImportedCuda = (importedIdentity == srcImpl->importedIdentity);
+                } else if (!importedIdentity && !srcImpl->importedIdentity) {
+                    sameImportedCuda = (importedCudaHandle != 0 && importedCudaHandle == srcImpl->importedCudaHandle);
+                }
+            }
+            if (sameBuffer || sameMemory || sameImportedCuda) {
+                return Result::SUCCESS;
+            }
+        }
+
         if (context != nullptr && source.device() == DeviceType::Vulkan) {
             const auto* srcVk = dynamic_cast<const VulkanBufferBackend*>(&source);
             if (!srcVk || srcVk->buffer() == VK_NULL_HANDLE || _buffer == VK_NULL_HANDLE) {
                 JST_ERROR("[MEMORY:BUFFER:VULKAN] Missing Vulkan buffer handle for command buffer copy.");
                 return Result::ERROR;
-            }
-            const auto* srcImpl = dynamic_cast<const VulkanBackend*>(srcVk);
-            const bool sameBuffer = (srcVk->buffer() == _buffer);
-            const bool sameMemory = (srcImpl && _memory != VK_NULL_HANDLE && srcImpl->_memory == _memory);
-            const bool sameImportedCuda = (importedFromCuda && srcImpl && srcImpl->importedFromCuda &&
-                                           importedCudaHandle != 0 &&
-                                           importedCudaHandle == srcImpl->importedCudaHandle);
-            if (sameBuffer || sameMemory || sameImportedCuda) {
-                return Result::SUCCESS;
             }
             auto commandBuffer = static_cast<VkCommandBuffer>(context);
             VkMemoryBarrier preBarrier{};
@@ -536,6 +578,10 @@ class VulkanBackend final : public VulkanBufferBackend, public Backend {
         return exported;
     }
 
+    std::shared_ptr<const void> storageIdentity() const override {
+        return importedIdentity;
+    }
+
     void destroy() override {
         if (_memory != VK_NULL_HANDLE) {
             auto& device = Jetstream::Backend::State<DeviceType::Vulkan>()->getDevice();
@@ -566,6 +612,7 @@ class VulkanBackend final : public VulkanBufferBackend, public Backend {
         locationState = Location::None;
         importedFromCuda = false;
         importedCudaHandle = 0;
+        importedIdentity.reset();
         exported = false;
     }
 
@@ -583,6 +630,7 @@ class VulkanBackend final : public VulkanBufferBackend, public Backend {
     Location locationState = Location::None;
     bool importedFromCuda = false;
     U64 importedCudaHandle = 0;
+    std::shared_ptr<const void> importedIdentity;
     bool exported = false;
 };
 
