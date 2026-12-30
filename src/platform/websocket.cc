@@ -680,6 +680,12 @@ WebSocket::Client::Client(Config config) : impl(std::make_unique<Impl>()) {
     }
 #endif
 
+#if defined(JST_OS_WINDOWS)
+    client.set_read_interrupt([state = impl->state]() {
+        return state->isInterrupted();
+    });
+#endif
+
     client.set_socket_options([state = impl->state, bufferBytes = config.bufferBytes](const socket_t socket) {
         if (bufferBytes > 0) {
             const int size = static_cast<int>(bufferBytes);

@@ -22,7 +22,47 @@ diff --git a/httplib.h b/httplib.h
  
    // Hostname to connection target map. The value is an IP literal or another
    // hostname; only the connection target changes, never the identity.
-@@ -6721,6 +6728,32 @@
+@@ -4637,10 +4644,12 @@
+   WebSocket(
+       std::unique_ptr<Stream> &&owned_strm, const Request &req, bool is_server,
+       time_t ping_interval_sec = CPPHTTPLIB_WEBSOCKET_PING_INTERVAL_SECOND,
+-      int max_missed_pongs = CPPHTTPLIB_WEBSOCKET_MAX_MISSED_PONGS)
++      int max_missed_pongs = CPPHTTPLIB_WEBSOCKET_MAX_MISSED_PONGS,
++      std::function<bool()> read_interrupted = {})
+       : strm_(*owned_strm), owned_strm_(std::move(owned_strm)), req_(req),
+         is_server_(is_server), ping_interval_sec_(ping_interval_sec),
+-        max_missed_pongs_(max_missed_pongs) {
++        max_missed_pongs_(max_missed_pongs),
++        read_interrupted_(std::move(read_interrupted)) {
+     start_heartbeat();
+   }
+
+@@ -4653,6 +4662,7 @@
+   bool is_server_;
+   time_t ping_interval_sec_;
+   int max_missed_pongs_;
++  std::function<bool()> read_interrupted_;
+   int unacked_pings_ = 0;
+   std::atomic<bool> closed_{false};
+   // Set when the peer stopped answering pings, to end a read() waiting on it
+@@ -4691,6 +4701,8 @@
+              const std::string &reason = "");
+   bool is_open() const;
+   const std::string &subprotocol() const;
++  // Configure before connect(); the predicate is checked during socket reads.
++  void set_read_interrupt(std::function<bool()> interrupted);
+   void set_read_timeout(time_t sec, time_t usec = 0);
+   template <class Rep, class Period>
+   void set_read_timeout(const std::chrono::duration<Rep, Period> &duration);
+@@ -4764,6 +4776,7 @@
+   bool is_valid_ = false;
+   socket_t sock_ = INVALID_SOCKET;
+   std::unique_ptr<WebSocket> ws_;
++  std::function<bool()> read_interrupted_;
+   time_t read_timeout_sec_ = CPPHTTPLIB_WEBSOCKET_CLIENT_READ_TIMEOUT_SECOND;
+   time_t read_timeout_usec_ = 0;
+   bool read_timeout_set_ = false; // see WebSocket::read_timeout_set_
+@@ -6721,6 +6734,32 @@
    return select_impl(sock, POLLOUT, sec, usec);
  }
  
@@ -55,7 +95,7 @@ diff --git a/httplib.h b/httplib.h
  // The point sec and usec from now, for select_until(). A negative sec never
  // comes, as a negative timeout waits forever in select_impl().
  inline std::chrono::steady_clock::time_point deadline_after(time_t sec,
-@@ -12662,7 +12695,11 @@
+@@ -12662,7 +12701,11 @@
  }
  
  inline bool SocketStream::wait_writable() const {
@@ -67,7 +107,7 @@ diff --git a/httplib.h b/httplib.h
  }
  
  inline bool SocketStream::ensure_readable() {
-@@ -13233,7 +13270,11 @@
+@@ -13233,7 +13276,11 @@
  }
  
  inline bool SSLSocketStream::wait_writable() const {
@@ -79,7 +119,7 @@ diff --git a/httplib.h b/httplib.h
           !tls::is_peer_closed(session_, sock_);
  }
  
-@@ -15651,6 +15692,9 @@
+@@ -15651,6 +15698,9 @@
      // of the request, we know another thread instructed us to close the
      // socket.
      socket_should_be_closed_when_request_is_done_ = false;
@@ -89,7 +129,7 @@ diff --git a/httplib.h b/httplib.h
  
      auto is_alive = false;
      if (socket_.is_open()) {
-@@ -15717,6 +15761,10 @@
+@@ -15717,6 +15767,10 @@
    });
  
    ret = process_socket(socket_, req.start_time_, [&](Stream &strm) {
@@ -100,7 +140,7 @@ diff --git a/httplib.h b/httplib.h
      return handle_request(strm, req, res, close_connection, error);
    });
  
-@@ -17920,6 +17968,9 @@
+@@ -17920,6 +17974,9 @@
      // Aside from that, we set a flag for the socket to be closed when we're
      // done.
      socket_should_be_closed_when_request_is_done_ = true;
@@ -110,3 +150,63 @@ diff --git a/httplib.h b/httplib.h
      return;
    }
  
+@@ -23402,7 +23459,8 @@
+     // compile-time default is a backstop against a peer gone quiet, and
+     // elapsing it closes the connection so a plain `while (ws.read(msg))` loop
+     // ends. A wait that a pong timeout cut short finds the connection closed.
+-    if (r == impl::FrameRead::Timeout && read_timeout_set_ && !closed_) {
++    if (r == impl::FrameRead::Timeout && read_timeout_set_ && !closed_ &&
++        !(read_interrupted_ && read_interrupted_())) {
+       return Timeout;
+     }
+     if (r != impl::FrameRead::Ok) {
+@@ -23538,11 +23596,14 @@
+ }
+
+ inline void WebSocket::start_heartbeat() {
+-  if (ping_interval_sec_ <= 0) { return; }
+-  // A pong timeout ends a read() blocked on the silent peer
+-  if (max_missed_pongs_ > 0) {
+-    strm_.set_read_interrupt([this] { return pong_timed_out_.load(); });
++  if (read_interrupted_ ||
++      (ping_interval_sec_ > 0 && max_missed_pongs_ > 0)) {
++    strm_.set_read_interrupt([this] {
++      return pong_timed_out_.load() ||
++             (read_interrupted_ && read_interrupted_());
++    });
+   }
++  if (ping_interval_sec_ <= 0) { return; }
+   ping_thread_ = std::thread([this]() {
+     std::unique_lock<std::mutex> lock(ping_mutex_);
+     // The predicate keeps a spurious wakeup from sending a ping early
+@@ -23793,6 +23854,8 @@
+ #endif
+   }
+
++  if (read_interrupted_) { strm->set_read_interrupt(read_interrupted_); }
++
+   Request req;
+   req.method = "GET";
+   req.path = path_;
+@@ -23808,7 +23871,8 @@
+
+   ws_ = std::unique_ptr<WebSocket>(new WebSocket(std::move(strm), req, false,
+                                                  websocket_ping_interval_sec_,
+-                                                 websocket_max_missed_pongs_));
++                                                 websocket_max_missed_pongs_,
++                                                 read_interrupted_));
+   // The stream was created with the timeout already; tell the WebSocket
+   // whether it came from the caller, so read() knows to report it as Timeout.
+   ws_->read_timeout_set_ = read_timeout_set_;
+@@ -23841,6 +23905,11 @@
+   return subprotocol_;
+ }
+
++inline void WebSocketClient::set_read_interrupt(
++    std::function<bool()> interrupted) {
++  read_interrupted_ = std::move(interrupted);
++}
++
+ inline void WebSocketClient::set_read_timeout(time_t sec, time_t usec) {
+   read_timeout_sec_ = sec;
+   read_timeout_usec_ = usec;
