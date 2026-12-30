@@ -37,7 +37,9 @@ Result FlowgraphConfigDropdownField::update(Config config) {
                 this->config.onApply(std::move(patch), false, {});
             }
         },
+        .optionValues = values,
     });
+
     return Result::SUCCESS;
 }
 

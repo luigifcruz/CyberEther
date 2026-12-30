@@ -65,6 +65,33 @@ TEST_CASE("Parser maps own initializer strings and preserve nested dropdown data
     REQUIRE(Parser::Get<std::string>(decoded, "type") == "dropdown");
 }
 
+TEST_CASE("Detailed dropdowns validate their option captions and tags", "[core][serialization][interface]") {
+    Parser::Map option{{"label", "IQ"}, {"value", "stream-1"}, {"name", "IQ"}, {"missing", true},
+                       {"tags", Parser::MakeSequence({"Lab", "CF32", "[8192]"})}};
+    Parser::Map format{{"type", "dropdown"}, {"style", "detailed"}, {"options", Parser::Sequence{option}}};
+    REQUIRE(Block::Interface::ValidateFormat(format) == Result::SUCCESS);
+    SECTION("Unknown style") {
+        format["style"] = std::string("unknown");
+    }
+    SECTION("Style on non-dropdown") {
+        format["type"] = std::string("text");
+    }
+    SECTION("Invalid tags") {
+        option["tags"] = std::string("Lab");
+    }
+    SECTION("Invalid name") {
+        option["name"] = Parser::Map{};
+    }
+    SECTION("Invalid note") {
+        option["note"] = Parser::Map{};
+    }
+    SECTION("Invalid missing") {
+        option["missing"] = std::string("yes");
+    }
+    format["options"] = Parser::Sequence{option};
+    REQUIRE(Block::Interface::ValidateFormat(format) == Result::ERROR);
+}
+
 TEST_CASE("Interface descriptors validate every control and internal metric",
           "[core][serialization][interface]") {
     for (const auto* type : {"bool", "int", "uint", "float", "range", "text", "multiline", "vector",

@@ -454,8 +454,11 @@ void NodeDevicePicker::update(Config config) {
     if (config != impl->config) {
         invalidate(Dirty::Layout);
     }
+    const bool placeholderChanged = config.placeholder != impl->config.placeholder;
     impl->config = std::move(config);
-    if (impl->list.options != impl->config.options || impl->list.selected != impl->config.selected) {
+    if (impl->list.options != impl->config.options || impl->list.selected != impl->config.selected ||
+        placeholderChanged) {
+        impl->list.pressed.reset();
         impl->list.options = impl->config.options;
         impl->list.selected = impl->config.selected;
         impl->list.refresh();

@@ -55,6 +55,8 @@ struct DropdownBody : public Component {
 
     std::vector<std::string> options;
     std::vector<std::string> details;
+    std::vector<std::string> values;
+    std::string value;
     std::optional<U64> selected;
     Metrics metrics;
     F32 scrollY = 0.0f;
@@ -358,14 +360,24 @@ bool Dropdown::isOpen() const {
 
 void Dropdown::update(Config config) {
     impl->config = std::move(config);
-    if (impl->body.options != impl->config.options || impl->body.details != impl->config.details) {
+    if (impl->body.options != impl->config.options ||
+        impl->body.details != impl->config.details ||
+        impl->body.values != impl->config.values) {
+        impl->body.pressed.reset();
         impl->body.options = impl->config.options;
         impl->body.details = impl->config.details;
+        impl->body.values = impl->config.values;
         impl->body.refresh();
     }
+    const bool selectionChanged = impl->body.selected != impl->config.selected || impl->body.value != impl->config.value;
     const bool stateChanged = impl->body.selected != impl->config.selected ||
-                              impl->body.visibleRows != impl->config.visibleRows;
+                              impl->body.visibleRows != impl->config.visibleRows ||
+                              (selectionChanged && impl->body.pressed.has_value());
+    if (selectionChanged) {
+        impl->body.pressed.reset();
+    }
     impl->body.selected = impl->config.selected;
+    impl->body.value = impl->config.value;
     impl->body.visibleRows = impl->config.visibleRows;
     const F32 padX = impl->config.rowPadding.x;
     const F32 padY = impl->config.rowPadding.y;

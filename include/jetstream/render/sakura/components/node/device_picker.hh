@@ -18,6 +18,7 @@ struct NodeDevicePicker : public Component {
         std::string note;
         bool muted = false;
         bool warning = false;
+        std::string value;
 
         bool operator==(const Option&) const = default;
     };

@@ -15,7 +15,7 @@ struct FlowgraphConfigDeviceField {
 
  private:
     void parseFormat();
-    static Sakura::NodeDevicePicker::Option Placeholder();
+    Sakura::NodeDevicePicker::Option placeholder() const;
 
     Config config;
     Parser::Map parsedFormat;
