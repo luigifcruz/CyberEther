@@ -25,6 +25,7 @@
 #include <jetstream/render/sakura/typography.hh>
 #include <jetstream/render/tools/icons_lucide.hh>
 
+#include "compositor/default/views/plugin_details.hh"
 #include "harness.hh"
 #include "scene.hh"
 
@@ -1134,6 +1135,50 @@ TEST_CASE("Disabled pill buttons ignore clicks, drop hover and the hand cursor, 
     CHECK(fill() == enabled);
     CHECK(host.click(50.0f, 24.0f));
     CHECK(clicked == 2);
+}
+
+TEST_CASE("Pill buttons can center their icon and label together", "[core][sakura][controls]") {
+    const Scene scene;
+    Sakura::PillButton button;
+    Host host(button);
+    const Rect bounds{0.0f, 0.0f, 200.0f, 34.0f};
+
+    button.update({.icon = ICON_LC_DOWNLOAD, .label = "Download", .centerContent = true, .height = 34.0f});
+    host.place(scene.ctx, bounds);
+    const auto groupIcon = Texts(button, ICON_LC_DOWNLOAD);
+    const auto groupLabel = Texts(button, "Download");
+    REQUIRE(groupIcon.size() == 1);
+    REQUIRE(groupLabel.size() == 1);
+    CHECK(groupIcon.front().rect.right() < groupLabel.front().rect.x);
+    const F32 groupCenter = (groupIcon.front().rect.x + groupLabel.front().rect.right()) * 0.5f;
+    CHECK(groupCenter == Catch::Approx(bounds.center().x).margin(1.5f));
+}
+
+TEST_CASE("Plugin details views center their install button content", "[core][sakura][controls]") {
+    const Scene scene;
+    PluginDetailsView view;
+    view.update({
+        .id = "plugin",
+        .title = "Sample",
+        .summary = "Summary",
+        .installLabel = "Install",
+    });
+    Host host(view.component());
+    host.place(scene.ctx, {0.0f, 0.0f, 600.0f, 480.0f});
+    Sakura::PillButton* install = nullptr;
+    for (auto* button : Find<Sakura::PillButton>(view.component())) {
+        if (!Texts(*button, "Install").empty()) {
+            install = button;
+            break;
+        }
+    }
+    REQUIRE(install);
+    const auto icon = Texts(*install, ICON_LC_DOWNLOAD);
+    const auto label = Texts(*install, "Install");
+    REQUIRE(icon.size() == 1);
+    REQUIRE(label.size() == 1);
+    const F32 groupCenter = (icon.front().rect.x + label.front().rect.right()) * 0.5f;
+    CHECK(groupCenter == Catch::Approx(Peek::Frame(*install).center().x).margin(1.5f));
 }
 
 TEST_CASE("Pill buttons repaint without rebuilding when they toggle disabled", "[core][sakura][controls]") {
