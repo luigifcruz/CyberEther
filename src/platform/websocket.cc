@@ -3,9 +3,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -21,6 +23,11 @@ EM_JS_DEPS(jst_websocket_deps, "$UTF8ToString,$stringToNewUTF8,malloc,free");
 #include <httplib.h>
 #ifdef ERROR
 #undef ERROR
+#endif
+#if !defined(JST_OS_WINDOWS)
+#include <csignal>
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 
 #include "certificates.hh"
@@ -337,11 +344,300 @@ bool WebSocket::Client::open() const {
 
 #elif defined(JETSTREAM_LOADER_CPPHTTPLIB_AVAILABLE)
 
+namespace {
+
+constexpr auto kCancelRetryInterval = std::chrono::milliseconds(5);
+
+void CloseSocketHandle(const socket_t socket) noexcept {
+    if (socket == INVALID_SOCKET) {
+        return;
+    }
+#if defined(JST_OS_WINDOWS)
+    closesocket(socket);
+#else
+    ::close(socket);
+#endif
+}
+
+class ScopedSocketHandle {
+ public:
+    ScopedSocketHandle() noexcept = default;
+    explicit ScopedSocketHandle(const socket_t socket) noexcept : handle(socket) {}
+
+    ~ScopedSocketHandle() {
+        reset();
+    }
+
+    ScopedSocketHandle(const ScopedSocketHandle&) = delete;
+    ScopedSocketHandle& operator=(const ScopedSocketHandle&) = delete;
+
+    ScopedSocketHandle(ScopedSocketHandle&& other) noexcept : handle(other.release()) {}
+
+    ScopedSocketHandle& operator=(ScopedSocketHandle&& other) noexcept {
+        if (this != &other) {
+            reset(other.release());
+        }
+        return *this;
+    }
+
+    socket_t get() const noexcept {
+        return handle;
+    }
+
+    bool valid() const noexcept {
+        return handle != INVALID_SOCKET;
+    }
+
+    socket_t release() noexcept {
+        const socket_t released = handle;
+        handle = INVALID_SOCKET;
+        return released;
+    }
+
+    void reset(const socket_t next = INVALID_SOCKET) noexcept {
+        if (handle != INVALID_SOCKET) {
+            CloseSocketHandle(handle);
+        }
+        handle = next;
+    }
+
+ private:
+    socket_t handle = INVALID_SOCKET;
+};
+
+class ScopedSigPipeGuard {
+ public:
+#if !defined(JST_OS_WINDOWS) && !defined(SO_NOSIGPIPE)
+    ScopedSigPipeGuard() noexcept {
+        sigset_t pipeSet;
+        sigemptyset(&pipeSet);
+        sigaddset(&pipeSet, SIGPIPE);
+        sigset_t pendingSet;
+        sigemptyset(&pendingSet);
+        wasPending = sigpending(&pendingSet) == 0 && sigismember(&pendingSet, SIGPIPE) == 1;
+        if (pthread_sigmask(SIG_BLOCK, &pipeSet, &previousMask) == 0) {
+            masked = true;
+        }
+    }
+
+    ~ScopedSigPipeGuard() {
+        if (!masked) {
+            return;
+        }
+        if (!wasPending) {
+            sigset_t pipeSet;
+            sigemptyset(&pipeSet);
+            sigaddset(&pipeSet, SIGPIPE);
+            timespec zeroTimeout{};
+            while (sigtimedwait(&pipeSet, nullptr, &zeroTimeout) < 0 && errno == EINTR) {
+            }
+        }
+        (void)pthread_sigmask(SIG_SETMASK, &previousMask, nullptr);
+    }
+#else
+    ScopedSigPipeGuard() noexcept = default;
+    ~ScopedSigPipeGuard() = default;
+#endif
+
+    ScopedSigPipeGuard(const ScopedSigPipeGuard&) = delete;
+    ScopedSigPipeGuard& operator=(const ScopedSigPipeGuard&) = delete;
+
+ private:
+#if !defined(JST_OS_WINDOWS) && !defined(SO_NOSIGPIPE)
+    sigset_t previousMask{};
+    bool masked = false;
+    bool wasPending = false;
+#endif
+};
+
+ScopedSocketHandle DuplicateSocket(const socket_t socket) noexcept {
+    if (socket == INVALID_SOCKET) {
+        return {};
+    }
+#if defined(JST_OS_WINDOWS)
+    WSAPROTOCOL_INFOW info{};
+    if (WSADuplicateSocketW(socket, GetCurrentProcessId(), &info) != 0) {
+        return {};
+    }
+    return ScopedSocketHandle(WSASocketW(FROM_PROTOCOL_INFO,
+                                         FROM_PROTOCOL_INFO,
+                                         FROM_PROTOCOL_INFO,
+                                         &info,
+                                         0,
+                                         WSA_FLAG_NO_HANDLE_INHERIT | WSA_FLAG_OVERLAPPED));
+#else
+#if defined(F_DUPFD_CLOEXEC)
+    const int duplicated = fcntl(socket, F_DUPFD_CLOEXEC, 0);
+    if (duplicated >= 0) {
+        return ScopedSocketHandle(duplicated);
+    }
+    if (errno != EINVAL) {
+        return {};
+    }
+#endif
+    ScopedSocketHandle duplicate(dup(socket));
+    if (!duplicate.valid()) {
+        return {};
+    }
+    const int flags = fcntl(duplicate.get(), F_GETFD, 0);
+    if (flags < 0 || fcntl(duplicate.get(), F_SETFD, flags | FD_CLOEXEC) < 0) {
+        return {};
+    }
+    return duplicate;
+#endif
+}
+
+#if !defined(JST_OS_WINDOWS)
+ScopedSocketHandle OpenSentinelFd() noexcept {
+#if defined(O_CLOEXEC)
+    const int descriptor = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
+    if (descriptor >= 0) {
+        return ScopedSocketHandle(descriptor);
+    }
+    if (errno != EINVAL) {
+        return {};
+    }
+#endif
+    ScopedSocketHandle sentinel(::open("/dev/null", O_RDONLY));
+    if (!sentinel.valid()) {
+        return {};
+    }
+    const int flags = fcntl(sentinel.get(), F_GETFD, 0);
+    if (flags < 0 || fcntl(sentinel.get(), F_SETFD, flags | FD_CLOEXEC) < 0) {
+        return {};
+    }
+    return sentinel;
+}
+#endif
+
+bool ShutdownSocketBoth(const socket_t socket) noexcept {
+    if (socket == INVALID_SOCKET) {
+        return false;
+    }
+#if defined(JST_OS_WINDOWS)
+    return shutdown(socket, SD_BOTH) == 0;
+#else
+    return shutdown(socket, SHUT_RDWR) == 0;
+#endif
+}
+
+void AbortPendingSocket(const socket_t socket, [[maybe_unused]] const socket_t sentinel) noexcept {
+    if (socket == INVALID_SOCKET) {
+        return;
+    }
+#if !defined(JST_OS_WINDOWS)
+    if (sentinel != INVALID_SOCKET && sentinel != socket) {
+#if defined(__linux__) || defined(__FreeBSD__)
+        int result = -1;
+        do {
+            result = ::dup3(sentinel, socket, O_CLOEXEC);
+        } while (result < 0 && errno == EINTR);
+        if (result >= 0) {
+            return;
+        }
+#else
+        int result = -1;
+        do {
+            result = ::dup2(sentinel, socket);
+        } while (result < 0 && errno == EINTR);
+        if (result >= 0) {
+            const int flags = fcntl(socket, F_GETFD, 0);
+            if (flags >= 0) {
+                (void)fcntl(socket, F_SETFD, flags | FD_CLOEXEC);
+            }
+            return;
+        }
+#endif
+    }
+#else
+    WSAPROTOCOL_INFOW info{};
+    int infoLength = sizeof(info);
+    if (getsockopt(socket,
+                   SOL_SOCKET,
+                   SO_PROTOCOL_INFOW,
+                   reinterpret_cast<char*>(&info),
+                   &infoLength) == 0) {
+        if (info.iAddressFamily == AF_INET) {
+            sockaddr_in loopback{};
+            loopback.sin_family = AF_INET;
+            loopback.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            if (::bind(socket, reinterpret_cast<const sockaddr*>(&loopback), sizeof(loopback)) == 0) {
+                (void)::listen(socket, 0);
+            }
+        } else if (info.iAddressFamily == AF_INET6) {
+            sockaddr_in6 loopback{};
+            loopback.sin6_family = AF_INET6;
+            loopback.sin6_addr = in6addr_loopback;
+            if (::bind(socket, reinterpret_cast<const sockaddr*>(&loopback), sizeof(loopback)) == 0) {
+                (void)::listen(socket, 0);
+            }
+        }
+    }
+#endif
+}
+
+struct HandleState {
+    std::mutex mutex;
+    std::condition_variable changed;
+    ScopedSocketHandle handle;
+    socket_t sentinel = INVALID_SOCKET;
+    bool interrupted = false;
+    bool connecting = false;
+    bool duplicateFailed = false;
+
+    void resetHandle(ScopedSocketHandle next = {}) noexcept {
+        ScopedSocketHandle previous;
+        {
+            std::lock_guard lock(mutex);
+            previous = std::move(handle);
+            handle = std::move(next);
+        }
+    }
+
+    bool isInterrupted() {
+        std::lock_guard lock(mutex);
+        return interrupted;
+    }
+
+    void runCancelLoop() {
+        std::unique_lock lock(mutex);
+        while (connecting) {
+            if (handle.valid() && ShutdownSocketBoth(handle.get())) {
+                ScopedSocketHandle closed = std::move(handle);
+                lock.unlock();
+                closed.reset();
+                lock.lock();
+                continue;
+            }
+            changed.wait_for(lock, kCancelRetryInterval, [&] {
+                return !connecting;
+            });
+        }
+    }
+};
+
+}  // namespace
+
 struct WebSocket::Client::Impl {
     std::unique_ptr<httplib::ws::WebSocketClient> client;
-    std::atomic<socket_t> handle{INVALID_SOCKET};
+    std::shared_ptr<HandleState> state = std::make_shared<HandleState>();
+    std::thread cancelThread;
     U64 connectTimeoutSeconds = 0;
     U64 readTimeoutSeconds = 0;
+
+    void stopCancelLoop() {
+        std::thread watcher;
+        {
+            std::lock_guard lock(state->mutex);
+            state->connecting = false;
+            state->sentinel = INVALID_SOCKET;
+            watcher = std::move(cancelThread);
+            state->changed.notify_all();
+        }
+        if (watcher.joinable()) {
+            watcher.join();
+        }
+    }
 };
 
 WebSocket::Client::Client(Config config) : impl(std::make_unique<Impl>()) {
@@ -384,18 +680,66 @@ WebSocket::Client::Client(Config config) : impl(std::make_unique<Impl>()) {
     }
 #endif
 
-    client.set_socket_options([impl = impl.get(), bufferBytes = config.bufferBytes](const socket_t socket) {
+#if defined(JST_OS_WINDOWS)
+    client.set_read_interrupt([state = impl->state]() {
+        return state->isInterrupted();
+    });
+#endif
+
+    client.set_socket_options([state = impl->state, bufferBytes = config.bufferBytes](const socket_t socket) {
         if (bufferBytes > 0) {
             const int size = static_cast<int>(bufferBytes);
             httplib::set_socket_opt(socket, SOL_SOCKET, SO_SNDBUF, size);
             httplib::set_socket_opt(socket, SOL_SOCKET, SO_RCVBUF, size);
         }
         DisableSocketSigPipe(static_cast<std::uintptr_t>(socket));
-        impl->handle.store(socket);
+        ScopedSocketHandle previous;
+        socket_t sentinel = INVALID_SOCKET;
+        bool aborted = false;
+        {
+            std::lock_guard lock(state->mutex);
+            sentinel = state->sentinel;
+            aborted = state->interrupted || state->duplicateFailed;
+            if (aborted) {
+                previous = std::move(state->handle);
+            }
+        }
+        previous.reset();
+        if (aborted) {
+            AbortPendingSocket(socket, sentinel);
+            return;
+        }
+        ScopedSocketHandle duplicate = DuplicateSocket(socket);
+        bool published = false;
+        {
+            std::lock_guard lock(state->mutex);
+            sentinel = state->sentinel;
+            aborted = state->interrupted;
+            previous = std::move(state->handle);
+            if (!aborted && duplicate.valid()) {
+                state->handle = std::move(duplicate);
+                published = true;
+                state->changed.notify_all();
+            } else if (!aborted) {
+                state->duplicateFailed = true;
+            }
+        }
+        previous.reset();
+        if (!published) {
+            duplicate.reset();
+            AbortPendingSocket(socket, sentinel);
+        }
     });
 }
 
-WebSocket::Client::~Client() = default;
+WebSocket::Client::~Client() {
+    if (impl) {
+        ScopedSigPipeGuard sigPipeGuard;
+        impl->stopCancelLoop();
+        impl->client.reset();
+        impl->state->resetHandle();
+    }
+}
 
 bool WebSocket::Client::valid() const {
     return impl->client && impl->client->is_valid();
@@ -405,28 +749,106 @@ WebSocket::Client::Connection WebSocket::Client::connect() {
     if (!valid()) {
         return {-1, "Invalid WebSocket URL"};
     }
+    if (impl->state->isInterrupted()) {
+        return {-1, "Interrupted"};
+    }
 
+#if !defined(JST_OS_WINDOWS)
+    ScopedSocketHandle sentinel = OpenSentinelFd();
+    if (!sentinel.valid()) {
+        return {-1, "Failed to open null descriptor: " + std::system_category().message(errno)};
+    }
+#endif
+
+    ScopedSigPipeGuard sigPipeGuard;
     auto& client = *impl->client;
     const bool unbounded = impl->readTimeoutSeconds == 0;
     if (unbounded) {
         client.set_read_timeout(static_cast<time_t>(impl->connectTimeoutSeconds));
     }
+
+    ScopedSocketHandle staleHandle;
+    {
+        std::lock_guard lock(impl->state->mutex);
+        if (impl->state->interrupted) {
+            if (unbounded) {
+                client.set_read_timeout(0);
+            }
+            return {-1, "Interrupted"};
+        }
+        impl->state->connecting = true;
+        impl->state->duplicateFailed = false;
+#if !defined(JST_OS_WINDOWS)
+        impl->state->sentinel = sentinel.get();
+#endif
+        staleHandle = std::move(impl->state->handle);
+    }
+    staleHandle.reset();
+
+    struct ConnectCleanup {
+        Impl& impl;
+        httplib::ws::WebSocketClient& client;
+        bool unbounded;
+        bool active = true;
+
+        ~ConnectCleanup() {
+            if (!active) {
+                return;
+            }
+            if (unbounded) {
+                client.set_read_timeout(0);
+            }
+            impl.stopCancelLoop();
+            impl.state->resetHandle();
+        }
+    } cleanup{*impl, client, unbounded};
+
     const auto result = client.connect();
     if (unbounded) {
         client.set_read_timeout(0);
     }
+
+    bool aborted = false;
+    bool duplicateFailed = false;
+    bool missingHandle = false;
+    std::thread watcher;
+    {
+        std::lock_guard lock(impl->state->mutex);
+        impl->state->connecting = false;
+        impl->state->sentinel = INVALID_SOCKET;
+        aborted = impl->state->interrupted;
+        duplicateFailed = impl->state->duplicateFailed;
+        missingHandle = !aborted && !duplicateFailed && result && !impl->state->handle.valid();
+        if (aborted && impl->state->handle.valid()) {
+            (void)ShutdownSocketBoth(impl->state->handle.get());
+        }
+        watcher = std::move(impl->cancelThread);
+        impl->state->changed.notify_all();
+    }
+    cleanup.active = false;
+    if (watcher.joinable()) {
+        watcher.join();
+    }
+    if (aborted || duplicateFailed || missingHandle) {
+        if (result) {
+            client.close();
+        }
+        impl->state->resetHandle();
+        return {-1, aborted ? "Interrupted" : "Failed to duplicate WebSocket handle"};
+    }
     if (!result) {
-        impl->handle.store(INVALID_SOCKET);
+        impl->state->resetHandle();
         return {result.status(), httplib::to_string(result.error())};
     }
     return {result.status(), {}};
 }
 
 WebSocket::Message WebSocket::Client::read(std::string& payload) {
-    if (!impl->client) {
+    if (!impl->client || impl->state->isInterrupted()) {
         return Message::Closed;
     }
 
+    ScopedSigPipeGuard sigPipeGuard;
     switch (impl->client->read(payload)) {
         case httplib::ws::Text:
             return Message::Text;
@@ -443,6 +865,7 @@ bool WebSocket::Client::send(std::string_view data, Message kind) {
     if (!impl->client) {
         return false;
     }
+    ScopedSigPipeGuard sigPipeGuard;
     if (kind == Message::Binary) {
         return impl->client->send(data.data(), data.size());
     }
@@ -453,14 +876,34 @@ void WebSocket::Client::close() {
     if (!impl->client) {
         return;
     }
+    ScopedSigPipeGuard sigPipeGuard;
     impl->client->close();
     (void)impl->client->send("", 0);
 }
 
 void WebSocket::Client::interrupt() {
-    const socket_t handle = impl->handle.exchange(INVALID_SOCKET);
-    if (handle != INVALID_SOCKET) {
-        (void)ShutdownSocketRead(static_cast<std::uintptr_t>(handle));
+    ScopedSocketHandle closed;
+    {
+        std::lock_guard lock(impl->state->mutex);
+        impl->state->interrupted = true;
+        impl->state->changed.notify_all();
+        bool shutdownSucceeded = false;
+        if (impl->state->handle.valid()) {
+            shutdownSucceeded = impl->state->connecting
+                ? ShutdownSocketBoth(impl->state->handle.get())
+                : ShutdownSocketRead(static_cast<std::uintptr_t>(impl->state->handle.get()));
+            if (shutdownSucceeded) {
+                closed = std::move(impl->state->handle);
+            }
+        }
+        if (impl->state->connecting && !shutdownSucceeded && !impl->cancelThread.joinable()) {
+            try {
+                impl->cancelThread = std::thread([state = impl->state]() {
+                    state->runCancelLoop();
+                });
+            } catch (const std::exception&) {
+            }
+        }
     }
 }
 
