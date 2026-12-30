@@ -30,6 +30,9 @@
 // Samurai
 #mesondefine JETSTREAM_SAMURAI_AVAILABLE
 
+// Memory
+#mesondefine JETSTREAM_MEMORY_FD_AVAILABLE
+
 // Loaders
 #mesondefine JETSTREAM_LOADER_CUDA_AVAILABLE
 #mesondefine JETSTREAM_LOADER_METAL_AVAILABLE

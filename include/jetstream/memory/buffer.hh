@@ -24,8 +24,10 @@ class JETSTREAM_API Buffer {
     Result create(const DeviceType& device, const U64& sizeBytes, const Config& config = {});
     Result create(const DeviceType& device, void* pointer, const U64& sizeBytes);
     Result create(const DeviceType& device, const Buffer& source);
+    Result createShared(const DeviceType& device, const U64& sizeBytes, I32 importFd = -1);
 
     Result copyFrom(const Buffer& source, void* context = nullptr);
+    Result exportFd(I32& fd) const;
 
     Result destroy();
 
@@ -51,6 +53,8 @@ class JETSTREAM_API Buffer {
 
     void ensureImpl();
     std::shared_ptr<void> ownershipToken() const;
+    std::shared_ptr<const void> storageIdentity() const;
+    bool sharesStorage(const Buffer& other) const;
 };
 
 }  // namespace Jetstream

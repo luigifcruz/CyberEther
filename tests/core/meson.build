@@ -167,6 +167,16 @@ if cfg_lst.get('JETSTREAM_BACKEND_VULKAN_AVAILABLE', false)
     }
 endif
 
+if cfg_lst.get('JETSTREAM_MEMORY_FD_AVAILABLE', false)
+    memory_shared_tests = ['memory/shared.cc']
+    if cfg_lst.get('JETSTREAM_BACKEND_CUDA_AVAILABLE', false) and cfg_lst.get('JETSTREAM_BACKEND_VULKAN_AVAILABLE', false)
+        memory_shared_tests += ['memory/cuda_vulkan.cc']
+    endif
+    core_test_domains += {
+        'memory': core_test_domains['memory'] + memory_shared_tests,
+    }
+endif
+
 if cfg_lst.get('JETSTREAM_BACKEND_CUDA_AVAILABLE', false) and (not jst_is_windows or jst_is_static)
     core_test_domains += {
         'runtime': core_test_domains['runtime'] + ['runtime/cuda.cc'],

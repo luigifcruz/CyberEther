@@ -161,6 +161,14 @@ Tensor stream;
 JST_CHECK(stream.create(DeviceType::CUDA, DataType::CF32, {2048}, {.residency = Residency::Host}));
 ```
 
+### Sharing Storage Across Linux Processes
+
+For CPU or CUDA storage with device residency, call `tensor.createShared(device, dtype, shape)`. Export the allocation with `tensor.buffer().exportFd(fd)`. A successful export gives the caller a new close-on-exec descriptor. Send it over a trusted Unix socket and close the local descriptor when finished. The receiving process calls `tensor.createShared(device, dtype, shape, fd)` with the agreed layout. The import borrows the descriptor during creation. Close it afterwards, including on error.
+
+The resulting tensors share data. Each owns its mapping independently. The CPU backend uses a size-sealed memory file and the CUDA backend uses its existing virtual memory allocator. Imported buffers retain their own descriptor, including for mapping an imported CUDA tensor into Vulkan on compatible devices. Importing CUDA descriptors also requires the Linux `kcmp(2)` system call to resolve aliased allocations across descriptors.
+
+The descriptor does not encode tensor views, shape, attributes, or synchronization. Share only an allocation whose entire contents the other process can access. Coordinate writes, device completion, and reuse explicitly.
+
 ### Explicit Copies
 
 When you genuinely want an independent copy of the samples, transfer them explicitly with `copyFrom()`:
