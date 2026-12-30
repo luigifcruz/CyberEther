@@ -52,6 +52,8 @@ void NodeCombo::update(Config config) {
         .padding = kNodeFramePadX,
         .rowPadding = {kNodeFramePadX, kNodeFramePadY},
         .onSelect = OptionSelected(impl->config),
+        .values = current.optionValues,
+        .value = current.value,
     });
 }
 

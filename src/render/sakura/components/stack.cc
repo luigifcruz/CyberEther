@@ -111,22 +111,24 @@ Stack::Stack() {
 Stack::~Stack() = default;
 
 void Stack::update(Config config) {
-    const bool mounted = std::all_of(config.items.begin(), config.items.end(), [this](const Item& item) {
-        return !item.child || hasChild(*item.child);
+    const bool mounted = std::equal(config.items.begin(), config.items.end(),
+                                    impl->config.items.begin(), impl->config.items.end(),
+                                    [this](const Item& next, const Item& current) {
+        return next.child == current.child && (!next.child || hasChild(*next.child));
     });
-    if (mounted && config == impl->config) {
-        impl->config = std::move(config);
-        return;
+    if (!mounted || config != impl->config) {
+        invalidate(Dirty::Layout);
     }
-    invalidate(Dirty::Layout);
-    std::vector<Component*> children;
-    children.reserve(config.items.size());
-    for (const auto& item : config.items) {
-        if (item.child) {
-            children.push_back(item.child);
+    if (!mounted) {
+        std::vector<Component*> children;
+        children.reserve(config.items.size());
+        for (const auto& item : config.items) {
+            if (item.child) {
+                children.push_back(item.child);
+            }
         }
+        mountChildren(children);
     }
-    mountChildren(children);
     impl->config = std::move(config);
 }
 

@@ -1482,6 +1482,50 @@ TEST_CASE("Chat composers without placeholder acceptance indent on Tab and never
     CHECK(rig.submits.empty());
 }
 
+TEST_CASE("Compact composer padding focuses the editor only on a completed left click", kComposerTags) {
+    ComposerRig rig;
+    rig.config.style.compact = true;
+    rig.config.style.icon = ICON_LC_WAND_SPARKLES;
+    rig.place();
+    const F32 x = kPad * 0.5f;
+    const F32 y = rig.bounds.height * 0.5f;
+    REQUIRE(x < rig.points().grid.x);
+    CHECK(rig.host.send(Mouse(MouseEventType::Click, x, y)));
+    CHECK_FALSE(FocusOwner(rig.host));
+    rig.host.send(Mouse(MouseEventType::Cancel, x, y));
+    rig.host.send(Mouse(MouseEventType::Release, x, y));
+    CHECK_FALSE(FocusOwner(rig.host));
+    rig.host.send(Mouse(MouseEventType::Click, x, y));
+    rig.host.send(Mouse(MouseEventType::Release, rig.bounds.right() + 1.0f, y));
+    CHECK_FALSE(FocusOwner(rig.host));
+    rig.host.send(Mouse(MouseEventType::Click, x, y, MouseButton::Right));
+    rig.host.send(Mouse(MouseEventType::Release, x, y, MouseButton::Right));
+    CHECK_FALSE(FocusOwner(rig.host));
+
+    REQUIRE(rig.host.send(Mouse(MouseEventType::Click, x, y)));
+    rig.config.id = "rebound-composer";
+    rig.place();
+    rig.host.send(Mouse(MouseEventType::Release, x, y));
+    CHECK_FALSE(FocusOwner(rig.host));
+
+    REQUIRE(rig.host.send(Mouse(MouseEventType::Click, x, y)));
+    rig.config.style.compact = false;
+    rig.place();
+    rig.config.style.compact = true;
+    rig.place();
+    rig.host.send(Mouse(MouseEventType::Release, x, y));
+    CHECK_FALSE(FocusOwner(rig.host));
+
+    REQUIRE(rig.host.send(Mouse(MouseEventType::Click, x, y)));
+    rig.host.send(Mouse(MouseEventType::Release, x, y, MouseButton::Right));
+    CHECK_FALSE(FocusOwner(rig.host));
+    CHECK(rig.host.send(Mouse(MouseEventType::Release, x, y)));
+    REQUIRE(FocusOwner(rig.host) == rig.grid());
+    Type(rig.host, "Tune in");
+    Tap(rig.host, KeyCode::Enter);
+    CHECK(rig.submits == std::vector<std::string>{"Tune in"});
+}
+
 TEST_CASE("Compact chat composers show their inline picker only after typing and narrow the input",
           kComposerTags) {
     ComposerRig rig;

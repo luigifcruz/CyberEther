@@ -69,6 +69,7 @@ void Combo::update(Config config) {
         .rowPadding = {6.0f, 4.0f},
         .fontName = Typography::DisplayFont,
         .onSelect = OptionSelected(impl->config),
+        .value = current.value,
     });
 }
 

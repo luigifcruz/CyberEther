@@ -19,6 +19,7 @@ struct NodeCombo : public Component {
         std::optional<U64> selectedIndex;
         Callback<void(const std::string&)> onChange;
         Callback<void(U64)> onSelect;
+        std::vector<std::string> optionValues;
 
         bool operator==(const Config&) const = default;
     };

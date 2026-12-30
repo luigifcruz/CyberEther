@@ -143,6 +143,7 @@ void PluginDetailsView::updateActions() {
         .hoverColorKey = "action_btn_hovered",
         .raised = true,
         .disabled = config.installDisabled,
+        .centerContent = true,
         .height = InstallHeight,
         .textSize = InstallText,
         .onClick = [this]() {

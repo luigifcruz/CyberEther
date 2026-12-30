@@ -127,24 +127,31 @@ void PillButton::layout(const Context& ctx) {
         .capacity = 1,
     });
     layoutChild(ctx, s.highlight, bounds);
+    const bool hasIcon = !s.config.icon.empty();
     const bool iconOnly = s.config.label.empty();
-    F32 x = bounds.x + Px(ctx, s.config.padLeft);
-    const auto place = [&](Text& text) {
-        const Extent2D<F32> size = measureChild(text, ctx, {infinite, infinite});
-        if (iconOnly) {
-            x = std::round(bounds.x + (bounds.width - size.x) * 0.5f);
-        }
-        layoutChild(ctx, text, {x, std::round(bounds.y + (bounds.height - size.y) * 0.5f), size.x, size.y}, bounds);
-        x += size.x;
-    };
-    if (!s.config.icon.empty()) {
-        place(s.icon);
-        x += Px(ctx, kPillButtonIconGap);
-    }
-    s.icon.setVisible(!s.config.icon.empty());
+    const F32 iconGap = Px(ctx, kPillButtonIconGap);
+    s.icon.setVisible(hasIcon);
     s.label.setVisible(!iconOnly);
-    if (!iconOnly) {
-        place(s.label);
+    const auto place = [&](Text& text, F32 x, const Extent2D<F32>& size) {
+        layoutChild(ctx, text, {x, std::round(bounds.y + (bounds.height - size.y) * 0.5f), size.x, size.y}, bounds);
+    };
+    if (iconOnly) {
+        if (hasIcon) {
+            const Extent2D<F32> iconSize = measureChild(s.icon, ctx, {infinite, infinite});
+            place(s.icon, std::round(bounds.x + (bounds.width - iconSize.x) * 0.5f), iconSize);
+        }
+    } else {
+        const Extent2D<F32> labelSize = measureChild(s.label, ctx, {infinite, infinite});
+        const Extent2D<F32> iconSize = hasIcon ? measureChild(s.icon, ctx, {infinite, infinite}) : Extent2D<F32>{0.0f, 0.0f};
+        const F32 contentWidth = labelSize.x + (hasIcon ? iconSize.x + iconGap : 0.0f);
+        F32 x = s.config.centerContent && contentWidth <= bounds.width
+                    ? std::round(bounds.x + (bounds.width - contentWidth) * 0.5f)
+                    : bounds.x + Px(ctx, s.config.padLeft);
+        if (hasIcon) {
+            place(s.icon, x, iconSize);
+            x += iconSize.x + iconGap;
+        }
+        place(s.label, x, labelSize);
     }
 
     if (s.hovered && !s.config.tooltip.empty()) {

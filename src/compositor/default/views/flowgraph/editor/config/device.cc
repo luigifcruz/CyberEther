@@ -42,11 +42,16 @@ Result FlowgraphConfigDeviceField::update(Config config) {
         .tooltip = help.overlay(),
         .content = &picker,
     });
+    Sakura::NodeDevicePicker::Option fallback = placeholder();
+    if (!current.has_value() && !selected.empty() &&
+        Parser::Get<std::string>(this->config.format, "type") == "dropdown") {
+        fallback = {.title = selected, .note = "Selection unavailable", .warning = true, .value = selected};
+    }
     picker.update({
         .id = this->config.id + "Device",
         .options = options,
         .selected = current,
-        .placeholder = Placeholder(),
+        .placeholder = std::move(fallback),
         .onSelect = [this](const U64 index) {
             if (index >= values.size() || !this->config.onApply) {
                 return;
@@ -56,6 +61,7 @@ Result FlowgraphConfigDeviceField::update(Config config) {
             this->config.onApply(std::move(patch), false, {});
         },
     });
+
     return Result::SUCCESS;
 }
 
@@ -67,17 +73,25 @@ void FlowgraphConfigDeviceField::parseFormat() {
     parsedFormat = config.format;
     values.clear();
     options.clear();
+    const bool dropdown = Parser::Get<std::string>(config.format, "type") == "dropdown";
     for (const auto& option : Parser::Get<std::vector<Parser::Map>>(config.format, "options")) {
         const auto value = Parser::Get<std::string>(option, "value");
-        const auto driverLabel = Parser::Get<std::string>(option, "driverLabel");
-        const auto serial = Parser::Get<std::string>(option, "serial");
-        const auto channels = Parser::Get<U64>(option, "channels", 0);
         const bool missing = Parser::Get<bool>(option, "missing", false);
         Sakura::NodeDevicePicker::Option entry;
-        if (value.empty()) {
-            entry = Placeholder();
+        if (dropdown) {
+            const auto name = Parser::Get<std::string>(option, "name");
+            entry.title = name.empty() ? Parser::Get<std::string>(option, "label") : name;
+            entry.tags = Parser::Get<std::vector<std::string>>(option, "tags");
+            entry.note = Parser::Get<std::string>(option, "note");
+            entry.muted = value.empty();
+            entry.warning = missing;
+        } else if (value.empty()) {
+            entry = placeholder();
         } else {
             const auto name = Parser::Get<std::string>(option, "name");
+            const auto driverLabel = Parser::Get<std::string>(option, "driverLabel");
+            const auto serial = Parser::Get<std::string>(option, "serial");
+            const auto channels = Parser::Get<U64>(option, "channels", 0);
             entry.title = missing || name.empty() ? Parser::Get<std::string>(option, "label") : name;
             entry.warning = missing;
             if (!driverLabel.empty()) {
@@ -93,12 +107,16 @@ void FlowgraphConfigDeviceField::parseFormat() {
                 entry.tags.push_back("Not connected");
             }
         }
+        entry.value = value;
         options.push_back(std::move(entry));
         values.push_back(value);
     }
 }
 
-Sakura::NodeDevicePicker::Option FlowgraphConfigDeviceField::Placeholder() {
+Sakura::NodeDevicePicker::Option FlowgraphConfigDeviceField::placeholder() const {
+    if (Parser::Get<std::string>(config.format, "type") == "dropdown") {
+        return {.title = "None", .note = "No selection", .muted = true};
+    }
     return {.title = "None", .note = "No radio selected", .muted = true};
 }
 

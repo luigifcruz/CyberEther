@@ -32,6 +32,7 @@
 
 #include "harness.hh"
 #include "compositor/default/views/components/tooltip.hh"
+#include "compositor/default/views/flowgraph/editor/config/base.hh"
 #include "compositor/default/views/flowgraph/editor/field_tooltip.hh"
 #include "render/sakura/metrics.hh"
 #include "render/sakura/detail/text_metrics.hh"
@@ -1364,6 +1365,189 @@ TEST_CASE("Node tuners drop a held step button press on cancel", kTags) {
 
     CHECK(host.click(15.0f, 30.0f));
     CHECK(changes == std::vector<F64>{95.9e6});
+}
+
+TEST_CASE("Detailed dropdowns show stream metadata and select the current row by its value", kTags) {
+    const Scene scene;
+    FlowgraphConfigFieldInstance field;
+    std::vector<Parser::Map> edits;
+    FlowgraphConfigFieldConfig config{
+        .id = "receiver:stream",
+        .name = "stream",
+        .label = "Source",
+        .format = {{"type", "dropdown"}, {"style", "detailed"}},
+        .values = {{"stream", ""}},
+        .onApply = [&](Parser::Map patch, bool, Sakura::Callback<void(Result)>) {
+            edits.push_back(std::move(patch));
+        },
+    };
+    const auto update = [&](const std::string& hostName, const std::string& id) {
+        config.format["options"] = Parser::Sequence{
+            Parser::Map{{"label", "None"}, {"value", ""}, {"note", "No stream selected"}},
+            Parser::Map{{"label", "Wideband IQ"}, {"value", id}, {"name", "IQ"},
+                        {"tags", Parser::MakeSequence({"Lab", "CF32", "[2, 8192]", hostName})}},
+        };
+        field.update(config);
+    };
+    update("Lab PC", "first");
+    REQUIRE_FALSE(field.isSimple());
+    auto& component = field.component();
+    LayerSlot mount;
+    mount.hold(component, {100.0f, 100.0f, 320.0f, 90.0f});
+    LayerHost host({&mount});
+    host.place(scene.ctx, kScreen);
+    const auto pickers = Find<Sakura::NodeDevicePicker>(component);
+    REQUIRE(pickers.size() == 1);
+    const auto text = [](Sakura::Component& root, const std::string& value) -> std::optional<Rect> {
+        const auto matches = Texts(root, value);
+        if (matches.size() != 1) {
+            return std::nullopt;
+        }
+        return matches.front().rect;
+    };
+    REQUIRE(text(component, "No stream selected"));
+    const auto well = Peek::Frame(*pickers.front());
+    REQUIRE(host.click(200.0f, well.y + well.height * 0.5f));
+    host.place(scene.ctx, kScreen);
+    REQUIRE(text(host.popups, "Lab"));
+    REQUIRE(text(host.popups, "CF32"));
+    REQUIRE(text(host.popups, "[2, 8192]"));
+    REQUIRE(text(host.popups, "Lab PC"));
+    const auto title = text(host.popups, "IQ");
+    REQUIRE(title);
+    const auto y = title->y + title->height * 0.5f;
+    REQUIRE(host.send(Mouse(MouseEventType::Click, 200.0f, y)));
+    update("Roof Pi", "second");
+    host.place(scene.ctx, kScreen);
+    host.send(Mouse(MouseEventType::Release, 200.0f, y));
+    REQUIRE(edits.empty());
+    REQUIRE(host.send(Mouse(MouseEventType::Click, 200.0f, y)));
+    update("Roof Pi", "third");
+    host.place(scene.ctx, kScreen);
+    host.send(Mouse(MouseEventType::Release, 200.0f, y));
+    REQUIRE(edits.empty());
+    REQUIRE(host.click(200.0f, y));
+    REQUIRE(edits.size() == 1);
+    REQUIRE(edits.front() == Parser::Map{{"stream", "third"}});
+    config.values = edits.front();
+    update("Roof Pi", "third");
+    host.place(scene.ctx, kScreen);
+    REQUIRE(text(component, "IQ"));
+    REQUIRE(text(component, "Lab"));
+    REQUIRE(text(component, "CF32"));
+    REQUIRE(text(component, "[2, 8192]"));
+    REQUIRE(text(component, "Roof Pi"));
+
+    config.format["options"] = Parser::Sequence{
+        Parser::Map{{"label", "None"}, {"value", ""}, {"note", "No stream selected"}},
+    };
+    field.update(config);
+    auto ctx = scene.context();
+    host.place(ctx, kScreen);
+    const auto missingTitle = Texts(component, "third");
+    REQUIRE(missingTitle.size() == 1);
+    CHECK(missingTitle.front().color == ctx.color("status_warning"));
+    REQUIRE(Texts(component, "Selection unavailable").size() == 1);
+    CHECK(Texts(component, "No selection").empty());
+
+    update("Roof Pi", "third");
+    host.place(ctx, kScreen);
+    REQUIRE(Texts(component, "IQ").size() == 1);
+    REQUIRE(Texts(component, "Roof Pi").size() == 1);
+    CHECK(Texts(component, "Selection unavailable").empty());
+
+    edits.clear();
+    config.values = {{"stream", "missing-a"}};
+    update("Roof Pi", "third");
+    host.place(ctx, kScreen);
+    REQUIRE(host.click(200.0f, well.y + well.height * 0.5f));
+    host.place(ctx, kScreen);
+    const auto popupTitle = text(host.popups, "IQ");
+    REQUIRE(popupTitle);
+    const F32 popupY = popupTitle->y + popupTitle->height * 0.5f;
+    REQUIRE(host.send(Mouse(MouseEventType::Click, 200.0f, popupY)));
+    config.values = {{"stream", "missing-b"}};
+    update("Roof Pi", "third");
+    host.place(ctx, kScreen);
+    host.send(Mouse(MouseEventType::Release, 200.0f, popupY));
+    CHECK(edits.empty());
+}
+
+TEST_CASE("Standard dropdown fields cancel a held press when an option value changes", kTags) {
+    const Scene scene;
+    FlowgraphConfigFieldInstance field;
+    std::vector<Parser::Map> edits;
+    FlowgraphConfigFieldConfig config{
+        .id = "sender:profile",
+        .name = "profile",
+        .label = "Profile",
+        .format = {{"type", "dropdown"}},
+        .values = {{"profile", ""}},
+        .onApply = [&](Parser::Map patch, bool, Sakura::Callback<void(Result)>) {
+            edits.push_back(std::move(patch));
+        },
+    };
+    const auto update = [&](const std::string& id) {
+        config.format["options"] = Parser::Sequence{
+            Parser::Map{{"label", "Select a profile"}, {"value", ""}},
+            Parser::Map{{"label", "Lab"}, {"value", id}},
+        };
+        field.update(config);
+    };
+    update("profile-a");
+    auto& component = field.component();
+    LayerSlot mount;
+    mount.hold(component, {100.0f, 100.0f, 240.0f, 60.0f});
+    LayerHost host({&mount});
+    host.place(scene.ctx, kScreen);
+    const auto combos = Find<Sakura::NodeCombo>(component);
+    REQUIRE(combos.size() == 1);
+    const auto frame = Peek::Frame(*combos.front());
+    REQUIRE(host.click(frame.x + frame.width * 0.5f, frame.y + 10.0f));
+    host.place(scene.ctx, kScreen);
+    const auto matches = Texts(host.popups, "Lab");
+    REQUIRE(matches.size() == 1);
+    const Rect rowRect = matches.front().rect;
+    const F32 x = rowRect.x + rowRect.width * 0.5f;
+    const F32 y = rowRect.y + rowRect.height * 0.5f;
+    REQUIRE(host.send(Mouse(MouseEventType::Click, x, y)));
+    update("profile-b");
+    host.place(scene.ctx, kScreen);
+    host.send(Mouse(MouseEventType::Release, x, y));
+    REQUIRE(edits.empty());
+    REQUIRE(host.click(x, y));
+    REQUIRE(edits.size() == 1);
+    REQUIRE(edits.front() == Parser::Map{{"profile", "profile-b"}});
+
+    const auto hasPopupFill = [&](const Sakura::Context& context, const char* key) {
+        const auto target = context.color(key);
+        for (const auto* box : Find<Sakura::Box>(host.popups)) {
+            for (const auto& instance : box->config().instances) {
+                if (instance.visible && instance.backgroundColor == target) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    const auto ctx = scene.context();
+    edits.clear();
+    config.values = {{"profile", "missing-a"}};
+    update("profile-b");
+    host.place(ctx, kScreen);
+    REQUIRE(host.click(frame.x + frame.width * 0.5f, frame.y + 10.0f));
+    host.place(ctx, kScreen);
+    REQUIRE(host.send(Mouse(MouseEventType::Click, x, y)));
+    host.place(ctx, kScreen);
+    REQUIRE(hasPopupFill(ctx, "header_active"));
+    CHECK_FALSE(hasPopupFill(ctx, "header_hovered"));
+    config.values = {{"profile", "missing-b"}};
+    update("profile-b");
+    host.place(ctx, kScreen);
+    CHECK_FALSE(hasPopupFill(ctx, "header_active"));
+    CHECK(hasPopupFill(ctx, "header_hovered"));
+    host.send(Mouse(MouseEventType::Release, x, y));
+    CHECK(edits.empty());
 }
 
 TEST_CASE("Node device pickers open a row list below the well and report the chosen row", kTags) {

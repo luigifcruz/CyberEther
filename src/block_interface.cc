@@ -71,6 +71,13 @@ Result ValidateInterfaceFormat(const Parser::Map& format, const bool metric, con
             return invalid("'value_type' must be float, uint, or string.");
         }
     }
+    if (format.contains("style") && type != "dropdown") {
+        return invalid("'style' is only supported on dropdowns.");
+    }
+    const bool detailed = type == "dropdown" && format.contains("style");
+    if (detailed && Parser::Get<std::string>(format, "style") != "detailed") {
+        return invalid("a dropdown 'style' must be 'detailed'.");
+    }
     const auto optionsError = [&](const std::string& control) -> std::string {
         std::vector<Parser::Map> options;
         if (!format.contains("options") || Parser::Deserialize(format, "options", options) != Result::SUCCESS) {
@@ -82,6 +89,24 @@ Result ValidateInterfaceFormat(const Parser::Map& format, const bool metric, con
             if (!option.contains("label") || Parser::Deserialize(option, "label", label) != Result::SUCCESS ||
                 !option.contains("value") || Parser::Deserialize(option, "value", value) != Result::SUCCESS) {
                 return "each option requires a string label and string value.";
+            }
+            if (detailed) {
+                std::vector<std::string> tags;
+                if (option.contains("tags") && Parser::Deserialize(option, "tags", tags) != Result::SUCCESS) {
+                    return "option tags must be a sequence of strings.";
+                }
+                for (const auto* key : {"name", "note"}) {
+                    std::string text;
+                    if (option.contains(key) && Parser::Deserialize(option, key, text) != Result::SUCCESS) {
+                        return std::string("option '") + key + "' must be a string.";
+                    }
+                }
+                if (option.contains("missing")) {
+                    bool missing = false;
+                    if (Parser::Deserialize(option, "missing", missing) != Result::SUCCESS) {
+                        return "option 'missing' must be a boolean.";
+                    }
+                }
             }
         }
         return {};

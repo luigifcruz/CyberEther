@@ -19,7 +19,10 @@ FlowgraphNodeHeightSpec FlowgraphConfigFieldInstance::heightSpec() const {
 }
 
 void FlowgraphConfigFieldInstance::update(FlowgraphConfigFieldConfig config) {
-    const std::string nextKind = Parser::Get<std::string>(config.format, "type");
+    std::string nextKind = Parser::Get<std::string>(config.format, "type");
+    if (nextKind == "dropdown" && Parser::Get<std::string>(config.format, "style") == "detailed") {
+        nextKind = "device";
+    }
     std::vector<std::shared_ptr<void>> replaced;
     if (nextKind != builtKind || config.id != builtId) {
         replaced = {std::move(dropdown), std::move(floatField), std::move(intField), std::move(uintField),

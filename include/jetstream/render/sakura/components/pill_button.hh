@@ -21,6 +21,7 @@ struct PillButton : public Component {
         std::string outlineColorKey;
         bool raised = false;
         bool disabled = false;
+        bool centerContent = false;
         F32 height = 28.0f;
         F32 textSize = 14.0f;
         F32 padLeft = 10.0f;

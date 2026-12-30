@@ -9,6 +9,8 @@
 namespace Jetstream::Sakura {
 
 struct ClipLayer : public Component {
+    using Component::hasChild;
+
     ClipLayer() {
         setClipsChildren(true);
     }

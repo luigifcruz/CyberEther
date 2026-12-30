@@ -25,6 +25,8 @@ struct Dropdown {
         U64 visibleRows = 8;
         std::string fontName = Typography::MonoFont;
         Callback<void(U64)> onSelect;
+        std::vector<std::string> values;
+        std::string value;
 
         bool operator==(const Config&) const = default;
     };
