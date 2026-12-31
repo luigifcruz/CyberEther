@@ -12,6 +12,7 @@
 #include <jetstream/domains/dsp/bch_decoder/module.hh>
 #include <jetstream/domains/dsp/deinterleaver/module.hh>
 #include <jetstream/domains/dsp/fft/module.hh>
+#include <jetstream/domains/dsp/iq_balance/module.hh>
 #include <jetstream/domains/dsp/ldpc_decoder/module.hh>
 #include <jetstream/domains/dsp/ofdm_sync/module.hh>
 #include <jetstream/domains/dsp/pilot_equalizer/module.hh>
@@ -172,6 +173,7 @@ struct Atsc3ReceiverImpl : public Block::Impl, public DynamicConfig<Blocks::Atsc
     U64 boundaryCells = 0;
 
     std::shared_ptr<Modules::Atsc3FrameSync> atsc3FrameSyncConfig = std::make_shared<Modules::Atsc3FrameSync>();
+    std::shared_ptr<Modules::IqBalance> iqBalanceConfig = std::make_shared<Modules::IqBalance>();
     std::shared_ptr<Modules::OfdmSync> ofdmSyncConfig = std::make_shared<Modules::OfdmSync>();
     std::shared_ptr<Modules::Fft> fftConfig = std::make_shared<Modules::Fft>();
     std::shared_ptr<Modules::Atsc3ChannelEstimator> atsc3ChannelEstimatorConfig =
@@ -602,8 +604,12 @@ Result Atsc3ReceiverImpl::create() {
         {"buffer", moduleGetOutput({"atsc3_frame_sync", "frame"})},
     }, DeviceType::CPU, RuntimeType::NATIVE, "generic"));
 
-    JST_CHECK(moduleCreate("ofdm_sync", ofdmSyncConfig, {
+    JST_CHECK(moduleCreate("iq_balance", iqBalanceConfig, {
         {"signal", moduleGetOutput({"duplicate_frame", "buffer"})},
+    }));
+
+    JST_CHECK(moduleCreate("ofdm_sync", ofdmSyncConfig, {
+        {"signal", moduleGetOutput({"iq_balance", "signal"})},
     }));
 
     JST_CHECK(moduleCreate("fft", fftConfig, {
@@ -811,6 +817,7 @@ Result Atsc3ReceiverImpl::create() {
 JST_REGISTER_BLOCK(Atsc3ReceiverImpl,
                    {"atsc3_frame_sync", false, DeviceType::CPU, RuntimeType::NATIVE, "generic"},
                    {"duplicate", false, DeviceType::CPU, RuntimeType::NATIVE, "generic"},
+                   {"iq_balance"},
                    {"ofdm_sync"},
                    {"fft"},
                    {"atsc3_channel_estimator"},

@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <complex>
@@ -10,6 +11,7 @@
 #include <vector>
 
 #include "atsc3_broadcast.hh"
+#include "iq_balance.hh"
 #include "jetstream/testing.hh"
 #include "jetstream/registry.hh"
 #include "jetstream/runtime.hh"
@@ -17,6 +19,8 @@
 #include "jetstream/memory/axis.hh"
 #include "jetstream/domains/core/duplicate/module.hh"
 #include "jetstream/domains/dsp/atsc3_frame_sync/module.hh"
+#include "jetstream/domains/dsp/iq_balance/module.hh"
+#include "jetstream/domains/dsp/ofdm_sync/module.hh"
 
 using namespace Jetstream;
 
@@ -197,6 +201,126 @@ TEST_CASE("Atsc3FrameSync - Bootstraps cut every frame with the right carrier of
 
             REQUIRE(runtime.destroy() == Result::SUCCESS);
             REQUIRE(module->destroy() == Result::SUCCESS);
+        }
+    }
+}
+
+TEST_CASE("Atsc3FrameSync - Image rejection precedes carrier rotation on consecutive frames",
+          "[modules][atsc3_frame_sync][frames][iq_balance]") {
+    constexpr U64 kInputSamples = 4 * kChunk;
+    constexpr U64 kTestFrames = 2;
+    constexpr CF32 kImage{-0.06f, 0.04f};
+    constexpr F64 kCarrierChange = 50.0;
+    constexpr F64 kCarrierTolerance = 5.0;
+    constexpr F64 kMaximumRelativeError = 0.01;
+    constexpr F64 kRotationTolerance = 1e-6;
+    Broadcast broadcast = MakeBroadcast();
+    const U64 bootstrap = Atsc3Broadcast::MakeBootstrap(kSignaling).size();
+    const U64 period = bootstrap + broadcast.frames.front().size();
+    const U64 secondStart = kLeadIn + period;
+    for (U64 index = secondStart; index < kInputSamples; ++index) {
+        const F64 phase = 2.0 * kPi * kCarrierChange * static_cast<F64>(index - secondStart) / kSampleRate;
+        broadcast.received[index] *= static_cast<CF32>(std::polar(1.0, phase));
+    }
+
+    const auto implementations = TestSupport::ListUsableIqBalanceModules();
+    REQUIRE(!implementations.empty());
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            Tensor signal;
+            REQUIRE(signal.create(DeviceType::CPU, DataType::CF32, {kInputSamples}) == Result::SUCCESS);
+            for (U64 index = 0; index < kInputSamples; ++index) {
+                const CF32 sample = broadcast.received[index];
+                signal.at<CF32>(index) = sample + kImage * std::conj(sample);
+            }
+
+            Scheduler scheduler(SchedulerType::SYNCHRONOUS);
+            REQUIRE(scheduler.create(nullptr) == Result::SUCCESS);
+            const Registry::BlockTarget host{DeviceType::CPU, RuntimeType::NATIVE, "generic"};
+            const Registry::BlockTarget target{impl.device, impl.runtime, impl.provider};
+            const auto add = [&](const Registry::BlockTarget& placement,
+                                 const std::string& name,
+                                 const Module::Config& config,
+                                 const TensorMap& inputs) {
+                std::shared_ptr<Module> module;
+                REQUIRE(Registry::BuildModule(config.type(), placement.device, placement.runtime,
+                                              placement.provider, module) == Result::SUCCESS);
+                REQUIRE(module->device() == placement.device);
+                REQUIRE(module->runtime() == placement.runtime);
+                REQUIRE(module->provider() == placement.provider);
+                REQUIRE(module->create(name, config, inputs) == Result::SUCCESS);
+                REQUIRE(scheduler.add(module) == Result::SUCCESS);
+                return module;
+            };
+
+            TensorMap inputs;
+            inputs["buffer"].requested("test", "buffer");
+            inputs["buffer"].tensor = signal;
+            const auto source = add(host, "source", Modules::Duplicate{}, inputs);
+            const auto sync = add(host, "atsc3_frame_sync", MakeConfig(), {{"signal", source->outputs().at("buffer")}});
+            Modules::Duplicate duplicateConfig;
+            duplicateConfig.residency = "shared";
+            duplicateConfig.outputDevice = GetDeviceName(impl.device);
+            const auto duplicate = add(host, "duplicate_frame", duplicateConfig, {{"buffer", sync->outputs().at("frame")}});
+            const auto balance = add(target, "iq_balance", Modules::IqBalance{}, {{"signal", duplicate->outputs().at("buffer")}});
+            Modules::OfdmSync ofdmConfig;
+            ofdmConfig.fftSize = kFftSize;
+            ofdmConfig.guardInterval = kGuardInterval;
+            ofdmConfig.symbolCount = kPreambleSymbols + kPayloadSymbols;
+            const auto ofdm = add(target, "ofdm_sync", ofdmConfig, {{"signal", balance->outputs().at("signal")}});
+            const auto frameReadback = add(target, "read_frame", Modules::Duplicate{}, {{"buffer", balance->outputs().at("signal")}});
+            const auto symbolReadback = add(target, "read_symbols", Modules::Duplicate{}, {{"buffer", ofdm->outputs().at("symbols")}});
+
+            const Tensor& raw = sync->outputs().at("frame").tensor;
+            const Tensor& balanced = balance->outputs().at("signal").tensor;
+            REQUIRE(duplicate->outputs().at("buffer").tensor.device() == impl.device);
+            REQUIRE(balanced.device() == impl.device);
+            REQUIRE(balanced.nativeDevice() == impl.device);
+            REQUIRE(ofdm->outputs().at("symbols").tensor.device() == impl.device);
+            const Tensor& frame = frameReadback->outputs().at("buffer").tensor;
+            const Tensor& symbols = symbolReadback->outputs().at("buffer").tensor;
+            REQUIRE(frame.shape() == Shape{broadcast.frames.front().size()});
+            REQUIRE(symbols.shape() == Shape{ofdmConfig.symbolCount, kFftSize});
+            for (U64 number = 0; number < kTestFrames; ++number) {
+                std::unordered_set<std::string> failed;
+                REQUIRE(scheduler.compute(failed) == Result::SUCCESS);
+                REQUIRE(failed.empty());
+                const F64 increment = std::any_cast<F64>(raw.attribute("phaseIncrement"));
+                const F64 carrier = -increment * kSampleRate / (2.0 * kPi);
+                REQUIRE(std::abs(carrier - (kCarrierOffset + number * kCarrierChange)) < kCarrierTolerance);
+                REQUIRE(std::any_cast<F64>(balanced.attribute("phaseIncrement")) == increment);
+                REQUIRE(std::any_cast<U64>(balanced.attribute("restartCount")) == 0);
+
+                const U64 first = kLeadIn + number * period + bootstrap;
+                REQUIRE(std::equal(raw.data<CF32>(), raw.data<CF32>() + raw.size(), signal.data<CF32>() + first));
+                F64 energy = 0.0;
+                F64 error = 0.0;
+                F64 rotationError = 0.0;
+                for (U64 index = 0; index < frame.size(); ++index) {
+                    const CF32 expected = broadcast.received[first + index];
+                    energy += std::norm(expected);
+                    error += std::norm(frame.at<CF32>(index) - expected);
+                    const U64 position = index % (kFftSize + kGuardInterval);
+                    if (position < kGuardInterval) {
+                        continue;
+                    }
+                    const U64 symbol = index / (kFftSize + kGuardInterval);
+                    const U64 sample = position - kGuardInterval;
+                    const F64 sign = sample % 2 == 0 ? 1.0 : -1.0;
+                    const CF64 rotation = sign * std::polar(1.0, increment * static_cast<F64>(index));
+                    const CF64 rotated = static_cast<CF64>(frame.at<CF32>(index)) * rotation;
+                    rotationError += std::norm(static_cast<CF64>(symbols.at<CF32>(symbol, sample)) - rotated);
+                }
+                REQUIRE(std::sqrt(error / energy) < kMaximumRelativeError);
+                REQUIRE(std::sqrt(rotationError / energy) < kRotationTolerance);
+            }
+
+            REQUIRE(scheduler.destroy() == Result::SUCCESS);
+            for (const auto& module : {symbolReadback, frameReadback, ofdm, balance, duplicate, sync, source}) {
+                REQUIRE(module->destroy() == Result::SUCCESS);
+            }
         }
     }
 }
