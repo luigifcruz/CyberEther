@@ -12,6 +12,7 @@
 
 #include "atsc3_broadcast.hh"
 #include "flowgraph_fixture.hh"
+#include "iq_balance.hh"
 #include "jetstream/domains/core/ones_tensor/block.hh"
 #include "jetstream/domains/core/signal_attributes/block.hh"
 #include "jetstream/domains/core/signal_axes/block.hh"
@@ -32,6 +33,12 @@ constexpr U64 kLayoutBuffers = 600;
 constexpr U64 kConstellationCells = 4096;
 constexpr U64 kKronServices = 7;
 constexpr F32 kSampleRate = 6.912e6f;
+
+std::vector<Registry::BlockTarget> ListUsableReceiverTargets() {
+    auto targets = Registry::ListAvailableBlockTargets("atsc3_receiver");
+    std::erase_if(targets, [](const auto& target) { return !TestSupport::SupportsIqBalance(target); });
+    return targets;
+}
 
 bool HasConfig(const Flowgraph::View::BlockData& block, const std::string& name) {
     return std::any_of(block.interfaceConfigs.begin(), block.interfaceConfigs.end(),
@@ -92,7 +99,9 @@ TEST_CASE_METHOD(FlowgraphFixture,
     tagConfig.sampleRate = kSampleRate;
     REQUIRE(flowgraph->blockCreate("tag", tagConfig, tagInputs) == Result::SUCCESS);
 
-    for (const auto& target : Registry::ListAvailableBlockTargets("atsc3_receiver")) {
+    const auto targets = Registry::ListAvailableBlockTargets("atsc3_receiver");
+    REQUIRE(!targets.empty());
+    for (const auto& target : targets) {
         DYNAMIC_SECTION("Device: " << target.device
                         << " Runtime: " << target.runtime
                         << " Provider: " << target.provider) {
@@ -102,9 +111,32 @@ TEST_CASE_METHOD(FlowgraphFixture,
             Blocks::Atsc3Receiver atsc3ReceiverConfig;
             REQUIRE(flowgraph->blockCreate("receiver", atsc3ReceiverConfig, inputs,
                                            target.device, target.runtime, target.provider) == Result::SUCCESS);
+            if (!TestSupport::SupportsIqBalance(target)) {
+                REQUIRE(viewBlock("receiver").state == Block::State::Errored);
+                continue;
+            }
             REQUIRE(viewBlock("receiver").state == Block::State::Created);
 
+            const auto request = flowgraph->requestTiming();
             REQUIRE(flowgraph->compute() == Result::SUCCESS);
+
+            const auto timing = flowgraph->view().timing();
+            const auto hasLink = [&](const std::string& from, const std::string& to) {
+                return std::ranges::any_of(timing.links, [&](const auto& link) {
+                    const auto& producer = timing.nodes.at(link.from);
+                    const auto& consumer = timing.nodes.at(link.to);
+                    return producer.block == "receiver" && producer.module == from &&
+                           consumer.block == "receiver" && consumer.module == to;
+                });
+            };
+            REQUIRE(hasLink("atsc3_frame_sync", "duplicate_frame"));
+            REQUIRE(hasLink("duplicate_frame", "iq_balance"));
+            REQUIRE(hasLink("iq_balance", "ofdm_sync"));
+            const auto isBalance = [](const auto& node) {
+                return node.block == "receiver" && node.module == "iq_balance";
+            };
+            REQUIRE(std::ranges::count_if(timing.nodes, isBalance) == 1);
+            REQUIRE(std::ranges::find_if(timing.nodes, isBalance)->device == GetDevicePrettyName(target.device));
 
             REQUIRE(viewBlock("receiver").outputs.at("constellation").tensor.shape() == Shape{kConstellationCells});
 
@@ -153,7 +185,7 @@ TEST_CASE_METHOD(FlowgraphFixture,
     tagConfig.sampleRate = kHardwareSampleRate;
     REQUIRE(flowgraph->blockCreate("tag", tagConfig, tagInputs) == Result::SUCCESS);
 
-    for (const auto& target : Registry::ListAvailableBlockTargets("atsc3_receiver")) {
+    for (const auto& target : ListUsableReceiverTargets()) {
         DYNAMIC_SECTION("Device: " << target.device
                         << " Runtime: " << target.runtime
                         << " Provider: " << target.provider) {
@@ -187,7 +219,7 @@ TEST_CASE_METHOD(FlowgraphFixture,
     const auto path = std::filesystem::temp_directory_path() / "jst_test_atsc3_receiver_bootstrap.raw";
     WriteSignal(path, signal);
 
-    for (const auto& target : Registry::ListAvailableBlockTargets("atsc3_receiver")) {
+    for (const auto& target : ListUsableReceiverTargets()) {
         DYNAMIC_SECTION("Device: " << target.device
                         << " Runtime: " << target.runtime
                         << " Provider: " << target.provider) {
@@ -244,7 +276,7 @@ TEST_CASE_METHOD(FlowgraphFixture,
     const auto path = std::filesystem::temp_directory_path() / "jst_test_atsc3_receiver_reserved.raw";
     WriteSignal(path, signal);
 
-    for (const auto& target : Registry::ListAvailableBlockTargets("atsc3_receiver")) {
+    for (const auto& target : ListUsableReceiverTargets()) {
         DYNAMIC_SECTION("Device: " << target.device
                         << " Runtime: " << target.runtime
                         << " Provider: " << target.provider) {
@@ -420,7 +452,7 @@ TEST_CASE_METHOD(FlowgraphFixture,
         SKIP("Set JETSTREAM_TEST_ATSC3_RECORDING to a 6.912 MS/s CF32 ATSC 3.0 capture.");
     }
 
-    for (const auto& target : Registry::ListAvailableBlockTargets("atsc3_receiver")) {
+    for (const auto& target : ListUsableReceiverTargets()) {
         DYNAMIC_SECTION("Device: " << target.device
                         << " Runtime: " << target.runtime
                         << " Provider: " << target.provider) {

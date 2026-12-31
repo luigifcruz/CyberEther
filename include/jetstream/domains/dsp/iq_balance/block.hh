@@ -1,0 +1,102 @@
+#ifndef JETSTREAM_DOMAINS_DSP_IQ_BALANCE_BLOCK_HH
+#define JETSTREAM_DOMAINS_DSP_IQ_BALANCE_BLOCK_HH
+
+#include "jetstream/block.hh"
+
+namespace Jetstream::Blocks {
+
+struct IqBalance : public Block::Config {
+    JST_BLOCK_TYPE(iq_balance);
+    JST_BLOCK_DOMAIN("DSP");
+    JST_BLOCK_PARAMS();
+    JST_BLOCK_DESCRIPTION(
+        "I/Q Balance",
+        "Corrects I/Q gain and phase imbalance.",
+        "# I/Q Balance\n"
+        "\n"
+        "Suppresses the mirror image that unequal gain or phase error between I and Q "
+        "creates in a receiver. Place it after an SDR or File Reader, before frequency "
+        "shifts or carrier correction.\n"
+        "\n"
+        "- **Each lane is independent.** Every batch and channel is processed "
+        "separately.\n"
+        "- **Weak images take time.** The block averages consistent estimates across "
+        "short buffers and corrects clear imbalances immediately.\n"
+        "- **Use it for circular signals.** In signals such as OFDM, I and Q normally "
+        "have equal power and no correlation.\n"
+        "- **Check the result.** Naturally noncircular signals can fool the blind "
+        "estimator into removing part of the wanted signal.\n"
+        "\n"
+        "## Ports\n"
+        "\n"
+        "| Port | Type | Shape |\n"
+        "|---|---|---|\n"
+        "| **Input** (in) | CF32 | Needs a `sampleAxis`, implied for one-dimensional "
+        "input. A `batchAxis` and a `channelAxis` are optional. |\n"
+        "| **Output** (out) | CF32 | Same shape, with every axis and attribute kept. |\n"
+        "\n"
+        "## Troubleshooting\n"
+        "\n"
+        "| Symptom | Cause | Fix |\n"
+        "|---|---|---|\n"
+        "| A weak mirror image remains | The estimate varies too much between buffers |"
+        " Try more samples per buffer. Buffers of 100 samples or fewer always pass "
+        "unchanged. |\n"
+        "| The wanted signal changes shape | The modulation itself correlates I and Q "
+        "or gives them unequal power | Remove the block for this modulation. |\n"
+        "| The block reports that signal axes are invalid | A multidimensional input "
+        "lacks a `sampleAxis` | Assign it with Signal Axes. |\n"
+        "| The block reports an unsupported type | The source delivers integer samples "
+        "| Convert complex samples to CF32 with Cast. |\n"
+        "| The block reports that the GPU lacks a required feature | The kernel needs 64-bit "
+        "integer and floating-point arithmetic, 256 threads per workgroup, and "
+        "10 KiB of shared memory | Choose the CPU or a GPU that meets these limits. |\n"
+        "\n"
+        "## Under the Hood\n"
+        "\n"
+        "The estimator measures imbalance around the mean and corrects the original "
+        "samples. It discards the running estimate when the image reverses direction or"
+        " one buffer gives a clear result. The model returns one lane and its history "
+        "for the next buffer.\n"
+        "\n"
+        "```python\n"
+        "import numpy as np\n"
+        "\n"
+        "def moments(x):\n"
+        "    z = x.astype(np.complex128)\n"
+        "    centered = z - z.mean()\n"
+        "    power = np.vdot(centered, centered).real\n"
+        "    moment = np.sum(centered ** 2)\n"
+        "    return moment, power, abs(moment) / max(power, 1e-30)\n"
+        "\n"
+        "def correct(x, moment, power, c, weight=1):\n"
+        "    if power <= 1e-30 or not 5 / np.sqrt(len(x)) / np.sqrt(weight) < c < 0.5:\n"
+        "        return x\n"
+        "    image = moment / (power * (1 + np.sqrt(1 - c * c)))\n"
+        "    z = x.astype(np.complex128)\n"
+        "    return ((z - image * z.conj()) / (1 - abs(image) ** 2)).astype(np.complex64)\n"
+        "\n"
+        "def track(x, current, mean, weight):\n"
+        "    aligned = (current * mean.conjugate()).real > 0\n"
+        "    weight = min(weight + 1, 32, 131072 // len(x)) if aligned else 1\n"
+        "    mean = mean + (current - mean) / weight if aligned else current\n"
+        "    use = weight > 1 and abs(current - mean) < abs(current)\n"
+        "    return (correct(x, mean, 1, abs(mean), weight) if use else x), (mean, weight)\n"
+        "\n"
+        "def iq_balance(x, history=(0j, 0)):\n"
+        "    moment, power, c = moments(x)\n"
+        "    if 100 < len(x) <= 65536 and power > 1e-30 and 0 < c <= 5 / np.sqrt(len(x)):\n"
+        "        return track(x, moment / power, *history)\n"
+        "    return correct(x, moment, power, c), (0j, 0)\n"
+        "```\n"
+        "\n"
+        "## See Also\n"
+        "\n"
+        "- **Spectrum Analyzer** shows images across the center frequency.\n"
+        "- The **ATSC 3.0 Receiver** already balances each frame."
+    );
+};
+
+}  // namespace Jetstream::Blocks
+
+#endif  // JETSTREAM_DOMAINS_DSP_IQ_BALANCE_BLOCK_HH

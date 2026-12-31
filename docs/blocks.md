@@ -76,6 +76,7 @@ Signal-processing transforms, filters, demodulators, resamplers, waveform genera
 | FM Demodulator | `fm` | Demodulates a frequency-modulated signal. |
 | Fold | `fold` | Folds the input signal along its sample axis. |
 | Invert | `invert` | Shifts a signal so that the following FFT is centered. |
+| I/Q Balance | `iq_balance` | Corrects I/Q gain and phase imbalance. |
 | LDPC Decoder | `ldpc_decoder` | Decodes LDPC codewords from soft bits. |
 | MPEG-TS Deframer | `mpegts_deframer` | Turns decoded packets into an MPEG-TS stream. |
 | MPEG-TS Program | `mpegts_program` | Keeps one program of a transport stream. |

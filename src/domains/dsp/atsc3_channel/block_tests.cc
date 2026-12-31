@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "flowgraph_fixture.hh"
+#include "iq_balance.hh"
 #include "jetstream/domains/core/cast/block.hh"
 #include "jetstream/domains/core/ones_tensor/block.hh"
 #include "jetstream/domains/core/signal_attributes/block.hh"
@@ -38,7 +39,8 @@ std::string MetricLabel(Flowgraph& flowgraph, const std::string& name) {
 }
 
 Registry::BlockTarget ReceiverTarget() {
-    const auto targets = Registry::ListAvailableBlockTargets("atsc3_receiver");
+    auto targets = Registry::ListAvailableBlockTargets("atsc3_receiver");
+    std::erase_if(targets, [](const auto& target) { return !TestSupport::SupportsIqBalance(target); });
     REQUIRE(!targets.empty());
     const auto device = std::find_if(targets.begin(), targets.end(),
                                      [](const auto& target) { return target.device != DeviceType::CPU; });
