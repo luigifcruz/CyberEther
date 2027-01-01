@@ -21,6 +21,8 @@ EM_JS_DEPS(jst_secret_deps, "$UTF8ToString,$stringToNewUTF8");
 #undef ERROR
 #undef FATAL
 #elif defined(JST_OS_LINUX)
+#include "tools/base64.hh"
+
 #include <unistd.h>
 
 #include <algorithm>
@@ -489,6 +491,7 @@ constexpr const char* SecretNoObject = "/";
 constexpr const char* SecretSessionAlgorithm = "plain";
 constexpr const char* SecretContentType = "text/plain";
 constexpr const char* SecretLegacyContentType = "application/octet-stream";
+constexpr const char* kSecretEncodingPrefix = "cyberether:base64:";
 constexpr const char* SecretCollectionDefault = "default";
 constexpr const char* SecretCollectionLabel = "Default keyring";
 
@@ -735,6 +738,31 @@ struct SecretItems {
 
 bool ContainsPath(const std::vector<std::string>& paths, const std::string& path) {
     return std::find(paths.begin(), paths.end(), path) != paths.end();
+}
+
+// GNOME Keyring writes passwordless keyrings unescaped but unescapes them on load. A newline makes
+// the whole file unreadable, for every application, and backslashes or outer spaces change the value.
+bool SecretNeedsEncoding(const std::string& value) {
+    return !std::all_of(value.begin(), value.end(), [](const char character) {
+        return character > ' ' && character <= '~' && character != '\\';
+    });
+}
+
+std::string EncodeSecret(const std::string& value) {
+    if (!SecretNeedsEncoding(value) && !value.starts_with(kSecretEncodingPrefix)) {
+        return value;
+    }
+    return kSecretEncodingPrefix + Base64::Encode(reinterpret_cast<const U8*>(value.data()), value.size());
+}
+
+std::string DecodeSecret(const std::string& stored) {
+    const std::string prefix = kSecretEncodingPrefix;
+    if (!stored.starts_with(prefix)) {
+        return stored;
+    }
+    const auto bytes = Base64::Decode(stored.substr(prefix.size()));
+    const std::string value(bytes.begin(), bytes.end());
+    return ValidSecretValue(value) && EncodeSecret(value) == stored ? value : stored;
 }
 
 class SecretService {
@@ -1601,7 +1629,13 @@ Result ReadSecret(const std::string& service, const std::string& account, std::s
         return Result::ERROR;
     }
 
-    return bus.getSecret(item, value) ? Result::SUCCESS : Result::ERROR;
+    std::string stored;
+    if (!bus.getSecret(item, stored)) {
+        return Result::ERROR;
+    }
+    value = DecodeSecret(stored);
+
+    return Result::SUCCESS;
 }
 
 Result WriteSecret(const std::string& service, const std::string& account, const std::string& value) {
@@ -1619,19 +1653,25 @@ Result WriteSecret(const std::string& service, const std::string& account, const
         return Result::ERROR;
     }
 
+    const std::string stored = EncodeSecret(value);
+    if (stored.size() > DBusMaximumArrayBytes) {
+        JST_ERROR("Failed to write secret: the encoded value exceeds the D-Bus size limit.");
+        return Result::ERROR;
+    }
+
     if (RejectInheritedConnection("write")) {
         return Result::ERROR;
     }
 
     std::lock_guard<std::mutex> lock(SecretMutex());
     SecretService bus(library, "write");
-    const bool stored = bus.connect() &&
-                        bus.resolveOwner() &&
-                        bus.openSession() &&
-                        bus.ensureDefaultCollection() &&
-                        bus.unlockDefaultCollection() &&
-                        bus.createItem(service, account, value);
-    return stored ? Result::SUCCESS : Result::ERROR;
+    const bool written = bus.connect() &&
+                         bus.resolveOwner() &&
+                         bus.openSession() &&
+                         bus.ensureDefaultCollection() &&
+                         bus.unlockDefaultCollection() &&
+                         bus.createItem(service, account, stored);
+    return written ? Result::SUCCESS : Result::ERROR;
 }
 
 Result DeleteSecret(const std::string& service, const std::string& account) {
