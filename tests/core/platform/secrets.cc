@@ -243,6 +243,8 @@ TEST_CASE("Platform secrets preserve value contents", "[core][platform][secrets]
         {"utf8 multibyte", "chave \xC3\xA7\xC3\xA3o \xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E \xF0\x9F\x94\x90"},
         {"spaces", "  leading and trailing spaces  "},
         {"newlines", "line one\nline two\r\nline three\n"},
+        {"host and json record", "https://api.example.com\n{\"name\":\"quoted \\\"text\\\"\"}"},
+        {"encoding prefix", "cyberether:base64:aGk="},
         {"quotes", "He said \"hi\" and 'bye'"},
         {"backslashes", "C:\\Users\\name\\\\double \\n not a newline"},
         {"tabs and control bytes", "tab\tseparated\x01" "\x1F" "control"},
