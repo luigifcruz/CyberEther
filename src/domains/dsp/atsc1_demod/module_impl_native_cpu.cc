@@ -39,6 +39,7 @@ constexpr F32 kMaximumGain = 500.0f;
 constexpr F32 kMaximumTimingError = 10.0f;
 constexpr F64 kTimingFrequencyGain = 1e-9;
 constexpr F64 kTimingPhaseGain = 2e-5;
+constexpr F64 kTimingDriftResetFraction = 0.9;
 
 constexpr U64 kSyncSegments = 250;
 constexpr U64 kSyncSkipSegments = 100;
@@ -188,7 +189,7 @@ struct Atsc1DemodImplNativeCpu : public Atsc1DemodImpl,
     bool detectFieldSync(const F32* segment);
     void trainOnFieldSync(const F32* segment);
     void demodulateSegment(const F32* segment, F32* output, U64& constellationWritten);
-    void processSegments();
+    void processSegments(U64& constellationWritten);
 
     std::vector<F32> historyReal;
     std::vector<F32> historyImag;
@@ -218,6 +219,7 @@ struct Atsc1DemodImplNativeCpu : public Atsc1DemodImpl,
     U64 symbolHead = 0;
     U64 syncWindow = 0;
     bool segmentLocked = false;
+    U64 segmentsWithoutFieldSync = 0;
     bool fieldLocked = false;
     F32 segmentSign = 1.0f;
     U64 segmentInField = 0;
@@ -286,6 +288,7 @@ Result Atsc1DemodImplNativeCpu::create() {
     symbolCount = 0;
     symbolHead = 0;
     segmentLocked = false;
+    segmentsWithoutFieldSync = 0;
     fieldLocked = false;
     fieldStartPending = false;
     segmentSign = 1.0f;
@@ -496,9 +499,11 @@ void Atsc1DemodImplNativeCpu::recoverTiming() {
             localSymbolCount = 0;
             symbolHead = 0;
             segmentLocked = false;
+            segmentsWithoutFieldSync = 0;
             fieldLocked = false;
         }
 
+        const bool clipPerSymbol = fieldLocked;
         const F32 blockDc = localDc;
         const F32 blockGain = localGain;
         F32 sumCurrent = 0.0f;
@@ -510,8 +515,10 @@ void Atsc1DemodImplNativeCpu::recoverTiming() {
             const F32 middle = (middles[symbol] - blockDc) * blockGain;
             const F32 current = (rawCurrent - blockDc) * blockGain;
             sumPower += current * current;
-            const F32 timingError = std::fmin(std::fmax(middle * (current - localPrevious),
-                                                        -kMaximumTimingError), kMaximumTimingError);
+            F32 timingError = middle * (current - localPrevious);
+            if (clipPerSymbol) {
+                timingError = std::fmin(std::fmax(timingError, -kMaximumTimingError), kMaximumTimingError);
+            }
             errorSumFloat += timingError;
             symbolData[localSymbolCount++] = current;
             localPrevious = current;
@@ -522,8 +529,11 @@ void Atsc1DemodImplNativeCpu::recoverTiming() {
         localGain = std::clamp(localGain + kAgcRate * (countFloat * kMeanSymbolPower - sumPower) * localGain,
                                kMinimumGain, kMaximumGain);
 
-        const F64 errorSum = static_cast<F64>(errorSumFloat);
         const F64 symbols64 = static_cast<F64>(count);
+        const F64 maxErrorSum = symbols64 * static_cast<F64>(kMaximumTimingError);
+        const F64 errorSum = std::isfinite(errorSumFloat)
+            ? std::clamp(static_cast<F64>(errorSumFloat), -maxErrorSum, maxErrorSum)
+            : 0.0;
         localPosition += symbols64 * localStep - kTimingPhaseGain * errorSum;
         localStep = std::clamp(localStep - kTimingFrequencyGain * errorSum, minStep, maxStep);
     }
@@ -550,7 +560,7 @@ void Atsc1DemodImplNativeCpu::compactSymbols() {
 void Atsc1DemodImplNativeCpu::acquireSegmentSync() {
     const F32* symbolData = symbols.data();
     while (!segmentLocked && symbolCount - symbolHead >= syncWindow) {
-        const U64 base = symbolHead + kFeedforwardCenter;
+        const U64 base = std::max(symbolHead, kFeedforwardCenter);
         std::array<F64, kSegmentSymbols> correlation = {};
         for (U64 segment = 0; segment < kSyncSegments; ++segment) {
             const F32* start = symbolData + base + segment * kSegmentSymbols;
@@ -575,6 +585,7 @@ void Atsc1DemodImplNativeCpu::acquireSegmentSync() {
         const F64 meanLevel = levelSum / static_cast<F64>(kSegmentSymbols) + kMinimumSquaredError;
         if (bestLevel > kSyncMinimumLevel && bestLevel > meanLevel * kSyncMinimumContrast) {
             segmentLocked = true;
+            segmentsWithoutFieldSync = 0;
             segmentSign = (correlation[bestOffset] >= 0.0) ? 1.0f : -1.0f;
             symbolHead = base + bestOffset;
         } else {
@@ -597,12 +608,14 @@ bool Atsc1DemodImplNativeCpu::detectFieldSync(const F32* segment) {
 
     if (correlation > (fieldLocked ? kFieldSyncTrackThreshold : kFieldSyncAcquireThreshold)) {
         fieldLocked = true;
+        segmentsWithoutFieldSync = 0;
         segmentInField = 0;
         return true;
     }
 
-    if (fieldLocked) {
+    if (fieldLocked || ++segmentsWithoutFieldSync >= kSegmentsPerField) {
         segmentLocked = false;
+        segmentsWithoutFieldSync = 0;
     }
     fieldLocked = false;
 
@@ -807,9 +820,8 @@ void Atsc1DemodImplNativeCpu::demodulateSegment(const F32* segment, F32* output,
     errorCount += kSegmentDataSymbols;
 }
 
-void Atsc1DemodImplNativeCpu::processSegments() {
+void Atsc1DemodImplNativeCpu::processSegments(U64& constellationWritten) {
     F32* allSegments = segments.data<F32>();
-    U64 constellationWritten = 0;
 
     while (segmentLocked && emittedSegments < segmentRows &&
            symbolHead + kSegmentSymbols + kFeedforwardTaps <= symbolCount) {
@@ -856,6 +868,7 @@ Result Atsc1DemodImplNativeCpu::computeSubmit() {
         samples = linearSamples.data();
     }
 
+    const bool lockedBeforeTick = fieldLocked;
     if (!pilotAcquired) {
         if (const auto bin = findPilot(samples, sampleCount)) {
             const F64 binHz = sampleRate / static_cast<F64>(kPilotFftSize);
@@ -863,26 +876,40 @@ Result Atsc1DemodImplNativeCpu::computeSubmit() {
             pilotAcquired = true;
         }
     }
-    if (pilotAcquired && !fieldLocked) {
-        unlockedSamples += sampleCount;
-        const F64 retrySamples = kPilotRetryFields * static_cast<F64>(kSegmentsPerField * kSegmentSymbols) * nominalStep;
-        if (static_cast<F64>(unlockedSamples) > retrySamples) {
-            pilotAcquired = false;
-            unlockedSamples = 0;
-        }
-    } else {
-        unlockedSamples = 0;
-    }
     compactSymbols();
     trackPilot(samples, sampleCount);
     recoverTiming();
-    acquireSegmentSync();
 
     emittedSegments = 0;
     firstFieldSegment = -1;
     squaredErrorSum = 0.0;
     errorCount = 0;
-    processSegments();
+    U64 constellationWritten = 0;
+    while (true) {
+        acquireSegmentSync();
+        if (!segmentLocked) {
+            break;
+        }
+        const U64 previousHead = symbolHead;
+        processSegments(constellationWritten);
+        if (segmentLocked || symbolHead == previousHead) {
+            break;
+        }
+    }
+
+    if (pilotAcquired && !fieldLocked && !lockedBeforeTick && emittedSegments == 0) {
+        unlockedSamples += sampleCount;
+        const F64 retrySamples = kPilotRetryFields * static_cast<F64>(kSegmentsPerField * kSegmentSymbols) * nominalStep;
+        if (static_cast<F64>(unlockedSamples) > retrySamples) {
+            pilotAcquired = false;
+            unlockedSamples = 0;
+            if (std::abs(currentStep - nominalStep) > kTimingDriftResetFraction * kMaxTimingDrift * nominalStep) {
+                currentStep = nominalStep;
+            }
+        }
+    } else {
+        unlockedSamples = 0;
+    }
 
     if (errorCount > 0) {
         const F64 meanSquaredError = std::max(squaredErrorSum / static_cast<F64>(errorCount), kMinimumSquaredError);
