@@ -42,6 +42,9 @@ class JETSTREAM_API Axis : public Generic {
         std::string yTitle;
         bool yLabelOnRight = false;
         bool yLabelOutside = false;
+        // Multiplies the size of the tick labels and titles, for example by
+        // the interface scale.
+        F32 labelScale = 1.0f;
         std::shared_ptr<Font> font;
         Extent2D<F32> pixelSize = {0.0f, 0.0f};
     };
@@ -59,6 +62,8 @@ class JETSTREAM_API Axis : public Generic {
 
     Result updatePixelSize(const Extent2D<F32>& pixelSize);
     Result updateVerticalScale(F32 scale);
+    // Changes Config::labelScale on a live axis (e.g. on an interface scale change).
+    Result updateLabelScale(F32 scale);
     Result updateScissorRect(const Render::ScissorRect& rect);
 
     Result setShowFrameTicks(bool visible);

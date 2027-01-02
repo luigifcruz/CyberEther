@@ -326,6 +326,8 @@ struct SignalViewCanvas {
         SignalViewWaterfall* waterfall = nullptr;
         SignalViewDensity* density = nullptr;
         SignalViewOverload overload = {};
+        // Interface scale of the window, which the view's text follows.
+        F32 interfaceScale = 1.0f;
     };
 
     struct Edits {
@@ -422,6 +424,11 @@ struct SignalViewCanvas {
     bool redrawOverloadFlag = false;
     bool displayHeld = false;
     Extent2D<F32> pixelSize;
+    // Size of the view's text: the base label size times the interface scale
+    // of the window it was created in.
+    F32 labelScale = 0.85f;
+    F32 textScale = 1.0f;
+    Result followInterfaceScale(const Context& context);
 
     std::vector<F32> markerPositions;
     bool updateMarkersFlag = false;

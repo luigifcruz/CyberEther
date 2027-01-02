@@ -216,8 +216,15 @@ Result SignalViewCanvas::create(const std::shared_ptr<Render::Window>& window,
     const bool waterfall = context.waterfall != nullptr;
     const bool combined = lineplot && waterfall;
 
+    // Follow the interface scale (Settings > General), like the rest of the
+    // interface, so that the labels stay readable on large views.
+    const F32 interfaceScale = window->getConfig().scale;
+    textScale = std::isfinite(interfaceScale) && interfaceScale > 0.0f ? interfaceScale : 1.0f;
+    labelScale = kLabelScale * textScale;
+
     {
         Render::Components::Axis::Config cfg;
+        cfg.labelScale = textScale;
         cfg.thickness = detail::kSignalViewLineThickness;
         cfg.showInteriorGrid = lineplot;
         cfg.verticalScale = combined ? config.splitRatio : 1.0f;
@@ -245,31 +252,31 @@ Result SignalViewCanvas::create(const std::shared_ptr<Render::Window>& window,
         cfg.font = window->font("default_mono");
         cfg.elements = {
             {"header",
-             {.scale = kLabelScale,
+             {.scale = labelScale,
               .position = {-1.0f, 1.0f},
               .alignment = {0, 0}}},
             {"zoom",
-             {.scale = kLabelScale,
+             {.scale = labelScale,
               .position = {0.0f, 1.0f},
               .alignment = {1, 0}}},
             {"hold",
-             {.scale = kLabelScale,
+             {.scale = labelScale,
               .position = {-1.0f, 1.0f},
               .alignment = {0, 0}}},
             {"amplitude-title",
-             {.scale = kLabelScale,
+             {.scale = labelScale,
               .position = {-1.0f, 0.5f},
               .alignment = {1, 0},
               .rotationDeg = 90.0f}},
             {"waterfall-title",
-             {.scale = kLabelScale,
+             {.scale = labelScale,
               .position = {-1.0f, -0.5f},
               .alignment = {1, 0},
               .rotationDeg = 90.0f}},
         };
         if (config.clipIndicator) {
             cfg.elements["overload"] = {
-                .scale = kLabelScale,
+                .scale = labelScale,
                 .position = {1.0f, 1.0f},
                 .alignment = {2, 0},
                 .color = kClipColor,
@@ -305,11 +312,11 @@ Result SignalViewCanvas::create(const std::shared_ptr<Render::Window>& window,
         cfg.font = window->font("default_mono");
         cfg.elements = {
             {"cursor-x",
-             {.scale = kLabelScale,
+             {.scale = labelScale,
               .position = {-2.0f, -2.0f},
               .alignment = {0, 1}}},
             {"cursor-y",
-             {.scale = kLabelScale,
+             {.scale = labelScale,
               .position = {-2.0f, -2.0f},
               .alignment = {0, 1}}},
         };
@@ -415,19 +422,19 @@ Result SignalViewCanvas::create(const std::shared_ptr<Render::Window>& window,
         cfg.font = window->font("default_mono");
         for (U64 i = 0; i < detail::MaxMarkers; ++i) {
             cfg.elements[MarkerElement(i, "x")] = {
-                .scale = kLabelScale,
+                .scale = labelScale,
                 .position = {-2.0f, -2.0f},
                 .alignment = {0, 1},
             };
             cfg.elements[MarkerElement(i, "y")] = {
-                .scale = kLabelScale,
+                .scale = labelScale,
                 .position = {-2.0f, -2.0f},
                 .alignment = {0, 1},
             };
         }
         for (U64 i = 0; i < detail::MarkerSpans; ++i) {
             cfg.elements[SpanElement(i, "label")] = {
-                .scale = kLabelScale,
+                .scale = labelScale,
                 .position = {-2.0f, -2.0f},
                 .alignment = {1, 1},
             };
@@ -445,7 +452,7 @@ Result SignalViewCanvas::create(const std::shared_ptr<Render::Window>& window,
             : window->font("default_mono");
         for (U64 i = 0; i < detail::MaxMarkers; ++i) {
             cfg.elements[MarkerElement(i, "id")] = {
-                .scale = kLabelScale,
+                .scale = labelScale,
                 .position = {-2.0f, -2.0f},
                 .alignment = {0, 1},
                 .color = kMarkerPalette[i],
@@ -464,7 +471,7 @@ Result SignalViewCanvas::create(const std::shared_ptr<Render::Window>& window,
             : window->font("default_mono");
         for (U64 i = 0; i < detail::MaxMarkers; ++i) {
             cfg.elements[MarkerElement(i, "tag")] = {
-                .scale = kLabelScale,
+                .scale = labelScale,
                 .position = {-2.0f, -2.0f},
                 .alignment = {1, 1},
                 .color = MarkerTagTextColor(i),
@@ -510,7 +517,7 @@ Result SignalViewCanvas::create(const std::shared_ptr<Render::Window>& window,
             : window->font("default_mono");
         for (U64 i = 0; i < detail::MaxMarkers; ++i) {
             cfg.elements[BandElement(i, "tag")] = {
-                .scale = kLabelScale,
+                .scale = labelScale,
                 .position = {-2.0f, -2.0f},
                 .alignment = {1, 2},
                 .color = kMarkerPalette[i],
@@ -1080,7 +1087,34 @@ void SignalViewCanvas::updateState(const Context& context) {
     }
 }
 
+Result SignalViewCanvas::followInterfaceScale(const Context& context) {
+    const F32 scale = context.interfaceScale;
+    if (!std::isfinite(scale) || scale <= 0.0f || scale == textScale) {
+        return Result::SUCCESS;
+    }
+    const F32 ratio = scale / textScale;
+    textScale = scale;
+    labelScale = kLabelScale * scale;
+
+    for (const auto& component : {text, bandTagText, cursorText, markerText, markerBadgeText, markerTagText}) {
+        if (!component) {
+            continue;
+        }
+        for (const auto& [id, _] : component->getConfig().elements) {
+            auto element = component->get(id);
+            element.scale *= ratio;
+            JST_CHECK(component->update(id, element));
+        }
+    }
+    if (axis) {
+        JST_CHECK(axis->updateLabelScale(scale));
+    }
+    redrawOverloadFlag = true;
+    return Result::SUCCESS;
+}
+
 Result SignalViewCanvas::present(const Context& context) {
+    JST_CHECK(followInterfaceScale(context));
     JST_CHECK(applyTheme(context));
     JST_CHECK(updateLabels(context));
     updateOverload(context);
@@ -1659,11 +1693,11 @@ Result SignalViewCanvas::updateCursor(const Context& context) {
             }
 
             if (cursorText && !cursor.overMarker) {
-                const F32 lineHeight = cursorText->lineHeight(kLabelScale);
-                const F32 xWidth = cursorText->advance(xLabelText, kLabelScale);
+                const F32 lineHeight = cursorText->lineHeight(labelScale);
+                const F32 xWidth = cursorText->advance(xLabelText, labelScale);
                 const F32 yWidth = yLabelText.empty()
                     ? 0.0f
-                    : cursorText->advance(yLabelText, kLabelScale);
+                    : cursorText->advance(yLabelText, labelScale);
                 const F32 gap = yLabelText.empty() ? 0.0f : 10.0f;
                 const F32 padX = 9.0f;
                 const F32 padY = 4.0f;
@@ -1767,8 +1801,8 @@ Result SignalViewCanvas::updateMarkers(const Context& context) {
     const F32 scale = interaction.scale;
     const F32 toPixelsX = static_cast<F32>(interaction.viewSize.x) * 0.5f;
     const F32 toPixelsY = static_cast<F32>(interaction.viewSize.y) * 0.5f;
-    const F32 lineHeight = markerText ? markerText->lineHeight(kLabelScale) : 0.0f;
-    const F32 tagLineHeight = tagText ? tagText->lineHeight(kLabelScale) : 0.0f;
+    const F32 lineHeight = markerText ? markerText->lineHeight(labelScale) : 0.0f;
+    const F32 tagLineHeight = tagText ? tagText->lineHeight(labelScale) : 0.0f;
     const F32 headerOffset = axis->getConfig().majorTickLengthPx + 4.0f;
     const F32 headerHeight = tagLineHeight + 8.0f;
     const F32 tagPadX = 6.0f;
@@ -1783,7 +1817,7 @@ Result SignalViewCanvas::updateMarkers(const Context& context) {
         if (!row.inView || !markerText) {
             continue;
         }
-        row.tagWidth = (tagPadX * 2.0f + tagText->advance(row.tag, kLabelScale)) * pixelSize.x;
+        row.tagWidth = (tagPadX * 2.0f + tagText->advance(row.tag, labelScale)) * pixelSize.x;
         // Center oversized tags instead of clamping with inverted bounds.
         const F32 tagLimit = std::max(0.0f, padding.x - row.tagWidth * 0.5f);
         row.tagPosition = {
@@ -1845,7 +1879,7 @@ Result SignalViewCanvas::updateMarkers(const Context& context) {
             span.left = leftRow.tagPosition.x + leftRow.tagWidth * 0.5f + tagGap;
             span.right = rightRow.tagPosition.x - rightRow.tagWidth * 0.5f - tagGap;
             span.label = formatSpanX(context, markerPositions[rightIndex] - markerPositions[leftIndex]);
-            const F32 labelWidth = markerText->advance(span.label, kLabelScale) * pixelSize.x;
+            const F32 labelWidth = markerText->advance(span.label, labelScale) * pixelSize.x;
             span.active = span.right - span.left >= (arrowLength + labelGap) * 2.0f + labelWidth;
             span.labelPosition = {(span.left + span.right) * 0.5f, cursorRowCenter};
         };
@@ -1909,10 +1943,10 @@ Result SignalViewCanvas::updateMarkers(const Context& context) {
             }
 
             if (markerText && table) {
-                const F32 idWidth = badgeText->advance(row.id, kLabelScale);
+                const F32 idWidth = badgeText->advance(row.id, labelScale);
                 const F32 idGap = 8.0f;
-                const F32 xWidth = markerText->advance(row.x, kLabelScale);
-                const F32 yWidth = row.y.empty() ? 0.0f : markerText->advance(row.y, kLabelScale);
+                const F32 xWidth = markerText->advance(row.x, labelScale);
+                const F32 yWidth = row.y.empty() ? 0.0f : markerText->advance(row.y, labelScale);
                 const F32 gap = row.y.empty() ? 0.0f : 10.0f;
                 const F32 pillWidth =
                     (padX * 2.0f + idWidth + idGap + xWidth + gap + yWidth) * pixelSize.x;
@@ -2016,7 +2050,7 @@ Result SignalViewCanvas::updateMarkers(const Context& context) {
             const F32 armDx = armReach * std::cos(arrowAngle) * pixelSize.x;
             const F32 armDy = armReach * std::sin(arrowAngle) * pixelSize.y;
             const F32 labelGap = kMarkerSpanLabelGapPx * pixelSize.x;
-            const F32 labelHalf = markerText->advance(span.label, kLabelScale) * pixelSize.x * 0.5f;
+            const F32 labelHalf = markerText->advance(span.label, labelScale) * pixelSize.x * 0.5f;
             const F32 leadStart = span.left;
             const F32 trailEnd = span.right;
             const F32 leadEnd = std::max(span.labelPosition.x - labelHalf - labelGap, leadStart);

@@ -653,6 +653,7 @@ SignalViewCanvas::Context SignalViewImpl::canvasContext() {
         .waterfall = waterfallEnabled ? &waterfall : nullptr,
         .density = densityEnabled ? &densityMap : nullptr,
         .overload = inputOverload,
+        .interfaceScale = render() ? render()->getConfig().scale : 1.0f,
     };
 }
 
