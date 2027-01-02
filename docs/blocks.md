@@ -91,6 +91,7 @@ Signal-processing transforms, filters, demodulators, resamplers, waveform genera
 | Signal Generator | `signal_generator` | Generates synthetic waveforms, noise, and chirps. |
 | Soft Demapper | `soft_demapper` | Turns constellation symbols into soft bits. |
 | Squelch | `squelch` | Passes input only when signal strength is above a threshold. |
+| SSB Demodulator | `ssb` | Demodulates a single-sideband signal. |
 | Viterbi Decoder | `viterbi_decoder` | Decodes convolutional codes from soft bits. |
 | Window | `window` | Generates a Blackman window function. |
 
