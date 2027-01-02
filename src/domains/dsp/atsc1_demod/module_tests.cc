@@ -10,6 +10,7 @@
 #include <random>
 #include <string>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "jetstream/testing.hh"
@@ -222,9 +223,112 @@ void RequireAtsc1ValidationError(const Modules::Atsc1Demod& config, const Tensor
     REQUIRE(module->outputs().empty());
 }
 
+std::vector<CF32> DropSamples(const std::vector<CF32>& samples, const U64 offset, const U64 count) {
+    std::vector<CF32> output = samples;
+    const auto first = output.begin() + static_cast<std::ptrdiff_t>(offset);
+    output.erase(first, first + static_cast<std::ptrdiff_t>(count));
+
+    return output;
+}
+
+void RequireLockedStream(const Registry::ModuleRegistration& impl,
+                         const char* scenario,
+                         const VsbStream& stream,
+                         const std::vector<CF32>& inputSamples,
+                         const U64 samplesPerTick,
+                         const U64 ticks,
+                         const U64 postCutStartTick,
+                         const U64 minimumComparedSegments,
+                         const std::vector<std::pair<U64, bool>>& expectedLocks) {
+    constexpr F32 kMinimumSnr = 20.0f;
+
+    CAPTURE(scenario);
+
+    Tensor signal;
+    REQUIRE(signal.create(DeviceType::CPU, DataType::CF32, {samplesPerTick}) == Result::SUCCESS);
+
+    TensorMap inputs;
+    inputs["signal"].requested("test", "signal");
+    inputs["signal"].tensor = signal;
+
+    Modules::Atsc1Demod config;
+    config.sampleRate = kSymbolRate * static_cast<F64>(kSamplesPerSymbol);
+
+    std::shared_ptr<Module> module;
+    REQUIRE(Registry::BuildModule("atsc1_demod",
+                                  impl.device,
+                                  impl.runtime,
+                                  impl.provider,
+                                  module) == Result::SUCCESS);
+    REQUIRE(module->create("test", config, inputs) == Result::SUCCESS);
+
+    Runtime runtime("test", impl.device, impl.runtime);
+    REQUIRE(runtime.create({{"test", module}}) == Result::SUCCESS);
+
+    U64 matched = 0;
+    U64 compared = 0;
+    I64 fieldPosition = -1;
+    for (U64 tick = 0; tick < ticks; ++tick) {
+        CAPTURE(tick);
+        FillSignal(signal, inputSamples, tick * samplesPerTick);
+
+        std::unordered_set<std::string> skippedModules;
+        std::unordered_set<std::string> stalledModules;
+        std::unordered_set<std::string> failedModules;
+        REQUIRE(runtime.compute({}, skippedModules, stalledModules, failedModules) == Result::SUCCESS);
+        REQUIRE(failedModules.empty());
+
+        for (const auto& [checkTick, expectedLocked] : expectedLocks) {
+            if (tick == checkTick) {
+                bool tickLocked = false;
+                REQUIRE(module->readout("locked", tickLocked) == Result::SUCCESS);
+                REQUIRE(tickLocked == expectedLocked);
+            }
+        }
+
+        if (tick < postCutStartTick) {
+            continue;
+        }
+
+        const Tensor& segments = module->outputs().at("segments").tensor;
+        const U64 segmentCount = std::any_cast<U64>(segments.attribute("segmentCount"));
+        const I64 firstFieldSegment = std::any_cast<I64>(segments.attribute("firstFieldSegment"));
+
+        for (U64 row = 0; row < segmentCount; ++row) {
+            if (static_cast<I64>(row) == firstFieldSegment) {
+                fieldPosition = 0;
+            }
+            if (fieldPosition < 0) {
+                continue;
+            }
+
+            const auto& sent = stream.dataSegments[static_cast<U64>(fieldPosition) % kDataSegments];
+            for (U64 symbol = 0; symbol < sent.size(); ++symbol) {
+                matched += Slice(segments.at<F32>(row, kSegmentSyncSymbols + symbol)) == sent[symbol] ? 1 : 0;
+                ++compared;
+            }
+            ++fieldPosition;
+        }
+    }
+
+    bool locked = false;
+    F32 snr = 0.0f;
+    REQUIRE(module->readout("locked", locked) == Result::SUCCESS);
+    REQUIRE(module->readout("snr", snr) == Result::SUCCESS);
+    REQUIRE(locked);
+    REQUIRE(snr > kMinimumSnr);
+    REQUIRE(compared >= minimumComparedSegments * (kSegmentSymbols - kSegmentSyncSymbols));
+    REQUIRE(static_cast<F64>(matched) / static_cast<F64>(compared) >= kMinimumMatchRate);
+
+    REQUIRE(runtime.destroy() == Result::SUCCESS);
+    REQUIRE(module->destroy() == Result::SUCCESS);
+}
+
 }  // namespace
 
 TEST_CASE("Atsc1Demod - Synthetic 8-VSB fields lock and slice to the sent symbols", "[modules][atsc1_demod][lock]") {
+    constexpr U64 kInitialLockCheckTick = 2;
+
     auto implementations = Registry::ListAvailableModules("atsc1_demod");
     REQUIRE(!implementations.empty());
 
@@ -235,68 +339,15 @@ TEST_CASE("Atsc1Demod - Synthetic 8-VSB fields lock and slice to the sent symbol
         DYNAMIC_SECTION("Device: " << impl.device
                         << " Runtime: " << impl.runtime
                         << " Provider: " << impl.provider) {
-            Tensor signal;
-            REQUIRE(signal.create(DeviceType::CPU, DataType::CF32, {kSamplesPerTick}) == Result::SUCCESS);
-            FillSignal(signal, samples, 0);
-
-            TensorMap inputs;
-            inputs["signal"].requested("test", "signal");
-            inputs["signal"].tensor = signal;
-
-            Modules::Atsc1Demod config;
-            config.sampleRate = kSymbolRate * static_cast<F64>(kSamplesPerSymbol);
-
-            std::shared_ptr<Module> module;
-            REQUIRE(Registry::BuildModule("atsc1_demod", impl.device, impl.runtime,
-                                          impl.provider, module) == Result::SUCCESS);
-            REQUIRE(module->create("test", config, inputs) == Result::SUCCESS);
-
-            Runtime runtime("test", impl.device, impl.runtime);
-            REQUIRE(runtime.create({{"test", module}}) == Result::SUCCESS);
-
-            U64 matched = 0;
-            U64 compared = 0;
-            I64 fieldPosition = -1;
-            for (U64 tick = 0; tick < kTicks; ++tick) {
-                FillSignal(signal, samples, tick * kSamplesPerTick);
-
-                std::unordered_set<std::string> skippedModules;
-                std::unordered_set<std::string> stalledModules;
-                std::unordered_set<std::string> failedModules;
-                REQUIRE(runtime.compute({}, skippedModules, stalledModules, failedModules) == Result::SUCCESS);
-
-                const Tensor& segments = module->outputs().at("segments").tensor;
-                const U64 segmentCount = std::any_cast<U64>(segments.attribute("segmentCount"));
-                const I64 firstFieldSegment = std::any_cast<I64>(segments.attribute("firstFieldSegment"));
-
-                for (U64 row = 0; row < segmentCount; ++row) {
-                    if (static_cast<I64>(row) == firstFieldSegment) {
-                        fieldPosition = 0;
-                    }
-                    if (fieldPosition < 0) {
-                        continue;
-                    }
-
-                    const auto& sent = stream.dataSegments[static_cast<U64>(fieldPosition) % kDataSegments];
-                    for (U64 symbol = 0; symbol < sent.size(); ++symbol) {
-                        matched += Slice(segments.at<F32>(row, kSegmentSyncSymbols + symbol)) == sent[symbol] ? 1 : 0;
-                        ++compared;
-                    }
-                    ++fieldPosition;
-                }
-            }
-
-            bool locked = false;
-            F32 snr = 0.0f;
-            REQUIRE(module->readout("locked", locked) == Result::SUCCESS);
-            REQUIRE(module->readout("snr", snr) == Result::SUCCESS);
-            REQUIRE(locked);
-            REQUIRE(snr > 20.0f);
-            REQUIRE(compared >= kDataSegments * (kSegmentSymbols - kSegmentSyncSymbols));
-            REQUIRE(static_cast<F64>(matched) / static_cast<F64>(compared) >= kMinimumMatchRate);
-
-            REQUIRE(runtime.destroy() == Result::SUCCESS);
-            REQUIRE(module->destroy() == Result::SUCCESS);
+            RequireLockedStream(impl,
+                                "clean stream",
+                                stream,
+                                samples,
+                                kSamplesPerTick,
+                                kTicks,
+                                0,
+                                kDataSegments,
+                                {{kInitialLockCheckTick, true}});
         }
     }
 }
@@ -541,6 +592,130 @@ TEST_CASE("Atsc1Demod - Batched signals match the one-dimensional stream", "[mod
             REQUIRE(!linearSegments.empty());
             REQUIRE(batchFirstSegments == linearSegments);
             REQUIRE(sampleFirstSegments == linearSegments);
+        }
+    }
+}
+
+TEST_CASE("Atsc1Demod - Field lock recovers after lost samples", "[modules][atsc1_demod][recovery]") {
+    constexpr U64 kRecoveryTicks = 12;
+    constexpr U64 kPreCutLockCheckTick = 2;
+    constexpr U64 kAcquisitionCutTicks = 8;
+    constexpr U64 kAcquisitionCutCheckTick = 1;
+    constexpr U64 kAcquisitionPostCutTick = 2;
+    constexpr U64 kSmallTickSamples = 65536;
+    constexpr U64 kSmallTickCount = 32;
+    constexpr U64 kSmallTickCheckTick = 7;
+    constexpr U64 kSmallTickPostCutTick = 8;
+    constexpr U64 kBoundaryTickSamples = 470528;
+    constexpr U64 kBoundaryTickCount = 4;
+    constexpr U64 kBoundaryUnlockedTick = 0;
+    constexpr U64 kBoundaryLockedTick = 1;
+    constexpr U64 kLargeTickSamples = 1048576;
+    constexpr U64 kLargeTickCount = 3;
+    constexpr U64 kLargeBufferMinimumSegments = 4 * kDataSegments;
+    constexpr U64 kTimeoutBoundaryMinimumSegments = 5 * kDataSegments;
+    constexpr U64 kDoubleCutUnlockedCheckTick = 5;
+    constexpr U64 kDoubleCutPostCutTick = 6;
+    constexpr U64 kAcquisitionCutSample = 450000;
+    constexpr U64 kFirstFieldSyncSample = (kDataSegments + 1) * kSegmentSymbols * kSamplesPerSymbol;
+    constexpr U64 kTimeoutBoundaryStartSample = (kDataSegments - 1) * kSegmentSymbols * kSamplesPerSymbol;
+    constexpr U64 kDoubleCutFirstSample = 700000;
+    constexpr U64 kDoubleCutSecondSample = 1500000;
+    constexpr U64 kDroppedSamples = 1003;
+    constexpr U64 kDroppedFieldSyncSamples = kSegmentSymbols * kSamplesPerSymbol;
+    constexpr U64 kBoundaryDroppedSegments = 100;
+    constexpr U64 kBoundaryDroppedSamples =
+        kBoundaryDroppedSegments * kSegmentSymbols * kSamplesPerSymbol + kDroppedSamples;
+
+    auto implementations = Registry::ListAvailableModules("atsc1_demod");
+    REQUIRE(!implementations.empty());
+
+    const U64 totalSamples =
+        kTimeoutBoundaryStartSample + kLargeTickSamples * kLargeTickCount + kDroppedFieldSyncSamples;
+    const VsbStream stream = MakeVsbStream(totalSamples / kSamplesPerSymbol + kSegmentSymbols);
+    const std::vector<CF32> cleanSamples = ShapeSignal(stream.symbols);
+
+    const std::vector<CF32> acquisitionCutSamples = DropSamples(cleanSamples, kAcquisitionCutSample, kDroppedSamples);
+    const std::vector<CF32> boundaryCutSamples =
+        DropSamples(cleanSamples, kAcquisitionCutSample, kBoundaryDroppedSamples);
+    const std::vector<CF32> droppedFieldSyncSamples =
+        DropSamples(cleanSamples, kFirstFieldSyncSample, kDroppedFieldSyncSamples);
+    const auto timeoutBoundaryBegin =
+        droppedFieldSyncSamples.begin() + static_cast<std::ptrdiff_t>(kTimeoutBoundaryStartSample);
+    const std::vector<CF32> timeoutBoundarySamples(timeoutBoundaryBegin, droppedFieldSyncSamples.end());
+    const std::vector<CF32> largeCutSamples = DropSamples(cleanSamples, kFirstFieldSyncSample, kDroppedSamples);
+    const std::vector<CF32> doubleCutSamples =
+        DropSamples(DropSamples(cleanSamples, kDoubleCutSecondSample, kDroppedSamples),
+                    kDoubleCutFirstSample,
+                    kDroppedSamples);
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            RequireLockedStream(impl,
+                                "acquisition cut",
+                                stream,
+                                acquisitionCutSamples,
+                                kSamplesPerTick,
+                                kAcquisitionCutTicks,
+                                kAcquisitionPostCutTick,
+                                kDataSegments,
+                                {{kAcquisitionCutCheckTick, false}});
+            RequireLockedStream(impl,
+                                "acquisition cut across small ticks",
+                                stream,
+                                acquisitionCutSamples,
+                                kSmallTickSamples,
+                                kSmallTickCount,
+                                kSmallTickPostCutTick,
+                                kDataSegments,
+                                {{kSmallTickCheckTick, false}});
+            RequireLockedStream(impl,
+                                "exact timeout boundary",
+                                stream,
+                                boundaryCutSamples,
+                                kBoundaryTickSamples,
+                                kBoundaryTickCount,
+                                kBoundaryLockedTick,
+                                kDataSegments,
+                                {{kBoundaryUnlockedTick, false}, {kBoundaryLockedTick, true}});
+            RequireLockedStream(impl,
+                                "post-lock double cut",
+                                stream,
+                                doubleCutSamples,
+                                kSamplesPerTick,
+                                kRecoveryTicks,
+                                kDoubleCutPostCutTick,
+                                kDataSegments,
+                                {{kPreCutLockCheckTick, true}, {kDoubleCutUnlockedCheckTick, false}});
+            RequireLockedStream(impl,
+                                "large buffer dropped field sync",
+                                stream,
+                                droppedFieldSyncSamples,
+                                kLargeTickSamples,
+                                kLargeTickCount,
+                                0,
+                                kLargeBufferMinimumSegments,
+                                {{0, true}});
+            RequireLockedStream(impl,
+                                "large buffer timeout-boundary field sync",
+                                stream,
+                                timeoutBoundarySamples,
+                                kLargeTickSamples,
+                                kLargeTickCount,
+                                0,
+                                kTimeoutBoundaryMinimumSegments,
+                                {{0, true}});
+            RequireLockedStream(impl,
+                                "large buffer cut",
+                                stream,
+                                largeCutSamples,
+                                kLargeTickSamples,
+                                kLargeTickCount,
+                                0,
+                                kLargeBufferMinimumSegments,
+                                {{0, true}});
         }
     }
 }
