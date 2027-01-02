@@ -18,6 +18,7 @@ struct Sdr : public Block::Config {
     F64 frequencyStep = 1000000.0;
     F32 sampleRate = 2.0e6;
     F32 bandwidth = 0.0f;
+    F32 loOffset = 0.0f;
     std::string sampleFormat = "CF32";
     bool automaticGain = true;
     F32 manualGain = 30.0f;
@@ -31,7 +32,7 @@ struct Sdr : public Block::Config {
     JST_BLOCK_DOMAIN("IO");
     JST_BLOCK_NODE_SIZE(M);
     JST_BLOCK_PARAMS(deviceString, showAllDrivers, driverArguments, antenna, antennas, channels,
-                     frequency, frequencyStep, sampleRate, bandwidth, sampleFormat, automaticGain,
+                     frequency, frequencyStep, sampleRate, bandwidth, loOffset, sampleFormat, automaticGain,
                      manualGain, manualGains, biasTee, numberOfBatches, numberOfTimeSamples,
                      bufferMultiplier);
     JST_BLOCK_DESCRIPTION(

@@ -82,7 +82,7 @@ class SoapySdrStream final : public Stream {
     std::string failure() const;
     Result queryCapabilities();
     Result setSampleRate(F64 sampleRate);
-    Result setFrequency(F64 frequency);
+    Result setFrequency(F64 frequency, F64 loOffset);
     Result setBiasTee(bool enabled);
     Result refreshGainRange();
     Result applyGain(F64 gain, bool force);
@@ -327,6 +327,7 @@ Result SoapySdrStream::queryCapabilities() {
     }
     biasTeeSetting = !biasTeeKey.empty();
     caps.biasTee = biasTeeSetting;
+    caps.loOffset = true;
     deviceInfo.biasTee = biasTeeSetting;
     biasTeeEnabled = false;
     hardwareTime = api.hasHardwareTime(device, "");
@@ -426,7 +427,7 @@ Result SoapySdrStream::apply(const Settings& settings) {
         }
     }
     manualBandwidthSet = manualBandwidth;
-    JST_CHECK(setFrequency(settings.frequency));
+    JST_CHECK(setFrequency(settings.frequency, settings.loOffset));
     requestedSettings = settings;
     JST_CHECK(setAutomaticGain(settings.automaticGain));
     JST_CHECK(applyGain(settings.gain, true));
@@ -464,10 +465,18 @@ Result SoapySdrStream::setSampleRate(const F64 sampleRate) {
     return Result::SUCCESS;
 }
 
-Result SoapySdrStream::setFrequency(const F64 frequency) {
+Result SoapySdrStream::setFrequency(const F64 frequency, const F64 loOffset) {
     const auto& api = library->api();
+    // SoapySDR's OFFSET tune argument places the LO at frequency + OFFSET and
+    // shifts the band back in the radio's DSP (e.g. the B210's DDC).
+    SoapyKwargs arguments;
+    if (loOffset != 0.0) {
+        arguments["OFFSET"] = jst::fmt::format("{:.0f}", loOffset);
+    }
+    const SoapyKwargsView view(arguments);
     for (U64 channel = 0; channel < receiveChannels; ++channel) {
-        if (api.setFrequency(device, Abi::RX, channel, frequency, nullptr) != 0) {
+        if (api.setFrequency(device, Abi::RX, channel, frequency,
+                             arguments.empty() ? nullptr : view.get()) != 0) {
             JST_ERROR("[SDR_SOAPY] Failed to tune to {:.3f} MHz: {}", frequency / 1e6,
                       failure());
             return Result::ERROR;
@@ -633,7 +642,7 @@ Result SoapySdrStream::tune(const F64 frequency) {
         drain();
     }
     streaming = false;
-    JST_CHECK(setFrequency(frequency));
+    JST_CHECK(setFrequency(frequency, requestedSettings.loOffset));
     if (restart) {
         if (const int status = activate(); status != 0) {
             JST_ERROR("[SDR_SOAPY] Failed to restart the receive stream: {}",

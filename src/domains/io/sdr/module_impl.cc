@@ -80,6 +80,10 @@ Result SdrImpl::validate() {
         JST_ERROR("[MODULE_SDR] Filter bandwidth must be zero or positive.");
         return Result::ERROR;
     }
+    if (!std::isfinite(config.loOffset)) {
+        JST_ERROR("[MODULE_SDR] LO offset must be finite.");
+        return Result::ERROR;
+    }
     const DataType candidateFormat = NameToDataType(config.sampleFormat);
     if (!IsSampleFormat(candidateFormat)) {
         JST_ERROR("[MODULE_SDR] Sample format '{}' is not one of CF32, CF64, CI16, CI8, or CU8.",
@@ -313,6 +317,7 @@ Result SdrImpl::reconfigure() {
         frequency = config.frequency;
         sampleRate = config.sampleRate;
         bandwidth = config.bandwidth;
+        loOffset = config.loOffset;
         automaticGain = config.automaticGain;
         manualGain = applied.gainRange ? static_cast<F32>(applied.gain) : config.manualGain;
         manualGains = config.manualGains;
@@ -333,6 +338,7 @@ Radio::Stream::Settings SdrImpl::settingsOf(const Sdr& config) const {
         .receiveChannels = config.channels,
         .driverArguments = config.driverArguments,
         .bandwidth = config.bandwidth,
+        .loOffset = config.loOffset,
         .format = NameToDataType(config.sampleFormat),
     };
     if (config.channels > 1) {
