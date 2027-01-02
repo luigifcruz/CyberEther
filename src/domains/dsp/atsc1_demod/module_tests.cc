@@ -35,9 +35,13 @@ constexpr F32 kSyncLevel = 5.0f;
 constexpr F32 kPilotLevel = 1.25f;
 constexpr F64 kMinimumMatchRate = 0.99;
 constexpr U64 kSamplesPerSymbol = 2;
+constexpr F64 kNominalSampleRate = kSymbolRate * static_cast<F64>(kSamplesPerSymbol);
 constexpr F64 kRollOff = 0.1152;
 constexpr I64 kPulseSpanSymbols = 16;
 constexpr F64 kTimingOffsetSymbols = 0.1;
+constexpr F64 kPartsPerMillion = 1e-6;
+constexpr U64 kFieldsPerPeriod = 2;
+constexpr U64 kPeriodSamples = kFieldsPerPeriod * (kDataSegments + 1) * kSegmentSymbols * kSamplesPerSymbol;
 
 constexpr std::array<U8, 511> kPn511 = {
     0,0,0,0,0,0,0,1,0,1,1,1,1,1,1,1,1,1,0,0,1,0,1,0,1,0,1,0,1,1,1,0,0,1,1,0,0,1,1,0,1,0,0,0,1,0,0,0,1,0,0,1,1,1,1,0,0,0,0,1,1,1,0,1,
@@ -138,7 +142,7 @@ std::vector<CF32> AddMovingEcho(const std::vector<CF32>& samples,
                                 const U64 delay,
                                 const F32 level,
                                 const F64 shiftHz) {
-    const F64 phaseStep = 2.0 * std::numbers::pi * shiftHz / (kSymbolRate * static_cast<F64>(kSamplesPerSymbol));
+    const F64 phaseStep = 2.0 * std::numbers::pi * shiftHz / kNominalSampleRate;
     std::vector<CF32> output = samples;
     for (U64 index = delay; index < samples.size(); ++index) {
         const F32 phase = static_cast<F32>(phaseStep * static_cast<F64>(index));
@@ -166,7 +170,7 @@ std::vector<F32> DemodulateTicks(const Registry::ModuleRegistration& impl,
     inputs["signal"].tensor = signal;
 
     Modules::Atsc1Demod config;
-    config.sampleRate = kSymbolRate * static_cast<F64>(kSamplesPerSymbol);
+    config.sampleRate = kNominalSampleRate;
 
     std::shared_ptr<Module> module;
     REQUIRE(Registry::BuildModule("atsc1_demod", impl.device, impl.runtime,
@@ -231,15 +235,86 @@ std::vector<CF32> DropSamples(const std::vector<CF32>& samples, const U64 offset
     return output;
 }
 
+CF32 SampleCubic(const std::vector<CF32>& samples, const F64 position) {
+    const I64 index = static_cast<I64>(std::floor(position));
+    const F32 fraction = static_cast<F32>(position - static_cast<F64>(index));
+    const F32 fraction2 = fraction * fraction;
+    const F32 fraction3 = fraction2 * fraction;
+    const F32 weight0 = -0.5f * fraction3 + fraction2 - 0.5f * fraction;
+    const F32 weight1 = 1.5f * fraction3 - 2.5f * fraction2 + 1.0f;
+    const F32 weight2 = -1.5f * fraction3 + 2.0f * fraction2 + 0.5f * fraction;
+    const F32 weight3 = 0.5f * fraction3 - 0.5f * fraction2;
+
+    return weight0 * samples[static_cast<U64>(index - 1)] +
+           weight1 * samples[static_cast<U64>(index)] +
+           weight2 * samples[static_cast<U64>(index + 1)] +
+           weight3 * samples[static_cast<U64>(index + 2)];
+}
+
+std::vector<CF32> AddBasebandEcho(const std::vector<CF32>& samples, const U64 delay, const F32 level) {
+    const F64 pilotStep = -2.0 * std::numbers::pi / (4.0 * static_cast<F64>(kSamplesPerSymbol));
+    const F64 echoPhase = pilotStep * static_cast<F64>(delay);
+    const CF32 echoRotation(static_cast<F32>(std::cos(echoPhase)), static_cast<F32>(std::sin(echoPhase)));
+
+    std::vector<CF32> output = samples;
+    for (U64 index = delay; index < samples.size(); ++index) {
+        output[index] += level * echoRotation * samples[index - delay];
+    }
+
+    return output;
+}
+
+std::vector<CF32> ShiftCarrier(const std::vector<CF32>& samples, const F64 offsetHz) {
+    const F64 carrierStep = 2.0 * std::numbers::pi * offsetHz / kNominalSampleRate;
+    std::vector<CF32> output = samples;
+    for (U64 index = 0; index < output.size(); ++index) {
+        const F64 phase = carrierStep * static_cast<F64>(index);
+        output[index] *= CF32(static_cast<F32>(std::cos(phase)), static_cast<F32>(std::sin(phase)));
+    }
+
+    return output;
+}
+
+std::vector<CF32> ResamplePeriodic(const std::vector<CF32>& periodicSamples,
+                                   const U64 outputCount,
+                                   const F64 startOffsetPpm,
+                                   const F64 endOffsetPpm,
+                                   F64& phaseOffset) {
+    constexpr U64 kWrapMargin = 64;
+    const F64 period = static_cast<F64>(kPeriodSamples);
+    std::vector<CF32> output(outputCount);
+    for (U64 index = 0; index < outputCount; ++index) {
+        const F64 progress = outputCount > 1 ? static_cast<F64>(index) / static_cast<F64>(outputCount - 1) : 0.0;
+        const F64 rateOffsetPpm = startOffsetPpm + (endOffsetPpm - startOffsetPpm) * progress;
+        output[index] = SampleCubic(periodicSamples, static_cast<F64>(kWrapMargin) + phaseOffset);
+        phaseOffset += 1.0 + rateOffsetPpm * kPartsPerMillion;
+        if (phaseOffset >= period) {
+            phaseOffset -= period;
+        }
+    }
+
+    return output;
+}
+
+std::vector<CF32> ResamplePeriodic(const std::vector<CF32>& periodicSamples,
+                                   const U64 outputCount,
+                                   const F64 startOffsetPpm,
+                                   const F64 endOffsetPpm) {
+    F64 phaseOffset = 0.0;
+
+    return ResamplePeriodic(periodicSamples, outputCount, startOffsetPpm, endOffsetPpm, phaseOffset);
+}
+
 void RequireLockedStream(const Registry::ModuleRegistration& impl,
                          const char* scenario,
                          const VsbStream& stream,
                          const std::vector<CF32>& inputSamples,
                          const U64 samplesPerTick,
                          const U64 ticks,
-                         const U64 postCutStartTick,
+                         const U64 compareStartTick,
                          const U64 minimumComparedSegments,
-                         const std::vector<std::pair<U64, bool>>& expectedLocks) {
+                         const std::vector<std::pair<U64, bool>>& expectedLocks,
+                         const F64 sampleRate = kNominalSampleRate) {
     constexpr F32 kMinimumSnr = 20.0f;
 
     CAPTURE(scenario);
@@ -252,7 +327,7 @@ void RequireLockedStream(const Registry::ModuleRegistration& impl,
     inputs["signal"].tensor = signal;
 
     Modules::Atsc1Demod config;
-    config.sampleRate = kSymbolRate * static_cast<F64>(kSamplesPerSymbol);
+    config.sampleRate = sampleRate;
 
     std::shared_ptr<Module> module;
     REQUIRE(Registry::BuildModule("atsc1_demod",
@@ -286,7 +361,7 @@ void RequireLockedStream(const Registry::ModuleRegistration& impl,
             }
         }
 
-        if (tick < postCutStartTick) {
+        if (tick < compareStartTick) {
             continue;
         }
 
@@ -716,6 +791,196 @@ TEST_CASE("Atsc1Demod - Field lock recovers after lost samples", "[modules][atsc
                                 0,
                                 kLargeBufferMinimumSegments,
                                 {{0, true}});
+        }
+    }
+}
+
+TEST_CASE("Atsc1Demod - Field lock acquires under a strong static baseband echo",
+          "[modules][atsc1_demod][echo]") {
+    constexpr U64 kEchoDelaySamples = 3;
+    constexpr F32 kEchoLevel = 0.65f;
+    constexpr F64 kEchoCarrierOffsetHz = 40000.0;
+    constexpr U64 kEchoTicks = 12;
+    constexpr U64 kEchoCompareStartTick = 2;
+
+    auto implementations = Registry::ListAvailableModules("atsc1_demod");
+    REQUIRE(!implementations.empty());
+
+    const VsbStream stream = MakeVsbStream(kSamplesPerTick * kEchoTicks / kSamplesPerSymbol + kSegmentSymbols);
+    const std::vector<CF32> cleanSamples = ShapeSignal(stream.symbols);
+    const std::vector<CF32> staticEchoSamples =
+        ShiftCarrier(AddBasebandEcho(cleanSamples, kEchoDelaySamples, kEchoLevel), kEchoCarrierOffsetHz);
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            RequireLockedStream(impl,
+                                "strong static baseband echo",
+                                stream,
+                                staticEchoSamples,
+                                kSamplesPerTick,
+                                kEchoTicks,
+                                kEchoCompareStartTick,
+                                kDataSegments,
+                                {});
+        }
+    }
+}
+
+TEST_CASE("Atsc1Demod - Symbol timing escapes saturated drift rails and preserves near-limit offsets",
+          "[modules][atsc1_demod][timing]") {
+    constexpr U64 kPeriodicMarginSamples = 1024;
+    constexpr U64 kSweepTicks = 26;
+    constexpr U64 kSweepHoldTicks = 2;
+    constexpr U64 kRailPreSwitchTicks = kSweepTicks + kSweepHoldTicks;
+    constexpr U64 kRailTailTicks = 16;
+    constexpr U64 kRailLockedCheckTick = kSweepTicks - 2;
+    constexpr U64 kRailCompareStartTick = kRailPreSwitchTicks + 2;
+    constexpr F64 kRailSaturationPpm = 520.0;
+    constexpr U64 kLargeTickSamples = 1048576;
+    constexpr U64 kPersistentSweepTicks = 7;
+    constexpr U64 kPersistentHoldTicks = 5;
+    constexpr U64 kPersistentTotalTicks = kPersistentSweepTicks + kPersistentHoldTicks;
+    constexpr U64 kPersistentCutDropSamples = 1003;
+    constexpr U64 kPersistentCutTailSamples = 200000;
+    constexpr U64 kPersistentCutSample =
+        (kPersistentSweepTicks + 1) * kLargeTickSamples - kPersistentCutTailSamples;
+    constexpr U64 kPersistentLockedCheckTick = kPersistentSweepTicks - 1;
+    constexpr U64 kPersistentUnlockedCheckTick = kPersistentSweepTicks;
+    constexpr U64 kPersistentRelockCheckTick = kPersistentSweepTicks + 1;
+    constexpr U64 kPersistentCompareStartTick = kPersistentSweepTicks + 1;
+    constexpr U64 kPersistentMinimumSegments = 4 * kDataSegments;
+    constexpr F64 kPersistentOffsetPpm = 480.0;
+
+    auto implementations = Registry::ListAvailableModules("atsc1_demod");
+    REQUIRE(!implementations.empty());
+
+    const U64 baseSampleCount = kPeriodSamples + 2 * kPeriodicMarginSamples;
+    const VsbStream stream = MakeVsbStream(baseSampleCount / kSamplesPerSymbol + kSegmentSymbols);
+    const std::vector<CF32> baseSamples = ShapeSignal(stream.symbols);
+
+    const std::vector<CF32> cleanTail = ResamplePeriodic(baseSamples, kRailTailTicks * kSamplesPerTick, 0.0, 0.0);
+
+    const auto makeRailRecoverySamples = [&](const F64 targetPpm) {
+        F64 phaseOffset = 0.0;
+        std::vector<CF32> samples =
+            ResamplePeriodic(baseSamples, kSweepTicks * kSamplesPerTick, 0.0, targetPpm, phaseOffset);
+        const std::vector<CF32> saturatedHold =
+            ResamplePeriodic(baseSamples, kSweepHoldTicks * kSamplesPerTick, targetPpm, targetPpm, phaseOffset);
+        samples.insert(samples.end(), saturatedHold.begin(), saturatedHold.end());
+        samples.insert(samples.end(), cleanTail.begin(), cleanTail.end());
+
+        return samples;
+    };
+
+    const auto makePersistentOffsetCutSamples = [&](const F64 targetPpm) {
+        F64 phaseOffset = 0.0;
+        std::vector<CF32> samples =
+            ResamplePeriodic(baseSamples, kPersistentSweepTicks * kLargeTickSamples, 0.0, targetPpm, phaseOffset);
+        const std::vector<CF32> holdSamples =
+            ResamplePeriodic(baseSamples,
+                             kPersistentHoldTicks * kLargeTickSamples + kPersistentCutDropSamples,
+                             targetPpm,
+                             targetPpm,
+                             phaseOffset);
+        samples.insert(samples.end(), holdSamples.begin(), holdSamples.end());
+
+        return DropSamples(samples, kPersistentCutSample, kPersistentCutDropSamples);
+    };
+
+    const std::vector<CF32> minRailSamples = makeRailRecoverySamples(kRailSaturationPpm);
+    const std::vector<CF32> maxRailSamples = makeRailRecoverySamples(-kRailSaturationPpm);
+    const std::vector<CF32> persistentPositiveSamples = makePersistentOffsetCutSamples(kPersistentOffsetPpm);
+    const std::vector<CF32> persistentNegativeSamples = makePersistentOffsetCutSamples(-kPersistentOffsetPpm);
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            RequireLockedStream(impl,
+                                "recovery from saturated minimum timing step rail",
+                                stream,
+                                minRailSamples,
+                                kSamplesPerTick,
+                                kRailPreSwitchTicks + kRailTailTicks,
+                                kRailCompareStartTick,
+                                kDataSegments,
+                                {{kRailLockedCheckTick, true}});
+            RequireLockedStream(impl,
+                                "recovery from saturated maximum timing step rail",
+                                stream,
+                                maxRailSamples,
+                                kSamplesPerTick,
+                                kRailPreSwitchTicks + kRailTailTicks,
+                                kRailCompareStartTick,
+                                kDataSegments,
+                                {{kRailLockedCheckTick, true}});
+            RequireLockedStream(impl,
+                                "persistent positive near-limit offset after sample loss on large buffers",
+                                stream,
+                                persistentPositiveSamples,
+                                kLargeTickSamples,
+                                kPersistentTotalTicks,
+                                kPersistentCompareStartTick,
+                                kPersistentMinimumSegments,
+                                {{kPersistentLockedCheckTick, true},
+                                 {kPersistentUnlockedCheckTick, false},
+                                 {kPersistentRelockCheckTick, true}});
+            RequireLockedStream(impl,
+                                "persistent negative near-limit offset after sample loss on large buffers",
+                                stream,
+                                persistentNegativeSamples,
+                                kLargeTickSamples,
+                                kPersistentTotalTicks,
+                                kPersistentCompareStartTick,
+                                kPersistentMinimumSegments,
+                                {{kPersistentLockedCheckTick, true},
+                                 {kPersistentUnlockedCheckTick, false},
+                                 {kPersistentRelockCheckTick, true}});
+        }
+    }
+}
+
+TEST_CASE("Atsc1Demod - Symbol timing pulls in sample-rate offsets across pilot retries",
+          "[modules][atsc1_demod][timing]") {
+    constexpr U64 kPeriodicMarginSamples = 1024;
+    constexpr U64 kOffsetTicks = 28;
+    constexpr U64 kOffsetCompareStartTick = 20;
+    constexpr F64 kRateOffsetPpm = 80.0;
+
+    auto implementations = Registry::ListAvailableModules("atsc1_demod");
+    REQUIRE(!implementations.empty());
+
+    const U64 baseSampleCount = kPeriodSamples + 2 * kPeriodicMarginSamples;
+    const VsbStream stream = MakeVsbStream(baseSampleCount / kSamplesPerSymbol + kSegmentSymbols);
+    const std::vector<CF32> baseSamples = ShapeSignal(stream.symbols);
+    const std::vector<CF32> nominalStream = ResamplePeriodic(baseSamples, kOffsetTicks * kSamplesPerTick, 0.0, 0.0);
+
+    for (const auto& impl : implementations) {
+        DYNAMIC_SECTION("Device: " << impl.device
+                        << " Runtime: " << impl.runtime
+                        << " Provider: " << impl.provider) {
+            RequireLockedStream(impl,
+                                "positive sample-rate offset pull-in",
+                                stream,
+                                nominalStream,
+                                kSamplesPerTick,
+                                kOffsetTicks,
+                                kOffsetCompareStartTick,
+                                kDataSegments,
+                                {},
+                                kNominalSampleRate * (1.0 + kRateOffsetPpm * kPartsPerMillion));
+            RequireLockedStream(impl,
+                                "negative sample-rate offset pull-in",
+                                stream,
+                                nominalStream,
+                                kSamplesPerTick,
+                                kOffsetTicks,
+                                kOffsetCompareStartTick,
+                                kDataSegments,
+                                {},
+                                kNominalSampleRate * (1.0 - kRateOffsetPpm * kPartsPerMillion));
         }
     }
 }
